@@ -13,6 +13,8 @@
 //! - `run_command` and `batch` steps that run a `file.*` command other than `file.info` and
 //!   `file.render`, which only read: the rest open, save, close, create, export or recover files.
 //! - `call_app`, which reaches the whole control channel, including the window-driving methods.
+//! - `run_command` and `batch` steps that start a slide show (`show.start`, `show.fromStart`,
+//!   `show.presenter`, `view.reading`). A show takes over the screen, which is the person's call.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -29,6 +31,14 @@ pub const REFUSED_TOOLS: &[&str] = &[
     "save_presentation",
     "export",
     "call_app",
+];
+
+/// Commands that start a slide show.
+const SHOW_COMMANDS: &[&str] = &[
+    "show.start",
+    "show.fromStart",
+    "show.presenter",
+    "view.reading",
 ];
 
 /// `file.*` commands that only read the open presentation.
@@ -93,7 +103,17 @@ impl McpHost {
                 ),
             ));
         }
-        if let Some((id, command)) = file_command(&message) {
+        if let Some((id, command)) = refused_command(&message, |c| SHOW_COMMANDS.contains(&c)) {
+            return Some(tool_reply(
+                &id,
+                &format!(
+                    "{command}: starting a slide show is not available to the agent. The person starts it from the Slide Show tab or with F5."
+                ),
+            ));
+        }
+        if let Some((id, command)) = refused_command(&message, |c| {
+            c.starts_with("file.") && !READ_ONLY_FILE_COMMANDS.contains(&c)
+        }) {
             return Some(tool_reply(
                 &id,
                 &format!(
@@ -134,8 +154,8 @@ fn refused_tool(message: &Value) -> Option<(Value, String)> {
 }
 
 /// The request id and the refused command when `message` is a `run_command` or `batch` call
-/// with a step that runs a `file.*` command that does more than read.
-fn file_command(message: &Value) -> Option<(Value, String)> {
+/// with a step whose command `refuse` matches.
+fn refused_command(message: &Value, refuse: impl Fn(&str) -> bool) -> Option<(Value, String)> {
     let (id, name) = tool_call(message)?;
     if name != "run_command" && name != "batch" {
         return None;
@@ -147,8 +167,7 @@ fn file_command(message: &Value) -> Option<(Value, String)> {
     };
     steps.into_iter().find_map(|step| {
         let command = step.get("command").and_then(Value::as_str)?;
-        (command.starts_with("file.") && !READ_ONLY_FILE_COMMANDS.contains(&command))
-            .then(|| (id.clone(), command.to_string()))
+        refuse(command).then(|| (id.clone(), command.to_string()))
     })
 }
 
@@ -163,6 +182,29 @@ mod tests {
 
     fn call(name: &str, args: Value) -> Value {
         json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": name, "arguments": args}})
+    }
+
+    fn file_command(message: &Value) -> Option<(Value, String)> {
+        refused_command(message, |c| {
+            c.starts_with("file.") && !READ_ONLY_FILE_COMMANDS.contains(&c)
+        })
+    }
+
+    #[test]
+    fn refuses_starting_a_slide_show() {
+        let show = |c: &Value| refused_command(c, |c| SHOW_COMMANDS.contains(&c));
+        let start = call(
+            "run_command",
+            json!({"command": "show.start", "params": {"from": 0}}),
+        );
+        assert_eq!(show(&start), Some((json!(3), "show.start".to_string())));
+        let batch = call(
+            "batch",
+            json!({"commands": [{"command": "slide.new"}, {"command": "view.reading"}]}),
+        );
+        assert_eq!(show(&batch).map(|(_, c)| c), Some("view.reading".into()));
+        let end = call("run_command", json!({"command": "show.end"}));
+        assert_eq!(show(&end), None);
     }
 
     #[test]

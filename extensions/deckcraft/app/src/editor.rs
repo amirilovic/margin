@@ -296,6 +296,17 @@ impl Editor for DeckcraftEditor {
         self.ctx.request_repaint();
     }
 
+    /// Margin left presentation mode on its own (Esc twice, or the window left full screen).
+    fn present_ended(&mut self) {
+        if let Ok(mut app) = self.app.try_borrow_mut()
+            && app.show.is_some()
+            && let Err(why) = app.run("show.end", json!({}))
+        {
+            log::error!("couldn't end the slide show: {why}");
+        }
+        self.ctx.request_repaint();
+    }
+
     fn before_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         // Margin opens dropped files as its own tabs. A file dropped here would open as a second
         // presentation or be inserted, so drops never reach DeckCraft.

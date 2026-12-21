@@ -6,7 +6,8 @@
 //!
 //! `deckcraft-margin --new <out.pptx>` writes a new presentation with one title slide, as
 //! DeckCraft's File > New makes it; `templates/presentation.pptx` is made this way. With
-//! `--demo` after the path it writes a three-slide test deck with a title and bullets.
+//! `--demo` after the path it writes a three-slide test deck with a title and bullets, a push
+//! transition into slide 2 and a fade-in of slide 3's bullets.
 //! `deckcraft-margin --inspect <file>` opens a file as DeckCraft would and prints its slides as
 //! JSON lines (index, layout, and each shape's id, name and text), for checking what a save wrote.
 
@@ -73,10 +74,24 @@ fn new_presentation(out: &str, demo: bool) -> anyhow::Result<()> {
             "slide.new",
             json!({"layout": "titleAndContent", "title": "Agenda", "body": "Where we are\nWhat shipped\nWhat is next"}),
         )?;
+        run("transition.set", json!({"kind": "push", "duration": 1000}))?;
         run(
             "slide.new",
             json!({"layout": "titleAndContent", "title": "What shipped", "body": "Boards in a tab\nOne chat per file\nUndo for agent turns"}),
         )?;
+        let body = session
+            .doc()
+            .ok()
+            .and_then(|d| d.doc.slides.last())
+            .and_then(|slide| slide.shapes.last())
+            .map(|shape| shape.id.0)
+            .ok_or_else(|| anyhow::anyhow!("the last slide has no shapes"))?;
+        session
+            .execute(
+                "animation.add",
+                &json!({"effect": "fade", "class": "entrance", "ids": [body]}),
+            )
+            .map_err(|e| anyhow::anyhow!("animation.add: {e}"))?;
     }
     let doc = session.doc().map_err(|e| anyhow::anyhow!("{e}"))?;
     let bytes = deckcraft_engine::cmd::file::save_bytes(&doc.doc, "pptx")
