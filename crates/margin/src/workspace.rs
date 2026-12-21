@@ -1115,7 +1115,7 @@ impl MarginWindow {
                     .w(px(760.))
                     .flex()
                     .flex_col()
-                    .child(logo())
+                    .child(logo(t))
                     .child(
                         div()
                             .text_size(px(22.))
@@ -1339,12 +1339,16 @@ fn badge(letter: &'static str, color: gpui::Hsla) -> impl IntoElement {
 }
 
 /// The Margin mark: a page with a purple margin bar, as in screen 05.
-fn logo() -> impl IntoElement {
+fn logo(t: &Tokens) -> impl IntoElement {
     div()
         .size(px(44.))
         .mb(px(16.))
         .rounded(px(11.))
         .bg(gpui::rgb(0x1c1c1e))
+        // Keeps the dark tile visible on the dark editor background.
+        .when(t.is_dark(), |this| {
+            this.border_1().border_color(t.border_strong)
+        })
         .flex()
         .items_center()
         .justify_center()
@@ -1387,5 +1391,321 @@ fn same_file(a: &Path, b: &Path) -> bool {
     match (a.canonicalize(), b.canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use futures::channel::mpsc::{UnboundedSender, unbounded};
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::editors::TextDocument;
+
+    struct Fixture {
+        dir: tempfile::TempDir,
+        home: PathBuf,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path().join("home");
+            std::fs::create_dir_all(&home).unwrap();
+            Self { dir, home }
+        }
+
+        fn file(&self, name: &str, content: &[u8]) -> PathBuf {
+            let path = self.dir.path().join(name);
+            std::fs::write(&path, content).unwrap();
+            path
+        }
+    }
+
+    fn init(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::apply(theme::Appearance::Light, cx);
+            bind_keys(cx);
+        });
+    }
+
+    fn open<'a>(
+        cx: &'a mut TestAppContext,
+        home: &Path,
+        paths: Vec<PathBuf>,
+    ) -> (
+        Entity<MarginWindow>,
+        &'a mut VisualTestContext,
+        UnboundedSender<Vec<PathBuf>>,
+    ) {
+        let (tx, rx) = unbounded();
+        let home = home.to_path_buf();
+        let (view, cx) =
+            cx.add_window_view(move |window, cx| MarginWindow::new(home, paths, rx, window, cx));
+        cx.run_until_parked();
+        (view, cx, tx)
+    }
+
+    fn type_text(view: &Entity<MarginWindow>, text: &str, cx: &mut VisualTestContext) {
+        let editor = view
+            .read_with(cx, |this, _| this.active_text_editor())
+            .unwrap();
+        let state = editor.read_with(cx, |editor, _| editor.state().clone());
+        let text = text.to_string();
+        cx.update(|window, cx| state.update(cx, |state, cx| state.insert(text, window, cx)));
+        cx.run_until_parked();
+    }
+
+    fn tab_names(view: &Entity<MarginWindow>, cx: &mut VisualTestContext) -> Vec<String> {
+        view.read_with(cx, |this, _| this.tabs.iter().map(Tab::name).collect())
+    }
+
+    fn active_dirty(view: &Entity<MarginWindow>, cx: &mut VisualTestContext) -> bool {
+        view.read_with(cx, |this, cx| this.tabs[this.active.unwrap()].is_dirty(cx))
+    }
+
+    #[gpui::test]
+    fn picks_editors_and_focuses_open_files(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        let md = f.file("notes.md", b"# Notes\n");
+        let rs = f.file("lib.rs", b"fn main() {}\n");
+        let txt = f.file("todo.txt", b"milk\n");
+        let xlsx = f.file("budget.xlsx", b"PK\x03\x04\0\0");
+        let (view, cx, _tx) = open(cx, &f.home, vec![md.clone(), rs, txt, xlsx]);
+        assert_eq!(
+            tab_names(&view, cx),
+            ["notes.md", "lib.rs", "todo.txt", "budget.xlsx"]
+        );
+        view.read_with(cx, |this, _| {
+            let kinds: Vec<EditorKind> = this.tabs.iter().map(|t| t.spec.kind).collect();
+            assert_eq!(
+                kinds,
+                [
+                    EditorKind::Text(TextKind::Markdown),
+                    EditorKind::Text(TextKind::Code("rust")),
+                    EditorKind::Text(TextKind::Plain),
+                    EditorKind::Unsupported,
+                ]
+            );
+            assert_eq!(this.active, Some(3));
+        });
+
+        // Opening an open file focuses its tab instead of adding one.
+        view.update_in(cx, |this, window, cx| this.open_path(&md, window, cx))
+            .unwrap();
+        view.read_with(cx, |this, _| {
+            assert_eq!(this.tabs.len(), 4);
+            assert_eq!(this.active, Some(0));
+        });
+    }
+
+    #[gpui::test]
+    fn edit_marks_dirty_and_save_writes_and_clears(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        let md = f.file("notes.md", b"# Notes\n");
+        let (view, cx, _tx) = open(cx, &f.home, vec![md.clone()]);
+        assert!(!active_dirty(&view, cx));
+        type_text(&view, "Hello. ", cx);
+        assert!(active_dirty(&view, cx));
+        cx.dispatch_action(Save);
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&md).unwrap(), "Hello. # Notes\n");
+        assert!(!active_dirty(&view, cx));
+    }
+
+    #[gpui::test]
+    fn close_dirty_tab_asks_save_dont_save_cancel(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        let a = f.file("a.md", b"a\n");
+        let b = f.file("b.md", b"b\n");
+        let (view, cx, _tx) = open(cx, &f.home, vec![a.clone(), b.clone()]);
+
+        // b.md is active. Edit it and press ⌘W.
+        type_text(&view, "x", cx);
+        cx.simulate_keystrokes("cmd-w");
+        let (message, detail) = cx.pending_prompt().expect("a save prompt");
+        assert_eq!(message, "Do you want to save the changes you made to b.md?");
+        assert_eq!(detail, "Your changes will be lost if you don't save them.");
+
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(tab_names(&view, cx), ["a.md", "b.md"]);
+
+        cx.simulate_keystrokes("cmd-w");
+        cx.simulate_prompt_answer("Save");
+        cx.run_until_parked();
+        assert_eq!(tab_names(&view, cx), ["a.md"]);
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "xb\n");
+
+        type_text(&view, "y", cx);
+        cx.simulate_keystrokes("cmd-w");
+        cx.simulate_prompt_answer("Don't save");
+        cx.run_until_parked();
+        assert!(tab_names(&view, cx).is_empty());
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "a\n");
+    }
+
+    #[gpui::test]
+    fn clean_tab_closes_without_asking(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        let a = f.file("a.md", b"a\n");
+        let (view, cx, _tx) = open(cx, &f.home, vec![a]);
+        cx.simulate_keystrokes("cmd-w");
+        assert!(!cx.has_pending_prompt());
+        assert!(tab_names(&view, cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn disk_change_reloads_clean_tab_and_flags_dirty_tab(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        let a = f.file("a.md", b"one\n");
+        let b = f.file("b.md", b"two\n");
+        let (view, cx, _tx) = open(cx, &f.home, vec![a.clone(), b.clone()]);
+
+        std::fs::write(&a, "one, changed\n").unwrap();
+        view.update_in(cx, |this, window, cx| this.on_disk_change(&a, window, cx));
+        let text = view.read_with(cx, |this, cx| match &this.tabs[0].editor {
+            TabEditor::Text(editor) => editor.read(cx).text(cx),
+            TabEditor::Unsupported => String::new(),
+        });
+        assert_eq!(text, "one, changed\n");
+        view.read_with(cx, |this, _| assert!(!this.tabs[0].disk_changed));
+
+        // b.md is active and gets an unsaved edit, then changes on disk.
+        type_text(&view, "mine ", cx);
+        std::fs::write(&b, "theirs\n").unwrap();
+        view.update_in(cx, |this, window, cx| this.on_disk_change(&b, window, cx));
+        view.read_with(cx, |this, _| assert!(this.tabs[1].disk_changed));
+        let id = view.read_with(cx, |this, _| this.tabs[1].id);
+
+        view.update(cx, |this, cx| this.keep_mine(id, cx));
+        view.read_with(cx, |this, _| assert!(!this.tabs[1].disk_changed));
+        assert!(active_dirty(&view, cx));
+
+        view.update_in(cx, |this, window, cx| this.reload_from_disk(id, window, cx));
+        let text = view.read_with(cx, |this, cx| {
+            this.active_text_editor().unwrap().read(cx).text(cx)
+        });
+        assert_eq!(text, "theirs\n");
+        assert!(!active_dirty(&view, cx));
+    }
+
+    #[gpui::test]
+    fn our_own_save_is_not_a_disk_change(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        let a = f.file("a.md", b"one\n");
+        let (view, cx, _tx) = open(cx, &f.home, vec![a.clone()]);
+        type_text(&view, "x", cx);
+        cx.dispatch_action(Save);
+        type_text(&view, "y", cx);
+        // The watcher reports our save after we typed again.
+        view.update_in(cx, |this, window, cx| this.on_disk_change(&a, window, cx));
+        view.read_with(cx, |this, _| assert!(!this.tabs[0].disk_changed));
+        assert!(active_dirty(&view, cx));
+    }
+
+    #[gpui::test]
+    fn tabs_reorder_switch_and_restore(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        let a = f.file("a.md", b"a");
+        let b = f.file("b.rs", b"b");
+        let c = f.file("c.txt", b"c");
+        let home = f.home.clone();
+        {
+            let (view, cx, _tx) = open(cx, &home, vec![a.clone(), b.clone(), c.clone()]);
+            // Drag c.txt to the front.
+            let c_id = view.read_with(cx, |this, _| this.tabs[2].id);
+            view.update(cx, |this, cx| this.move_tab(c_id, 0, cx));
+            assert_eq!(tab_names(&view, cx), ["c.txt", "a.md", "b.rs"]);
+            // The active tab follows the move.
+            view.read_with(cx, |this, _| assert_eq!(this.active, Some(0)));
+
+            cx.simulate_keystrokes("cmd-2");
+            view.read_with(cx, |this, _| assert_eq!(this.active, Some(1)));
+            cx.simulate_keystrokes("cmd-9");
+            view.read_with(cx, |this, _| assert_eq!(this.active, Some(2)));
+        }
+        let session = Session::load(&home);
+        assert_eq!(session.tabs, vec![c.clone(), a.clone(), b.clone()]);
+        assert_eq!(session.active, Some(2));
+
+        // A new window restores the same tabs in the same order.
+        let (view, cx, _tx) = open(cx, &home, vec![]);
+        assert_eq!(tab_names(&view, cx), ["c.txt", "a.md", "b.rs"]);
+        view.read_with(cx, |this, _| assert_eq!(this.active, Some(2)));
+    }
+
+    #[gpui::test]
+    fn second_launch_paths_open_as_tabs(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        let a = f.file("a.md", b"a");
+        let notes = f.file("notes.md", b"n");
+        let (view, cx, tx) = open(cx, &f.home, vec![a.clone()]);
+        tx.unbounded_send(vec![notes.clone()]).unwrap();
+        cx.run_until_parked();
+        assert_eq!(tab_names(&view, cx), ["a.md", "notes.md"]);
+        // Sending an open file again focuses it.
+        tx.unbounded_send(vec![a]).unwrap();
+        cx.run_until_parked();
+        assert_eq!(tab_names(&view, cx), ["a.md", "notes.md"]);
+        view.read_with(cx, |this, _| assert_eq!(this.active, Some(0)));
+    }
+
+    #[gpui::test]
+    fn new_markdown_file_saves_through_save_as(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        let (view, cx, _tx) = open(cx, &f.home, vec![]);
+        cx.simulate_keystrokes("cmd-n");
+        assert_eq!(tab_names(&view, cx), ["Untitled.md"]);
+        type_text(&view, "# Draft\n", cx);
+        let target = f.dir.path().join("draft.md");
+        let chosen = target.clone();
+        cx.dispatch_action(Save);
+        cx.simulate_new_path_selection(move |_| Some(chosen));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "# Draft\n");
+        assert_eq!(tab_names(&view, cx), ["draft.md"]);
+        assert!(!active_dirty(&view, cx));
+        assert_eq!(Session::load(&f.home).tabs, vec![target]);
+    }
+
+    #[gpui::test]
+    fn text_document_seam_reads_and_replaces(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        let a = f.file("a.md", "héllo world\n".as_bytes());
+        let (view, cx, _tx) = open(cx, &f.home, vec![a]);
+        let editor = view
+            .read_with(cx, |this, _| this.active_text_editor())
+            .unwrap();
+        let doc: &dyn TextDocument = &editor;
+        cx.update(|window, cx| {
+            assert_eq!(doc.text(cx), "héllo world\n");
+            assert_eq!(doc.selection(cx), 0..0);
+            doc.replace_range(7..12, "there", window, cx).unwrap();
+            assert_eq!(doc.text(cx), "héllo there\n");
+            assert!(
+                doc.replace_range(2..3, "x", window, cx).is_err(),
+                "splits é"
+            );
+            assert!(
+                doc.replace_range(5..99, "x", window, cx).is_err(),
+                "out of range"
+            );
+        });
+        assert!(active_dirty(&view, cx));
     }
 }

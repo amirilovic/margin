@@ -19,9 +19,15 @@ impl FileWatcher {
     /// Starts the watcher. Changed paths arrive on the returned receiver.
     pub fn new() -> (Self, UnboundedReceiver<PathBuf>) {
         let (tx, rx) = unbounded::<PathBuf>();
-        let watcher = Self::spawn(tx)
-            .inspect_err(|err| log::warn!("file watching is off: {err}"))
-            .ok();
+        // gpui's test scheduler rejects wakeups from foreign threads, so unit
+        // tests drive `on_disk_change` directly instead.
+        let watcher = if cfg!(test) {
+            None
+        } else {
+            Self::spawn(tx)
+                .inspect_err(|err| log::warn!("file watching is off: {err}"))
+                .ok()
+        };
         (
             Self {
                 watcher,
