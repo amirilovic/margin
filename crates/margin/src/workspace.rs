@@ -15,7 +15,8 @@ use gpui::{
     prelude::FluentBuilder, px, relative,
 };
 
-use crate::chat::ChatPanel;
+use crate::agents::{AgentHub, badge_for as agent_badge, display_path};
+use crate::chat::{ChatPanel, ChatPanelEvent};
 use crate::editors::{
     EditorKind, EditorRegistry, EditorSpec, TextEditor, TextEditorEvent, TextKind,
 };
@@ -42,6 +43,7 @@ actions!(
         ActivateTab7,
         ActivateTab8,
         ActivateTab9,
+        ToggleHistory,
     ]
 );
 
@@ -62,6 +64,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-7", ActivateTab7, None),
         KeyBinding::new("cmd-8", ActivateTab8, None),
         KeyBinding::new("cmd-9", ActivateTab9, None),
+        KeyBinding::new("cmd-y", ToggleHistory, None),
     ]);
 }
 
@@ -87,6 +90,7 @@ struct Tab {
     /// Modification time and size when Margin last read or wrote the file.
     disk_stamp: Option<DiskStamp>,
     _subscription: Option<Subscription>,
+    _chat_subscription: Subscription,
 }
 
 impl Tab {
@@ -394,19 +398,49 @@ impl MarginWindow {
             EditorKind::Unsupported => (TabEditor::Unsupported, None),
         };
         let disk_stamp = path.as_deref().and_then(DiskStamp::of);
+        let name = match &path {
+            Some(path) => file_name(path),
+            None => untitled_name.clone(),
+        };
+        let text_editor = match &editor {
+            TabEditor::Text(editor) => Some(editor.clone()),
+            TabEditor::Unsupported => None,
+        };
+        let chat_path = path.clone();
+        let chat = cx.new(|cx| ChatPanel::new(chat_path, name, text_editor, window, cx));
+        let chat_subscription = cx.subscribe_in(
+            &chat,
+            window,
+            move |this: &mut Self, _, event: &ChatPanelEvent, window, cx| match event {
+                ChatPanelEvent::FileSaved => {
+                    if let Some(ix) = this.index_of(id) {
+                        this.tabs[ix].disk_changed = false;
+                        this.tabs[ix].disk_stamp =
+                            this.tabs[ix].path.as_deref().and_then(DiskStamp::of);
+                    }
+                    cx.notify();
+                }
+                ChatPanelEvent::TurnEnded => {
+                    // Disk changes were left to the chat while the turn ran.
+                    this.check_disk_stamps(&[id], window, cx);
+                }
+                ChatPanelEvent::OpenPath(path) => {
+                    this.open_paths(vec![path.clone()], window, cx);
+                }
+            },
+        );
         let tab = Tab {
             id,
             path,
             untitled_name,
             spec,
             editor,
-            chat: cx.new(|_| ChatPanel::new("")),
+            chat,
             disk_changed: false,
             disk_stamp,
             _subscription: subscription,
+            _chat_subscription: chat_subscription,
         };
-        let name = tab.name();
-        tab.chat.update(cx, |chat, cx| chat.set_file_name(name, cx));
         self.tabs.push(tab);
         let ix = self.tabs.len() - 1;
         self.activate(ix, window, cx);
@@ -593,7 +627,7 @@ impl MarginWindow {
                 let result = this.write_tab(id, &editor, &path, cx);
                 match result {
                     Ok(()) => {
-                        this.set_tab_path(id, path, cx);
+                        this.set_tab_path(id, path, window, cx);
                         Ok(true)
                     }
                     Err(err) => {
@@ -613,10 +647,18 @@ impl MarginWindow {
         cx: &mut Context<Self>,
     ) -> Result<()> {
         let text = editor.read(cx).text(cx);
+        let before = editor.read(cx).saved_text().to_string();
         write_atomically(path, text.as_bytes())
             .with_context(|| format!("writing {}", path.display()))?;
-        editor.update(cx, |editor, cx| editor.mark_saved(text, cx));
+        editor.update(cx, |editor, cx| editor.mark_saved(text.clone(), cx));
         if let Some(ix) = self.index_of(id) {
+            // Same file, saved by the person: a step in the file's history.
+            if self.tabs[ix].path.as_deref() == Some(path) {
+                self.tabs[ix]
+                    .chat
+                    .read(cx)
+                    .record_person_save(&before, &text, cx);
+            }
             self.tabs[ix].disk_changed = false;
             self.tabs[ix].disk_stamp = DiskStamp::of(path);
         }
@@ -624,7 +666,13 @@ impl MarginWindow {
         Ok(())
     }
 
-    fn set_tab_path(&mut self, id: TabId, path: PathBuf, cx: &mut Context<Self>) {
+    fn set_tab_path(
+        &mut self,
+        id: TabId,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(ix) = self.index_of(id) else { return };
         let path = absolute(&path).unwrap_or(path);
         if let Some(old) = self.tabs[ix].path.replace(path.clone()) {
@@ -632,9 +680,10 @@ impl MarginWindow {
         }
         self.watcher.watch(&path);
         let name = file_name(&path);
-        self.tabs[ix]
-            .chat
-            .update(cx, |chat, cx| chat.set_file_name(name, cx));
+        self.tabs[ix].chat.update(cx, |chat, cx| {
+            chat.set_file_name(name, cx);
+            chat.set_path(Some(path.clone()), window, cx);
+        });
         self.save_session();
         cx.notify();
     }
@@ -736,6 +785,34 @@ impl MarginWindow {
         }
     }
 
+    // Chat
+
+    fn toggle_history(&mut self, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active.and_then(|ix| self.tabs.get(ix)) {
+            tab.chat.update(cx, |chat, cx| chat.toggle_history(cx));
+        }
+        cx.notify();
+    }
+
+    /// ⌘Z right after an agent turn undoes the turn; see
+    /// [`ChatPanel::undo_last_turn`].
+    fn undo_last_turn(&mut self, cx: &mut Context<Self>) -> bool {
+        match self.active.and_then(|ix| self.tabs.get(ix)) {
+            Some(tab) => tab.chat.update(cx, |chat, cx| chat.undo_last_turn(cx)),
+            None => false,
+        }
+    }
+
+    /// The active tab's chat, for tests and captures.
+    pub fn active_chat(&self) -> Option<Entity<ChatPanel>> {
+        Some(self.tabs.get(self.active?)?.chat.clone())
+    }
+
+    /// The chat of the tab at `ix`.
+    pub fn chat_at(&self, ix: usize) -> Option<Entity<ChatPanel>> {
+        Some(self.tabs.get(ix)?.chat.clone())
+    }
+
     // Disk changes
 
     fn on_disk_change(&mut self, changed: &Path, window: &mut Window, cx: &mut Context<Self>) {
@@ -749,6 +826,11 @@ impl MarginWindow {
         let TabEditor::Text(editor) = &self.tabs[ix].editor else {
             return;
         };
+        // During an agent turn the chat picks up disk changes itself when the
+        // turn ends, and records them as part of it.
+        if self.tabs[ix].chat.read(cx).is_running() {
+            return;
+        }
         let editor = editor.clone();
         let Some(path) = self.tabs[ix].path.clone() else {
             return;
@@ -762,6 +844,13 @@ impl MarginWindow {
         };
         if editor.read(cx).matches_saved(&text) {
             // Our own save, or a touch that changed nothing.
+            return;
+        }
+        if editor.read(cx).text(cx) == text {
+            // The disk already holds what the editor shows, for example the
+            // chat's save whose notice has not arrived yet.
+            editor.update(cx, |editor, cx| editor.mark_saved(text, cx));
+            cx.notify();
             return;
         }
         if editor.read(cx).is_dirty() {
@@ -885,6 +974,24 @@ impl MarginWindow {
                 let end = this.tabs.len();
                 this.move_tab(dragged.id, end, cx);
             }));
+        let history_open = self
+            .active
+            .and_then(|ix| self.tabs.get(ix))
+            .is_some_and(|tab| tab.chat.read(cx).history_open());
+        let fill_strong = t.fill_strong;
+        let history_button = div()
+            .id("history-button")
+            .size(px(26.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .cursor_pointer()
+            .when(history_open, |this| this.bg(fill_strong))
+            .hover(move |s| s.bg(fill_strong))
+            .child(crate::chat::clock_icon(t.text_2, 14.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_history(cx)));
         bar.child(lights)
             .child(
                 div()
@@ -899,6 +1006,15 @@ impl MarginWindow {
                     .border_color(t.border)
                     .children(tabs)
                     .child(filler),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .h_full()
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .child(history_button),
             )
             .into_any_element()
     }
@@ -1243,10 +1359,159 @@ impl MarginWindow {
                             .mt(px(4.))
                             .text_size(px(13.5))
                             .text_color(t.text_2)
-                            .child("Open a file to start. Each file opens in its own tab with one chat beside it."),
+                            .child("Open a file, then choose the agent for its chat. Each file opens in its own tab with one chat beside it."),
                     )
-                    .child(div().mt(px(28.)).flex().gap(px(16.)).child(card)),
+                    .child(
+                        div()
+                            .mt(px(28.))
+                            .flex()
+                            .gap(px(16.))
+                            .child(card)
+                            .child(self.render_agent_card(t, cx)),
+                    )
+                    .child(
+                        div()
+                            .mt(px(16.))
+                            .text_size(px(12.))
+                            .text_color(t.text_2)
+                            .child("You can switch the agent for any file later from its chat."),
+                    ),
             )
+    }
+
+    /// Step 2 of first launch: the default agent, as in screen 05.
+    fn render_agent_card(&self, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {
+        let (detected, default) = match AgentHub::global(cx) {
+            Some(hub) => (hub.detected().to_vec(), hub.default_agent()),
+            None => (Vec::new(), None),
+        };
+        let found = detected.iter().filter(|a| a.launch.is_some()).count();
+        let rows = detected.into_iter().enumerate().map(|(ix, agent)| {
+            let installed = agent.launch.is_some();
+            let selected = installed && default.as_deref() == Some(agent.spec.id.as_str());
+            let badge = agent_badge(&agent.spec.id);
+            let detail = agent
+                .launch
+                .as_ref()
+                .map(|l| display_path(&l.program))
+                .unwrap_or_else(|| "Not installed".into());
+            let id = agent.spec.id.clone();
+            div()
+                .id(("default-agent", ix))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .px(px(8.))
+                .py(px(5.))
+                .rounded(px(6.))
+                .when(selected, |this| this.bg(t.selection))
+                .when(installed && !selected, |this| this.hover(|s| s.bg(t.fill)))
+                .when(!installed, |this| this.opacity(0.55))
+                .child(radio_mark(selected, t))
+                .child(crate::chat::agent_tile(badge.glyph, badge.color, 22.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(agent.spec.name.clone())
+                        .child(
+                            div()
+                                .font_family(t.mono_font.clone())
+                                .text_size(px(11.))
+                                .text_color(t.text_2)
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(detail),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(if installed { t.ok } else { t.text_3 })
+                        .child(if installed { "Found" } else { "" }),
+                )
+                .when(installed, |this| {
+                    this.on_click(cx.listener(move |_, _, _, cx| {
+                        if cx.has_global::<AgentHub>() {
+                            cx.global_mut::<AgentHub>().set_default_agent(&id);
+                        }
+                        cx.notify();
+                    }))
+                })
+        });
+        let other = div()
+            .id("other-agent")
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .px(px(8.))
+            .py(px(5.))
+            .rounded(px(6.))
+            .hover(|s| s.bg(t.fill))
+            .child(radio_mark(false, t).opacity(0.))
+            .child(crate::chat::agent_tile(
+                "+",
+                gpui::rgb(0x6e7781).into(),
+                22.,
+            ))
+            .child(
+                div().flex().flex_col().child("Other ACP agent").child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(t.text_2)
+                        .child("Add by command"),
+                ),
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                let path = AgentHub::global(cx).map(AgentHub::ensure_agents_config);
+                match path {
+                    Some(Ok(path)) => this.open_paths(vec![path], window, cx),
+                    Some(Err(err)) => log::warn!("cannot open the agents config: {err:#}"),
+                    None => {}
+                }
+            }));
+        div()
+            .w(px(372.))
+            .p(px(16.))
+            .rounded(px(10.))
+            .bg(t.bg_editor)
+            .border_1()
+            .border_color(t.border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .mb(px(12.))
+                    .text_size(px(13.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(
+                        div()
+                            .size(px(20.))
+                            .rounded_full()
+                            .bg(t.fill_strong)
+                            .text_color(t.text_2)
+                            .text_size(px(11.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child("2"),
+                    )
+                    .child("Default agent")
+                    .child(
+                        div()
+                            .ml_auto()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(t.text_2)
+                            .child(format!("Found {found} on this Mac")),
+                    ),
+            )
+            .children(rows)
+            .child(other)
     }
 
     fn render_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1277,7 +1542,19 @@ impl MarginWindow {
                     .when(tab.disk_changed, |this| {
                         this.child(self.render_banner(tab, &t, cx))
                     })
-                    .child(div().flex_1().min_h_0().child(editor)),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .capture_action(cx.listener(
+                                |this, _: &gpui_component::input::Undo, _, cx| {
+                                    if this.undo_last_turn(cx) {
+                                        cx.stop_propagation();
+                                    }
+                                },
+                            ))
+                            .child(editor),
+                    ),
             )
             .child(
                 // The split handle: a hairline with a wider grab area.
@@ -1310,6 +1587,7 @@ impl MarginWindow {
                     .w(px(chat_width))
                     .flex_none()
                     .h_full()
+                    .overflow_hidden()
                     .child(tab.chat.clone()),
             )
             .into_any_element()
@@ -1357,6 +1635,7 @@ impl Render for MarginWindow {
                 }
             }))
             .on_action(cx.listener(|this, _: &Quit, window, cx| this.quit(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleHistory, _, cx| this.toggle_history(cx)))
             .on_action(cx.listener(|this, _: &ActivateTab1, w, cx| this.activate_number(1, w, cx)))
             .on_action(cx.listener(|this, _: &ActivateTab2, w, cx| this.activate_number(2, w, cx)))
             .on_action(cx.listener(|this, _: &ActivateTab3, w, cx| this.activate_number(3, w, cx)))
@@ -1423,6 +1702,22 @@ fn button(
         .child(label)
 }
 
+fn radio_mark(selected: bool, t: &Tokens) -> gpui::Div {
+    div()
+        .size(px(14.))
+        .flex_none()
+        .rounded_full()
+        .border_1()
+        .border_color(if selected { t.accent } else { t.border_strong })
+        .bg(t.bg_editor)
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(selected, |this| {
+            this.child(div().size(px(6.)).rounded_full().bg(t.accent))
+        })
+}
+
 fn kbd(label: &'static str, t: &Tokens) -> impl IntoElement {
     div()
         .px(px(4.))
@@ -1437,7 +1732,7 @@ fn kbd(label: &'static str, t: &Tokens) -> impl IntoElement {
         .child(label)
 }
 
-fn badge(letter: &'static str, color: gpui::Hsla) -> impl IntoElement {
+pub fn badge(letter: &'static str, color: gpui::Hsla) -> impl IntoElement {
     div()
         .size(px(14.))
         .flex_none()

@@ -13,6 +13,7 @@
 //! - `probe`: lists the MCP tools it was given and reads the document.
 //! - `permission`: asks permission to run a shell command.
 //! - `recall`: lists the earlier prompts of this session.
+//! - `echo`: replies with every text block of the prompt, joined by ` | `.
 //! - `slow`: waits up to 10 s, or until the turn is cancelled.
 //!
 //! The open document's path comes from the prompt's resource link.
@@ -256,10 +257,16 @@ async fn run_turn(
     live.cancelled
         .store(false, std::sync::atomic::Ordering::SeqCst);
     let mut prompt = String::new();
+    let mut texts: Vec<String> = Vec::new();
     let mut document: Option<PathBuf> = None;
     for block in &req.prompt {
         match block {
-            ContentBlock::Text(t) => prompt.push_str(&t.text),
+            ContentBlock::Text(t) => {
+                if texts.is_empty() {
+                    prompt.push_str(&t.text);
+                }
+                texts.push(t.text.clone());
+            }
             ContentBlock::ResourceLink(link) => {
                 document = link
                     .uri
@@ -278,7 +285,9 @@ async fn run_turn(
     );
 
     let mut stop = StopReason::EndTurn;
-    let reply: String = if lower.contains("recall") {
+    let reply: String = if lower.contains("echo") {
+        format!("You sent: {}", texts.join(" | "))
+    } else if lower.contains("recall") {
         let earlier: Vec<String> = live.saved.turns.iter().map(|(u, _)| u.clone()).collect();
         format!(
             "Earlier in this session you said: {}",

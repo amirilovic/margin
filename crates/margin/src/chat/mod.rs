@@ -1,0 +1,1025 @@
+//! The chat margin. Each tab owns one [`ChatPanel`]: the file's transcript,
+//! the composer, the agent picker and the history popover.
+//!
+//! The panel is the GPUI half of the chat. Its tokio half (`actor`) owns
+//! T3a's `FileChat`; `buffer` lets the agent core reach the tab's editor.
+
+pub mod actor;
+pub mod buffer;
+mod history;
+mod picker;
+mod view;
+
+use std::ops::Range;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use futures::StreamExt;
+use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+use gpui::{
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, ScrollHandle, SharedString,
+    Subscription, Task, Window,
+};
+use gpui_component::input::{InputEvent, RopeExt, TextareaState};
+use margin_agent::PromptContext;
+use margin_agent::chat_store::{ChatStore, TranscriptItem};
+use margin_agent::events::{ModelSelector, PlanItem, SessionEvent, ToolStatus};
+use margin_agent::file_chat::Canceller;
+use margin_agent::history::{EntryKind, History, HistoryEntry};
+use margin_agent::policy::{Decision, canonical};
+use tokio::sync::mpsc as tokio_mpsc;
+
+use crate::agents::{AgentHub, AppPolicy, PermissionRequest};
+use crate::editors::{TextDocument, TextEditor};
+use actor::{ActorSetup, Command, Update};
+use buffer::{BufferOp, EditorBuffer, narrow_edit};
+
+pub use history::{agent_tile, clock_icon, describe_change};
+
+/// What the panel tells the window.
+pub enum ChatPanelEvent {
+    /// Margin wrote the file after an agent turn, undo or restore.
+    FileSaved,
+    /// A turn ended. The window checks the file on disk again, since it left
+    /// disk changes to the chat while the turn ran.
+    TurnEnded,
+    /// Open a file in a tab, for example the agents config.
+    OpenPath(PathBuf),
+}
+
+/// One row of the transcript.
+#[derive(Debug)]
+pub enum ChatItem {
+    User {
+        text: String,
+        context: Option<String>,
+    },
+    /// The agent's name above its part of a turn.
+    AgentLabel {
+        agent: String,
+    },
+    Agent {
+        text: String,
+    },
+    Thought {
+        text: String,
+        open: bool,
+    },
+    Tool {
+        id: String,
+        title: String,
+        status: ToolStatus,
+    },
+    Plan {
+        entries: Vec<PlanItem>,
+    },
+    /// The Edited card for an agent's change.
+    Edited {
+        entry_id: String,
+        summary: String,
+        bytes: usize,
+        /// For example `Lines 3–6` and `+4 lines`, when known.
+        change: Option<(String, String)>,
+    },
+    /// A step that is not an agent change: an undo, a restore.
+    Step {
+        text: String,
+    },
+    Notice {
+        text: String,
+    },
+    Error {
+        text: String,
+    },
+    Permission {
+        title: String,
+        state: PermissionState,
+    },
+}
+
+#[derive(Debug)]
+pub enum PermissionState {
+    Pending(Option<tokio::sync::oneshot::Sender<Decision>>),
+    Allowed,
+    Denied,
+    Cancelled,
+}
+
+/// The person's selection, shown as a chip in the composer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SelectionChip {
+    pub range: Range<usize>,
+    pub label: String,
+}
+
+/// The agent picker while it is open.
+pub struct PickerState {
+    /// Index into the installed agents.
+    pub highlighted: usize,
+    pub make_default: bool,
+    /// The model ticked for the highlighted agent, by id.
+    pub model: Option<String>,
+    pub focus: FocusHandle,
+}
+
+pub struct ChatPanel {
+    path: Option<PathBuf>,
+    file_name: SharedString,
+    editor: Option<Entity<TextEditor>>,
+    items: Vec<ChatItem>,
+    /// Registry id of the agent this chat uses.
+    agent: Option<String>,
+    models: Option<ModelSelector>,
+    running: bool,
+    connecting: bool,
+    canceller: Option<Canceller>,
+    commands: Option<tokio_mpsc::UnboundedSender<Command>>,
+    policy: Option<Arc<AppPolicy>>,
+    composer: Entity<TextareaState>,
+    selection: Option<SelectionChip>,
+    /// A selection whose chip the person removed.
+    dismissed: Option<Range<usize>>,
+    picker: Option<PickerState>,
+    history_open: bool,
+    /// A short message in the history popover, such as an undo refusal.
+    history_message: Option<String>,
+    /// The last agent turn's history entry and the text it left, for ⌘Z.
+    undo_turn: Option<(String, String)>,
+    /// The file as it was when the tab opened, for Restore.
+    opened: Option<(String, SystemTime)>,
+    scroll: ScrollHandle,
+    /// The chat's tokio task, aborted when the panel goes or changes file.
+    actor: Option<tokio::task::JoinHandle<()>>,
+    /// Set by Stop, read by the tokio side before it sends a prompt.
+    stop_flag: Arc<std::sync::atomic::AtomicBool>,
+    /// The sender the policy routes this chat's permission requests to.
+    updates_tx: Option<futures::channel::mpsc::UnboundedSender<Update>>,
+    _tasks: Vec<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<ChatPanelEvent> for ChatPanel {}
+
+impl ChatPanel {
+    pub fn new(
+        path: Option<PathBuf>,
+        file_name: impl Into<SharedString>,
+        editor: Option<Entity<TextEditor>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let composer = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(2, 8)
+                .submit_on_enter(true)
+                .placeholder("Ask about this file, or select lines to add them")
+        });
+        let mut subscriptions = vec![cx.subscribe_in(
+            &composer,
+            window,
+            |this: &mut Self, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { shift: false, .. } = event {
+                    this.send(window, cx);
+                }
+            },
+        )];
+        if let Some(editor) = &editor {
+            let state = editor.read(cx).state().clone();
+            subscriptions.push(cx.observe(&state, |this: &mut Self, _, cx| {
+                this.refresh_selection(cx);
+            }));
+        }
+        let opened = editor
+            .as_ref()
+            .map(|e| (e.read(cx).text(cx), SystemTime::now()));
+        let mut this = Self {
+            path: None,
+            file_name: file_name.into(),
+            editor,
+            items: Vec::new(),
+            agent: None,
+            models: None,
+            running: false,
+            connecting: false,
+            canceller: None,
+            commands: None,
+            policy: None,
+            composer,
+            selection: None,
+            dismissed: None,
+            picker: None,
+            history_open: false,
+            history_message: None,
+            undo_turn: None,
+            opened,
+            scroll: ScrollHandle::new(),
+            actor: None,
+            stop_flag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            updates_tx: None,
+            _tasks: Vec::new(),
+            _subscriptions: subscriptions,
+        };
+        this.set_path(path, window, cx);
+        this
+    }
+
+    pub fn file_name(&self) -> &SharedString {
+        &self.file_name
+    }
+
+    pub fn set_file_name(&mut self, file_name: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.file_name = file_name.into();
+        cx.notify();
+    }
+
+    /// Whether a turn is running, so the window leaves disk changes to the
+    /// chat until it ends.
+    pub fn is_running(&self) -> bool {
+        self.running
+    }
+
+    pub fn agent(&self) -> Option<&str> {
+        self.agent.as_deref()
+    }
+
+    pub fn items(&self) -> &[ChatItem] {
+        &self.items
+    }
+
+    pub fn selection_chip(&self) -> Option<&SelectionChip> {
+        self.selection
+            .as_ref()
+            .filter(|s| self.dismissed.as_ref() != Some(&s.range))
+    }
+
+    pub fn models(&self) -> Option<&ModelSelector> {
+        self.models.as_ref()
+    }
+
+    pub fn history_open(&self) -> bool {
+        self.history_open
+    }
+
+    pub fn picker_open(&self) -> bool {
+        self.picker.is_some()
+    }
+
+    /// Point the chat at another file, after Save As, or set it up first.
+    /// Loads the saved transcript and starts the chat's tokio side.
+    pub fn set_path(&mut self, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        self.detach();
+        self.path = path.clone();
+        self.running = false;
+        self.connecting = false;
+        self.undo_turn = None;
+        self.items.clear();
+        self._tasks.clear();
+        // After Save As, "the version when opened" is the one just saved.
+        self.opened = self
+            .editor
+            .as_ref()
+            .map(|e| (e.read(cx).text(cx), SystemTime::now()));
+        let (Some(path), Some(editor)) = (path, self.editor.clone()) else {
+            cx.notify();
+            return;
+        };
+        let Some(hub) = AgentHub::global(cx) else {
+            cx.notify();
+            return;
+        };
+        let data = hub.data().clone();
+        let default_agent = hub.default_agent();
+        let pool = hub.pool();
+        let options = hub.options();
+        let policy = hub.policy();
+
+        // The saved chat comes back as it was; the agent connects on the
+        // first prompt.
+        let record = ChatStore::new(&data).load(&canonical(&path)).ok().flatten();
+        let history = History::open(&data, &canonical(&path)).ok();
+        self.agent = record
+            .as_ref()
+            .and_then(|r| r.agent.clone())
+            .or(default_agent);
+        self.models = self
+            .agent
+            .as_deref()
+            .and_then(|a| AgentHub::global(cx).and_then(|h| h.models_for(a)).cloned());
+        if let Some(record) = &record {
+            self.items =
+                items_from_transcript(&record.items, record.agent.as_deref(), history.as_ref());
+        }
+        self.scroll.scroll_to_bottom();
+
+        let (ops_tx, ops_rx) = unbounded::<BufferOp>();
+        let (updates_tx, updates_rx) = unbounded::<Update>();
+        let (commands_tx, commands_rx) = tokio_mpsc::unbounded_channel();
+        let text = editor.read(cx).text(cx);
+        policy.register(&path, &updates_tx);
+        self.updates_tx = Some(updates_tx.clone());
+        let setup = ActorSetup {
+            path: path.clone(),
+            buffer: Arc::new(EditorBuffer::new(ops_tx, text)),
+            pool,
+            options,
+            updates: updates_tx,
+        };
+        let stop = self.stop_flag.clone();
+        if let Some(hub) = AgentHub::global(cx) {
+            self.actor = Some(hub.runtime().spawn(actor::run(setup, commands_rx, stop)));
+        }
+        self.commands = Some(commands_tx);
+        self.policy = Some(policy);
+        self._tasks = vec![
+            self.spawn_buffer_ops(ops_rx, window, cx),
+            self.spawn_updates(updates_rx, window, cx),
+        ];
+        cx.notify();
+    }
+
+    fn spawn_buffer_ops(
+        &self,
+        mut ops: UnboundedReceiver<BufferOp>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(op) = ops.next().await {
+                if this
+                    .update_in(cx, |this, window, cx| this.apply_buffer_op(op, window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+    }
+
+    fn spawn_updates(
+        &self,
+        mut updates: UnboundedReceiver<Update>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(update) = updates.next().await {
+                if this
+                    .update_in(cx, |this, window, cx| this.apply_update(update, window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+    }
+
+    /// Runs one request from the agent core against the editor.
+    fn apply_buffer_op(&mut self, op: BufferOp, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        match op {
+            BufferOp::Text(reply) => {
+                let _ = reply.send(editor.read(cx).text(cx));
+            }
+            BufferOp::Selection(reply) => {
+                let range = editor.selection(cx);
+                let selection =
+                    (range.start < range.end).then_some(margin_agent::Selection { range });
+                let _ = reply.send(selection);
+            }
+            BufferOp::Replace {
+                range,
+                text,
+                withdrawn,
+                reply,
+            } => {
+                if withdrawn.load(std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                let current = editor.read(cx).text(cx);
+                let result = apply_edit(&editor, &current, range, &text, window, cx)
+                    .map(|()| editor.read(cx).text(cx));
+                let _ = reply.send(result);
+            }
+            BufferOp::SetText {
+                text,
+                withdrawn,
+                reply,
+            } => {
+                if withdrawn.load(std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                let current = editor.read(cx).text(cx);
+                let result = apply_edit(&editor, &current, 0..current.len(), &text, window, cx)
+                    .map(|()| editor.read(cx).text(cx));
+                let _ = reply.send(result);
+            }
+            BufferOp::Saved(text) => {
+                // What is on disk now, not what the editor holds: the person
+                // may have typed since the write.
+                editor.update(cx, |editor, cx| editor.mark_saved(text, cx));
+                cx.emit(ChatPanelEvent::FileSaved);
+            }
+        }
+    }
+
+    fn apply_update(&mut self, update: Update, _window: &mut Window, cx: &mut Context<Self>) {
+        match update {
+            Update::Connecting => self.connecting = true,
+            Update::Opened {
+                agent,
+                models,
+                canceller,
+                start,
+            } => {
+                self.connecting = false;
+                self.canceller = Some(canceller);
+                self.set_models(&agent, models, cx);
+                if let margin_agent::file_chat::SessionStart::LoadFailed { reason } = start {
+                    self.items.push(ChatItem::Notice {
+                        text: format!("Started a new session: {reason}"),
+                    });
+                }
+            }
+            Update::Event(event) => self.apply_event(event, cx),
+            Update::Models(models) => {
+                if let Some(agent) = self.agent.clone() {
+                    self.set_models(&agent, models, cx);
+                }
+            }
+            Update::TurnDone(result) => {
+                self.running = false;
+                self.connecting = false;
+                self.cancel_pending_permissions();
+                cx.emit(ChatPanelEvent::TurnEnded);
+                match result {
+                    Ok(outcome) => {
+                        if let (Some(entry), Some(editor)) = (outcome.entry, &self.editor) {
+                            self.undo_turn = Some((entry.id, editor.read(cx).text(cx)));
+                        }
+                        if outcome.stop_reason == "cancelled" {
+                            self.items.push(ChatItem::Notice {
+                                text: "Stopped.".into(),
+                            });
+                        }
+                    }
+                    Err(err) => self.items.push(ChatItem::Error {
+                        text: self.plain_error(&err, cx),
+                    }),
+                }
+            }
+            Update::Stopped => {
+                self.running = false;
+                self.connecting = false;
+                self.items.push(ChatItem::Notice {
+                    text: "Stopped.".into(),
+                });
+                cx.emit(ChatPanelEvent::TurnEnded);
+            }
+            Update::Undone(result) | Update::Restored(result) => match result {
+                Ok(entry) => {
+                    self.undo_turn = None;
+                    self.history_message = None;
+                    self.items.push(ChatItem::Step {
+                        text: step_text(&entry),
+                    });
+                    cx.emit(ChatPanelEvent::FileSaved);
+                }
+                Err(err) => {
+                    let text = format!("Can't do that: {}.", err.trim_end_matches('.'));
+                    if self.history_open {
+                        self.history_message = Some(text.clone());
+                    }
+                    self.items.push(ChatItem::Notice { text });
+                }
+            },
+            Update::Switched { notice } => self.items.push(ChatItem::Notice { text: notice }),
+            Update::Permission(request) => self.push_permission(request),
+        }
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    fn set_models(&mut self, agent: &str, models: Option<ModelSelector>, cx: &mut Context<Self>) {
+        if let Some(models) = &models
+            && cx.has_global::<AgentHub>()
+        {
+            cx.global_mut::<AgentHub>()
+                .remember_models(agent, models.clone());
+        }
+        if models.is_some() {
+            self.models = models;
+        }
+    }
+
+    /// Folds a session event into the transcript, the same way T3a's
+    /// `ChatRecord::apply` folds it into the saved one.
+    fn apply_event(&mut self, event: SessionEvent, cx: &mut Context<Self>) {
+        match event {
+            SessionEvent::AgentMessage { text } => match self.items.last_mut() {
+                Some(ChatItem::Agent { text: last }) => last.push_str(&text),
+                _ => self.items.push(ChatItem::Agent { text }),
+            },
+            SessionEvent::AgentThought { text } => match self.items.last_mut() {
+                Some(ChatItem::Thought { text: last, .. }) => last.push_str(&text),
+                _ => self.items.push(ChatItem::Thought { text, open: false }),
+            },
+            SessionEvent::ToolCall {
+                id, title, status, ..
+            } => self.items.push(ChatItem::Tool { id, title, status }),
+            SessionEvent::ToolCallUpdate { id, title, status } => {
+                for item in self.items.iter_mut().rev() {
+                    if let ChatItem::Tool {
+                        id: item_id,
+                        title: item_title,
+                        status: item_status,
+                    } = item
+                        && *item_id == id
+                    {
+                        if let Some(t) = title {
+                            *item_title = t;
+                        }
+                        if let Some(s) = status {
+                            *item_status = s;
+                        }
+                        break;
+                    }
+                }
+            }
+            SessionEvent::Plan { entries } => match self.items.last_mut() {
+                Some(ChatItem::Plan { entries: last }) => *last = entries,
+                _ => self.items.push(ChatItem::Plan { entries }),
+            },
+            SessionEvent::Models { models } => {
+                if let Some(agent) = self.agent.clone() {
+                    self.set_models(&agent, models, cx);
+                }
+            }
+            SessionEvent::Notice { text } => self.items.push(ChatItem::Notice { text }),
+            SessionEvent::ExternalChangeConflict => self.items.push(ChatItem::Notice {
+                text: "The file also changed on disk during the turn. Margin kept its own version, and the version on disk is in the history.".into(),
+            }),
+            SessionEvent::HistoryRecorded { entry } => {
+                let item = self.item_for_entry(&entry, cx);
+                self.items.push(item);
+            }
+            SessionEvent::Saved { .. } => {}
+            SessionEvent::PermissionDecided { .. }
+            | SessionEvent::UserMessage { .. }
+            | SessionEvent::Mode { .. }
+            | SessionEvent::DocumentChanged { .. } => {}
+        }
+    }
+
+    /// The Edited card for an agent change, with what changed worked out from
+    /// the step's snapshot and the editor's text now.
+    fn item_for_entry(&self, entry: &HistoryEntry, cx: &App) -> ChatItem {
+        if !(entry.is_agent() && entry.kind == EntryKind::Change) {
+            return ChatItem::Step {
+                text: step_text(entry),
+            };
+        }
+        let change = (|| {
+            let hub = AgentHub::global(cx)?;
+            let path = self.path.as_ref()?;
+            let before = History::open(hub.data(), &canonical(path))
+                .ok()?
+                .mark(&entry.id)
+                .ok()?;
+            let after = self.editor.as_ref()?.read(cx).text(cx);
+            Some(describe_change(&String::from_utf8_lossy(&before), &after))
+        })();
+        ChatItem::Edited {
+            entry_id: entry.id.clone(),
+            summary: entry.summary.clone(),
+            bytes: entry.bytes_after,
+            change,
+        }
+    }
+
+    fn plain_error(&self, err: &str, cx: &App) -> String {
+        let name = self
+            .agent
+            .as_deref()
+            .map(|a| AgentHub::global(cx).map_or(a.to_string(), |h| h.agent_name(a)))
+            .unwrap_or_else(|| "The agent".into());
+        format!("{name} stopped with an error: {err}")
+    }
+
+    fn push_permission(&mut self, request: PermissionRequest) {
+        let PermissionRequest { title, kind, reply } = request;
+        let title = match kind.as_str() {
+            "execute" => format!("Run {title}"),
+            _ => title,
+        };
+        self.items.push(ChatItem::Permission {
+            title,
+            state: PermissionState::Pending(Some(reply)),
+        });
+    }
+
+    /// Answers the permission request in row `ix`.
+    pub fn answer_permission(&mut self, ix: usize, allow: bool, cx: &mut Context<Self>) {
+        if let Some(ChatItem::Permission { state, .. }) = self.items.get_mut(ix)
+            && let PermissionState::Pending(reply) = state
+        {
+            if let Some(reply) = reply.take() {
+                let _ = reply.send(if allow {
+                    Decision::Allow
+                } else {
+                    Decision::Reject
+                });
+            }
+            *state = if allow {
+                PermissionState::Allowed
+            } else {
+                PermissionState::Denied
+            };
+        }
+        cx.notify();
+    }
+
+    fn cancel_pending_permissions(&mut self) {
+        for item in &mut self.items {
+            if let ChatItem::Permission { state, .. } = item
+                && let PermissionState::Pending(reply) = state
+            {
+                if let Some(reply) = reply.take() {
+                    let _ = reply.send(Decision::Cancel);
+                }
+                *state = PermissionState::Cancelled;
+            }
+        }
+    }
+
+    /// Stops the chat's tokio side: cancels a running turn, so the agent
+    /// writes nothing more, aborts the task, and stops permission routing.
+    fn detach(&mut self) {
+        if self.running
+            && let Some(canceller) = &self.canceller
+            && let Err(err) = canceller.cancel()
+        {
+            log::warn!("cannot cancel the turn: {err:#}");
+        }
+        self.stop_flag
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(actor) = self.actor.take() {
+            actor.abort();
+        }
+        self.cancel_pending_permissions();
+        if let (Some(policy), Some(path), Some(tx)) = (&self.policy, &self.path, &self.updates_tx) {
+            policy.unregister(path, tx);
+        }
+        self.commands = None;
+        self.canceller = None;
+        self.updates_tx = None;
+        self.stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    }
+
+    /// Recomputes the selection chip when the editor's selection changed.
+    fn refresh_selection(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = &self.editor else { return };
+        let state = editor.read(cx).state().read(cx);
+        let range = state.selected_range();
+        if self.selection.as_ref().map(|s| &s.range) == Some(&range) {
+            return;
+        }
+        let chip = (range.start < range.end).then(|| {
+            let rope = state.text();
+            let first = rope.offset_to_point(range.start).row + 1;
+            let mut end = range.end;
+            // A selection that ends at the start of a line does not take it.
+            if end > range.start && rope.offset_to_point(end).column == 0 {
+                end -= 1;
+            }
+            let last = (rope.offset_to_point(end).row + 1).max(first);
+            let label = if first == last {
+                format!("Line {first}")
+            } else {
+                format!("Lines {first}\u{2013}{last}")
+            };
+            SelectionChip {
+                range: range.clone(),
+                label,
+            }
+        });
+        if chip != self.selection {
+            self.selection = chip;
+            cx.notify();
+        }
+    }
+
+    pub fn dismiss_selection(&mut self, cx: &mut Context<Self>) {
+        self.dismissed = self.selection.as_ref().map(|s| s.range.clone());
+        cx.notify();
+    }
+
+    /// Puts `text` in the composer, as if the person typed it.
+    pub fn set_draft(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = text.to_string();
+        self.composer
+            .update(cx, |composer, cx| composer.set_value(text, window, cx));
+    }
+
+    /// Sends the composer's text as a prompt.
+    pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.composer.read(cx).value().trim().to_string();
+        if text.is_empty() || self.running {
+            return;
+        }
+        let Some(commands) = self.commands.clone() else {
+            self.items.push(ChatItem::Error {
+                text: if self.path.is_none() {
+                    "Save the file first. Its chat starts once it has a place on disk.".into()
+                } else {
+                    "This file has no text editor, so the agent has nothing to edit yet.".into()
+                },
+            });
+            cx.notify();
+            return;
+        };
+        let Some(agent) = self.agent.clone() else {
+            self.items.push(ChatItem::Error {
+                text: "No ACP agent is installed. Add one from the agent picker below.".into(),
+            });
+            cx.notify();
+            return;
+        };
+        let chip = self.selection_chip().cloned();
+        let context = chip.as_ref().and_then(|chip| {
+            let text = self.editor.as_ref()?.read(cx).text(cx);
+            PromptContext::selection(&self.file_name, &text, chip.range.clone())
+        });
+        if let Some(editor) = &self.editor {
+            let range = context.as_ref().and(chip.as_ref()).map(|c| c.range.clone());
+            editor.update(cx, |editor, cx| editor.set_chat_context(range, cx));
+        }
+        self.items.push(ChatItem::User {
+            text: text.clone(),
+            context: context.as_ref().map(|c| c.label.clone()),
+        });
+        self.items.push(ChatItem::AgentLabel {
+            agent: agent.clone(),
+        });
+        self.stop_flag
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        if commands
+            .send(Command::Prompt {
+                text,
+                context,
+                agent,
+            })
+            .is_err()
+        {
+            self.items.push(ChatItem::Error {
+                text: "The chat stopped working. Close and reopen the file to start it again."
+                    .into(),
+            });
+            cx.notify();
+            return;
+        }
+        self.running = true;
+        self.undo_turn = None;
+        self.composer
+            .update(cx, |composer, cx| composer.clean(window, cx));
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// Stops the running turn.
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        // While the agent is still starting there is no session to cancel;
+        // the tokio side checks this flag before it sends the prompt.
+        self.stop_flag
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(canceller) = &self.canceller
+            && let Err(err) = canceller.cancel()
+        {
+            log::warn!("cannot stop the turn: {err:#}");
+        }
+        self.cancel_pending_permissions();
+        cx.notify();
+    }
+
+    /// Undoes history entry `id`, or the newest undoable step.
+    pub fn undo(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        if self.running {
+            self.history_message = Some("Wait for the turn to end, then undo.".into());
+            cx.notify();
+            return;
+        }
+        if let Some(commands) = &self.commands {
+            let _ = commands.send(Command::Undo(id));
+        }
+        cx.notify();
+    }
+
+    /// ⌘Z right after an agent turn: undo that turn when the editor has had
+    /// no edit since. Returns whether it did.
+    pub fn undo_last_turn(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((id, after)) = &self.undo_turn else {
+            return false;
+        };
+        let Some(editor) = &self.editor else {
+            return false;
+        };
+        if self.running || editor.read(cx).text(cx) != *after {
+            return false;
+        }
+        let id = id.clone();
+        self.undo_turn = None;
+        self.undo(Some(id), cx);
+        true
+    }
+
+    /// Puts back the version the file had when the tab opened.
+    pub fn restore_opened(&mut self, cx: &mut Context<Self>) {
+        if self.running {
+            return;
+        }
+        let Some((text, _)) = &self.opened else {
+            return;
+        };
+        if let Some(commands) = &self.commands {
+            let _ = commands.send(Command::Restore {
+                bytes: text.clone().into_bytes(),
+                summary: format!("Restored {} as it was when opened", self.file_name),
+            });
+        }
+        cx.notify();
+    }
+
+    /// Records the person's save as a step in the file's history, so the
+    /// history popover lists it. `before` is the text that was on disk.
+    pub fn record_person_save(&self, before: &str, after: &str, cx: &App) {
+        let (Some(path), Some(hub)) = (&self.path, AgentHub::global(cx)) else {
+            return;
+        };
+        // The chat now knows the disk holds the person's text, so the next
+        // turn does not take the save for an outside change.
+        if let Some(commands) = &self.commands {
+            let _ = commands.send(Command::PersonSaved);
+        }
+        // During a turn the editor also holds the agent's edits so far; the
+        // turn's own step records them.
+        if before == after || self.running {
+            return;
+        }
+        let (lines, _) = describe_change(before, after);
+        let summary = format!("Edited {}", lines.to_lowercase());
+        let result = History::open(hub.data(), &canonical(path)).and_then(|mut history| {
+            history.record(
+                margin_agent::history::Author::Person,
+                EntryKind::Change,
+                summary,
+                before.as_bytes(),
+                after.as_bytes(),
+            )
+        });
+        if let Err(err) = result {
+            log::warn!("cannot record the save in the history: {err:#}");
+        }
+    }
+
+    pub fn toggle_history(&mut self, cx: &mut Context<Self>) {
+        self.history_open = !self.history_open;
+        self.history_message = None;
+        cx.notify();
+    }
+
+    pub fn close_history(&mut self, cx: &mut Context<Self>) {
+        self.history_open = false;
+        self.history_message = None;
+        cx.notify();
+    }
+
+    /// The file's history, newest first.
+    pub fn history_entries(&self, cx: &App) -> Vec<HistoryEntry> {
+        let (Some(path), Some(hub)) = (&self.path, AgentHub::global(cx)) else {
+            return Vec::new();
+        };
+        History::open(hub.data(), &canonical(path))
+            .map(|h| h.entries().iter().rev().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn toggle_thought(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(ChatItem::Thought { open, .. }) = self.items.get_mut(ix) {
+            *open = !*open;
+        }
+        cx.notify();
+    }
+
+    /// Opens the agents config in a tab, creating an empty one first.
+    pub fn open_agents_config(&mut self, cx: &mut Context<Self>) {
+        let Some(result) = AgentHub::global(cx).map(AgentHub::ensure_agents_config) else {
+            return;
+        };
+        match result {
+            Ok(path) => {
+                self.picker = None;
+                cx.emit(ChatPanelEvent::OpenPath(path));
+            }
+            Err(err) => log::warn!("cannot open the agents config: {err:#}"),
+        }
+        cx.notify();
+    }
+}
+
+impl Drop for ChatPanel {
+    fn drop(&mut self) {
+        self.detach();
+    }
+}
+
+/// Puts `text` in place of `range`, touching only the part that differs, so
+/// the person's caret elsewhere stays where it is.
+fn apply_edit(
+    editor: &Entity<TextEditor>,
+    current: &str,
+    range: Range<usize>,
+    text: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> anyhow::Result<()> {
+    match current.get(range.clone()) {
+        Some(_) => match narrow_edit(current, range, text) {
+            Some((narrow, middle)) => editor.replace_range(narrow, &middle, window, cx),
+            None => Ok(()),
+        },
+        None => editor.replace_range(range, text, window, cx),
+    }
+}
+
+/// The transcript rows for a saved chat.
+fn items_from_transcript(
+    items: &[TranscriptItem],
+    agent: Option<&str>,
+    history: Option<&History>,
+) -> Vec<ChatItem> {
+    let mut out = Vec::new();
+    for item in items {
+        let after_user = matches!(out.last(), Some(ChatItem::User { .. }));
+        if after_user
+            && !matches!(item, TranscriptItem::User { .. })
+            && let Some(agent) = agent
+        {
+            out.push(ChatItem::AgentLabel {
+                agent: agent.to_string(),
+            });
+        }
+        out.push(match item {
+            TranscriptItem::User { text, context } => ChatItem::User {
+                text: text.clone(),
+                context: context.clone(),
+            },
+            TranscriptItem::Agent { text } => ChatItem::Agent { text: text.clone() },
+            TranscriptItem::Thought { text } => ChatItem::Thought {
+                text: text.clone(),
+                open: false,
+            },
+            TranscriptItem::ToolCall {
+                id, title, status, ..
+            } => ChatItem::Tool {
+                id: id.clone(),
+                title: title.clone(),
+                status: *status,
+            },
+            TranscriptItem::Plan { entries } => ChatItem::Plan {
+                entries: entries.clone(),
+            },
+            TranscriptItem::Edited {
+                entry_id,
+                summary,
+                bytes,
+            } => match history.and_then(|h| h.entry(entry_id)) {
+                Some(entry) if !(entry.is_agent() && entry.kind == EntryKind::Change) => {
+                    ChatItem::Step {
+                        text: step_text(entry),
+                    }
+                }
+                _ => ChatItem::Edited {
+                    entry_id: entry_id.clone(),
+                    summary: summary.clone(),
+                    bytes: *bytes,
+                    change: None,
+                },
+            },
+            TranscriptItem::Notice { text } => ChatItem::Notice { text: text.clone() },
+        });
+    }
+    out
+}
+
+/// One line for a step that is not an agent change.
+fn step_text(entry: &HistoryEntry) -> String {
+    format!(
+        "{}. The file is saved.",
+        entry.summary.trim_end_matches('.')
+    )
+}
+
+#[cfg(test)]
+mod tests;

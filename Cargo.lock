@@ -3784,10 +3784,12 @@ dependencies = [
  "gpui_platform",
  "image",
  "log",
+ "margin-agent",
  "notify 8.2.2",
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

@@ -10,6 +10,7 @@ use gpui::{
 };
 use gpui_component::Root;
 
+use margin::agents::{AgentHub, SHIM_ARG};
 use margin::workspace::{self, MarginWindow, NewMarkdownFile, OpenFile, Quit, Save, SaveAs};
 use margin::{ipc, session, theme};
 
@@ -61,7 +62,39 @@ fn path_from_file_url(url: &str) -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf8(out).ok()?))
 }
 
-fn main() {
+/// `margin mcp-shim <socket>`: the stdio shim an agent starts to reach the
+/// MCP server of one file's chat. Agents run it; people never need to.
+fn run_mcp_shim(socket: Option<std::ffi::OsString>) -> std::process::ExitCode {
+    let Some(socket) = socket else {
+        eprintln!("margin {SHIM_ARG} needs a socket path");
+        return std::process::ExitCode::from(2);
+    };
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(err) => {
+            eprintln!("margin {SHIM_ARG}: {err}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(margin_agent::mcp::run_shim_from_env(std::path::Path::new(
+        &socket,
+    ))) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("margin {SHIM_ARG}: {err:#}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn main() -> std::process::ExitCode {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|a| a == SHIM_ARG) {
+        return run_mcp_shim(args.next());
+    }
     START.get_or_init(Instant::now);
     let _ = log::set_logger(&LOGGER);
     log::set_max_level(log::LevelFilter::Info);
@@ -83,7 +116,7 @@ fn main() {
 
     // Hand the files to a running Margin when there is one.
     match ipc::send_to_running(&support_dir, &paths) {
-        Ok(true) => return,
+        Ok(true) => return std::process::ExitCode::SUCCESS,
         Ok(false) => {}
         Err(err) => {
             log::warn!("a running Margin did not answer, starting a new one: {err:#}")
@@ -104,8 +137,13 @@ fn main() {
         }
     });
 
+    let hub = AgentHub::own_shim().and_then(|shim| AgentHub::new(&support_dir, shim));
     app.run(move |cx: &mut App| {
         gpui_component::init(cx);
+        match hub {
+            Ok(hub) => hub.install(cx),
+            Err(err) => log::error!("agents are off: {err:#}"),
+        }
         theme::apply(theme::Appearance::from_window(cx.window_appearance()), cx);
         workspace::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| workspace::quit_app(cx));
@@ -148,6 +186,7 @@ fn main() {
         .detach();
         cx.activate(true);
     });
+    std::process::ExitCode::SUCCESS
 }
 
 #[cfg(test)]

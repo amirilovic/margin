@@ -160,6 +160,18 @@ impl Tokens {
     }
 }
 
+/// The popover shadow, the only shadow in the app:
+/// `0 12px 32px rgb(0 0 0 / .18)` light and `/ .50` dark.
+pub fn popover_shadow(t: &Tokens) -> Vec<gpui::BoxShadow> {
+    vec![gpui::BoxShadow {
+        color: black(if t.is_dark() { 0.50 } else { 0.18 }),
+        offset: gpui::point(px(0.), px(12.)),
+        blur_radius: px(32.),
+        spread_radius: px(0.),
+        inset: false,
+    }]
+}
+
 /// Short access to the active tokens.
 pub fn tokens(cx: &App) -> &Tokens {
     cx.global::<Tokens>()
