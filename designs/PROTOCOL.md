@@ -75,6 +75,8 @@ Rules:
 
 Agent edits apply immediately, and Margin saves them. Band's rule that an agent can't call save stays: tools marked `"agent": false` remain hidden. After each agent turn that changed the document, Margin itself sends `requestSave`. A file opened read-only is never saved.
 
+Margin also hides tools by name: tools that open, save, export, create or switch documents, and tools that drive a window (names with `click`, `key`, `pointer`, `screenshot`, `ui` and similar words, or that start with `inspect`, `type`, `press`, `drag`, `scroll` or `focus`). An editor overrides the name rules per tool with `agent` in `tools.json`: `"agent": false` always hides the tool, and `"agent": true` always shows it, for a tool that works on the document model although its name looks like window driving (DeckCraft's `inspect_slide` and `type_text`). A tool without `agent` goes through the name rules.
+
 To tell which tool calls change the document, Margin reads the standard MCP annotation `readOnlyHint` in `tools.json`. Every tool must set it. A tool without it counts as changing the document.
 
 ### 4. History (capability `history`)
