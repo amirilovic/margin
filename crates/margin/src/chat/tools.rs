@@ -350,7 +350,11 @@ impl ChatPanel {
             .hover(|s| s.text_color(t.text))
             .child(summary(&classes, &self.edit_noun(cx)))
             .when_some(failed_suffix(failed), |this, suffix| {
-                this.child(div().text_color(t.danger).child(suffix))
+                this.child(
+                    div()
+                        .text_color(t.danger)
+                        .child(suffix.trim_start().to_string()),
+                )
             })
             .when(running, |this| {
                 this.child(working_dots(&format!("group-{start}"), t.text_3))

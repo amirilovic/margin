@@ -15,7 +15,7 @@
 //! - `recall`: lists the earlier prompts of this session.
 //! - `echo`: replies with every text block of the prompt, joined by ` | `.
 //! - `slow`: waits up to 10 s, or until the turn is cancelled.
-//! - `search`: makes three web searches, 300 ms each, then answers. With `failing`, the second
+//! - `search`: makes three web searches, 600 ms each, then answers. With `failing`, the second
 //!   search fails.
 //! - `tools`: reads a file, edits one and runs a command, 300 ms each, then answers.
 //! - `board`: calls the board tool `mermaid_to_board` with three connected steps, then waits
@@ -419,7 +419,7 @@ async fn run_turn(
                 ToolKind::Search,
                 json!({ "query": query }),
             );
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            tokio::time::sleep(Duration::from_millis(600)).await;
             if lower.contains("failing") && n == 1 {
                 tool_result(
                     cx,

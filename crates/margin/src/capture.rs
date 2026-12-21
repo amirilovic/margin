@@ -174,6 +174,38 @@ async fn run(
                     }
                 })?;
             }
+            "toolgroup" | "toolcall" => {
+                // Expands the last tool group, or the call `arg` (from 0) inside it.
+                let toggle_call = (verb == "toolcall")
+                    .then(|| arg.parse::<usize>())
+                    .transpose()?;
+                let view = view.clone();
+                cx.update_window(window, move |_, _, cx| {
+                    let chat = view
+                        .read_with(cx, |this, _| this.active_chat())
+                        .ok()
+                        .flatten();
+                    if let Some(chat) = chat {
+                        chat.update(cx, |chat, cx| {
+                            let is_tool = |i: &crate::chat::ChatItem| {
+                                matches!(i, crate::chat::ChatItem::Tool { .. })
+                            };
+                            let items = chat.items();
+                            let Some(last) = items.iter().rposition(is_tool) else {
+                                return;
+                            };
+                            let start = items[..last]
+                                .iter()
+                                .rposition(|i| !is_tool(i))
+                                .map_or(0, |n| n + 1);
+                            match toggle_call {
+                                Some(n) => chat.toggle_tool_call(start + n, cx),
+                                None => chat.toggle_tool_group(start, cx),
+                            }
+                        });
+                    }
+                })?;
+            }
             "copy" => {
                 let (from, to) = arg.split_once('=').context("copy needs <from>=<to>")?;
                 std::fs::copy(from, to).with_context(|| format!("copying {from}"))?;
