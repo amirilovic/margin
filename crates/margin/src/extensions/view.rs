@@ -19,8 +19,8 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, EntityInputHandler,
     EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent, KeyUpEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, Render, ScrollDelta,
-    ScrollEvent, SharedString, Task, TouchPhase, UTF16Selection, Window, canvas, div, prelude::*,
-    px, surface,
+    ScrollEvent, SharedString, Task, TouchPhase, UTF16Selection, Window, actions, canvas, div,
+    prelude::*, px, surface,
 };
 use margin_editor_protocol::protocol::{
     CursorShape, EditorMessage, FileInfo, HostMessage, InputEvent, Modifiers, PointerButton, Rect,
@@ -36,6 +36,20 @@ use super::agent::DocLink;
 use super::manifest::FileEditor;
 use super::process::{DocEvent, ExtensionProcess};
 use crate::theme::{self, Appearance};
+
+/// The key context of an extension editor. Tab and Shift+Tab are bound in it, so they reach the
+/// editor instead of the window's focus cycling (gpui-base's Root binds them window-wide).
+pub const KEY_CONTEXT: &str = "ExtensionEditor";
+
+actions!(extension_editor, [ForwardTab, ForwardShiftTab]);
+
+/// The bindings that keep Tab and Shift+Tab in an extension editor.
+pub fn key_bindings() -> [gpui::KeyBinding; 2] {
+    [
+        gpui::KeyBinding::new("tab", ForwardTab, Some(KEY_CONTEXT)),
+        gpui::KeyBinding::new("shift-tab", ForwardShiftTab, Some(KEY_CONTEXT)),
+    ]
+}
 
 /// How long a replaced surface stays reserved: two refreshes at 60 Hz.
 const PRESENT_DELAY: Duration = Duration::from_millis(34);
@@ -138,14 +152,15 @@ pub struct ExtensionView {
     frames: u64,
     dirty: bool,
     selection: Option<Selection>,
-    /// The chat refers to the selection, so the context outline shows.
-    show_context: bool,
     theme_sent: Option<ThemeMode>,
     /// The editor is presenting (a slide show).
     presenting: bool,
     /// When Esc was last pressed while presenting: a second one within [`ESCAPE_TWICE`] leaves
     /// presentation mode even if the editor does not.
     escape_at: Option<Instant>,
+    /// Every key event sent to the editor, for tests.
+    #[cfg(test)]
+    forwarded_keys: Vec<InputEvent>,
     _task: Option<Task<()>>,
 }
 
@@ -189,10 +204,11 @@ impl ExtensionView {
             frames: 0,
             dirty: false,
             selection: None,
-            show_context: false,
             theme_sent: None,
             presenting: false,
             escape_at: None,
+            #[cfg(test)]
+            forwarded_keys: Vec::new(),
             _task: None,
         };
         cx.on_focus(&view.focus_handle, window, |this, _, _| {
@@ -336,14 +352,6 @@ impl ExtensionView {
     /// The file moved, for example after a `.jam` was first saved as `.figcraft`.
     pub fn set_path(&mut self, path: PathBuf) {
         self.path = path;
-    }
-
-    /// Whether the chat refers to the selection, which shows the context outline.
-    pub fn set_show_context(&mut self, show: bool, cx: &mut Context<Self>) {
-        if self.show_context != show {
-            self.show_context = show;
-            cx.notify();
-        }
     }
 
     /// Asks the editor to encode the file for the person's save. The bytes come back as
@@ -848,46 +856,6 @@ impl Focusable for ExtensionView {
 }
 
 impl ExtensionView {
-    /// The `context` outline and "In chat" label over the selection the chat refers to.
-    fn render_context(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        if !self.show_context || !matches!(self.status, Status::Running) {
-            return None;
-        }
-        let rect = self.selection.as_ref()?.view_rect?;
-        let t = theme::tokens(cx);
-        let pad = 3.0;
-        let label = div()
-            .absolute()
-            .bottom_full()
-            .right(px(0.))
-            .mb(px(3.))
-            .px(px(5.))
-            .py(px(1.))
-            .rounded(px(4.))
-            .bg(t.bg_editor)
-            .border_1()
-            .border_color(t.context_line)
-            .text_size(px(11.))
-            .line_height(px(14.))
-            .font_family(t.ui_font.clone())
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(t.context_line)
-            .whitespace_nowrap()
-            .child("In chat");
-        Some(
-            div()
-                .absolute()
-                .left(px(rect.x - pad))
-                .top(px(rect.y - pad))
-                .w(px(rect.width + 2. * pad))
-                .h(px(rect.height + 2. * pad))
-                .rounded(px(4.))
-                .border_2()
-                .border_color(t.context_line)
-                .child(label),
-        )
-    }
-
     fn render_overlay(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let t = theme::tokens(cx).clone();
         let (title, detail, restart) = match &self.status {
@@ -986,6 +954,9 @@ impl Render for ExtensionView {
                 }
             }))
             .on_scroll(cx.listener(Self::scroll))
+            .key_context(KEY_CONTEXT)
+            .on_action(cx.listener(|this, _: &ForwardTab, _, _| this.forward_tab(false)))
+            .on_action(cx.listener(|this, _: &ForwardShiftTab, _, _| this.forward_tab(true)))
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up));
 
@@ -1018,7 +989,6 @@ impl Render for ExtensionView {
             .absolute()
             .size_full(),
         );
-        content = content.children(self.render_context(cx));
         content = content.children(self.render_overlay(cx));
         content
     }
@@ -1095,21 +1065,66 @@ impl ExtensionView {
             }
             self.escape_at = Some(Instant::now());
         }
+        // Margin's own shortcuts (⌘S, ⌘N, ⌘W, ⌘1 and the rest) are Margin's, even when an action
+        // let the key through: the editor never sees them, so it can't save, open or switch
+        // files of its own.
+        if margin_owns(&event.keystroke, cx) {
+            return;
+        }
         // Text arrives through the input handler; this forwards the key itself, for editing keys
         // and shortcuts. Propagation continues so the IME still sees the key.
-        self.send_input(InputEvent::KeyDown {
+        self.forward_key(InputEvent::KeyDown {
             key: event.keystroke.key.clone(),
             mods: mods(&event.keystroke.modifiers),
             repeat: event.is_held,
         });
     }
 
-    fn key_up(&mut self, event: &KeyUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        self.send_input(InputEvent::KeyUp {
+    /// Tab and Shift+Tab arrive as actions, because a binding matches them before any key
+    /// listener runs. Their key up comes through [`Self::key_up`].
+    fn forward_tab(&mut self, shift: bool) {
+        self.forward_key(InputEvent::KeyDown {
+            key: "tab".into(),
+            mods: Modifiers {
+                shift,
+                ..Modifiers::default()
+            },
+            repeat: false,
+        });
+    }
+
+    fn forward_key(&mut self, event: InputEvent) {
+        #[cfg(test)]
+        self.forwarded_keys.push(event.clone());
+        self.send_input(event);
+    }
+
+    /// The key events sent to the editor so far, for tests.
+    #[cfg(test)]
+    pub(crate) fn forwarded_keys(&self) -> &[InputEvent] {
+        &self.forwarded_keys
+    }
+
+    fn key_up(&mut self, event: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if margin_owns(&event.keystroke, cx) {
+            return;
+        }
+        self.forward_key(InputEvent::KeyUp {
             key: event.keystroke.key.clone(),
             mods: mods(&event.keystroke.modifiers),
         });
     }
+}
+
+/// Whether `keystroke` is bound to one of Margin's own actions, which the editor never gets.
+pub(crate) fn margin_owns(keystroke: &gpui::Keystroke, cx: &App) -> bool {
+    cx.all_bindings_for_input(std::slice::from_ref(keystroke))
+        .iter()
+        .any(|binding| {
+            // Only Margin's window-wide bindings: one scoped to a context, such as a menu's own
+            // Escape, applies only where that context has focus.
+            binding.predicate().is_none() && binding.action().name().starts_with("margin::")
+        })
 }
 
 /// The host keeps no copy of the document. It tracks only the marked (composing) text, which is

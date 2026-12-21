@@ -37,7 +37,8 @@ use anyhow::{Context as _, Result, anyhow};
 use gpui::{AnyWindowHandle, App, AppContext, AsyncApp, WeakEntity};
 
 use crate::workspace::{
-    ActivateTab1, ActivateTab2, ActivateTab3, CloseTab, MarginWindow, NewMarkdownFile, Save,
+    ActivateTab1, ActivateTab2, ActivateTab3, CloseTab, MarginWindow, NewFile, NewMarkdownFile,
+    Save,
 };
 
 pub fn start(steps: String, view: WeakEntity<MarginWindow>, window: AnyWindowHandle, cx: &mut App) {
@@ -86,6 +87,7 @@ async fn run(
                     "save" => Box::new(Save),
                     "close" => Box::new(CloseTab),
                     "new" => Box::new(NewMarkdownFile),
+                    "newfile" => Box::new(NewFile),
                     "tab1" => Box::new(ActivateTab1),
                     "tab2" => Box::new(ActivateTab2),
                     "tab3" => Box::new(ActivateTab3),
@@ -304,6 +306,69 @@ async fn run(
                 })???;
                 log::info!("wrote the surface to {arg}");
             }
+            "drop" => {
+                // `x,y,path`: a file from Finder let go at window point x, y.
+                let mut parts = arg.splitn(3, ',');
+                let (Some(x), Some(y), Some(path)) = (parts.next(), parts.next(), parts.next())
+                else {
+                    return Err(anyhow!("drop needs x,y,path"));
+                };
+                let position = gpui::point(gpui::px(x.parse()?), gpui::px(y.parse()?));
+                let paths =
+                    gpui::ExternalPaths(std::iter::once(std::path::PathBuf::from(path)).collect());
+                cx.update_window(window, move |_, window, cx| {
+                    for event in [
+                        gpui::FileDropEvent::Entered { position, paths },
+                        gpui::FileDropEvent::Pending { position },
+                        gpui::FileDropEvent::Submit { position },
+                    ] {
+                        window.dispatch_event(gpui::PlatformInput::FileDrop(event), cx);
+                    }
+                })?;
+            }
+            "move" => {
+                // `x,y`: the pointer moves to window point x, y, for hover states and tooltips.
+                let (x, y) = arg
+                    .split_once(',')
+                    .ok_or_else(|| anyhow!("move needs x,y"))?;
+                let position = gpui::point(gpui::px(x.parse()?), gpui::px(y.parse()?));
+                cx.update_window(window, move |_, window, cx| {
+                    window.dispatch_event(
+                        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                            position,
+                            pressed_button: None,
+                            modifiers: gpui::Modifiers::default(),
+                        }),
+                        cx,
+                    );
+                })?;
+            }
+            "codemenu" => {
+                let view = view.clone();
+                cx.update_window(window, move |_, _, cx| {
+                    view.update(cx, |this, cx| this.open_code_submenu(cx))
+                })??;
+            }
+            "create" | "create-cancel" => {
+                // The "+" menu's type `label`, and what the Save panel answered: a path, or
+                // nothing for Cancel. The native panel itself can't be driven from here.
+                let (label, path) = match arg.split_once('=') {
+                    Some((label, path)) => {
+                        (label.to_string(), Some(std::path::PathBuf::from(path)))
+                    }
+                    None => (arg.to_string(), None),
+                };
+                let path = path.filter(|_| verb == "create");
+                let view = view.clone();
+                cx.update_window(window, move |_, window, cx| {
+                    let kind = crate::workspace::new_file_types(cx)
+                        .into_iter()
+                        .find(|k| k.label == label)
+                        .ok_or_else(|| anyhow!("the + menu has no {label}"))?;
+                    view.update(cx, |this, cx| this.new_file_chosen(&kind, path, window, cx))?;
+                    anyhow::Ok(())
+                })??;
+            }
             "open" => {
                 let path = std::path::PathBuf::from(arg);
                 let view = view.clone();
@@ -457,8 +522,19 @@ fn state_json(this: &MarginWindow, cx: &App) -> serde_json::Value {
                 "presenting": b.presenting(),
             })
         });
+        // Every write to the file should have a step: a break is a version history skipped.
+        let breaks = this.tab_path(ix).and_then(|path| {
+            let hub = crate::agents::AgentHub::global(cx)?;
+            let history = margin_agent::history::History::open(
+                hub.data(),
+                &margin_agent::policy::canonical(&path),
+            )
+            .ok()?;
+            Some(history.breaks(std::fs::read(&path).ok().as_deref()))
+        });
         tabs.push(serde_json::json!({
             "path": this.tab_path(ix),
+            "historyBreaks": breaks,
             "dirty": this.tab_dirty(ix, cx),
             "chip": chat.selection_chip().map(|c| c.label.clone()),
             "items": chat.items().iter().map(|i| format!("{i:?}").chars().take(300).collect::<String>()).collect::<Vec<_>>(),
@@ -466,5 +542,13 @@ fn state_json(this: &MarginWindow, cx: &App) -> serde_json::Value {
         }));
         ix += 1;
     }
-    serde_json::json!({"active": this.active_index(), "tabs": tabs})
+    serde_json::json!({
+        "active": this.active_index(),
+        "newFileMenu": this.new_file_menu_open(),
+        "newFileTypes": crate::workspace::new_file_types(cx)
+            .iter()
+            .map(|k| format!("{} .{}", k.label, k.extension))
+            .collect::<Vec<_>>(),
+        "tabs": tabs,
+    })
 }

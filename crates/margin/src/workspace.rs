@@ -26,13 +26,17 @@ use crate::extensions::view::Status;
 use crate::extensions::{ExtensionHost, ExtensionView, ExtensionViewEvent};
 use crate::icons;
 use crate::session::Session;
-use crate::theme::{self, CHAT_MAX, CHAT_MIN, CHAT_WIDTH, CRUMB_HEIGHT, TITLEBAR_HEIGHT, Tokens};
+use crate::theme::{self, CHAT_MAX, CHAT_MIN, CHAT_WIDTH, TITLEBAR_HEIGHT, Tokens};
 use crate::watcher::FileWatcher;
+
+mod new_file;
+pub use new_file::{NewFileType, new_file_types};
 
 actions!(
     margin,
     [
         OpenFile,
+        NewFile,
         NewMarkdownFile,
         Save,
         SaveAs,
@@ -54,7 +58,7 @@ actions!(
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-o", OpenFile, None),
-        KeyBinding::new("cmd-n", NewMarkdownFile, None),
+        KeyBinding::new("cmd-n", NewFile, None),
         KeyBinding::new("cmd-s", Save, None),
         KeyBinding::new("cmd-shift-s", SaveAs, None),
         KeyBinding::new("cmd-w", CloseTab, None),
@@ -70,6 +74,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-9", ActivateTab9, None),
         KeyBinding::new("cmd-y", ToggleHistory, None),
     ]);
+    cx.bind_keys(crate::extensions::view::key_bindings());
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -88,7 +93,6 @@ struct Tab {
     path: Option<PathBuf>,
     /// Name shown for an untitled file.
     untitled_name: String,
-    spec: EditorSpec,
     editor: TabEditor,
     chat: Entity<ChatPanel>,
     /// The file changed on disk while the tab had unsaved edits.
@@ -100,8 +104,6 @@ struct Tab {
     known_bytes: Option<Vec<u8>>,
     /// Person saves of an extension tab waiting for the editor's bytes, oldest first.
     pending_saves: VecDeque<oneshot::Sender<Result<bool>>>,
-    /// The editor's name in the breadcrumb bar, for an extension tab.
-    editor_label: SharedString,
     _subscription: Option<Subscription>,
     _chat_subscription: Subscription,
 }
@@ -181,6 +183,12 @@ pub struct MarginWindow {
     /// screen since.
     presenting: Option<Presenting>,
     focus: FocusHandle,
+    /// The "+" menu of file types, while it is open.
+    new_file_menu: Option<new_file::NewFileMenu>,
+    new_file_focus: FocusHandle,
+    /// Where the press that last closed the "+" menu from outside it was, so the same press on
+    /// the "+" button does not open it again.
+    new_file_closed_at: Option<Point<gpui::Pixels>>,
     watcher: FileWatcher,
     support_dir: PathBuf,
     /// Set while restoring, so the half-built session is not written.
@@ -215,6 +223,9 @@ impl MarginWindow {
             moving_window: false,
             presenting: None,
             focus: cx.focus_handle(),
+            new_file_menu: None,
+            new_file_focus: cx.focus_handle(),
+            new_file_closed_at: None,
             watcher,
             support_dir,
             restoring: true,
@@ -435,7 +446,6 @@ impl MarginWindow {
     ) {
         let id = TabId(self.next_id);
         self.next_id += 1;
-        let mut editor_label = SharedString::default();
         let mut known_bytes = None;
         let (editor, subscription) = match spec.kind {
             EditorKind::Text(kind) => {
@@ -451,7 +461,6 @@ impl MarginWindow {
             }
             EditorKind::Extension(index) => match (ExtensionHost::editor(index, cx), &path) {
                 (Some(ext), Some(file)) => {
-                    editor_label = ext.label.clone().into();
                     known_bytes = std::fs::read(file).ok();
                     let file = file.clone();
                     let view = cx.new(|cx| ExtensionView::new(ext, file, window, cx));
@@ -510,14 +519,12 @@ impl MarginWindow {
             id,
             path,
             untitled_name,
-            spec,
             editor,
             chat,
             disk_changed: false,
             disk_stamp,
             known_bytes,
             pending_saves: VecDeque::new(),
-            editor_label,
             _subscription: subscription,
             _chat_subscription: chat_subscription,
         };
@@ -1294,7 +1301,7 @@ impl MarginWindow {
 
     // Rendering
 
-    fn render_titlebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_titlebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = theme::tokens(cx).clone();
         let has_tabs = !self.tabs.is_empty();
         let bar = div()
@@ -1323,15 +1330,18 @@ impl MarginWindow {
                     .child("Margin"),
                 cx,
             );
+            // No "+" without tabs: the first-launch screen's New file entry opens the menu.
             return bar
                 .child(lights)
                 .child(title)
                 .child(div().w(px(84.)).flex_none())
                 .into_any_element();
         }
-        let tabs: Vec<AnyElement> = (0..self.tabs.len())
+        let mut tabs: Vec<AnyElement> = (0..self.tabs.len())
             .map(|ix| self.render_tab(ix, &t, cx).into_any_element())
             .collect();
+        // The "+" sits right after the last tab.
+        tabs.push(self.render_new_file_button(&t, window, cx));
         let filler = self
             .window_drag_area(
                 div().id("titlebar-fill").flex_1().h_full().min_w(px(40.)),
@@ -1458,8 +1468,18 @@ impl MarginWindow {
                 this.close_tab(id, window, cx);
             }));
 
+        // The tooltip shows the full path (an untitled tab, its name). There is no breadcrumb bar.
+        let full_path: SharedString = tab
+            .path
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| tab.name())
+            .into();
         div()
             .id(("tab", id.0))
+            .tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(full_path.clone()).build(window, cx)
+            })
             .relative()
             .h_full()
             .flex_none()
@@ -1502,44 +1522,6 @@ impl MarginWindow {
                     this.move_tab(dragged.id, to, cx);
                 }
             }))
-    }
-
-    fn render_crumbs(&self, tab: &Tab, t: &Tokens) -> impl IntoElement {
-        let mut parts: Vec<String> = Vec::new();
-        if let Some(parent) = tab
-            .path
-            .as_ref()
-            .and_then(|p| p.parent())
-            .and_then(|p| p.file_name())
-        {
-            parts.push(parent.to_string_lossy().into_owned());
-        }
-        parts.push(tab.name());
-        let last = parts.len() - 1;
-        let kind: SharedString = match tab.spec.kind {
-            EditorKind::Text(kind) => kind.display_name().into(),
-            EditorKind::Extension(_) => tab.editor_label.clone(),
-            EditorKind::Unsupported => SharedString::default(),
-        };
-        div()
-            .h(CRUMB_HEIGHT)
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .px(px(20.))
-            .border_b_1()
-            .border_color(t.border)
-            .text_size(px(12.))
-            .text_color(t.text_2)
-            .children(parts.into_iter().enumerate().flat_map(|(i, part)| {
-                let sep = (i > 0).then(|| div().text_color(t.text_3).child("›").into_any_element());
-                sep.into_iter().chain([div()
-                    .when(i == last, |this| this.text_color(t.text))
-                    .child(part)
-                    .into_any_element()])
-            }))
-            .child(div().ml_auto().child(kind))
     }
 
     fn render_banner(&self, tab: &Tab, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1612,7 +1594,7 @@ impl MarginWindow {
             )
     }
 
-    fn render_first_launch(&self, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_first_launch(&mut self, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {
         let action_row = |id: &'static str,
                           letter: &'static str,
                           label: &'static str,
@@ -1674,9 +1656,17 @@ impl MarginWindow {
                     .on_click(cx.listener(|this, _, window, cx| this.prompt_open(window, cx))),
             )
             .child(
-                action_row("new-md", "+", "New Markdown file", "⌘N", false).on_click(
-                    cx.listener(|this, _, window, cx| this.new_markdown_file(window, cx)),
-                ),
+                div()
+                    .relative()
+                    .child(
+                        action_row("new-file", "+", "New file", "⌘N", false).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                this.press_new_file(event, window, cx)
+                            }),
+                        ),
+                    )
+                    .children(self.new_file_menu_at(px(40.), t, cx)),
             )
             .child(
                 div()
@@ -1908,7 +1898,6 @@ impl MarginWindow {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .child(self.render_crumbs(tab, &t))
                     .when(tab.disk_changed, |this| {
                         this.child(self.render_banner(tab, &t, cx))
                     })
@@ -1991,7 +1980,7 @@ impl Render for MarginWindow {
                     .into_any_element(),
             ],
             None => vec![
-                self.render_titlebar(cx).into_any_element(),
+                self.render_titlebar(window, cx).into_any_element(),
                 self.render_body(window, cx),
             ],
         };
@@ -2009,6 +1998,9 @@ impl Render for MarginWindow {
             .line_height(px(18.))
             .when(self.resizing_chat, |this| this.cursor_col_resize())
             .on_action(cx.listener(|this, _: &OpenFile, window, cx| this.prompt_open(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &NewFile, window, cx| this.toggle_new_file_menu(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &NewMarkdownFile, window, cx| {
                 this.new_markdown_file(window, cx)
             }))
@@ -2332,6 +2324,107 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn tab_and_shift_tab_reach_an_extension_editor_and_focus_stays(cx: &mut TestAppContext) {
+        use margin_editor_protocol::protocol::{InputEvent, Modifiers};
+        init(cx);
+        let f = Fixture::new();
+        let board = f.file("plan.board", b"board");
+        // An editor whose executable is missing: the tab stops, but it still takes the keys.
+        let editor = crate::extensions::manifest::FileEditor {
+            id: "test.board".into(),
+            extension: "test".into(),
+            label: "Test".into(),
+            extensions: vec!["board".into()],
+            file_names: Vec::new(),
+            writes: Vec::new(),
+            executable: f.dir.path().join("missing"),
+            tools: Vec::new(),
+            create: Vec::new(),
+        };
+        cx.update(|cx| ExtensionHost::init_with(vec![editor], cx));
+        let home = f.home.clone();
+        let (_tx, rx) = unbounded();
+        let margin = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let slot = margin.clone();
+        // Inside gpui-component's Root, as main.rs builds the window: Root binds Tab to focus
+        // cycling.
+        let (_root, cx) = cx.add_window_view(move |window, cx| {
+            let view = cx.new(|cx| MarginWindow::new(home, vec![board], rx, window, cx));
+            *slot.borrow_mut() = Some(view.clone());
+            gpui_component::Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        let margin: Entity<MarginWindow> = margin.borrow().clone().unwrap();
+        let ext = margin
+            .read_with(cx, |this, _| this.extension_view_at(0))
+            .unwrap();
+        cx.update(|window, cx| {
+            let handle = ext.read(cx).focus_handle(cx);
+            handle.focus(window, cx);
+        });
+        cx.simulate_keystrokes("tab shift-tab");
+        let downs: Vec<InputEvent> = ext.read_with(cx, |view, _| {
+            view.forwarded_keys()
+                .iter()
+                .filter(|e| matches!(e, InputEvent::KeyDown { .. }))
+                .cloned()
+                .collect()
+        });
+        let tab = |shift| InputEvent::KeyDown {
+            key: "tab".into(),
+            mods: Modifiers {
+                shift,
+                ..Modifiers::default()
+            },
+            repeat: false,
+        };
+        assert_eq!(downs, vec![tab(false), tab(true)]);
+        cx.update(|window, cx| {
+            assert!(
+                ext.read(cx).focus_handle(cx).is_focused(window),
+                "focus left the tab"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn margin_shortcuts_are_never_forwarded_to_an_extension_editor(cx: &mut TestAppContext) {
+        init(cx);
+        cx.update(|cx| {
+            let owns = |key: &'static str| {
+                crate::extensions::view::margin_owns(&gpui::Keystroke::parse(key).unwrap(), cx)
+            };
+            for key in [
+                "cmd-s",
+                "cmd-shift-s",
+                "cmd-n",
+                "cmd-o",
+                "cmd-w",
+                "cmd-q",
+                "cmd-y",
+                "cmd-1",
+                "cmd-9",
+            ] {
+                assert!(owns(key), "{key} is Margin's");
+            }
+            // Editing keys and the editor's own shortcuts still reach it, even where a
+            // gpui-component input binds them in its own context.
+            for key in [
+                "a",
+                "backspace",
+                "left",
+                "cmd-a",
+                "cmd-z",
+                "cmd-c",
+                "shift-1",
+                "q",
+            ] {
+                assert!(!owns(key), "{key} goes to the editor");
+            }
+        });
+    }
+
     fn open<'a>(
         cx: &'a mut TestAppContext,
         home: &Path,
@@ -2380,8 +2473,16 @@ mod tests {
             tab_names(&view, cx),
             ["notes.md", "lib.rs", "todo.txt", "budget.xlsx"]
         );
-        view.read_with(cx, |this, _| {
-            let kinds: Vec<EditorKind> = this.tabs.iter().map(|t| t.spec.kind).collect();
+        view.read_with(cx, |this, cx| {
+            let kinds: Vec<EditorKind> = this
+                .tabs
+                .iter()
+                .map(|t| match &t.editor {
+                    TabEditor::Text(editor) => EditorKind::Text(editor.read(cx).kind()),
+                    TabEditor::Extension(_) => EditorKind::Extension(0),
+                    TabEditor::Unsupported => EditorKind::Unsupported,
+                })
+                .collect();
             assert_eq!(
                 kinds,
                 [
@@ -2605,20 +2706,36 @@ mod tests {
     }
 
     #[gpui::test]
-    fn new_markdown_file_saves_through_save_as(cx: &mut TestAppContext) {
+    fn new_file_menu_creates_the_file_on_disk_and_opens_it(cx: &mut TestAppContext) {
         init(cx);
         let f = Fixture::new();
         let (view, cx, _tx) = open(cx, &f.home, vec![]);
         cx.simulate_keystrokes("cmd-n");
-        assert_eq!(tab_names(&view, cx), ["Untitled.md"]);
-        type_text(&view, "# Draft\n", cx);
+        assert!(view.read_with(cx, |this, _| this.new_file_menu_open()));
+        let markdown = cx.update(|_, cx| new_file_types(cx).remove(0));
+        assert_eq!(markdown.extension, "md");
+        // A cancelled Save panel creates nothing.
+        view.update_in(cx, |this, window, cx| {
+            this.choose_new_file_type(markdown.clone(), window, cx)
+        });
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |this, _| !this.new_file_menu_open()));
+        assert!(tab_names(&view, cx).is_empty());
+        // A name without the extension gets it; the file is on disk before anything is typed.
         let target = f.dir.path().join("draft.md");
-        let chosen = target.clone();
-        cx.dispatch_action(Save);
-        cx.simulate_new_path_selection(move |_| Some(chosen));
+        let typed = f.dir.path().join("draft");
+        view.update_in(cx, |this, window, cx| {
+            this.choose_new_file_type(markdown.clone(), window, cx)
+        });
+        cx.simulate_new_path_selection(move |_| Some(typed));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "");
+        assert_eq!(tab_names(&view, cx), ["draft.md"]);
+        type_text(&view, "# Draft\n", cx);
+        cx.simulate_keystrokes("cmd-s");
         cx.run_until_parked();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "# Draft\n");
-        assert_eq!(tab_names(&view, cx), ["draft.md"]);
         assert!(!active_dirty(&view, cx));
         assert_eq!(Session::load(&f.home).tabs, vec![target]);
     }

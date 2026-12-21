@@ -491,10 +491,14 @@ impl Doc {
             .viewport_output
             .get(&egui::ViewportId::ROOT)
             .and_then(|viewport| {
-                viewport.commands.iter().rev().find_map(|command| match command {
-                    egui::ViewportCommand::Fullscreen(on) => Some(*on),
-                    _ => None,
-                })
+                viewport
+                    .commands
+                    .iter()
+                    .rev()
+                    .find_map(|command| match command {
+                        egui::ViewportCommand::Fullscreen(on) => Some(*on),
+                        _ => None,
+                    })
             });
         if let Some(on) = fullscreen
             && on != self.presenting

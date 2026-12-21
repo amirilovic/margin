@@ -319,16 +319,12 @@ fn selection_becomes_a_chip_and_goes_with_the_prompt(cx: &mut TestAppContext) {
     let reply = agent_text(&chat, cx);
     assert!(reply.contains("selected lines 2-3 of notes.md"), "{reply}");
     assert!(reply.contains("two\nthree\n"), "{reply}");
-    // The person's row keeps the chip, and the editor marks the range.
+    // The person's row keeps the chip. Margin draws nothing over the editor.
     let context = chat.read_with(cx, |chat, _| match &chat.items()[0] {
         ChatItem::User { context, .. } => context.clone(),
         _ => None,
     });
     assert_eq!(context.as_deref(), Some("Lines 2\u{2013}3"));
-    assert_eq!(
-        editor.read_with(cx, |e, cx| e.chat_context(cx)),
-        Some(4..14)
-    );
 
     // Removing the chip sends the next prompt without it.
     chat.update(cx, |chat, cx| chat.dismiss_selection(cx));
@@ -611,9 +607,21 @@ fn a_person_save_between_turns_is_not_an_outside_change(cx: &mut TestAppContext)
         "{entries:?}"
     );
     // The turn saved everything, the unsaved line included.
+    let disk = std::fs::read(&md).unwrap();
+    assert!(String::from_utf8_lossy(&disk).contains("Unsaved line."));
+    // The unsaved line has a step of its own before the turn's, so no version is skipped.
     assert!(
-        std::fs::read_to_string(&md)
-            .unwrap()
-            .contains("Unsaved line.")
+        entries
+            .iter()
+            .any(|e| e.by == margin_agent::history::Author::Person
+                && e.summary == "Saved with the agent's turn"),
+        "{entries:?}"
     );
+    let breaks = cx.update(|_, cx| {
+        let hub = AgentHub::global(cx).unwrap();
+        History::open(hub.data(), &canonical(&md))
+            .unwrap()
+            .breaks(Some(&disk))
+    });
+    assert!(breaks.is_empty(), "{breaks:?}");
 }

@@ -11,7 +11,6 @@ use margin_agent::events::ToolStatus;
 use super::history::{agent_tile, kbd, small_button};
 use super::{ChatItem, ChatPanel, PermissionState};
 use crate::agents::{AgentHub, badge_for};
-use crate::icons;
 use crate::theme::{self, Tokens};
 
 impl ChatPanel {
@@ -363,29 +362,6 @@ impl ChatPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let focused = self.composer.read(cx).focus_handle(cx).is_focused(window);
-        let path_badge = icons::badge_for(std::path::Path::new(self.file_name.as_ref()));
-        let file_chip = div()
-            .h(px(20.))
-            .px(px(6.))
-            .flex()
-            .items_center()
-            .gap(px(5.))
-            .rounded(px(4.))
-            .bg(t.fill)
-            .text_size(px(12.))
-            .text_color(t.text_2)
-            .max_w_full()
-            .min_w_0()
-            .overflow_hidden()
-            .child(crate::workspace::badge(path_badge.letter, path_badge.color))
-            .child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(self.file_name.clone()),
-            );
         let selection = self.selection_chip().cloned().map(|chip| {
             context_chip(chip.label, t).gap(px(5.)).child(
                 div()
@@ -499,15 +475,10 @@ impl ChatPanel {
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex()
-                            .flex_wrap()
-                            .gap(px(6.))
-                            .child(file_chip)
-                            .when_some(selection, |this, chip| this.child(chip)),
-                    )
+                    // The chat always refers to the tab's file, so only a selection gets a chip.
+                    .when_some(selection, |this, chip| {
+                        this.child(div().min_w_0().flex().flex_wrap().child(chip))
+                    })
                     .child(
                         div().text_size(px(13.)).child(
                             Textarea::new(&self.composer)
