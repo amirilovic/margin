@@ -174,8 +174,8 @@ impl ChatPanel {
                 .gap(px(6.))
                 .text_size(px(12.))
                 .text_color(t.text_2)
-                .child("↺")
-                .child(text.clone())
+                .child(div().flex_none().child("↺"))
+                .child(div().flex_1().min_w_0().child(text.clone()))
                 .into_any_element(),
             ChatItem::Notice { text } => div()
                 .text_size(px(12.))
