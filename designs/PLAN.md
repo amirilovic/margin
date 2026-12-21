@@ -354,6 +354,7 @@ Scope:
 5. Collapsed is the default, also for transcripts restored from disk. Expanded state is per group and need not survive a restart.
 6. The Edited card, thoughts and the person's messages stay as they are.
 7. No agent name in the transcript. Remove the agent's name and icon row above its replies ("Claude Code", "Fake agent"). The agent shows only in the composer's dropdown. When the person switches agents mid-chat, one quiet line in `text-3` ("Switched to Codex") marks it.
+8. Composer area (`ref-23.png`). Remove the separator line above the composer and its different background: the area around the composer has the chat panel's own background, so the panel is one surface. No top margin or padding above the composer box; it sits directly under the transcript, keeping only its side and bottom inset. The composer box itself (its border, chips, input, agent dropdown and send button) stays as it is.
 
 Acceptance scenarios:
 
@@ -363,6 +364,7 @@ Acceptance scenarios:
 - Given one call in a group fails, then the group row and that call's row show the failure.
 - Given the real Claude Code agent searches the web for an answer, then its searches collapse as in `ref-18.png`.
 - Given a restored transcript, then its tool groups show collapsed.
+- Given the chat panel, then there is no line and no background change above the composer, and no gap between the transcript's scroll area and the composer box beyond the box's own border, in light and dark.
 - Given any agent reply, then no agent name or icon shows above it; after switching agents, one "Switched to <agent>" line shows at the switch.
 
 Evidence: offscreen captures in light and dark of the dots, a collapsed group, an expanded group and an expanded call.
