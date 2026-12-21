@@ -1,6 +1,22 @@
 # Margin editor protocol
 
-Status: draft, 2026-12-21. This is a proposal. Nothing in it is built.
+Status: partly built, 2026-12-21. Task T4 built the transport, frames and input, the file lifecycle, selection and MCP pass-through, in `crates/margin-editor-protocol` (messages, framing, Mach channel), `editors/margin-editor` (the editor side) and `crates/margin/src/extensions` (the host side). "What is built" below lists the differences from this proposal. `history`, `highlight`, clipboard and the sandbox are not built yet.
+
+## What is built
+
+The messages are the Rust types in `crates/margin-editor-protocol/src/protocol.rs`. Compared with the proposal:
+
+- `init` carries `file { name, path, readOnly }`, `theme` (`light` or `dark`), `view` and `surfaces`, and the file's bytes follow (`bytesLen`). The editor answers `ready { doc, error? }`; with `error` the file did not open and the editor refuses to save it.
+- `requestSave { doc, id? }` and `save { doc, id?, error? }`. Margin sets `id` when the agent core saves after a turn, so that save goes back to the waiting agent core instead of the tab. A `save` the editor sends by itself (its own File > Save) has no `id`. Each `save` without `error` is answered by `saved` or `saveFailed`, in order.
+- New: `encode { doc, id }`, answered by `encoded { doc, id, error? }` with the bytes. It encodes without saving, and Margin keeps the bytes as history snapshots. An unchanged document should encode to the same bytes.
+- New: `close { doc }` when a tab closes. When a process serves no document, Margin closes its control channel and the editor exits.
+- `selection` carries `rect` in document units and `viewRect` in view points. Margin draws the `context` outline and the "In chat" label at `viewRect`, so `highlight` is not needed for that. The editor sends the selection once it has stayed the same for 250 ms, and at once when only `viewRect` changes (a scroll or zoom).
+- `theme { doc, mode }` is sent when Margin's appearance changes.
+- `input` has `zoom { x, y, delta }`, and `pointerDown` has `clicks`.
+- Open question 1 is answered by the bootstrap-name rendezvous (T1). Open question 2 by the vendored BGRA patch of GPUI (T1).
+- Every message carries `doc`. One process serves every tab of its editor type, and the Mach surface channel keeps pairs that arrive for another document until their `init` or `resize` asks for them.
+
+Margin's development extensions folder is `MARGIN_EXTENSIONS_DIR`. Each folder in it with a `margin-extension.json` is an extension; there is no install step yet.
 
 Margin hosts each file-type editor as a native child process. The protocol is Band's editor protocol (extension API 1, `band-extensions/crates/band-editor`) with Margin's additions. An editor built for Band keeps its `Editor` trait implementation and its MCP server. What changes is the transport, plus a few messages for drawing, input, history and highlighting.
 
@@ -112,6 +128,8 @@ The editor draws the outline because only it knows how document units such as ce
 ```
 
 `binary` keeps Band's meaning: the file is binary, not text.
+
+`writes` (Margin's addition, optional) lists the selectors of the formats the editor can write. A file of another type it opens is saved as `<name>.<first of these>` next to it, and the tab moves to that file. FigCraft opens `*.jam` but writes only `*.figcraft`.
 
 ## Requirements for every editor
 

@@ -14,11 +14,13 @@ cargo build -p surface
 
 ## How it fits together
 
+Task T4 moved the protocol, the framing and the Mach channel into `crates/margin-editor-protocol`, which the spike now uses. The spike's own child and host stay here as the minimal example.
+
 | Piece | File | What it does |
 |---|---|---|
-| Protocol messages | `src/protocol.rs` | `hello`, `init`, `resize`, `frame`, `frameDone`, `input`, `ime`, `caret`, `cursor`, `suspend`, `resume` as JSON with a `type` tag |
-| Control channel | `src/transport.rs` | 4-byte little-endian length plus JSON over the Unix socket on fd 3, with `bytesLen` support |
-| Surface channel | `src/mach.rs` | Bootstrap-name rendezvous, then IOSurfaces as Mach send rights |
+| Protocol messages | `crates/margin-editor-protocol/src/protocol.rs` | `hello`, `init`, `resize`, `frame`, `frameDone`, `input`, `ime`, `caret`, `cursor`, `suspend`, `resume` and the rest of the editor protocol, as JSON with a `type` tag |
+| Control channel | `crates/margin-editor-protocol/src/transport.rs` | 4-byte little-endian length plus JSON over the Unix socket on fd 3, with `bytesLen` support |
+| Surface channel | `crates/margin-editor-protocol/src/mach.rs` | Bootstrap-name rendezvous, then IOSurfaces as Mach send rights |
 | Editor side | `src/child/` | wgpu on Metal with no window, egui rendered into IOSurface-backed `MTLTexture`s |
 | Host side | `src/host/` | Process session, IOSurface allocation, the GPUI view and the self-test |
 
