@@ -6,6 +6,11 @@
 //! - `type:<text>` types into the active editor at the caret (`\n` is a newline).
 //! - `action:<save|close|new|tab1|tab2|tab3>` runs a command.
 //! - `write:<path>=<text>` writes a file on disk, as another program would.
+//! - `prompt:<text>` sends a prompt in the active tab's chat.
+//! - `idle` waits until the active chat's turn ends (at most 3 minutes).
+//! - `select:<start>..<end>` selects a byte range in the active editor.
+//! - `picker` and `history` open the agent picker and the history popover.
+//! - `undo` undoes the active chat's last agent turn, like the Edited card.
 //! - `shot:<png>` renders the window offscreen to a PNG.
 //! - `quit` quits.
 //!
@@ -74,6 +79,69 @@ async fn run(
                 };
                 cx.update_window(window, move |_, window, cx| {
                     window.dispatch_action(action, cx)
+                })?;
+            }
+            "prompt" => {
+                let text = arg.replace("\\n", "\n");
+                let view = view.clone();
+                cx.update_window(window, move |_, window, cx| {
+                    let chat = view.read_with(cx, |this, _| this.active_chat()).ok().flatten();
+                    if let Some(chat) = chat {
+                        chat.update(cx, |chat, cx| {
+                            chat.set_draft(&text, window, cx);
+                            chat.send(window, cx);
+                        });
+                    }
+                })?;
+            }
+            "idle" => {
+                let started = std::time::Instant::now();
+                loop {
+                    let view = view.clone();
+                    let running = cx.update_window(window, move |_, _, cx| {
+                        view.read_with(cx, |this, cx| {
+                            this.active_chat().is_some_and(|c| c.read(cx).is_running())
+                        })
+                        .unwrap_or(false)
+                    })?;
+                    if !running || started.elapsed() > Duration::from_secs(180) {
+                        break;
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(100))
+                        .await;
+                }
+            }
+            "select" => {
+                let (start, end) = arg.split_once("..").context("select needs <start>..<end>")?;
+                let range: std::ops::Range<usize> = start.parse()?..end.parse()?;
+                let view = view.clone();
+                cx.update_window(window, move |_, window, cx| {
+                    view.update(cx, |this, cx| {
+                        if let Some(editor) = this.active_text_editor() {
+                            let state = editor.read(cx).state().clone();
+                            state.update(cx, |state, cx| {
+                                state.set_selected_range(range, cx);
+                                state.focus(window, cx);
+                            });
+                        }
+                    })
+                })??;
+            }
+            "picker" | "history" | "undo" => {
+                let verb = verb.to_string();
+                let view = view.clone();
+                cx.update_window(window, move |_, window, cx| {
+                    let chat = view.read_with(cx, |this, _| this.active_chat()).ok().flatten();
+                    if let Some(chat) = chat {
+                        chat.update(cx, |chat, cx| match verb.as_str() {
+                            "picker" => chat.toggle_picker(window, cx),
+                            "history" => chat.toggle_history(cx),
+                            _ => {
+                                chat.undo(None, cx);
+                            }
+                        });
+                    }
                 })?;
             }
             "write" => {

@@ -343,6 +343,8 @@ impl ChatPanel {
         };
         div()
             .flex_1()
+            .min_h_0()
+            .w_full()
             .flex()
             .items_center()
             .justify_center()
@@ -350,7 +352,9 @@ impl ChatPanel {
             .text_size(px(12.5))
             .line_height(px(18.))
             .text_color(t.text_3)
-            .child(text)
+            // A block child with the panel's width, so the line wraps
+            // inside the padding instead of taking its one-line width.
+            .child(div().w_full().text_center().child(text))
             .into_any_element()
     }
 
@@ -372,8 +376,18 @@ impl ChatPanel {
             .bg(t.fill)
             .text_size(px(12.))
             .text_color(t.text_2)
+            .max_w_full()
+            .min_w_0()
+            .overflow_hidden()
             .child(crate::workspace::badge(path_badge.letter, path_badge.color))
-            .child(self.file_name.clone());
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(self.file_name.clone()),
+            );
         let selection = self.selection_chip().cloned().map(|chip| {
             context_chip(chip.label, t).gap(px(5.)).child(
                 div()
@@ -479,6 +493,8 @@ impl ChatPanel {
                         }])
                     })
                     .bg(t.bg_editor)
+                    .min_w_0()
+                    .overflow_hidden()
                     .px(px(10.))
                     .pt(px(8.))
                     .pb(px(8.))
@@ -487,6 +503,7 @@ impl ChatPanel {
                     .gap(px(4.))
                     .child(
                         div()
+                            .min_w_0()
                             .flex()
                             .flex_wrap()
                             .gap(px(6.))
@@ -560,6 +577,8 @@ impl Render for ChatPanel {
         let composer = self.render_composer(window, &t, cx);
         div()
             .size_full()
+            .min_w_0()
+            .overflow_hidden()
             .flex()
             .flex_col()
             .bg(t.bg_editor)

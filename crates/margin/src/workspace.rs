@@ -1576,6 +1576,7 @@ impl MarginWindow {
                     .w(px(chat_width))
                     .flex_none()
                     .h_full()
+                    .overflow_hidden()
                     .child(tab.chat.clone()),
             )
             .into_any_element()
