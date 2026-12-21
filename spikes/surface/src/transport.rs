@@ -40,7 +40,9 @@ pub fn read_message<T: DeserializeOwned>(reader: &mut impl Read) -> Result<Optio
         bail!("message of {len} bytes is over the limit");
     }
     let mut json = vec![0u8; len];
-    reader.read_exact(&mut json).context("reading message body")?;
+    reader
+        .read_exact(&mut json)
+        .context("reading message body")?;
     let value: serde_json::Value = serde_json::from_slice(&json).context("parsing message")?;
     let bytes = match value.get("bytesLen").and_then(serde_json::Value::as_u64) {
         Some(n) => {
@@ -49,7 +51,9 @@ pub fn read_message<T: DeserializeOwned>(reader: &mut impl Read) -> Result<Optio
                 bail!("binary content of {n} bytes is over the limit");
             }
             let mut bytes = vec![0u8; n];
-            reader.read_exact(&mut bytes).context("reading binary content")?;
+            reader
+                .read_exact(&mut bytes)
+                .context("reading binary content")?;
             Some(bytes)
         }
         None => None,
@@ -73,10 +77,7 @@ mod tests {
                 api: "margin-1".into(),
             },
         )?;
-        write_message(
-            &mut buffer,
-            &HostMessage::Suspend { doc: "d1".into() },
-        )?;
+        write_message(&mut buffer, &HostMessage::Suspend { doc: "d1".into() })?;
         let hello_len = br#"{"type":"hello","api":"margin-1"}"#.len() as u32;
         assert_eq!(&buffer[..4], &hello_len.to_le_bytes());
         let mut reader = Cursor::new(buffer);

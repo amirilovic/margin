@@ -64,8 +64,18 @@ impl InputState {
                 self.modifiers = modifiers(mods);
                 out.push(egui::Event::PointerMoved(egui::pos2(x, y)));
             }
-            InputEvent::PointerDown { x, y, button: b, mods }
-            | InputEvent::PointerUp { x, y, button: b, mods } => {
+            InputEvent::PointerDown {
+                x,
+                y,
+                button: b,
+                mods,
+            }
+            | InputEvent::PointerUp {
+                x,
+                y,
+                button: b,
+                mods,
+            } => {
                 let pressed = matches!(event, InputEvent::PointerDown { .. });
                 self.modifiers = modifiers(mods);
                 out.push(egui::Event::PointerButton {
@@ -98,7 +108,11 @@ impl InputState {
                     modifiers: self.modifiers,
                 });
             }
-            InputEvent::KeyDown { key: name, mods, repeat } => {
+            InputEvent::KeyDown {
+                key: name,
+                mods,
+                repeat,
+            } => {
                 self.modifiers = modifiers(mods);
                 if let Some(key) = key(&name) {
                     if mods.cmd {

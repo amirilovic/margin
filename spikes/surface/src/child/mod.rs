@@ -125,16 +125,17 @@ pub fn run() -> Result<()> {
             receiver.try_recv().ok()
         } else {
             match child.repaint_at {
-                Some(at) => match receiver.recv_timeout(at.saturating_duration_since(Instant::now()))
-                {
-                    Ok(message) => Some(message),
-                    Err(RecvTimeoutError::Timeout) => {
-                        child.repaint_at = None;
-                        child.needs_frame = true;
-                        None
+                Some(at) => {
+                    match receiver.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                        Ok(message) => Some(message),
+                        Err(RecvTimeoutError::Timeout) => {
+                            child.repaint_at = None;
+                            child.needs_frame = true;
+                            None
+                        }
+                        Err(RecvTimeoutError::Disconnected) => break,
                     }
-                    Err(RecvTimeoutError::Disconnected) => break,
-                },
+                }
                 None => match receiver.recv() {
                     Ok(message) => Some(message),
                     Err(_) => break,
@@ -364,7 +365,10 @@ impl Child {
         let elapsed = started.elapsed();
         self.frames += 1;
         self.frame_time_total += elapsed;
-        log::debug!("frame {} into surface {surface} in {elapsed:?}", self.frames);
+        log::debug!(
+            "frame {} into surface {surface} in {elapsed:?}",
+            self.frames
+        );
 
         let doc = self.doc();
         self.send(&EditorMessage::Frame {

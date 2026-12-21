@@ -20,7 +20,10 @@ impl Default for Demo {
 impl Demo {
     /// One line describing the state, for the log.
     pub fn summary(&self) -> String {
-        format!("count={} single={:?} multi={:?}", self.count, self.single, self.multi)
+        format!(
+            "count={} single={:?} multi={:?}",
+            self.count, self.single, self.multi
+        )
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {

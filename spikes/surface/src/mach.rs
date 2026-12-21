@@ -20,11 +20,10 @@ use mach2::{
     kern_return::{KERN_SUCCESS, kern_return_t},
     mach_port::{mach_port_allocate, mach_port_deallocate, mach_port_mod_refs},
     message::{
-        MACH_MSG_PORT_DESCRIPTOR, MACH_MSG_SUCCESS, MACH_MSG_TIMEOUT_NONE,
-        MACH_MSG_TYPE_COPY_SEND, MACH_MSG_TYPE_MAKE_SEND, MACH_MSG_TYPE_MOVE_SEND,
-        MACH_MSGH_BITS, MACH_MSGH_BITS_COMPLEX, MACH_RCV_MSG, MACH_RCV_TIMEOUT,
-        MACH_RCV_TRAILER_AUDIT, MACH_SEND_MSG, MACH_SEND_TIMEOUT, mach_msg,
-        mach_msg_audit_trailer_t, mach_msg_body_t, mach_msg_destroy, mach_msg_header_t,
+        MACH_MSG_PORT_DESCRIPTOR, MACH_MSG_SUCCESS, MACH_MSG_TIMEOUT_NONE, MACH_MSG_TYPE_COPY_SEND,
+        MACH_MSG_TYPE_MAKE_SEND, MACH_MSG_TYPE_MOVE_SEND, MACH_MSGH_BITS, MACH_MSGH_BITS_COMPLEX,
+        MACH_RCV_MSG, MACH_RCV_TIMEOUT, MACH_RCV_TRAILER_AUDIT, MACH_SEND_MSG, MACH_SEND_TIMEOUT,
+        mach_msg, mach_msg_audit_trailer_t, mach_msg_body_t, mach_msg_destroy, mach_msg_header_t,
         mach_msg_option_t, mach_msg_port_descriptor_t,
     },
     port::{MACH_PORT_NULL, MACH_PORT_RIGHT_RECEIVE, mach_port_t},
@@ -79,7 +78,8 @@ impl ReceiveRight {
     pub fn allocate() -> Result<Self> {
         let mut name: mach_port_t = MACH_PORT_NULL;
         // SAFETY: The out pointer is valid for one write.
-        let kr = unsafe { mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &mut name) };
+        let kr =
+            unsafe { mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &mut name) };
         check(kr, "mach_port_allocate")?;
         Ok(Self(name))
     }
@@ -440,5 +440,34 @@ pub fn receive_surfaces(
             height: message.height,
             surfaces,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::surfaces::SharedSurface;
+
+    /// The whole surface channel inside one process: check in by name, then send a pair of
+    /// IOSurfaces and look them up on the other side.
+    #[test]
+    fn surfaces_travel_over_the_rendezvous() -> Result<()> {
+        let server = RendezvousServer::start()?;
+        let inbox = check_in(server.name())?;
+        let port = server.wait_for(std::process::id() as i32, Duration::from_secs(2))?;
+
+        let a = SharedSurface::new(5, 32, 16)?;
+        let b = SharedSurface::new(6, 32, 16)?;
+        send_surfaces(&port, [3, 4], [&a.surface, &b.surface], 32, 16)?;
+        send_surfaces(&port, [5, 6], [&a.surface, &b.surface], 32, 16)?;
+
+        // The superseded pair 3, 4 is skipped.
+        let received = receive_surfaces(&inbox, 5, Duration::from_secs(2))?;
+        assert_eq!(received.ids, [5, 6]);
+        assert_eq!((received.width, received.height), (32, 16));
+        assert_eq!(received.surfaces[0].id(), a.surface.id());
+        assert_eq!(received.surfaces[1].id(), b.surface.id());
+        assert!(receive_surfaces(&inbox, 7, Duration::from_millis(50)).is_err());
+        Ok(())
     }
 }

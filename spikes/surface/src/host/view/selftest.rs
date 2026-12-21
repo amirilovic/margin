@@ -35,7 +35,12 @@ struct Test {
     checks: Vec<Check>,
 }
 
-pub fn start(view: WeakEntity<SurfaceView>, out: PathBuf, window: &mut gpui::Window, cx: &mut gpui::App) {
+pub fn start(
+    view: WeakEntity<SurfaceView>,
+    out: PathBuf,
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+) {
     window
         .spawn(cx, async move |cx| {
             let mut test = Test {
@@ -52,7 +57,10 @@ pub fn start(view: WeakEntity<SurfaceView>, out: PathBuf, window: &mut gpui::Win
 impl Test {
     fn check(&mut self, name: &'static str, pass: bool, detail: impl Into<String>) {
         let detail = detail.into();
-        log::info!("selftest {} {name}: {detail}", if pass { "PASS" } else { "FAIL" });
+        log::info!(
+            "selftest {} {name}: {detail}",
+            if pass { "PASS" } else { "FAIL" }
+        );
         self.checks.push(Check { name, pass, detail });
     }
 
@@ -196,9 +204,9 @@ impl Test {
             Some((width, height))
         })??;
         let bytes = std::fs::read(&path).ok()?;
-        let hash = bytes
-            .iter()
-            .fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3));
+        let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+            (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3)
+        });
         Some((result.0, result.1, hash))
     }
 
@@ -295,15 +303,25 @@ impl Test {
         let caret_ok = caret.is_some_and(|rect| {
             let top = f32::from(rect.origin.y - origin.y);
             let bottom = top + f32::from(rect.size.height);
-            top >= SINGLE_FIELD_Y.0 && bottom <= SINGLE_FIELD_Y.1 && f32::from(rect.origin.x - origin.x) > 8.0
+            top >= SINGLE_FIELD_Y.0
+                && bottom <= SINGLE_FIELD_Y.1
+                && f32::from(rect.origin.x - origin.x) > 8.0
         });
-        self.check("ime_caret_rect", caret_ok, format!("{caret:?} (view origin {origin:?})"));
+        self.check(
+            "ime_caret_rect",
+            caret_ok,
+            format!("{caret:?} (view origin {origin:?})"),
+        );
         self.insert_text(cx, "漢");
         self.mark_text(cx, "かな");
         self.insert_text(cx, "かな");
         self.settle(cx).await;
         let state = self.state(cx);
-        self.check("ime_commit", state.contains(r#"single="abcé漢かな""#), state);
+        self.check(
+            "ime_commit",
+            state.contains(r#"single="abcé漢かな""#),
+            state,
+        );
 
         // 7. Editing keys travel as key events.
         self.key(cx, "backspace");
@@ -351,7 +369,10 @@ impl Test {
         let sent = self.read(cx, |view| view.sent).flatten();
         self.check(
             "resize",
-            resized && png.zip(sent).is_some_and(|(p, s)| p.0 == s.width && p.1 == s.height),
+            resized
+                && png
+                    .zip(sent)
+                    .is_some_and(|(p, s)| p.0 == s.width && p.1 == s.height),
             format!("png {png:?}, view {sent:?}"),
         );
 
@@ -376,9 +397,9 @@ impl Test {
         self.check(
             "scale_change",
             scaled
-                && png.zip(sent).is_some_and(|(p, s)| {
-                    p.0 == s.width && p.1 == s.height && s.width >= 2 * 890
-                }),
+                && png
+                    .zip(sent)
+                    .is_some_and(|(p, s)| p.0 == s.width && p.1 == s.height && s.width >= 2 * 890),
             format!("png {png:?}, view {sent:?}"),
         );
         let _ = self.view.update_in(cx, |view, window, cx| {
@@ -442,11 +463,17 @@ impl Test {
         );
 
         // 13. Kill the child, then restart it.
-        let _ = self.view.update_in(cx, |view, window, cx| view.kill(window, cx));
+        let _ = self
+            .view
+            .update_in(cx, |view, window, cx| view.kill(window, cx));
         let stopped = self
             .wait(cx, 3000, |view| matches!(view.status, Status::Stopped(_)))
             .await;
-        self.check("killed_shows_stopped", stopped, "status Stopped after SIGKILL");
+        self.check(
+            "killed_shows_stopped",
+            stopped,
+            "status Stopped after SIGKILL",
+        );
         let _ = self
             .view
             .update_in(cx, |view, window, cx| view.restart(window, cx));

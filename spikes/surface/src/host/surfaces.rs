@@ -6,8 +6,8 @@ use objc2_core_video::{
     CVPixelBuffer, CVPixelBufferCreateWithIOSurface, kCVPixelFormatType_32BGRA, kCVReturnSuccess,
 };
 use objc2_io_surface::{
-    IOSurfaceLockOptions, IOSurfaceRef, kIOSurfaceBytesPerElement, kIOSurfaceHeight, kIOSurfacePixelFormat,
-    kIOSurfaceWidth,
+    IOSurfaceLockOptions, IOSurfaceRef, kIOSurfaceBytesPerElement, kIOSurfaceHeight,
+    kIOSurfacePixelFormat, kIOSurfaceWidth,
 };
 use std::{
     path::Path,
@@ -40,7 +40,12 @@ impl SharedSurface {
                 kIOSurfacePixelFormat,
             ]
         };
-        let values: [&CFNumber; 4] = [&width_value, &height_value, &bytes_per_element, &pixel_format];
+        let values: [&CFNumber; 4] = [
+            &width_value,
+            &height_value,
+            &bytes_per_element,
+            &pixel_format,
+        ];
         let properties = objc2_core_foundation::CFDictionary::from_slices(&keys, &values);
         // SAFETY: The dictionary maps IOSurface property keys to CFNumbers.
         let surface = unsafe { IOSurfaceRef::new(properties.as_opaque()) }
@@ -49,12 +54,7 @@ impl SharedSurface {
         let mut pixel_buffer: *mut CVPixelBuffer = ptr::null_mut();
         // SAFETY: The surface is valid and the out pointer is writable.
         let status = unsafe {
-            CVPixelBufferCreateWithIOSurface(
-                None,
-                &surface,
-                None,
-                NonNull::from(&mut pixel_buffer),
-            )
+            CVPixelBufferCreateWithIOSurface(None, &surface, None, NonNull::from(&mut pixel_buffer))
         };
         if status != kCVReturnSuccess {
             bail!("CVPixelBufferCreateWithIOSurface failed: {status}");
@@ -86,16 +86,18 @@ impl SharedSurface {
         let mut rgba = Vec::with_capacity(width * height * 4);
         for row in 0..height {
             // SAFETY: The surface is locked and each row has `stride` readable bytes.
-            let line = unsafe { std::slice::from_raw_parts(base.as_ptr().add(row * stride), width * 4) };
-            for pixel in line.chunks_exact(4) {
+            let line =
+                unsafe { std::slice::from_raw_parts(base.as_ptr().add(row * stride), width * 4) };
+            for pixel in line.as_chunks::<4>().0 {
                 rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
             }
         }
         // SAFETY: Matches the lock above.
         unsafe { surface.unlock(IOSurfaceLockOptions::ReadOnly, ptr::null_mut()) };
-        let file = std::fs::File::create(path)
-            .with_context(|| format!("creating {}", path.display()))?;
-        let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width as u32, height as u32);
+        let file =
+            std::fs::File::create(path).with_context(|| format!("creating {}", path.display()))?;
+        let mut encoder =
+            png::Encoder::new(std::io::BufWriter::new(file), width as u32, height as u32);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder.write_header()?;
@@ -107,7 +109,9 @@ impl SharedSurface {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use objc2_core_video::{CVPixelBufferGetHeight, CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth};
+    use objc2_core_video::{
+        CVPixelBufferGetHeight, CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth,
+    };
 
     #[test]
     fn creates_bgra_pixel_buffer() -> Result<()> {

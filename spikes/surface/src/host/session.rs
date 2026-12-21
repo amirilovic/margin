@@ -8,13 +8,13 @@ use crate::{
 use anyhow::{Context as _, Result};
 use futures::channel::mpsc::UnboundedSender;
 use std::{
+    io::{BufRead as _, BufReader},
     os::{
         fd::{AsRawFd, OwnedFd},
         unix::{net::UnixStream, process::CommandExt},
     },
     path::PathBuf,
     process::{Command, Stdio},
-    io::{BufRead as _, BufReader},
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
@@ -84,7 +84,10 @@ impl Session {
             std::thread::Builder::new()
                 .name("child-stderr".into())
                 .spawn(move || {
-                    for line in BufReader::new(stderr).lines().map_while(std::result::Result::ok) {
+                    for line in BufReader::new(stderr)
+                        .lines()
+                        .map_while(std::result::Result::ok)
+                    {
                         eprintln!("[child {pid}] {line}");
                         if let Some((_, state)) = line.split_once("demo state: ")
                             && let Ok(mut last) = last_state.lock()

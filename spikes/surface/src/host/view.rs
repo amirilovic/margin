@@ -17,10 +17,9 @@ use crate::{
 use futures::{StreamExt as _, channel::mpsc};
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, EntityInputHandler,
-    FocusHandle, Focusable, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, Render, ScrollDelta, ScrollEvent,
-    SharedString, TouchPhase, UTF16Selection, Window, canvas, div, prelude::*, px, rgb, rgba,
-    surface,
+    FocusHandle, Focusable, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ObjectFit, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString,
+    TouchPhase, UTF16Selection, Window, canvas, div, prelude::*, px, rgb, rgba, surface,
 };
 use std::{collections::HashMap, ops::Range, sync::Arc, time::Duration};
 
@@ -165,7 +164,12 @@ impl SurfaceView {
         }
     }
 
-    fn on_session_event(&mut self, event: SessionEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_session_event(
+        &mut self,
+        event: SessionEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match event {
             SessionEvent::Ready(port) => {
                 self.port = Some(port);
@@ -199,13 +203,18 @@ impl SurfaceView {
                     && let Some(session) = &self.session
                 {
                     let elapsed = session.spawned_at.elapsed();
-                    log::info!("first frame {:.1} ms after spawn", elapsed.as_secs_f64() * 1000.0);
+                    log::info!(
+                        "first frame {:.1} ms after spawn",
+                        elapsed.as_secs_f64() * 1000.0
+                    );
                     self.first_frame = Some(elapsed);
                     self.status = Status::Running;
                 }
                 self.frames += 1;
                 let previous = self.displayed.replace(surface);
-                let in_current = self.current_pair.is_some_and(|pair| pair.contains(&surface));
+                let in_current = self
+                    .current_pair
+                    .is_some_and(|pair| pair.contains(&surface));
                 if in_current && self.resize_in_flight {
                     // The child moved to the new pair; the old one can go once it is off screen.
                     self.resize_in_flight = false;
@@ -224,7 +233,9 @@ impl SurfaceView {
                     self.sync_size();
                 } else if let Some(previous) = previous
                     && previous != surface
-                    && self.current_pair.is_some_and(|pair| pair.contains(&previous))
+                    && self
+                        .current_pair
+                        .is_some_and(|pair| pair.contains(&previous))
                 {
                     // Hand the old surface back once GPUI can no longer be reading it.
                     self.after_present(window, cx, move |this| {
@@ -313,7 +324,12 @@ impl SurfaceView {
                 surfaces: ids,
             }
         };
-        log::debug!("surfaces {ids:?} at {}x{} @{}", wanted.width, wanted.height, wanted.scale);
+        log::debug!(
+            "surfaces {ids:?} at {}x{} @{}",
+            wanted.width,
+            wanted.height,
+            wanted.scale
+        );
         self.send(message);
         self.current_pair = Some(ids);
         self.sent = Some(wanted);
@@ -642,7 +658,9 @@ impl SurfaceView {
 
     fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, _: &mut Context<Self>) {
         let (dx, dy, unit) = match event.delta {
-            ScrollDelta::Pixels(delta) => (f32::from(delta.x), f32::from(delta.y), WheelUnit::Pixel),
+            ScrollDelta::Pixels(delta) => {
+                (f32::from(delta.x), f32::from(delta.y), WheelUnit::Pixel)
+            }
             ScrollDelta::Lines(delta) => (delta.x, delta.y, WheelUnit::Line),
         };
         let phase = match event.touch_phase {
