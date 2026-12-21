@@ -1,0 +1,48 @@
+[package]
+name = "margin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "margin"
+path = "src/main.rs"
+
+[dependencies]
+gpui.workspace = true
+gpui_platform.workspace = true
+gpui-component = { workspace = true, features = [
+    "tree-sitter-rust",
+    "tree-sitter-toml",
+    "tree-sitter-javascript",
+    "tree-sitter-typescript",
+    "tree-sitter-tsx",
+    "tree-sitter-python",
+    "tree-sitter-bash",
+    "tree-sitter-markdown",
+    "tree-sitter-markdown-inline",
+] }
+anyhow.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+notify.workspace = true
+futures.workspace = true
+
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+
+[features]
+# Offscreen screenshots for evidence: `MARGIN_CAPTURE` steps, see `capture.rs`.
+capture = ["dep:image", "gpui/test-support", "gpui_platform/test-support"]
+
+[dev-dependencies]
+tempfile.workspace = true
+gpui = { workspace = true, features = ["test-support"] }
+gpui-component = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true
