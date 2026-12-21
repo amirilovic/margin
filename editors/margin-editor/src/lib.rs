@@ -256,7 +256,17 @@ impl Host {
                 view,
                 surfaces,
             } => {
-                let received = self.inbox.take(surfaces, SURFACE_TIMEOUT)?;
+                // A document that can't start fails alone; the process keeps serving the others.
+                let received = match self.inbox.take(surfaces, SURFACE_TIMEOUT) {
+                    Ok(received) => received,
+                    Err(error) => {
+                        log::error!("{doc}: {error:#}");
+                        return self.send(&EditorMessage::Ready {
+                            doc,
+                            error: Some(format!("the editor got no surfaces: {error:#}")),
+                        });
+                    }
+                };
                 let ctx = egui::Context::default();
                 let editor = new_editor(&ctx);
                 let mut opened = Doc::new(
@@ -268,7 +278,13 @@ impl Host {
                     theme,
                     self.wake.clone(),
                 );
-                opened.set_surfaces(&self.gpu, received)?;
+                if let Err(error) = opened.set_surfaces(&self.gpu, received) {
+                    log::error!("{doc}: {error:#}");
+                    return self.send(&EditorMessage::Ready {
+                        doc,
+                        error: Some(format!("the editor can't draw: {error:#}")),
+                    });
+                }
                 let error = opened.open(&file, bytes.unwrap_or_default()).err();
                 if let Some(error) = &error {
                     log::warn!("{} did not open: {error}", file.name);
@@ -293,9 +309,13 @@ impl Host {
             log::warn!("message for a document that is not open: {id}");
             return self.answer_unknown(&id, message);
         };
-        let result = doc.handle(self, message, bytes);
+        // One document's failure (a surface that did not arrive, a GPU error) is logged and
+        // leaves the other documents of this process running.
+        if let Err(error) = doc.handle(self, message, bytes) {
+            log::error!("{id}: {error:#}");
+        }
         self.docs.insert(id, doc);
-        result
+        Ok(())
     }
 
     /// Requests that wait for an answer get one even when the document is gone.
@@ -330,9 +350,10 @@ impl Host {
             let Some(mut doc) = self.docs.remove(&id) else {
                 continue;
             };
-            let result = doc.tick(self);
+            if let Err(error) = doc.tick(self) {
+                log::error!("{id}: {error:#}");
+            }
             self.docs.insert(id, doc);
-            result?;
         }
         Ok(())
     }

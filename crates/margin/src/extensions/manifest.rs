@@ -78,8 +78,28 @@ impl FileEditor {
             .extension()
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
-        (!self.writes.contains(&ext)).then(|| path.with_extension(first))
+        (!self.writes.contains(&ext)).then(|| free_sibling(&path.with_extension(first)))
     }
+}
+
+/// `path` when nothing is there yet, otherwise the first free `<name> 2.<ext>`, `<name> 3.<ext>`
+/// and so on, so a save never replaces a file the person did not open.
+pub fn free_sibling(path: &Path) -> PathBuf {
+    if !path.exists() {
+        return path.to_path_buf();
+    }
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    (2..)
+        .map(|n| path.with_file_name(format!("{stem} {n}{ext}")))
+        .find(|candidate| !candidate.exists())
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 /// Every file editor in the folder `MARGIN_EXTENSIONS_DIR` names, or none when it is unset.
@@ -226,6 +246,12 @@ mod tests {
             Some(PathBuf::from("/b/retro.figcraft"))
         );
         assert_eq!(editor.save_path(Path::new("/b/retro.figcraft")), None);
+        // An existing file is never the target.
+        std::fs::write(dir.path().join("retro.figcraft"), b"mine").unwrap();
+        assert_eq!(
+            editor.save_path(&dir.path().join("retro.jam")),
+            Some(dir.path().join("retro 2.figcraft"))
+        );
     }
 
     #[test]

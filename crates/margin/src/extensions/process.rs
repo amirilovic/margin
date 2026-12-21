@@ -49,6 +49,9 @@ enum Reply {
 type Outgoing = (HostMessage, Option<Vec<u8>>);
 
 struct Shared {
+    /// For answers the reader thread sends itself. Cleared when the process handle drops, so
+    /// the writer channel can close.
+    writer: Mutex<Option<mpsc::Sender<Outgoing>>>,
     port: Mutex<Option<SendRight>>,
     docs: Mutex<HashMap<String, UnboundedSender<DocEvent>>>,
     pending: Mutex<HashMap<u64, mpsc::Sender<Reply>>>,
@@ -64,6 +67,15 @@ pub struct ExtensionProcess {
     writer: mpsc::Sender<Outgoing>,
     shared: Arc<Shared>,
     next_id: AtomicU64,
+    /// Surface ids are unique in the process, because its documents share one Mach inbox.
+    next_surface: std::sync::atomic::AtomicU32,
+}
+
+impl Drop for ExtensionProcess {
+    fn drop(&mut self) {
+        // The last handle went: let the writer channel close, which ends the editor.
+        *lock(&self.shared.writer) = None;
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -113,6 +125,7 @@ impl ExtensionProcess {
         log::info!("started {name}, pid {pid}");
 
         let shared = Arc::new(Shared {
+            writer: Mutex::new(None),
             port: Mutex::new(None),
             docs: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
@@ -135,6 +148,7 @@ impl ExtensionProcess {
 
         // Writer thread: callers never block on the socket.
         let (writer, outbox) = mpsc::channel::<Outgoing>();
+        *lock(&shared.writer) = Some(writer.clone());
         let mut write_stream = host_end.try_clone()?;
         std::thread::Builder::new()
             .name("extension-writer".into())
@@ -219,9 +233,16 @@ impl ExtensionProcess {
             writer,
             shared,
             next_id: AtomicU64::new(1),
+            next_surface: std::sync::atomic::AtomicU32::new(1),
         });
         process.send(HostMessage::Hello { api: API.into() }, None);
         Ok(process)
+    }
+
+    /// Two new surface ids for a document of this process.
+    pub fn surface_ids(&self) -> [u32; 2] {
+        let first = self.next_surface.fetch_add(2, Ordering::SeqCst);
+        [first, first + 1]
     }
 
     pub fn is_alive(&self) -> bool {
@@ -351,6 +372,25 @@ impl ExtensionProcess {
 fn route(shared: &Shared, message: EditorMessage, bytes: Option<Vec<u8>>) {
     let waiting = |id: u64| lock(&shared.pending).remove(&id);
     match message {
+        EditorMessage::Save {
+            doc,
+            id: Some(id),
+            error,
+        } if !lock(&shared.pending).contains_key(&id) => {
+            // The agent core stopped waiting for this save. The editor still counts it, so
+            // answer it, or every later `saved` would be paired with the wrong save.
+            if error.is_none()
+                && let Some(writer) = lock(&shared.writer).as_ref()
+            {
+                let _ = writer.send((
+                    HostMessage::SaveFailed {
+                        doc,
+                        error: "Margin stopped waiting for this save".into(),
+                    },
+                    None,
+                ));
+            }
+        }
         EditorMessage::Encoded { id, error, .. }
         | EditorMessage::Save {
             id: Some(id),

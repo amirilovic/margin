@@ -106,6 +106,9 @@ pub async fn run(
         options,
         updates,
     } = setup;
+    // The chat keeps its path canonical; compare against the same form, so only a real move
+    // (a `.jam` saved as `.figcraft`) counts as one.
+    path = margin_agent::policy::canonical(&path);
     let send = |update: Update| {
         let _ = updates.unbounded_send(update);
     };

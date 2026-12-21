@@ -585,6 +585,8 @@ impl ChatPanel {
                     .unwrap_or_default()
                     .into();
                 self.path = Some(path.clone());
+                // "As opened" was the other file's content; there is no opened version of this one.
+                self.opened = None;
                 cx.emit(ChatPanelEvent::Moved(path));
             }
         }
@@ -655,7 +657,13 @@ impl ChatPanel {
                 let item = self.item_for_entry(&entry, cx);
                 self.items.push(item);
             }
-            SessionEvent::Saved { .. } => {}
+            SessionEvent::Saved { .. } => {
+                // A text editor reports the save through its buffer; an extension editor's
+                // buffer talks to its process, so the window hears it here.
+                if matches!(self.editor, Some(PanelEditor::Extension(_))) {
+                    cx.emit(ChatPanelEvent::FileSaved);
+                }
+            }
             SessionEvent::PermissionDecided { .. }
             | SessionEvent::UserMessage { .. }
             | SessionEvent::Mode { .. }

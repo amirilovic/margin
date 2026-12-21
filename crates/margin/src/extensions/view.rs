@@ -116,7 +116,6 @@ pub struct ExtensionView {
     ready: bool,
     /// The file's bytes, read at start and sent with `init`.
     initial: Option<Vec<u8>>,
-    next_surface_id: u32,
     /// Every surface the editor may still draw into or that is still shown, by id.
     surfaces: HashMap<u32, HostSurface>,
     current_pair: Option<[u32; 2]>,
@@ -162,7 +161,6 @@ impl ExtensionView {
             status: Status::Starting,
             ready: false,
             initial: None,
-            next_surface_id: 1,
             surfaces: HashMap::new(),
             current_pair: None,
             displayed: None,
@@ -604,8 +602,7 @@ impl ExtensionView {
         if first && self.initial.is_none() {
             return;
         }
-        let ids = [self.next_surface_id, self.next_surface_id + 1];
-        self.next_surface_id += 2;
+        let ids = process.surface_ids();
         let pair = match (
             HostSurface::new(wanted.width, wanted.height, wanted.scale),
             HostSurface::new(wanted.width, wanted.height, wanted.scale),

@@ -22,6 +22,7 @@ use crate::chat::{ChatPanel, ChatPanelEvent, PanelEditor};
 use crate::editors::{
     EditorKind, EditorRegistry, EditorSpec, TextEditor, TextEditorEvent, TextKind,
 };
+use crate::extensions::view::Status;
 use crate::extensions::{ExtensionHost, ExtensionView, ExtensionViewEvent};
 use crate::icons;
 use crate::session::Session;
@@ -662,6 +663,16 @@ impl MarginWindow {
             return Task::ready(Ok(false));
         };
         if let TabEditor::Extension(view) = &self.tabs[ix].editor {
+            // During a turn the agent core saves the board when the turn ends, with every edit
+            // in it. A save of its own now could land on disk before or after that one, or move
+            // a `.jam` tab from under the running turn.
+            if self.tabs[ix].chat.read(cx).is_running() {
+                let notice = "Margin saves this file when the agent's turn ends.".to_string();
+                self.tabs[ix]
+                    .chat
+                    .update(cx, |chat, cx| chat.push_notice(notice, cx));
+                return Task::ready(Ok(false));
+            }
             // The editor encodes the file; `on_extension_event` writes it and settles this.
             if save_as {
                 log::info!("Save As is not available for {} yet", self.tabs[ix].name());
@@ -1040,9 +1051,21 @@ impl MarginWindow {
             ExtensionViewEvent::Save(result) => {
                 self.write_extension_save(id, result.clone(), window, cx)
             }
-            ExtensionViewEvent::DirtyChanged(_)
-            | ExtensionViewEvent::StatusChanged
-            | ExtensionViewEvent::SelectionChanged => cx.notify(),
+            ExtensionViewEvent::StatusChanged => {
+                // Saves waiting on an editor that stopped or restarted get no answer.
+                if let Some(ix) = self.index_of(id)
+                    && let TabEditor::Extension(view) = &self.tabs[ix].editor
+                    && !matches!(view.read(cx).status(), Status::Running | Status::Failed(_))
+                {
+                    for waiter in self.tabs[ix].pending_saves.drain(..) {
+                        let _ = waiter.send(Err(anyhow::anyhow!("the editor stopped")));
+                    }
+                }
+                cx.notify();
+            }
+            ExtensionViewEvent::DirtyChanged(_) | ExtensionViewEvent::SelectionChanged => {
+                cx.notify()
+            }
         }
     }
 
@@ -1068,6 +1091,15 @@ impl MarginWindow {
             settle(waiter, Ok(false));
             return;
         };
+        if self.tabs[ix].chat.read(cx).is_running() {
+            // The editor's own File > Save during a turn: the turn's save will hold it.
+            if result.is_ok() {
+                view.read(cx)
+                    .save_answered(Err("an agent turn is running".into()));
+            }
+            settle(waiter, Ok(false));
+            return;
+        }
         let bytes = match result {
             Ok(bytes) => bytes,
             Err(error) => {
