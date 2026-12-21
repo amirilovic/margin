@@ -358,3 +358,73 @@ fn model_selection_and_cancel() {
     ]);
     assert_eq!(turn(&events)["stop_reason"], "cancelled");
 }
+
+#[test]
+fn fs_write_through_an_alias_path_still_hits_the_document() {
+    let env = Env::new();
+    let notes = env.write("notes.md", NOTES);
+    // On macOS the temp folder is under /var, a symlink to /private/var.
+    let events = env.cli(&[
+        "--json",
+        "--agent",
+        "fake",
+        "--file",
+        "notes.md",
+        "fs-write alias",
+    ]);
+    assert_eq!(of_type(&events, "document_changed").len(), 2);
+    assert_eq!(turn(&events)["saves"], 1);
+    assert!(std::fs::read_to_string(&notes).unwrap().contains("(2)"));
+}
+
+#[test]
+fn shell_and_mcp_edits_in_one_turn_keep_the_disk_version_in_history() {
+    let env = Env::new();
+    let notes = env.write("notes.md", NOTES);
+    let events = env.cli(&["--json", "--agent", "fake", "--file", "notes.md", "mixed"]);
+    let t = turn(&events);
+    assert_eq!(t["external_conflict"], true);
+    assert_eq!(t["saves"], 1);
+    // Margin's document wins on disk...
+    assert_eq!(
+        std::fs::read_to_string(&notes).unwrap(),
+        format!("Inserted through MCP.\n{NOTES}")
+    );
+    // ...and the shell's version is kept in history.
+    let history = env.history(&notes);
+    let kept = history
+        .entries()
+        .iter()
+        .find(|e| e.summary.starts_with("Version on disk"))
+        .unwrap();
+    assert_eq!(
+        history.mark(&kept.id).unwrap(),
+        format!("{NOTES}Appended by the shell.\n").as_bytes()
+    );
+}
+
+#[test]
+fn undo_is_refused_when_the_file_changed_after_the_turn() {
+    let env = Env::new();
+    let notes = env.write("notes.md", NOTES);
+    env.cli(&[
+        "--json",
+        "--agent",
+        "fake",
+        "--file",
+        "notes.md",
+        "add a summary heading",
+    ]);
+    let mut text = std::fs::read_to_string(&notes).unwrap();
+    text.push_str("Typed by the person.\n");
+    std::fs::write(&notes, &text).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_margin-agent-cli"))
+        .args(["--file", "notes.md", "--undo"])
+        .current_dir(env.dir.path())
+        .env("MARGIN_DATA_DIR", env.path("data"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("changed after"));
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), text);
+}

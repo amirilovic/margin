@@ -53,11 +53,7 @@ impl DataDir {
 /// A stable, file-system-safe key for a document path: the file name plus a
 /// 64-bit FNV-1a hash of the full path, for example `notes.md-3f2a9c0d1e4b5a67`.
 pub fn path_key(path: &Path) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in path.as_os_str().as_encoded_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
+    let hash = fnv64(path.as_os_str().as_encoded_bytes());
     let name: String = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -73,6 +69,17 @@ pub fn path_key(path: &Path) -> String {
         .take(64)
         .collect();
     format!("{name}-{hash:016x}")
+}
+
+/// 64-bit FNV-1a hash. Not cryptographic; used for stable keys and for
+/// telling whether bytes changed.
+pub fn fnv64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
 }
 
 /// Write `bytes` to `path` through a temporary file in the same folder and a rename.

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::data_dir::{DataDir, path_key, write_atomic};
+use crate::data_dir::{DataDir, fnv64, path_key, write_atomic};
 
 /// Entries kept per file.
 pub const MAX_ENTRIES: usize = 50;
@@ -51,6 +51,10 @@ pub struct HistoryEntry {
     /// Size of the document before and after, in bytes.
     pub bytes_before: usize,
     pub bytes_after: usize,
+    /// FNV-1a hash of the document after this step, so undo can tell
+    /// whether the file still is what this step left.
+    #[serde(default)]
+    pub after_hash: Option<String>,
 }
 
 impl HistoryEntry {
@@ -104,6 +108,9 @@ impl History {
         before: &[u8],
         after: &[u8],
     ) -> anyhow::Result<HistoryEntry> {
+        // Another History for the same file (the CLI, another window) may
+        // have written since this one was opened.
+        self.reload()?;
         let time_ms = now_ms();
         let id = format!("{time_ms:012x}-{}", crate::mcp::random_hex(3)?);
         write_atomic(&self.mark_path(&id), before)?;
@@ -115,6 +122,7 @@ impl History {
             summary: one_line(&summary.into()),
             bytes_before: before.len(),
             bytes_after: after.len(),
+            after_hash: Some(hash_hex(after)),
         };
         self.index.entries.push(entry.clone());
         while self.index.entries.len() > MAX_ENTRIES {
@@ -149,12 +157,16 @@ impl History {
 
     /// Undo entry `id`: return the bytes to restore (its mark) and record the
     /// undo as a new entry whose own mark is `current`.
+    ///
+    /// Fails when `current` is not what entry `id` left, because restoring
+    /// the mark would then also throw away later changes.
     pub fn undo(
         &mut self,
         id: &str,
         current: &[u8],
         by: Author,
     ) -> anyhow::Result<(Vec<u8>, HistoryEntry)> {
+        self.reload()?;
         let target = self
             .index
             .entries
@@ -162,6 +174,7 @@ impl History {
             .find(|e| e.id == id)
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("no history entry `{id}`"))?;
+        self.check_undo(&target, current)?;
         let restored = self.mark(id)?;
         let entry = self.record(
             by,
@@ -175,6 +188,33 @@ impl History {
         Ok((restored, entry))
     }
 
+    /// Fail when `current` is not what `target` left.
+    pub fn check_undo(&self, target: &HistoryEntry, current: &[u8]) -> anyhow::Result<()> {
+        if let Some(hash) = &target.after_hash
+            && *hash != hash_hex(current)
+        {
+            anyhow::bail!(
+                "the file changed after \"{}\", so undoing it would also discard the later changes",
+                target.summary
+            );
+        }
+        Ok(())
+    }
+
+    /// The entry with `id`.
+    pub fn entry(&self, id: &str) -> Option<&HistoryEntry> {
+        self.index.entries.iter().find(|e| e.id == id)
+    }
+
+    fn reload(&mut self) -> anyhow::Result<()> {
+        match std::fs::read(self.dir.join("index.json")) {
+            Ok(bytes) => self.index = serde_json::from_slice(&bytes)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        Ok(())
+    }
+
     fn mark_path(&self, id: &str) -> PathBuf {
         self.dir.join("marks").join(format!("{id}.bin"))
     }
@@ -186,6 +226,10 @@ impl History {
         )?;
         Ok(())
     }
+}
+
+fn hash_hex(bytes: &[u8]) -> String {
+    format!("{:016x}", fnv64(bytes))
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -250,6 +294,41 @@ mod tests {
         let h = History::open(&data, path).unwrap();
         assert_eq!(h.entries().len(), 2);
         assert_eq!(h.mark(&undo.id).unwrap(), b"v2");
+    }
+
+    #[test]
+    fn undo_refuses_when_later_changes_would_be_lost() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = DataDir::new(tmp.path());
+        let mut h = History::open(&data, Path::new("/x/a.md")).unwrap();
+        let a = h
+            .record(agent(), EntryKind::Change, "A", b"0", b"1")
+            .unwrap();
+        let b = h
+            .record(agent(), EntryKind::Change, "B", b"1", b"2")
+            .unwrap();
+        // A is not the latest step: undoing it would drop B.
+        assert!(h.undo(&a.id, b"2", Author::Person).is_err());
+        // The person typed after B: undoing B would drop that.
+        assert!(h.undo(&b.id, b"2 typed", Author::Person).is_err());
+        let (restored, _) = h.undo(&b.id, b"2", Author::Person).unwrap();
+        assert_eq!(restored, b"1");
+        assert_eq!(h.last_undoable().unwrap().id, a.id);
+        h.undo(&a.id, b"1", Author::Person).unwrap();
+    }
+
+    #[test]
+    fn two_instances_do_not_overwrite_each_other() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = DataDir::new(tmp.path());
+        let path = Path::new("/x/a.md");
+        let mut one = History::open(&data, path).unwrap();
+        let mut two = History::open(&data, path).unwrap();
+        one.record(agent(), EntryKind::Change, "one", b"0", b"1")
+            .unwrap();
+        two.record(agent(), EntryKind::Change, "two", b"1", b"2")
+            .unwrap();
+        assert_eq!(History::open(&data, path).unwrap().entries().len(), 2);
     }
 
     #[test]

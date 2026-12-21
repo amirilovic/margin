@@ -106,13 +106,12 @@ pub fn hidden_reason(tool: &Value) -> Option<&'static str> {
     let Some(first) = words.first() else {
         return Some("has no name");
     };
-    if LIFECYCLE_VERBS.contains(&first.as_str()) {
+    // Verbs can come first (`save_as`) or last (`document_save`).
+    if words.iter().any(|w| LIFECYCLE_VERBS.contains(&w.as_str())) {
         return Some("opens, saves or exports documents");
     }
-    if DOCUMENT_VERBS.contains(&first.as_str())
-        && words[1..]
-            .iter()
-            .any(|w| DOCUMENT_NOUNS.contains(&w.as_str()))
+    if words.iter().any(|w| DOCUMENT_VERBS.contains(&w.as_str()))
+        && words.iter().any(|w| DOCUMENT_NOUNS.contains(&w.as_str()))
     {
         return Some("creates, switches or closes documents");
     }
@@ -164,6 +163,9 @@ fn name_words(name: &str) -> Vec<String> {
 pub struct FilteredTools {
     inner: Arc<dyn EditorTools>,
     doc_id: String,
+    /// Tool calls run one at a time: a read-compute-replace in one call must
+    /// not interleave with another call's edit.
+    calls: std::sync::Mutex<()>,
 }
 
 impl FilteredTools {
@@ -171,6 +173,7 @@ impl FilteredTools {
         Self {
             inner,
             doc_id: doc_id.into(),
+            calls: std::sync::Mutex::new(()),
         }
     }
 
@@ -211,6 +214,7 @@ impl FilteredTools {
         for key in doc_args_of(&original) {
             args.insert(key, Value::String(self.doc_id.clone()));
         }
+        let _one_at_a_time = crate::document::lock(&self.calls);
         self.inner.call(name, Value::Object(args))
     }
 }
@@ -382,7 +386,7 @@ impl EditorTools for TextDocumentTools {
                 if offset == text.len() && !text.is_empty() && !text.ends_with('\n') {
                     insert.insert(0, '\n');
                 }
-                if !insert.ends_with('\n') && offset < text.len() {
+                if !insert.ends_with('\n') {
                     insert.push('\n');
                 }
                 self.doc
@@ -401,7 +405,9 @@ impl EditorTools for TextDocumentTools {
                 let text = self.doc.text();
                 let range = selection.range;
                 let selected = text.get(range.clone()).unwrap_or_default();
-                let start_line = text[..range.start.min(text.len())].matches('\n').count() + 1;
+                let start_line = text
+                    .get(..range.start)
+                    .map_or(1, |before| before.matches('\n').count() + 1);
                 let end_line = start_line + selected.trim_end_matches('\n').matches('\n').count();
                 Ok(json!({
                     "text": selected,
@@ -504,7 +510,7 @@ mod tests {
         let (doc, t) = tools("no newline");
         t.call(INSERT_TEXT, json!({"line": 2, "text": "next"}))
             .unwrap();
-        assert_eq!(doc.text(), "no newline\nnext");
+        assert_eq!(doc.text(), "no newline\nnext\n");
     }
 
     #[test]
@@ -564,6 +570,11 @@ mod tests {
             "window_screenshot",
             "inspect_ui",
             "mouse_move",
+            "document_save",
+            "file_open",
+            "pdf_export",
+            "workbook_save_as",
+            "document_create",
         ];
         let mut list: Vec<Value> = names.iter().map(|n| tool(n)).collect();
         list.push(hidden_flag);

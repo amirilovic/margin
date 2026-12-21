@@ -13,6 +13,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::sync::mpsc;
 
@@ -98,7 +99,9 @@ pub struct FileChat {
     buffer: Arc<dyn TextBuffer>,
     session_id: String,
     start: SessionStart,
-    _endpoint: McpEndpoint,
+    endpoint: McpEndpoint,
+    /// The file's bytes as Margin last read or wrote them.
+    known_disk: Option<Vec<u8>>,
     events: mpsc::UnboundedReceiver<SessionEvent>,
     activity: mpsc::UnboundedReceiver<ToolActivity>,
     history: History,
@@ -225,13 +228,15 @@ impl FileChat {
         }
         store.save(&record)?;
 
+        let known_disk = std::fs::read(&path).ok();
         Ok(Self {
             path,
             conn,
             buffer,
             session_id,
             start,
-            _endpoint: endpoint,
+            endpoint,
+            known_disk,
             events,
             activity,
             history,
@@ -309,8 +314,30 @@ impl FileChat {
         text: &str,
         mut on_event: impl FnMut(&SessionEvent),
     ) -> anyhow::Result<TurnOutcome> {
+        // A change on disk since Margin last saw the file: reload it when the
+        // document has no unsaved edits; otherwise the turn's end treats it
+        // as a conflict.
+        let disk_now = std::fs::read(&self.path).ok();
+        if disk_now != self.known_disk
+            && let Some(disk) = &disk_now
+            && self.known_disk.as_deref() == Some(self.buffer.text().as_bytes())
+            && let Ok(text) = std::str::from_utf8(disk)
+        {
+            self.buffer.set_text(text)?;
+            self.buffer.saved();
+            self.known_disk = disk_now.clone();
+            self.emit(
+                SessionEvent::Notice {
+                    text: "Reloaded the file: it changed on disk since the last turn.".into(),
+                },
+                &mut on_event,
+            );
+        }
+        // The disk as Margin knows it. When the reload above did not happen
+        // because of unsaved edits, the disk differs from this and the end of
+        // the turn keeps the disk version in history before saving.
+        let disk_before = self.known_disk.clone();
         let mark = self.buffer.text().into_bytes();
-        let disk_before = std::fs::read(&self.path).ok();
         while self.activity.try_recv().is_ok() {}
 
         self.record.push_user(text);
@@ -328,15 +355,20 @@ impl FileChat {
             tokio::select! {
                 biased;
                 Some(event) = self.events.recv() => {
-                    self.record.apply(&event);
+                    self.apply(&event);
                     on_event(&event);
                 }
                 result = &mut prompt => break result,
             }
         };
+        // A tool call can still be running when the agent answers, for
+        // example after a cancel. Let it land before saving.
+        if !self.endpoint.wait_idle(Duration::from_secs(10)).await {
+            log::warn!("a Margin tool call was still running 10 s after the turn ended");
+        }
         // Updates sent before the prompt response are already queued.
         while let Ok(event) = self.events.try_recv() {
-            self.record.apply(&event);
+            self.apply(&event);
             on_event(&event);
         }
         let mut tools = Vec::new();
@@ -409,8 +441,21 @@ impl FileChat {
                     }
                 }
             } else {
+                // Keep the disk version in history before Margin's save
+                // replaces it, so it can be recovered.
                 outcome.external_conflict = true;
+                let doc_now = self.buffer.text().into_bytes();
+                let kept = self.history.record(
+                    Author::Agent {
+                        agent: self.conn.agent_id().to_string(),
+                    },
+                    EntryKind::Change,
+                    "Version on disk that Margin's save replaced",
+                    disk,
+                    &doc_now,
+                )?;
                 self.emit(SessionEvent::ExternalChangeConflict, on_event);
+                self.emit(SessionEvent::HistoryRecorded { entry: kept }, on_event);
             }
         }
 
@@ -422,6 +467,7 @@ impl FileChat {
                 outcome.saves += 1;
                 self.emit(SessionEvent::Saved { bytes: doc.len() }, on_event);
             }
+            self.known_disk = Some(doc.clone());
             self.buffer.saved();
             let entry = self.history.record(
                 Author::Agent {
@@ -439,13 +485,23 @@ impl FileChat {
     }
 
     fn emit(&mut self, event: SessionEvent, on_event: &mut impl FnMut(&SessionEvent)) {
-        self.record.apply(&event);
+        self.apply(&event);
         on_event(&event);
     }
 
+    /// Fold an event into the transcript and the chat's state.
+    fn apply(&mut self, event: &SessionEvent) {
+        if let SessionEvent::Models { models: Some(m) } = event {
+            self.models = Some(m.clone());
+        }
+        self.record.apply(event);
+    }
+
     /// Undo history entry `id`, or the newest change that is not undone yet.
+    /// Fails when the file changed after that entry.
     pub fn undo(&mut self, id: Option<&str>) -> anyhow::Result<HistoryEntry> {
         let entry = undo_in(&mut self.history, &self.path, &*self.buffer, id)?;
+        self.known_disk = Some(self.buffer.text().into_bytes());
         self.record.apply(&SessionEvent::HistoryRecorded {
             entry: entry.clone(),
         });
@@ -496,6 +552,10 @@ fn undo_in(
             .ok_or_else(|| anyhow::anyhow!("nothing to undo for {}", path.display()))?,
     };
     let current = buffer.text().into_bytes();
+    let entry = history
+        .entry(&target)
+        .ok_or_else(|| anyhow::anyhow!("no history entry `{target}`"))?;
+    history.check_undo(entry, &current)?;
     let restored = history.mark(&target)?;
     let text = String::from_utf8(restored.clone())
         .map_err(|_| anyhow::anyhow!("the snapshot is not UTF-8 text"))?;

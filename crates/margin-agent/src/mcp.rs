@@ -11,8 +11,10 @@
 //! socket path and token, and the server only exposes that file's document,
 //! so tools of one file cannot reach another.
 
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{EnvVariable, McpServer, McpServerStdio};
@@ -72,6 +74,7 @@ pub struct McpEndpoint {
     socket: PathBuf,
     token: String,
     accept_task: JoinHandle<()>,
+    in_flight: Arc<AtomicUsize>,
 }
 
 impl McpEndpoint {
@@ -85,16 +88,33 @@ impl McpEndpoint {
         let listener = UnixListener::bind(&socket)?;
         let token = random_hex(16)?;
         let expected = token.clone();
+        let owner = std::fs::metadata(&dir)?.uid();
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let server_in_flight = in_flight.clone();
         let accept_task = tokio::spawn(async move {
+            // Connection tasks live in this set, so aborting the accept task
+            // on drop also ends every open connection.
+            let mut connections = tokio::task::JoinSet::new();
             loop {
-                let Ok((stream, _)) = listener.accept().await else {
-                    break;
+                let stream = tokio::select! {
+                    accepted = listener.accept() => match accepted {
+                        Ok((stream, _)) => stream,
+                        Err(_) => break,
+                    },
+                    Some(_) = connections.join_next(), if !connections.is_empty() => continue,
                 };
-                let tools = tools.clone();
-                let activity = activity.clone();
+                // Only processes of the user who owns the socket folder.
+                if stream.peer_cred().map(|c| c.uid()).ok() != Some(owner) {
+                    continue;
+                }
+                let server = DocumentServer {
+                    tools: tools.clone(),
+                    activity: activity.clone(),
+                    in_flight: server_in_flight.clone(),
+                };
                 let expected = expected.clone();
-                tokio::spawn(async move {
-                    if let Err(e) = serve_connection(stream, &expected, tools, activity).await {
+                connections.spawn(async move {
+                    if let Err(e) = serve_connection(stream, &expected, server).await {
                         log::warn!("margin mcp connection ended: {e:#}");
                     }
                 });
@@ -105,7 +125,21 @@ impl McpEndpoint {
             socket,
             token,
             accept_task,
+            in_flight,
         })
+    }
+
+    /// Wait until no tool call is running, for at most `timeout`. Returns
+    /// whether the server is idle.
+    pub async fn wait_idle(&self, timeout: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + timeout;
+        while self.in_flight.load(Ordering::SeqCst) > 0 {
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        true
     }
 
     pub fn socket_path(&self) -> &Path {
@@ -139,8 +173,7 @@ impl Drop for McpEndpoint {
 async fn serve_connection(
     mut stream: UnixStream,
     expected: &str,
-    tools: Arc<FilteredTools>,
-    activity: mpsc::UnboundedSender<ToolActivity>,
+    server: DocumentServer,
 ) -> anyhow::Result<()> {
     let token = tokio::time::timeout(Duration::from_secs(5), read_token_line(&mut stream))
         .await
@@ -149,7 +182,6 @@ async fn serve_connection(
         let _ = stream.shutdown().await;
         anyhow::bail!("wrong token");
     }
-    let server = DocumentServer { tools, activity };
     let running = rmcp::serve_server(server, stream).await?;
     running.waiting().await?;
     Ok(())
@@ -181,6 +213,23 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 struct DocumentServer {
     tools: Arc<FilteredTools>,
     activity: mpsc::UnboundedSender<ToolActivity>,
+    in_flight: Arc<AtomicUsize>,
+}
+
+/// Counts a running tool call until dropped.
+struct InFlight(Arc<AtomicUsize>);
+
+impl InFlight {
+    fn start(counter: &Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Self(counter.clone())
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl DocumentServer {
@@ -229,6 +278,7 @@ impl ServerHandler for DocumentServer {
         request: CallToolRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        let _in_flight = InFlight::start(&self.in_flight);
         let name = request.name.to_string();
         let Some(tool) = self.tools.visible_tool(&name) else {
             return Err(ErrorData::invalid_params(

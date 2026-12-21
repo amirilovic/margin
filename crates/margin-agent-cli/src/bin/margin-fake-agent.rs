@@ -325,7 +325,13 @@ async fn run_turn(
             _ => "Permission answer: cancelled.".into(),
         }
     } else if lower.contains("fs-write") {
-        let path = document.ok_or_else(|| anyhow::anyhow!("no document in the prompt"))?;
+        let mut path = document.ok_or_else(|| anyhow::anyhow!("no document in the prompt"))?;
+        // `alias`: write through /var instead of /private/var, the same file.
+        if lower.contains("alias")
+            && let Ok(rest) = path.strip_prefix("/private")
+        {
+            path = PathBuf::from("/").join(rest);
+        }
         let disk_before = std::fs::read_to_string(&path).unwrap_or_default();
         let read = cx
             .send_request(ReadTextFileRequest::new(session.clone(), path.clone()))
@@ -358,6 +364,23 @@ async fn run_turn(
         format!(
             "Wrote the document twice with fs/write_text_file. Disk unchanged during the turn: {disk_unchanged}. Write elsewhere allowed: {elsewhere}."
         )
+    } else if lower.contains("mixed") {
+        // An MCP edit and a shell edit in the same turn.
+        let path = document.ok_or_else(|| anyhow::anyhow!("no document in the prompt"))?;
+        with_mcp(&live.mcp, async |client| {
+            let mut args = serde_json::Map::new();
+            args.insert("line".into(), json!(1));
+            args.insert("text".into(), json!("Inserted through MCP.\n"));
+            client
+                .call_tool(CallToolRequestParams::new("insert_text").with_arguments(args))
+                .await?;
+            Ok(())
+        })
+        .await?;
+        let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+        text.push_str("Appended by the shell.\n");
+        std::fs::write(&path, text)?;
+        "Edited through MCP and the shell.".into()
     } else if lower.contains("shell") {
         let path = document.ok_or_else(|| anyhow::anyhow!("no document in the prompt"))?;
         tool_call(cx, session, "sh-1", "echo >> file", ToolKind::Execute);

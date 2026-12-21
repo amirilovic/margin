@@ -41,9 +41,10 @@ pub trait PermissionPolicy: Send + Sync {
     fn decide(&self, ask: PermissionAsk) -> BoxFuture<Decision>;
 
     /// Whether the agent may read `path`, which is not the open document,
-    /// through `fs/read_text_file`.
-    fn allow_read(&self, _document: &Path, _path: &Path) -> bool {
-        true
+    /// through `fs/read_text_file`. `path` is canonical. The default allows
+    /// files in the document's folder and below.
+    fn allow_read(&self, document: &Path, path: &Path) -> bool {
+        document.parent().is_some_and(|dir| path.starts_with(dir))
     }
 
     /// Whether the agent may write `path`, which is not the open document,
@@ -53,19 +54,15 @@ pub trait PermissionPolicy: Send + Sync {
     }
 }
 
-/// The CLI's policy: allow edits to the open document, calls to Margin's MCP
-/// tools and tools that only read (`read`, `search`, `think`). Reject
-/// everything else, and every write outside the document.
+/// The CLI's policy: allow edits to the open document and calls to Margin's
+/// MCP tools. Reject everything else, and every write outside the document.
+/// Reads through `fs/read_text_file` are limited to the document's folder.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AutoPolicy;
 
 impl PermissionPolicy for AutoPolicy {
     fn decide(&self, ask: PermissionAsk) -> BoxFuture<Decision> {
-        let read_only = matches!(
-            ask.request.tool_call.fields.kind,
-            Some(ToolKind::Read | ToolKind::Search | ToolKind::Think)
-        );
-        let decision = if ask.is_document_edit || read_only {
+        let decision = if ask.is_document_edit {
             Decision::Allow
         } else {
             Decision::Reject
@@ -77,6 +74,14 @@ impl PermissionPolicy for AutoPolicy {
 /// Whether a permission request edits only `document` or calls a Margin tool.
 pub fn is_document_edit(document: &Path, request: &RequestPermissionRequest) -> bool {
     let fields = &request.tool_call.fields;
+    // The title is free text from the agent, so a Margin tool name in it only
+    // counts for kinds that cannot run commands or touch other files.
+    if matches!(
+        fields.kind,
+        Some(ToolKind::Execute | ToolKind::Delete | ToolKind::Move | ToolKind::Fetch)
+    ) {
+        return false;
+    }
     let margin_prefix = format!("mcp__{SERVER_NAME}__");
     let names = [fields.title.as_deref(), fields.name.as_deref()];
     if names
@@ -207,6 +212,12 @@ mod tests {
         assert!(is_document_edit(&doc, &margin_tool));
         let shell = request(ToolCallUpdateFields::new().kind(ToolKind::Execute));
         assert!(!is_document_edit(&doc, &shell));
+        let disguised = request(
+            ToolCallUpdateFields::new()
+                .kind(ToolKind::Execute)
+                .title("mcp__margin__insert_text; rm -rf ~".to_string()),
+        );
+        assert!(!is_document_edit(&doc, &disguised));
     }
 
     #[test]

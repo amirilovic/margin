@@ -63,6 +63,11 @@ impl Routes {
             }
             None => {
                 let mut pending = lock(&self.pending);
+                // Bounded: a few sessions that are still being set up.
+                if pending.len() >= 16 && !pending.contains_key(notification.session_id.0.as_ref())
+                {
+                    return;
+                }
                 let list = pending
                     .entry(notification.session_id.0.to_string())
                     .or_default();
@@ -105,7 +110,11 @@ impl AgentConnection {
 
         let routes = Arc::new(Routes::default());
         let (jobs_tx, mut jobs_rx) = mpsc::unbounded_channel::<Job>();
-        let (init_tx, init_rx) = oneshot::channel();
+        let (init_tx, init_rx) = oneshot::channel::<anyhow::Result<InitializeResponse>>();
+        // Shared so the task can report a connection error that ends it
+        // before `initialize` was answered.
+        let init_tx = Arc::new(Mutex::new(Some(init_tx)));
+        let task_init_tx = init_tx.clone();
 
         let notify_routes = routes.clone();
         let read_routes = routes.clone();
@@ -189,7 +198,9 @@ impl AgentConnection {
                         .block_task()
                         .await;
                     let ok = init.is_ok();
-                    let _ = init_tx.send(init.map_err(|e| anyhow::anyhow!("initialize: {e}")));
+                    if let Some(tx) = lock(&init_tx).take() {
+                        let _ = tx.send(init.map_err(|e| anyhow::anyhow!("initialize: {e}")));
+                    }
                     if !ok {
                         return Ok(());
                     }
@@ -201,6 +212,11 @@ impl AgentConnection {
                 .await;
             if let Err(e) = result {
                 log::warn!("agent {task_agent_id} connection ended: {e}");
+                if let Some(tx) = lock(&task_init_tx).take() {
+                    let _ = tx.send(Err(anyhow::anyhow!(
+                        "agent {task_agent_id} failed to start: {e}"
+                    )));
+                }
             }
         });
 
@@ -413,11 +429,12 @@ fn handle_read(
     let text = if same_file(&route.document, &req.path) {
         route.buffer.text()
     } else {
-        if !policy.allow_read(&route.document, &req.path) {
+        let path = crate::policy::canonical(&req.path);
+        if !policy.allow_read(&route.document, &path) {
             return Err(agent_client_protocol::Error::invalid_params()
                 .data(format!("reading {} is not allowed", req.path.display())));
         }
-        std::fs::read_to_string(&req.path).map_err(|e| {
+        read_regular_file(&path).map_err(|e| {
             agent_client_protocol::Error::internal_error()
                 .data(format!("{}: {e}", req.path.display()))
         })?
@@ -460,6 +477,24 @@ fn handle_write(
         agent_client_protocol::Error::internal_error().data(format!("{}: {e}", req.path.display()))
     })?;
     Ok(WriteTextFileResponse::new())
+}
+
+/// Largest file `fs/read_text_file` returns, other than the open document.
+const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Read a regular file of at most [`MAX_READ_BYTES`]. Devices and FIFOs
+/// would block or never end, so they are refused.
+fn read_regular_file(path: &Path) -> std::io::Result<String> {
+    let meta = std::fs::metadata(path)?;
+    if !meta.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    if meta.len() > MAX_READ_BYTES {
+        return Err(std::io::Error::other(format!(
+            "larger than {MAX_READ_BYTES} bytes"
+        )));
+    }
+    std::fs::read_to_string(path)
 }
 
 /// A `file://` URI for an absolute path, percent-encoding everything but
