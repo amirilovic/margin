@@ -31,6 +31,9 @@ This file is the source of truth for the first implementation round. Read it wit
 | T3b Chat UI per tab | `app/chat` | 3 | after T2 and T3a are merged |
 | T4 Board editor (FigCraft boards) | `ext/boards` | 4 | after T3b is merged |
 | T5 Board tab shows one file, no FigCraft chrome | `ext/boards-chrome` | 4 | after T4 is merged |
+| T6 WordCraft documents | `ext/wordcraft` | 4 | with T5; final checks after T5 is merged |
+| T7 GridCraft spreadsheets | `ext/gridcraft` | 4 | with T5; final checks after T5 is merged |
+| T8 DeckCraft presentations | `ext/deckcraft` | 4 | with T5; final checks after T5 is merged |
 
 Each task works in its own git worktree on its branch, commits there and reports to the coordinator. The coordinator reviews and merges into `main`. There is no remote.
 
@@ -236,6 +239,8 @@ Scope:
    - From extensions: each extension declares what it creates in `margin-extension.json` (a `create` list with a label, an extension and how to make an empty file: a template file shipped with the extension, or an empty `init` the editor fills in). FigCraft declares Board (`.figcraft`).
    Choosing a type shows the macOS Save panel (name and folder, with "Untitled" and the extension filled in), creates the file on disk, and opens it in a new tab with its own chat. A tab is always a file on disk, so auto-save and history work from the first agent turn. ⌘N opens the same menu. Document the `create` field in `PROTOCOL.md`.
 
+9. FigCraft design files too, not only boards. A `.figcraft` file of the design kind, and a Figma `.fig` file, open in the same extension. A design tab keeps what design work needs: the canvas, the toolbar, the Layers panel on the left and the Design panel on the right (with FigCraft's own Prototype and Inspect tabs inside it). It drops the same app chrome as boards: FigCraft's file tabs, home, "+", the rail entries that open other files or libraries outside this file, FigCraft's AI agent, Share and avatars. `.fig` works like `.jam`: FigCraft opens it, and the first save writes `<name>.figcraft` next to it. The "+" menu offers both Board and Design file.
+
 Acceptance scenarios:
 
 - Given `retro.figcraft` opens in Margin, then the tab shows only the canvas and the bottom board toolbar: no FigCraft tabs, home button, "+", left rail, panels, Share or avatars. Capture it in light and dark.
@@ -246,4 +251,44 @@ Acceptance scenarios:
 - Given a board tab has focus, when the person presses ⌘S, then Margin saves the board (the dirty mark clears and the file on disk changes) and FigCraft opens no dialog or tab. The same keys still work in Markdown and code tabs and from the File menu.
 - Given the "+" button after the last tab, when the person clicks it or presses ⌘N, then a menu lists Markdown, Plain text, the code languages and Board, each with its icon. Choosing Board and a name in the Save panel creates `<name>.figcraft` on disk, which opens as an empty board in a new tab, and FigCraft opens it again.
 - Given the Save panel is cancelled, then no file and no tab are created.
+- Given a design-kind `.figcraft` (for example FigCraft's mobile-app template), when it opens, then the tab shows the canvas, toolbar, Layers and Design panels, and none of FigCraft's tabs, home, AI agent, Share or avatars; the agent can change a layer through Margin's chat, and undo works.
+- Given a `.fig` file, then it opens as a design, and the first save writes `<name>.figcraft` next to it and leaves the `.fig` unchanged.
 - Given everything T4 covered (drag, type, save, the agent turn, undo, the selection chip, two board tabs, `.jam`, restart), then it still passes. Rerun T4's `board-scenarios.sh`.
+
+---
+
+## T6, T7, T8: WordCraft, GridCraft and DeckCraft in a tab (step 4)
+
+Goal: Word documents, spreadsheets and presentations open in Margin tabs the way boards do after T5. Each tab is an editor for that one file: the ArtCraft app's own ribbon, panels and canvas, and none of its app chrome. The file's chat edits it through the app's MCP tools, every agent turn is saved and can be undone, and the person's selection goes to the chat as a chip.
+
+One task per editor, each in its own worktree and agent:
+
+| Task | Extension | Opens | "+" menu entry | Selection chip | Band glue to port |
+|---|---|---|---|---|---|
+| T6 | WordCraft | `.docx`, `.odt`, `.rtf` | Document (`.docx`) | `Paragraph 4`, or a heading's text | `band-extensions/extensions/wordcraft/app` (945 lines) |
+| T7 | GridCraft | `.xlsx`, `.csv` | Spreadsheet (`.xlsx`) | `Budget!F5:F14` | `band-extensions/extensions/gridcraft/app` (1,380 lines) |
+| T8 | DeckCraft | `.pptx` | Presentation (`.pptx`) | `Slide 2 · Title` | `band-extensions/extensions/deckcraft/app` (867 lines) |
+
+What exists: T4's `margin-editor-protocol`, `editors/margin-editor` and the host side in `crates/margin`; `extensions/figcraft` as the worked example (README, manifest, `tools.json`, single-document handling, tool restrictions); T5's work on chrome, Margin's shortcuts and the `create` manifest field, which is in progress on `ext/boards-chrome`.
+
+Scope, for each editor:
+
+1. `extensions/<name>/`: its own Cargo workspace and lock, excluded from the root workspace, with the app as git dependencies at its latest release (WordCraft 0.21.0, GridCraft 0.20.0, DeckCraft 0.20.0, or newer) and the egui it requires. Binary `<name>-margin`, `margin-extension.json` with selectors and a `create` entry, and a generated `tools.json` where every tool sets `readOnlyHint`.
+2. Port Band's `editor.rs` and `mcp.rs` to the margin-editor `Editor` trait; drop `web.rs`.
+3. One document per editor instance, for good: block every way the app creates, opens, switches or closes documents (menus, shortcuts, start screen, templates, drops, its commands from input). Margin's shortcuts are handled by Margin.
+4. No app chrome: the app's own document tabs, home or start screen, File or Backstage menu, title bar, and any built-in AI agent or AI panel. Keep the ribbon, the formula bar (GridCraft), the slide thumbnails (DeckCraft), panels and the status bar inside the document if the app has one for the document (zoom, page count). Prefer the app's own switches; where none exists, carry the smallest patch under `extensions/<name>/vendor/` with `[patch]` and record the diff in `vendor/PATCHES.md`. Do not fork or push anything.
+5. Agent tools: hide `agent: false`, open, save, export, new-document, document-list and window-driving tools (click, key, pointer, UI inspection, window screenshots); refuse `execute`, `run_command` and `batch` steps that open, save, export or create files, as T4 does for FigCraft. Keep the rest (for WordCraft roughly `get_text`, `inspect_document`, `render_page`, `select_text`, `type_text`, `list_commands`, `execute`, `batch`, `undo`; for GridCraft `inspect_workbook`, `read_range`, `get_cell`, `evaluate_formula`, `list_functions`, `write_range`, `set_cell`, `format_range`, `insert_chart`, `create_table`, `sort_range`, `filter`, `list_commands`, `execute_command`; for DeckCraft `inspect_document`, `inspect_slide`, `render_slide`, `go_to_slide`, `add_slide`, `add_shape`, `add_text_box`, `set_text`, `insert_picture`, `insert_table`, `insert_chart`, `select`, `type_text`, `list_commands`, `run_command`, `batch`).
+6. Formats the app opens but cannot write go to a sibling file on first save, as `.jam` does (for example `.rtf` or `.odt` to `.docx` if WordCraft can't write them; `.csv` stays `.csv` if GridCraft writes it).
+7. Selection: report it with `address`, `label` and `viewRect`, so the chip and the "In chat" outline work.
+
+Acceptance scenarios, for each editor (use small real files: `/tmp/memtest/{doc.docx,sheet.xlsx,deck.pptx}`, Band's fixtures, or the app's samples):
+
+- Given a file of the type, when it opens, then the tab shows the document with the app's ribbon and panels and none of its app chrome or AI agent, in light and dark; first frame within 300 ms of a warm start.
+- Given the person edits it (typing, including Option+e then e), then the dirty mark shows and ⌘S writes a file the app and the standalone app open again with the change.
+- Given the person asks the real Claude Code agent for a change (T6: rewrite a paragraph and make a heading; T7: total a column and format it as currency; T8: add a slide with a title and three bullets), then the change shows live, the file is saved after the turn, the Edited card appears, and Undo returns the file and the shown document to the bytes before.
+- Given a selection, then the composer shows its chip, the prompt carries it, and the outline sits on it.
+- Given ⌘N, ⌘O, ⌘T or ⌘W with the tab focused, then the app opens or switches nothing and Margin's own action runs.
+- Given two files of the type, then one process serves both, and each chat reaches only its own file.
+- Given the process is killed, then the tab shows the stopped state and Restart reopens the file.
+- Given the "+" menu (after T5 is merged), then the entry creates an empty file of the type through the Save panel and opens it.
+- Given nothing changes for 10 s, then the process uses 0% CPU; record its footprint with one and with two files.
