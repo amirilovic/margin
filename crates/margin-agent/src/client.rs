@@ -323,7 +323,23 @@ impl AgentConnection {
         text: &str,
         document: Option<&Path>,
     ) -> anyhow::Result<PromptResponse> {
+        self.prompt_with_context(session_id, text, None, document)
+            .await
+    }
+
+    /// Like [`Self::prompt`], with an extra text block that describes the
+    /// context the person attached, such as their selection.
+    pub async fn prompt_with_context(
+        &self,
+        session_id: &str,
+        text: &str,
+        context: Option<&str>,
+        document: Option<&Path>,
+    ) -> anyhow::Result<PromptResponse> {
         let mut blocks = vec![ContentBlock::Text(TextContent::new(text))];
+        if let Some(context) = context {
+            blocks.push(ContentBlock::Text(TextContent::new(context)));
+        }
         if let Some(path) = document {
             let name = path
                 .file_name()
@@ -377,7 +393,7 @@ impl Drop for AgentConnection {
 /// Agent processes by agent id. One process serves every session of an
 /// agent when its spec allows several sessions.
 pub struct AgentPool {
-    registry: crate::registry::Registry,
+    registry: Mutex<crate::registry::Registry>,
     policy: Arc<dyn PermissionPolicy>,
     running: tokio::sync::Mutex<HashMap<String, Arc<AgentConnection>>>,
 }
@@ -385,22 +401,29 @@ pub struct AgentPool {
 impl AgentPool {
     pub fn new(registry: crate::registry::Registry, policy: Arc<dyn PermissionPolicy>) -> Self {
         Self {
-            registry,
+            registry: Mutex::new(registry),
             policy,
             running: tokio::sync::Mutex::new(HashMap::new()),
         }
     }
 
-    pub fn registry(&self) -> &crate::registry::Registry {
-        &self.registry
+    /// A copy of the registry the pool starts agents from.
+    pub fn registry(&self) -> crate::registry::Registry {
+        lock(&self.registry).clone()
+    }
+
+    /// Replace the registry, for example after the agents config changed.
+    /// Running agents keep running; new connections use the new specs.
+    pub fn set_registry(&self, registry: crate::registry::Registry) {
+        *lock(&self.registry) = registry;
     }
 
     /// The running process for `agent_id`, starting it if needed. Agents
     /// that serve only one session get a new process each time.
     pub async fn connect(&self, agent_id: &str) -> anyhow::Result<Arc<AgentConnection>> {
-        let spec = self
-            .registry
+        let spec = lock(&self.registry)
             .get(agent_id)
+            .cloned()
             .ok_or_else(|| anyhow::anyhow!("unknown agent `{agent_id}`"))?;
         let launch = spec
             .resolve()

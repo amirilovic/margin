@@ -32,6 +32,8 @@ serde.workspace = true
 serde_json.workspace = true
 notify.workspace = true
 futures.workspace = true
+tokio.workspace = true
+margin-agent = { path = "../margin-agent" }
 
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 

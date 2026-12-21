@@ -16,6 +16,10 @@ use crate::events::{PlanItem, SessionEvent, ToolStatus};
 pub enum TranscriptItem {
     User {
         text: String,
+        /// The label of the context that went with the prompt, for example
+        /// `Lines 14–18`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<String>,
     },
     Agent {
         text: String,
@@ -64,7 +68,15 @@ impl ChatRecord {
 
     /// Add the person's prompt.
     pub fn push_user(&mut self, text: &str) {
-        self.items.push(TranscriptItem::User { text: text.into() });
+        self.push_user_with_context(text, None);
+    }
+
+    /// Add the person's prompt and the label of the context sent with it.
+    pub fn push_user_with_context(&mut self, text: &str, context: Option<&str>) {
+        self.items.push(TranscriptItem::User {
+            text: text.into(),
+            context: context.map(str::to_string),
+        });
     }
 
     /// Fold an event into the transcript. Message and thought chunks join the

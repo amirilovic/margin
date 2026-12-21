@@ -47,6 +47,62 @@ impl FileChatOptions {
     }
 }
 
+/// Context the person attached to a prompt, such as their selection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptContext {
+    /// Short label shown in the chat, for example `Lines 14–18`.
+    pub label: String,
+    /// What the agent receives as an extra text block with the prompt.
+    pub text: String,
+}
+
+impl PromptContext {
+    /// The person's selection in a text document: `range` is a byte range
+    /// into `text`. The label names the lines, the agent gets the lines and
+    /// the selected text.
+    pub fn selection(file_name: &str, text: &str, range: std::ops::Range<usize>) -> Option<Self> {
+        if range.start >= range.end
+            || range.end > text.len()
+            || !text.is_char_boundary(range.start)
+            || !text.is_char_boundary(range.end)
+        {
+            return None;
+        }
+        let (first, last) = selection_lines(text, &range);
+        let label = if first == last {
+            format!("Line {first}")
+        } else {
+            format!("Lines {first}\u{2013}{last}")
+        };
+        let lines = if first == last {
+            format!("line {first}")
+        } else {
+            format!("lines {first}-{last}")
+        };
+        Some(Self {
+            text: format!(
+                "The person selected {lines} of {file_name} (bytes {}..{}):\n```\n{}\n```",
+                range.start,
+                range.end,
+                &text[range.clone()]
+            ),
+            label,
+        })
+    }
+}
+
+/// The 1-based first and last line a byte range covers. A selection that
+/// ends at the start of a line does not count that line.
+pub fn selection_lines(text: &str, range: &std::ops::Range<usize>) -> (usize, usize) {
+    let line_at = |offset: usize| text[..offset].matches('\n').count() + 1;
+    let first = line_at(range.start);
+    let mut end = range.end;
+    if end > range.start && text[..end].ends_with('\n') {
+        end -= 1;
+    }
+    (first, line_at(end).max(first))
+}
+
 /// What happened in a turn.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TurnOutcome {
@@ -312,6 +368,17 @@ impl FileChat {
     pub async fn prompt(
         &mut self,
         text: &str,
+        on_event: impl FnMut(&SessionEvent),
+    ) -> anyhow::Result<TurnOutcome> {
+        self.prompt_with_context(text, None, on_event).await
+    }
+
+    /// Run one turn with context the person attached, such as their
+    /// selection. The transcript keeps the context's label.
+    pub async fn prompt_with_context(
+        &mut self,
+        text: &str,
+        context: Option<&PromptContext>,
         mut on_event: impl FnMut(&SessionEvent),
     ) -> anyhow::Result<TurnOutcome> {
         // A change on disk since Margin last saw the file: reload it when the
@@ -332,6 +399,12 @@ impl FileChat {
                 },
                 &mut on_event,
             );
+        } else if disk_now != self.known_disk
+            && disk_now.as_deref() == Some(self.buffer.text().as_bytes())
+        {
+            // The disk already holds the document, for example after the
+            // person saved in the editor. Nothing to reconcile.
+            self.known_disk = disk_now.clone();
         }
         // The disk as Margin knows it. When the reload above did not happen
         // because of unsaved edits, the disk differs from this and the end of
@@ -340,16 +413,23 @@ impl FileChat {
         let mark = self.buffer.text().into_bytes();
         while self.activity.try_recv().is_ok() {}
 
-        self.record.push_user(text);
+        self.record
+            .push_user_with_context(text, context.map(|c| c.label.as_str()));
         self.store.save(&self.record)?;
 
         let conn = self.conn.clone();
         let session_id = self.session_id.clone();
         let prompt_text = text.to_string();
+        let context_text = context.map(|c| c.text.clone());
         let document = self.path.clone();
         let mut prompt = tokio::spawn(async move {
-            conn.prompt(&session_id, &prompt_text, Some(&document))
-                .await
+            conn.prompt_with_context(
+                &session_id,
+                &prompt_text,
+                context_text.as_deref(),
+                Some(&document),
+            )
+            .await
         });
         let response = loop {
             tokio::select! {
@@ -510,6 +590,20 @@ impl FileChat {
     }
 }
 
+impl FileChat {
+    /// Put `bytes` back as the document, for example the version the file
+    /// had when it was opened, and record it as a step by the person.
+    pub fn restore(&mut self, bytes: &[u8], summary: &str) -> anyhow::Result<HistoryEntry> {
+        let entry = restore_in(&mut self.history, &self.path, &*self.buffer, bytes, summary)?;
+        self.known_disk = Some(bytes.to_vec());
+        self.record.apply(&SessionEvent::HistoryRecorded {
+            entry: entry.clone(),
+        });
+        self.store.save(&self.record)?;
+        Ok(entry)
+    }
+}
+
 impl Drop for FileChat {
     fn drop(&mut self) {
         self.conn.unregister(&self.session_id);
@@ -538,6 +632,47 @@ pub fn undo(
     Ok(entry)
 }
 
+/// Restore without an agent: write `bytes` into `buffer` and `path` and
+/// record the step as the person's. See [`FileChat::restore`].
+pub fn restore(
+    data: &DataDir,
+    path: &Path,
+    buffer: &dyn TextBuffer,
+    bytes: &[u8],
+    summary: &str,
+) -> anyhow::Result<HistoryEntry> {
+    let path = canonical(path);
+    let mut history = History::open(data, &path)?;
+    let entry = restore_in(&mut history, &path, buffer, bytes, summary)?;
+    let store = ChatStore::new(data);
+    if let Some(mut record) = store.load(&path)? {
+        record.apply(&SessionEvent::HistoryRecorded {
+            entry: entry.clone(),
+        });
+        store.save(&record)?;
+    }
+    Ok(entry)
+}
+
+fn restore_in(
+    history: &mut History,
+    path: &Path,
+    buffer: &dyn TextBuffer,
+    bytes: &[u8],
+    summary: &str,
+) -> anyhow::Result<HistoryEntry> {
+    let text =
+        std::str::from_utf8(bytes).map_err(|_| anyhow::anyhow!("the version is not UTF-8 text"))?;
+    let current = buffer.text().into_bytes();
+    if current == bytes {
+        anyhow::bail!("the file already is that version");
+    }
+    write_atomic(path, bytes)?;
+    buffer.set_text(text)?;
+    buffer.saved();
+    history.record(Author::Person, EntryKind::Change, summary, &current, bytes)
+}
+
 fn undo_in(
     history: &mut History,
     path: &Path,
@@ -564,4 +699,43 @@ fn undo_in(
     buffer.saved();
     let (_, entry) = history.undo(&target, &current, Author::Person)?;
     Ok(entry)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use crate::document::MemoryDocument;
+
+    #[test]
+    fn selection_labels_name_the_lines() {
+        let text = "one\ntwo\nthree\nfour\n";
+        // "two\nthree\n" ends at the start of line 4, which does not count.
+        let ctx = PromptContext::selection("a.md", text, 4..14).unwrap();
+        assert_eq!(ctx.label, "Lines 2\u{2013}3");
+        assert!(ctx.text.contains("lines 2-3 of a.md"));
+        assert!(ctx.text.contains("two\nthree\n"));
+        assert_eq!(
+            PromptContext::selection("a.md", text, 5..6).unwrap().label,
+            "Line 2"
+        );
+        assert!(PromptContext::selection("a.md", text, 3..3).is_none());
+        assert!(PromptContext::selection("a.md", text, 3..99).is_none());
+    }
+
+    #[test]
+    fn restore_writes_the_version_and_records_a_person_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::new(dir.path().join("data"));
+        let path = dir.path().join("a.md");
+        std::fs::write(&path, "new\n").unwrap();
+        let doc = MemoryDocument::new("new\n");
+        let entry = restore(&data, &path, &doc, b"old\n", "Restored").unwrap();
+        assert_eq!(entry.by, Author::Person);
+        assert_eq!(std::fs::read(&path).unwrap(), b"old\n");
+        assert_eq!(doc.text(), "old\n");
+        let history = History::open(&data, &canonical(&path)).unwrap();
+        assert_eq!(history.mark(&entry.id).unwrap(), b"new\n");
+        assert!(restore(&data, &path, &doc, b"old\n", "Restored").is_err());
+    }
 }

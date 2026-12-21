@@ -376,7 +376,7 @@ fn print_record(record: &margin_agent::chat_store::ChatRecord, json: bool) -> an
     println!("[transcript] {} items", record.items.len());
     for item in &record.items {
         match item {
-            TranscriptItem::User { text } => println!("  you: {text}"),
+            TranscriptItem::User { text, .. } => println!("  you: {text}"),
             TranscriptItem::Agent { text } => println!("  agent: {text}"),
             TranscriptItem::Thought { text } => println!("  thought: {text}"),
             TranscriptItem::ToolCall { title, status, .. } => {

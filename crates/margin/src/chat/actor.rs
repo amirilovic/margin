@@ -1,0 +1,202 @@
+//! The tokio side of one tab's chat.
+//!
+//! One task per chat owns the [`FileChat`] and runs commands from the
+//! [`super::ChatPanel`] one at a time: prompts, model and agent changes,
+//! undo and restore. It reports back through [`Update`]s, which the panel
+//! applies on the GPUI thread. The agent connects on the first prompt, so
+//! restored tabs cost nothing until they are used.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use futures::channel::mpsc::UnboundedSender;
+use margin_agent::chat_store::{ChatRecord, ChatStore};
+use margin_agent::client::AgentPool;
+use margin_agent::events::ModelSelector;
+use margin_agent::file_chat::{self, Canceller, SessionStart};
+use margin_agent::history::HistoryEntry;
+use margin_agent::{
+    FileChat, FileChatOptions, PromptContext, SessionEvent, TextBuffer, TurnOutcome,
+};
+use tokio::sync::mpsc;
+
+use crate::agents::PermissionRequest;
+
+/// What the panel asks its chat to do.
+pub enum Command {
+    Prompt {
+        text: String,
+        context: Option<PromptContext>,
+        agent: String,
+    },
+    /// Pick a model. Applied now when the session is open, otherwise when it
+    /// opens.
+    SetModel(String),
+    /// Hand the chat to another agent: the transcript stays, the next prompt
+    /// starts a new session.
+    SwitchAgent { agent: String, name: String },
+    /// Undo a history entry, or the newest undoable one.
+    Undo(Option<String>),
+    /// Put back the version the file had when it was opened.
+    Restore { bytes: Vec<u8>, summary: String },
+}
+
+/// What the chat reports back.
+pub enum Update {
+    /// The agent is starting or the session is opening.
+    Connecting,
+    /// The session is open.
+    Opened {
+        agent: String,
+        models: Option<ModelSelector>,
+        canceller: Canceller,
+        start: SessionStart,
+    },
+    /// A session event, as it streams in.
+    Event(SessionEvent),
+    /// The turn ended.
+    TurnDone(Result<TurnOutcome, String>),
+    /// The model selector changed.
+    Models(Option<ModelSelector>),
+    /// An undo finished or was refused.
+    Undone(Result<HistoryEntry, String>),
+    /// A restore finished or was refused.
+    Restored(Result<HistoryEntry, String>),
+    /// The agent changed and the notice was saved to the transcript.
+    Switched { notice: String },
+    /// A permission request the policy left to the person.
+    Permission(PermissionRequest),
+}
+
+/// Everything the task needs. Built on the GPUI side, moved to tokio.
+pub struct ActorSetup {
+    pub path: PathBuf,
+    pub buffer: Arc<dyn TextBuffer>,
+    pub pool: Arc<AgentPool>,
+    pub options: FileChatOptions,
+    pub updates: UnboundedSender<Update>,
+}
+
+pub async fn run(setup: ActorSetup, mut commands: mpsc::UnboundedReceiver<Command>) {
+    let ActorSetup {
+        path,
+        buffer,
+        pool,
+        options,
+        updates,
+    } = setup;
+    let send = |update: Update| {
+        let _ = updates.unbounded_send(update);
+    };
+    let mut chat: Option<FileChat> = None;
+    let mut wanted_model: Option<String> = None;
+    while let Some(command) = commands.recv().await {
+        match command {
+            Command::Prompt {
+                text,
+                context,
+                agent,
+            } => {
+                if chat.as_ref().is_none_or(|c| c.agent_id() != agent) {
+                    chat = None;
+                    send(Update::Connecting);
+                    match open(&pool, &agent, &path, &buffer, &options).await {
+                        Ok(opened) => {
+                            send(Update::Opened {
+                                agent: agent.clone(),
+                                models: opened.models().cloned(),
+                                canceller: opened.canceller(),
+                                start: opened.start().clone(),
+                            });
+                            chat = Some(opened);
+                        }
+                        Err(err) => {
+                            send(Update::TurnDone(Err(format!("{err:#}"))));
+                            continue;
+                        }
+                    }
+                }
+                let Some(open_chat) = chat.as_mut() else {
+                    continue;
+                };
+                if let Some(model) = wanted_model.take()
+                    && open_chat.models().is_some_and(|m| m.current != model)
+                {
+                    match open_chat.set_model(&model).await {
+                        Ok(()) => send(Update::Models(open_chat.models().cloned())),
+                        Err(err) => log::warn!("cannot pick model {model}: {err:#}"),
+                    }
+                }
+                let result = open_chat
+                    .prompt_with_context(&text, context.as_ref(), |event| {
+                        send(Update::Event(event.clone()));
+                    })
+                    .await;
+                send(Update::TurnDone(result.map_err(|e| format!("{e:#}"))));
+            }
+            Command::SetModel(model) => match chat.as_mut() {
+                Some(open_chat) if open_chat.models().is_some() => {
+                    match open_chat.set_model(&model).await {
+                        Ok(()) => send(Update::Models(open_chat.models().cloned())),
+                        Err(err) => log::warn!("cannot pick model {model}: {err:#}"),
+                    }
+                }
+                _ => wanted_model = Some(model),
+            },
+            Command::SwitchAgent { agent, name } => {
+                chat = None;
+                wanted_model = None;
+                let notice =
+                    format!("{name} has this chat now. Its next message starts a new session.");
+                if let Err(err) = save_agent_choice(&options, &path, &agent, &notice) {
+                    log::warn!("cannot save the agent choice: {err:#}");
+                }
+                send(Update::Switched { notice });
+            }
+            Command::Undo(id) => {
+                let result = match chat.as_mut() {
+                    Some(open_chat) => open_chat.undo(id.as_deref()),
+                    None => file_chat::undo(&options.data, &path, &*buffer, id.as_deref()),
+                };
+                send(Update::Undone(result.map_err(|e| format!("{e:#}"))));
+            }
+            Command::Restore { bytes, summary } => {
+                let result = match chat.as_mut() {
+                    Some(open_chat) => open_chat.restore(&bytes, &summary),
+                    None => file_chat::restore(&options.data, &path, &*buffer, &bytes, &summary),
+                };
+                send(Update::Restored(result.map_err(|e| format!("{e:#}"))));
+            }
+        }
+    }
+}
+
+async fn open(
+    pool: &AgentPool,
+    agent: &str,
+    path: &std::path::Path,
+    buffer: &Arc<dyn TextBuffer>,
+    options: &FileChatOptions,
+) -> anyhow::Result<FileChat> {
+    let conn = pool.connect(agent).await?;
+    FileChat::open(conn, path, buffer.clone(), options).await
+}
+
+/// Record the new agent in the saved chat so a restart shows it, and drop
+/// the old session id, which belongs to the old agent.
+fn save_agent_choice(
+    options: &FileChatOptions,
+    path: &std::path::Path,
+    agent: &str,
+    notice: &str,
+) -> anyhow::Result<()> {
+    let path = margin_agent::policy::canonical(path);
+    let store = ChatStore::new(&options.data);
+    let mut record = store.load(&path)?.unwrap_or_else(|| ChatRecord::new(&path));
+    record.agent = Some(agent.to_string());
+    record.session_id = None;
+    record.apply(&SessionEvent::Notice {
+        text: notice.to_string(),
+    });
+    store.save(&record)
+}

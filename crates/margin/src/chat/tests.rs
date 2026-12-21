@@ -1,0 +1,553 @@
+//! The chat end to end against T3a's fake agent: real tokio threads, real
+//! agent processes, the real MCP shim, in a gpui test window.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use futures::channel::mpsc::unbounded;
+use gpui::{Entity, Focusable, TestAppContext, VisualTestContext};
+use margin_agent::chat_store::ChatStore;
+use margin_agent::history::History;
+use margin_agent::mcp::ShimCommand;
+use margin_agent::policy::canonical;
+
+use super::{ChatItem, ChatPanel, PermissionState};
+use crate::agents::{AgentHub, Settings};
+use crate::editors::TextDocument;
+use crate::theme;
+use crate::workspace::{self, MarginWindow, Save};
+
+/// The folder of the test binary's ancestors that holds `name`: cargo puts
+/// workspace binaries in `target/debug`, while this test may run from deeper
+/// inside `target`.
+fn find_bin(name: &str) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    exe.ancestors()
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+/// The fake agent and `margin-agent-cli`, built once if this test run did
+/// not build them already (`cargo test --workspace` does).
+fn agent_bins() -> &'static (PathBuf, PathBuf) {
+    static BINS: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+    BINS.get_or_init(|| {
+        if find_bin("margin-fake-agent").is_none() || find_bin("margin-agent-cli").is_none() {
+            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+            let status = std::process::Command::new(cargo)
+                .args(["build", "-p", "margin-agent-cli"])
+                .current_dir(env!("CARGO_MANIFEST_DIR"))
+                .status()
+                .unwrap();
+            assert!(status.success(), "building the fake agent failed");
+        }
+        let fake = find_bin("margin-fake-agent").expect("margin-fake-agent was built");
+        let cli = find_bin("margin-agent-cli").expect("margin-agent-cli was built");
+        (fake, cli)
+    })
+}
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    home: PathBuf,
+}
+
+impl Fixture {
+    /// A support folder with two fake agents, `fake` (the default) and
+    /// `fake2`.
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let (fake, _) = agent_bins();
+        let state = dir.path().join("fake-state");
+        let agents = serde_json::json!([
+            {
+                "id": "fake",
+                "name": "Fake agent",
+                "command": fake,
+                "env": { "MARGIN_FAKE_AGENT_STATE": state },
+            },
+            {
+                "id": "fake2",
+                "name": "Second fake",
+                "command": fake,
+                "env": { "MARGIN_FAKE_AGENT_STATE": state },
+            },
+        ]);
+        std::fs::write(
+            home.join("agents.json"),
+            serde_json::to_vec_pretty(&agents).unwrap(),
+        )
+        .unwrap();
+        Settings {
+            default_agent: Some("fake".into()),
+        }
+        .save(&home)
+        .unwrap();
+        Self { dir, home }
+    }
+
+    fn file(&self, name: &str, content: &str) -> PathBuf {
+        let path = self.dir.path().join(name);
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+}
+
+fn init(cx: &mut TestAppContext, home: &Path) {
+    let (_, cli) = agent_bins();
+    let shim = ShimCommand::new(cli.clone(), vec!["mcp-shim".into()]);
+    let home = home.to_path_buf();
+    // The agent core wakes GPUI tasks from tokio threads and agent
+    // processes, which the test scheduler would otherwise flag.
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        theme::apply(theme::Appearance::Light, cx);
+        workspace::bind_keys(cx);
+        let hub = AgentHub::new(&home, shim).unwrap();
+        // Never fall back to a real agent installed on this Mac.
+        assert_eq!(hub.default_agent().as_deref(), Some("fake"));
+        hub.install(cx);
+    });
+}
+
+fn open_window<'a>(
+    cx: &'a mut TestAppContext,
+    home: &Path,
+    paths: Vec<PathBuf>,
+) -> (Entity<MarginWindow>, &'a mut VisualTestContext) {
+    let (tx, rx) = unbounded();
+    std::mem::forget(tx);
+    let home = home.to_path_buf();
+    let (view, cx) =
+        cx.add_window_view(move |window, cx| MarginWindow::new(home, paths, rx, window, cx));
+    cx.run_until_parked();
+    (view, cx)
+}
+
+/// Runs the GPUI side until `done` holds. The agent runs on tokio threads
+/// and in its own process, so this waits in real time.
+fn wait_for(
+    cx: &mut VisualTestContext,
+    what: &str,
+    mut done: impl FnMut(&mut VisualTestContext) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn chat(view: &Entity<MarginWindow>, cx: &mut VisualTestContext) -> Entity<ChatPanel> {
+    view.read_with(cx, |this, _| this.active_chat()).unwrap()
+}
+
+fn send(chat: &Entity<ChatPanel>, text: &str, cx: &mut VisualTestContext) {
+    let text = text.to_string();
+    cx.update(|window, cx| {
+        chat.update(cx, |chat, cx| {
+            chat.set_draft(&text, window, cx);
+            chat.send(window, cx);
+        })
+    });
+}
+
+fn wait_idle(chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) {
+    wait_for(cx, "the turn to end", |cx| {
+        chat.read_with(cx, |chat, _| !chat.is_running())
+    });
+}
+
+fn agent_text(chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> String {
+    chat.read_with(cx, |chat, _| {
+        chat.items()
+            .iter()
+            .filter_map(|i| match i {
+                ChatItem::Agent { text } => Some(text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+
+fn editor_text(view: &Entity<MarginWindow>, cx: &mut VisualTestContext) -> String {
+    view.read_with(cx, |this, cx| {
+        this.active_text_editor().unwrap().read(cx).text(cx)
+    })
+}
+
+fn edited_entry(chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> Option<String> {
+    chat.read_with(cx, |chat, _| {
+        chat.items().iter().rev().find_map(|i| match i {
+            ChatItem::Edited { entry_id, .. } => Some(entry_id.clone()),
+            _ => None,
+        })
+    })
+}
+
+const NOTES: &str = "# Notes\n\nBody text here.\n";
+
+#[gpui::test]
+fn agent_edit_lands_in_the_editor_is_saved_and_undone(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    let (view, cx) = open_window(cx, &f.home, vec![md.clone()]);
+    let editor = view
+        .read_with(cx, |this, _| this.active_text_editor())
+        .unwrap();
+    // The person's caret sits after "Body".
+    let caret = NOTES.find("Body").unwrap() + 4;
+    cx.update(|_, cx| {
+        let state = editor.read(cx).state().clone();
+        state.update(cx, |state, cx| state.set_selected_range(caret..caret, cx));
+    });
+
+    let chat = chat(&view, cx);
+    send(&chat, "add a summary heading", cx);
+    assert!(chat.read_with(cx, |chat, _| chat.is_running()));
+    wait_idle(&chat, cx);
+
+    assert_eq!(agent_text(&chat, cx), "Added a summary heading.");
+    let text = editor_text(&view, cx);
+    assert!(text.contains("## Summary"), "{text}");
+    // The caret stayed after "Body", shifted by the inserted lines.
+    let selection = cx.update(|_, cx| editor.selection(cx));
+    assert_eq!(selection.start, selection.end);
+    assert!(
+        text[..selection.start].ends_with("Body"),
+        "caret moved: {selection:?}"
+    );
+    // Saved after the turn, and the editor is clean.
+    assert_eq!(std::fs::read_to_string(&md).unwrap(), text);
+    assert!(!view.read_with(cx, |this, cx| {
+        this.active_text_editor().unwrap().read(cx).is_dirty()
+    }));
+    // The Edited card names what changed.
+    let card = chat.read_with(cx, |chat, _| {
+        chat.items().iter().find_map(|i| match i {
+            ChatItem::Edited { change, .. } => change.clone(),
+            _ => None,
+        })
+    });
+    assert_eq!(card, Some(("Lines 3\u{2013}7".into(), "+5 lines".into())));
+
+    // Undo from the card.
+    let entry = edited_entry(&chat, cx).unwrap();
+    chat.update(cx, |chat, cx| chat.undo(Some(entry), cx));
+    wait_for(cx, "the undo", |cx| editor_text(&view, cx) == NOTES);
+    assert_eq!(std::fs::read(&md).unwrap(), NOTES.as_bytes());
+    let entries = chat.read_with(cx, |chat, cx| chat.history_entries(cx));
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    assert!(entries[0].summary.starts_with("Undid"));
+
+    // ⌘Y opens the history popover for the active tab.
+    cx.simulate_keystrokes("cmd-y");
+    assert!(chat.read_with(cx, |chat, _| chat.history_open()));
+    cx.simulate_keystrokes("cmd-y");
+    assert!(!chat.read_with(cx, |chat, _| chat.history_open()));
+}
+
+#[gpui::test]
+fn two_tabs_keep_their_own_chats_and_a_turn_runs_across_tab_switches(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let a = f.file("a.md", "# A\n\nAlpha.\n");
+    let b = f.file("b.md", "# B\n\nBeta.\n");
+    let (view, cx) = open_window(cx, &f.home, vec![a.clone(), b.clone()]);
+    let chat_a = view.read_with(cx, |this, _| this.chat_at(0)).unwrap();
+    let chat_b = view.read_with(cx, |this, _| this.chat_at(1)).unwrap();
+
+    // A slow turn in a.md, then switch to b.md while it runs.
+    cx.simulate_keystrokes("cmd-1");
+    send(&chat_a, "slow please", cx);
+    wait_for(cx, "the session to open", |cx| {
+        chat_a.read_with(cx, |chat, _| chat.canceller.is_some())
+    });
+    cx.simulate_keystrokes("cmd-2");
+    cx.run_until_parked();
+    assert!(chat_a.read_with(cx, |chat, _| chat.is_running()));
+    assert!(chat_b.read_with(cx, |chat, _| chat.items().is_empty() && !chat.is_running()));
+
+    // Back on a.md, the turn is still running and its rows are there.
+    cx.simulate_keystrokes("cmd-1");
+    assert!(chat_a.read_with(cx, |chat, _| chat.is_running()));
+    chat_a.update(cx, |chat, cx| chat.stop(cx));
+    wait_idle(&chat_a, cx);
+    assert_eq!(agent_text(&chat_a, cx), "Stopped.");
+
+    // A turn that edits a.md leaves b.md and its chat alone.
+    send(&chat_a, "add a summary heading", cx);
+    wait_idle(&chat_a, cx);
+    assert!(std::fs::read_to_string(&a).unwrap().contains("## Summary"));
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "# B\n\nBeta.\n");
+    assert!(chat_b.read_with(cx, |chat, _| chat.items().is_empty()));
+}
+
+#[gpui::test]
+fn selection_becomes_a_chip_and_goes_with_the_prompt(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", "one\ntwo\nthree\nfour\n");
+    let (view, cx) = open_window(cx, &f.home, vec![md]);
+    let editor = view
+        .read_with(cx, |this, _| this.active_text_editor())
+        .unwrap();
+    cx.update(|_, cx| {
+        let state = editor.read(cx).state().clone();
+        // "two\nthree\n": lines 2 and 3.
+        state.update(cx, |state, cx| state.set_selected_range(4..14, cx));
+    });
+    cx.run_until_parked();
+    let chat = chat(&view, cx);
+    let chip = chat.read_with(cx, |chat, _| chat.selection_chip().cloned());
+    assert_eq!(chip.map(|c| c.label), Some("Lines 2\u{2013}3".to_string()));
+
+    send(&chat, "echo what you got", cx);
+    wait_idle(&chat, cx);
+    let reply = agent_text(&chat, cx);
+    assert!(reply.contains("selected lines 2-3 of notes.md"), "{reply}");
+    assert!(reply.contains("two\nthree\n"), "{reply}");
+    // The person's row keeps the chip, and the editor marks the range.
+    let context = chat.read_with(cx, |chat, _| match &chat.items()[0] {
+        ChatItem::User { context, .. } => context.clone(),
+        _ => None,
+    });
+    assert_eq!(context.as_deref(), Some("Lines 2\u{2013}3"));
+    assert_eq!(
+        editor.read_with(cx, |e, cx| e.chat_context(cx)),
+        Some(4..14)
+    );
+
+    // Removing the chip sends the next prompt without it.
+    chat.update(cx, |chat, cx| chat.dismiss_selection(cx));
+    assert!(chat.read_with(cx, |chat, _| chat.selection_chip().is_none()));
+}
+
+#[gpui::test]
+fn picker_switches_the_agent_and_sets_the_default(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    let (view, cx) = open_window(cx, &f.home, vec![md.clone()]);
+    let chat = chat(&view, cx);
+    send(&chat, "echo hello", cx);
+    wait_idle(&chat, cx);
+    // The fake agent reported its two models.
+    assert_eq!(
+        chat.read_with(cx, |chat, _| chat.models().map(|m| m.options.len())),
+        Some(2)
+    );
+
+    cx.update(|window, cx| {
+        chat.update(cx, |chat, cx| {
+            chat.toggle_picker(window, cx);
+            chat.pick_agent("fake2", cx);
+            chat.set_picker_default(true, cx);
+            chat.apply_picker(window, cx);
+        })
+    });
+    assert_eq!(
+        chat.read_with(cx, |chat, _| chat.agent().map(str::to_string))
+            .as_deref(),
+        Some("fake2")
+    );
+    assert_eq!(
+        Settings::load(&f.home).default_agent.as_deref(),
+        Some("fake2")
+    );
+
+    // The next turn runs on the new agent, in a new session, and the
+    // transcript is still there.
+    send(&chat, "echo again", cx);
+    wait_idle(&chat, cx);
+    let record = ChatStore::new(&margin_agent::DataDir::new(&f.home))
+        .load(&canonical(&md))
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.agent.as_deref(), Some("fake2"));
+    let users = record
+        .items
+        .iter()
+        .filter(|i| matches!(i, margin_agent::chat_store::TranscriptItem::User { .. }))
+        .count();
+    assert_eq!(users, 2);
+
+    // A file opened next starts with the new default.
+    let other = f.file("other.md", "x\n");
+    view.update_in(cx, |this, window, cx| this.open_path(&other, window, cx))
+        .unwrap();
+    let chat = view.read_with(cx, |this, _| this.active_chat()).unwrap();
+    assert_eq!(
+        chat.read_with(cx, |chat, _| chat.agent().map(str::to_string))
+            .as_deref(),
+        Some("fake2")
+    );
+}
+
+#[gpui::test]
+fn reopening_shows_the_saved_transcript(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    {
+        let (view, cx) = open_window(cx, &f.home, vec![md.clone()]);
+        let chat = chat(&view, cx);
+        send(&chat, "add a summary heading", cx);
+        wait_idle(&chat, cx);
+        cx.update(|window, _| window.remove_window());
+    }
+    // A new window restores the tab from the session, and its chat.
+    let (view, cx) = open_window(cx, &f.home, vec![]);
+    let chat = chat(&view, cx);
+    let items = chat.read_with(cx, |chat, _| format!("{:?}", chat.items()));
+    assert!(items.contains("add a summary heading"), "{items}");
+    assert!(items.contains("Added a summary heading."), "{items}");
+    assert!(items.contains("Edited"), "{items}");
+    // And the session continues: the fake agent remembers the earlier turn.
+    send(&chat, "recall", cx);
+    wait_idle(&chat, cx);
+    assert!(agent_text(&chat, cx).contains("you said: add a summary heading"));
+}
+
+#[gpui::test]
+fn cmd_z_after_a_turn_undoes_it_and_otherwise_edits(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    let (view, cx) = open_window(cx, &f.home, vec![md.clone()]);
+    let chat = chat(&view, cx);
+    send(&chat, "add a summary heading", cx);
+    wait_idle(&chat, cx);
+    let editor = view
+        .read_with(cx, |this, _| this.active_text_editor())
+        .unwrap();
+    cx.update(|window, cx| editor.focus_handle(cx).focus(window, cx));
+
+    // Right after the turn, ⌘Z goes through the agent core.
+    cx.simulate_keystrokes("cmd-z");
+    wait_for(cx, "the turn's undo", |cx| editor_text(&view, cx) == NOTES);
+    assert_eq!(std::fs::read(&md).unwrap(), NOTES.as_bytes());
+
+    // After that, ⌘Z is the editor's own undo again.
+    let state = editor.read_with(cx, |e, _| e.state().clone());
+    cx.update(|window, cx| {
+        state.update(cx, |s, cx| {
+            s.set_selected_range(0..0, cx);
+            s.insert("Typed. ".to_string(), window, cx)
+        })
+    });
+    assert!(editor_text(&view, cx).starts_with("Typed. "));
+    cx.simulate_keystrokes("cmd-z");
+    cx.run_until_parked();
+    assert_eq!(editor_text(&view, cx), NOTES);
+    // The file on disk still has the undone turn's result, not the typing.
+    assert_eq!(std::fs::read(&md).unwrap(), NOTES.as_bytes());
+}
+
+#[gpui::test]
+fn undo_refusal_is_a_message_and_restore_puts_back_the_opened_file(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    let (view, cx) = open_window(cx, &f.home, vec![md.clone()]);
+    let chat = chat(&view, cx);
+    send(&chat, "add a summary heading", cx);
+    wait_idle(&chat, cx);
+    let entry = edited_entry(&chat, cx).unwrap();
+
+    // The person edits and saves after the turn: undoing it would lose that.
+    let editor = view
+        .read_with(cx, |this, _| this.active_text_editor())
+        .unwrap();
+    let state = editor.read_with(cx, |e, _| e.state().clone());
+    cx.update(|window, cx| {
+        state.update(cx, |s, cx| {
+            s.set_selected_range(0..0, cx);
+            s.insert("Hi. ".to_string(), window, cx)
+        })
+    });
+    cx.dispatch_action(Save);
+    cx.run_until_parked();
+    chat.update(cx, |chat, cx| chat.toggle_history(cx));
+    chat.update(cx, |chat, cx| chat.undo(Some(entry), cx));
+    wait_for(cx, "the refusal", |cx| {
+        chat.read_with(cx, |chat, _| chat.history_message.is_some())
+    });
+    let message = chat
+        .read_with(cx, |chat, _| chat.history_message.clone())
+        .unwrap();
+    assert!(
+        message.contains("would also discard the later changes"),
+        "{message}"
+    );
+    // The person's save is a step in the history.
+    let entries = chat.read_with(cx, |chat, cx| chat.history_entries(cx));
+    assert!(
+        matches!(entries[0].by, margin_agent::history::Author::Person),
+        "{entries:?}"
+    );
+
+    // Restore goes back to the file as it was opened.
+    chat.update(cx, |chat, cx| chat.restore_opened(cx));
+    wait_for(cx, "the restore", |cx| editor_text(&view, cx) == NOTES);
+    assert_eq!(std::fs::read(&md).unwrap(), NOTES.as_bytes());
+    let history = History::open(&margin_agent::DataDir::new(&f.home), &canonical(&md)).unwrap();
+    assert!(
+        history
+            .entries()
+            .last()
+            .unwrap()
+            .summary
+            .starts_with("Restored notes.md")
+    );
+}
+
+#[gpui::test]
+fn permission_requests_wait_for_allow_or_deny(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    let (view, cx) = open_window(cx, &f.home, vec![md]);
+    let chat = chat(&view, cx);
+    let pending = |chat: &Entity<ChatPanel>, cx: &mut VisualTestContext| {
+        chat.read_with(cx, |chat, _| {
+            chat.items().iter().position(|i| {
+                matches!(
+                    i,
+                    ChatItem::Permission {
+                        state: PermissionState::Pending(_),
+                        ..
+                    }
+                )
+            })
+        })
+    };
+
+    send(&chat, "permission please", cx);
+    wait_for(cx, "the permission row", |cx| pending(&chat, cx).is_some());
+    let row = pending(&chat, cx).unwrap();
+    chat.update(cx, |chat, cx| chat.answer_permission(row, true, cx));
+    wait_idle(&chat, cx);
+    assert!(agent_text(&chat, cx).contains("Permission answer: allow."));
+
+    send(&chat, "permission again", cx);
+    wait_for(cx, "the second permission row", |cx| {
+        pending(&chat, cx).is_some()
+    });
+    let row = pending(&chat, cx).unwrap();
+    chat.update(cx, |chat, cx| chat.answer_permission(row, false, cx));
+    wait_idle(&chat, cx);
+    assert!(agent_text(&chat, cx).contains("Permission answer: reject."));
+}

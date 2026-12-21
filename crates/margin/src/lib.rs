@@ -3,6 +3,7 @@
 // serde_json::json! for the syntax theme nests deeper than the default.
 #![recursion_limit = "256"]
 
+pub mod agents;
 #[cfg(feature = "capture")]
 pub mod capture;
 pub mod chat;

@@ -1,0 +1,142 @@
+//! T3a's [`TextBuffer`] for a tab's live editor.
+//!
+//! The agent core calls the buffer from tokio threads, but the editor lives
+//! on the GPUI thread. Each call becomes a [`BufferOp`] sent to the tab's
+//! [`super::ChatPanel`], which applies it to the editor and answers. The
+//! calling thread waits for the answer. The GPUI thread never waits for
+//! tokio, so the two cannot deadlock.
+
+use std::ops::Range;
+use std::sync::Mutex;
+use std::sync::mpsc as std_mpsc;
+use std::time::Duration;
+
+use futures::channel::mpsc::UnboundedSender;
+use margin_agent::{Selection, TextBuffer};
+
+/// How long a tokio thread waits for the GPUI thread before giving up.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// One request from the agent core to the editor.
+pub enum BufferOp {
+    Text(std_mpsc::Sender<String>),
+    Replace(Range<usize>, String, std_mpsc::Sender<anyhow::Result<()>>),
+    Selection(std_mpsc::Sender<Option<Selection>>),
+    Saved,
+}
+
+pub struct EditorBuffer {
+    ops: UnboundedSender<BufferOp>,
+    /// The text as last read, for the rare case the GPUI thread does not
+    /// answer in time (the tab closed mid-turn).
+    last_text: Mutex<String>,
+}
+
+impl EditorBuffer {
+    pub fn new(ops: UnboundedSender<BufferOp>, text: String) -> Self {
+        Self {
+            ops,
+            last_text: Mutex::new(text),
+        }
+    }
+
+    fn ask<T>(&self, op: impl FnOnce(std_mpsc::Sender<T>) -> BufferOp) -> Option<T> {
+        let (tx, rx) = std_mpsc::channel();
+        self.ops.unbounded_send(op(tx)).ok()?;
+        rx.recv_timeout(ANSWER_TIMEOUT).ok()
+    }
+}
+
+impl TextBuffer for EditorBuffer {
+    fn text(&self) -> String {
+        match self.ask(BufferOp::Text) {
+            Some(text) => {
+                *lock(&self.last_text) = text.clone();
+                text
+            }
+            None => lock(&self.last_text).clone(),
+        }
+    }
+
+    fn replace(&self, range: Range<usize>, text: &str) -> anyhow::Result<()> {
+        let text = text.to_string();
+        self.ask(|tx| BufferOp::Replace(range, text, tx))
+            .unwrap_or_else(|| Err(anyhow::anyhow!("the editor for this file is closed")))
+    }
+
+    fn selection(&self) -> Option<Selection> {
+        self.ask(BufferOp::Selection).flatten()
+    }
+
+    fn saved(&self) {
+        let _ = self.ops.unbounded_send(BufferOp::Saved);
+    }
+}
+
+/// Narrow a replacement to the part that differs, so a whole-text write
+/// (`fs/write_text_file`, undo) only touches what changed and the person's
+/// caret elsewhere stays put. Returns `None` when nothing changes.
+pub fn narrow_edit(
+    current: &str,
+    range: Range<usize>,
+    new: &str,
+) -> Option<(Range<usize>, String)> {
+    let old = current.get(range.clone())?;
+    if old == new {
+        return None;
+    }
+    let mut prefix = old
+        .bytes()
+        .zip(new.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(prefix) || !new.is_char_boundary(prefix) {
+        prefix -= 1;
+    }
+    let max_suffix = old.len().min(new.len()) - prefix;
+    let mut suffix = old
+        .bytes()
+        .rev()
+        .zip(new.bytes().rev())
+        .take(max_suffix)
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(old.len() - suffix) || !new.is_char_boundary(new.len() - suffix) {
+        suffix -= 1;
+    }
+    let start = range.start + prefix;
+    let end = range.end - suffix;
+    Some((start..end, new[prefix..new.len() - suffix].to_string()))
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn narrows_to_the_changed_part() {
+        let doc = "# A\n\nbody\n";
+        // A whole-text write that inserts a line in the middle.
+        assert_eq!(
+            narrow_edit(doc, 0..doc.len(), "# A\n\n## Summary\n\nbody\n"),
+            Some((5..5, "## Summary\n\n".to_string()))
+        );
+        assert_eq!(narrow_edit(doc, 0..doc.len(), doc), None);
+        assert_eq!(
+            narrow_edit("aéb", 0..4, "aüb"),
+            Some((1..3, "ü".to_string()))
+        );
+        assert_eq!(narrow_edit("abc", 0..3, ""), Some((0..3, String::new())));
+        assert_eq!(
+            narrow_edit("aa", 0..2, "aaa"),
+            Some((2..2, "a".to_string()))
+        );
+        assert_eq!(narrow_edit("abc", 1..9, "x"), None);
+    }
+}
