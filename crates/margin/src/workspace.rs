@@ -84,6 +84,8 @@ struct Tab {
     chat: Entity<ChatPanel>,
     /// The file changed on disk while the tab had unsaved edits.
     disk_changed: bool,
+    /// Modification time and size when Margin last read or wrote the file.
+    disk_stamp: Option<DiskStamp>,
     _subscription: Option<Subscription>,
 }
 
@@ -245,6 +247,15 @@ impl MarginWindow {
         });
         this._tasks = vec![watch_task, open_task];
         this._subscriptions
+            .push(cx.observe_window_activation(window, |this, window, cx| {
+                // FSEvents can miss changes, so check the files again when
+                // the person comes back from another app.
+                if window.is_window_active() {
+                    let all: Vec<TabId> = this.tabs.iter().map(|t| t.id).collect();
+                    this.check_disk_stamps(&all, window, cx);
+                }
+            }));
+        this._subscriptions
             .push(cx.observe_window_appearance(window, |_, window, cx| {
                 theme::apply(theme::Appearance::from_window(window.appearance()), cx);
             }));
@@ -382,6 +393,7 @@ impl MarginWindow {
             }
             EditorKind::Unsupported => (TabEditor::Unsupported, None),
         };
+        let disk_stamp = path.as_deref().and_then(DiskStamp::of);
         let tab = Tab {
             id,
             path,
@@ -390,6 +402,7 @@ impl MarginWindow {
             editor,
             chat: cx.new(|_| ChatPanel::new("")),
             disk_changed: false,
+            disk_stamp,
             _subscription: subscription,
         };
         let name = tab.name();
@@ -422,6 +435,8 @@ impl MarginWindow {
             return;
         }
         self.active = Some(ix);
+        let id = self.tabs[ix].id;
+        self.check_disk_stamps(&[id], window, cx);
         if let Some(handle) = self.tabs[ix].focus_handle(cx) {
             handle.focus(window, cx);
         } else {
@@ -603,6 +618,7 @@ impl MarginWindow {
         editor.update(cx, |editor, cx| editor.mark_saved(text, cx));
         if let Some(ix) = self.index_of(id) {
             self.tabs[ix].disk_changed = false;
+            self.tabs[ix].disk_stamp = DiskStamp::of(path);
         }
         cx.notify();
         Ok(())
@@ -740,6 +756,7 @@ impl MarginWindow {
         let Ok(bytes) = std::fs::read(&path) else {
             return;
         };
+        self.tabs[ix].disk_stamp = DiskStamp::of(&path);
         let Ok(text) = String::from_utf8(bytes) else {
             return;
         };
@@ -756,9 +773,29 @@ impl MarginWindow {
         cx.notify();
     }
 
+    /// Reloads or flags tabs whose file's modification time or size differ
+    /// from when Margin last read or wrote it. Runs on window activation and
+    /// when a tab is shown, never on a timer, so an idle Margin stays idle.
+    fn check_disk_stamps(&mut self, ids: &[TabId], window: &mut Window, cx: &mut Context<Self>) {
+        let changed: Vec<PathBuf> = self
+            .tabs
+            .iter()
+            .filter(|tab| ids.contains(&tab.id))
+            .filter_map(|tab| {
+                let path = tab.path.as_ref()?;
+                let now = DiskStamp::of(path)?;
+                (tab.disk_stamp != Some(now)).then(|| path.clone())
+            })
+            .collect();
+        for path in changed {
+            self.on_disk_change(&path, window, cx);
+        }
+    }
+
     fn reload_from_disk(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.index_of(id) else { return };
         self.tabs[ix].disk_changed = false;
+        self.tabs[ix].disk_stamp = self.tabs[ix].path.as_deref().and_then(DiskStamp::of);
         if let (TabEditor::Text(editor), Some(path)) = (&self.tabs[ix].editor, &self.tabs[ix].path)
         {
             match std::fs::read_to_string(path) {
@@ -1449,6 +1486,23 @@ fn logo(t: &Tokens) -> impl IntoElement {
         )
 }
 
+/// A file's modification time and size, to notice changes FSEvents missed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DiskStamp {
+    modified: std::time::SystemTime,
+    len: u64,
+}
+
+impl DiskStamp {
+    fn of(path: &Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        Some(Self {
+            modified: meta.modified().ok()?,
+            len: meta.len(),
+        })
+    }
+}
+
 /// The window that handles the app-level Quit command, so quitting from the
 /// menu with the window minimised still asks about unsaved changes.
 pub struct QuitTarget {
@@ -1749,6 +1803,48 @@ mod tests {
         });
         assert_eq!(text, "theirs\n");
         assert!(!active_dirty(&view, cx));
+    }
+
+    #[gpui::test]
+    fn activation_and_tab_switch_pick_up_missed_disk_changes(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        let a = f.file("a.md", b"one\n");
+        let b = f.file("b.md", b"two\n");
+        let (view, cx, _tx) = open(cx, &f.home, vec![a.clone(), b.clone()]);
+        let text_of = |ix: usize, view: &Entity<MarginWindow>, cx: &mut VisualTestContext| {
+            view.read_with(cx, |this, cx| match &this.tabs[ix].editor {
+                TabEditor::Text(editor) => editor.read(cx).text(cx),
+                TabEditor::Unsupported => String::new(),
+            })
+        };
+
+        // No watcher runs in tests, so these writes are "missed" events.
+        // The size changes, so the stamp differs even within one mtime tick.
+        std::fs::write(&a, "one, edited elsewhere\n").unwrap();
+        std::fs::write(&b, "two, edited elsewhere\n").unwrap();
+        assert_eq!(text_of(0, &view, cx), "one\n");
+
+        // Coming back to the window checks every open file.
+        cx.deactivate_window();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert_eq!(text_of(0, &view, cx), "one, edited elsewhere\n");
+        assert_eq!(text_of(1, &view, cx), "two, edited elsewhere\n");
+
+        // Showing a tab checks that tab.
+        std::fs::write(&a, "one, again and longer\n").unwrap();
+        cx.simulate_keystrokes("cmd-1");
+        assert_eq!(text_of(0, &view, cx), "one, again and longer\n");
+
+        // A dirty tab gets the banner instead.
+        type_text(&view, "mine ", cx);
+        std::fs::write(&b, "two, theirs and much longer\n").unwrap();
+        cx.simulate_keystrokes("cmd-2");
+        view.read_with(cx, |this, _| assert!(!this.tabs[1].disk_changed));
+        std::fs::write(&a, "x\n").unwrap();
+        cx.simulate_keystrokes("cmd-1");
+        view.read_with(cx, |this, _| assert!(this.tabs[0].disk_changed));
     }
 
     #[gpui::test]
