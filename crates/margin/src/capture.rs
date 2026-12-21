@@ -146,7 +146,13 @@ async fn run(
                             "picker" => chat.toggle_picker(window, cx),
                             "history" => chat.toggle_history(cx),
                             _ => {
-                                chat.undo(None, cx);
+                                let entry = chat.items().iter().rev().find_map(|i| match i {
+                                    crate::chat::ChatItem::Edited { entry_id, .. } => {
+                                        Some(entry_id.clone())
+                                    }
+                                    _ => None,
+                                });
+                                chat.undo(entry, cx);
                             }
                         });
                     }

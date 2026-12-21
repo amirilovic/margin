@@ -7,8 +7,9 @@
 //! tokio, so the two cannot deadlock.
 
 use std::ops::Range;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as std_mpsc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::channel::mpsc::UnboundedSender;
@@ -17,18 +18,35 @@ use margin_agent::{Selection, TextBuffer};
 /// How long a tokio thread waits for the GPUI thread before giving up.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// One request from the agent core to the editor.
+/// Set when the caller stopped waiting, so a late edit is not applied after
+/// the agent core was told it failed.
+pub type Withdrawn = Arc<AtomicBool>;
+
+/// One request from the agent core to the editor. Edits answer with the
+/// editor's whole text afterwards.
 pub enum BufferOp {
     Text(std_mpsc::Sender<String>),
-    Replace(Range<usize>, String, std_mpsc::Sender<anyhow::Result<()>>),
+    Replace {
+        range: Range<usize>,
+        text: String,
+        withdrawn: Withdrawn,
+        reply: std_mpsc::Sender<anyhow::Result<String>>,
+    },
+    /// Replace the whole text in one step on the GPUI thread.
+    SetText {
+        text: String,
+        withdrawn: Withdrawn,
+        reply: std_mpsc::Sender<anyhow::Result<String>>,
+    },
     Selection(std_mpsc::Sender<Option<Selection>>),
-    Saved,
+    /// The agent core wrote this text to disk.
+    Saved(String),
 }
 
 pub struct EditorBuffer {
     ops: UnboundedSender<BufferOp>,
-    /// The text as last read, for the rare case the GPUI thread does not
-    /// answer in time (the tab closed mid-turn).
+    /// The text as last read or written. It is what `saved()` reports, and
+    /// the answer when the GPUI thread is gone.
     last_text: Mutex<String>,
 }
 
@@ -45,6 +63,28 @@ impl EditorBuffer {
         self.ops.unbounded_send(op(tx)).ok()?;
         rx.recv_timeout(ANSWER_TIMEOUT).ok()
     }
+
+    /// Runs an edit and records the text it left.
+    fn edit(
+        &self,
+        op: impl FnOnce(Withdrawn, std_mpsc::Sender<anyhow::Result<String>>) -> BufferOp,
+    ) -> anyhow::Result<()> {
+        let withdrawn: Withdrawn = Arc::new(AtomicBool::new(false));
+        let flag = withdrawn.clone();
+        match self.ask(|reply| op(flag, reply)) {
+            Some(Ok(text)) => {
+                *lock(&self.last_text) = text;
+                Ok(())
+            }
+            Some(Err(err)) => Err(err),
+            None => {
+                withdrawn.store(true, Ordering::SeqCst);
+                Err(anyhow::anyhow!(
+                    "the editor for this file did not answer; it may be closed"
+                ))
+            }
+        }
+    }
 }
 
 impl TextBuffer for EditorBuffer {
@@ -60,8 +100,21 @@ impl TextBuffer for EditorBuffer {
 
     fn replace(&self, range: Range<usize>, text: &str) -> anyhow::Result<()> {
         let text = text.to_string();
-        self.ask(|tx| BufferOp::Replace(range, text, tx))
-            .unwrap_or_else(|| Err(anyhow::anyhow!("the editor for this file is closed")))
+        self.edit(|withdrawn, reply| BufferOp::Replace {
+            range,
+            text,
+            withdrawn,
+            reply,
+        })
+    }
+
+    fn set_text(&self, text: &str) -> anyhow::Result<()> {
+        let text = text.to_string();
+        self.edit(|withdrawn, reply| BufferOp::SetText {
+            text,
+            withdrawn,
+            reply,
+        })
     }
 
     fn selection(&self) -> Option<Selection> {
@@ -69,7 +122,10 @@ impl TextBuffer for EditorBuffer {
     }
 
     fn saved(&self) {
-        let _ = self.ops.unbounded_send(BufferOp::Saved);
+        // The agent core reads or sets the text right before it writes, so
+        // `last_text` is exactly what is on disk now.
+        let text = lock(&self.last_text).clone();
+        let _ = self.ops.unbounded_send(BufferOp::Saved(text));
     }
 }
 

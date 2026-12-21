@@ -591,6 +591,13 @@ impl FileChat {
 }
 
 impl FileChat {
+    /// Take the file on disk as known, for example after the person saved it
+    /// in the editor, so the next turn does not treat it as an outside
+    /// change.
+    pub fn sync_disk(&mut self) {
+        self.known_disk = std::fs::read(&self.path).ok();
+    }
+
     /// Put `bytes` back as the document, for example the version the file
     /// had when it was opened, and record it as a step by the person.
     pub fn restore(&mut self, bytes: &[u8], summary: &str) -> anyhow::Result<HistoryEntry> {

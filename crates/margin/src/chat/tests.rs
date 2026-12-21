@@ -551,3 +551,69 @@ fn permission_requests_wait_for_allow_or_deny(cx: &mut TestAppContext) {
     wait_idle(&chat, cx);
     assert!(agent_text(&chat, cx).contains("Permission answer: reject."));
 }
+
+#[gpui::test]
+fn stop_while_the_agent_starts_sends_nothing(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    let (view, cx) = open_window(cx, &f.home, vec![md.clone()]);
+    let chat = chat(&view, cx);
+    send(&chat, "add a summary heading", cx);
+    // No session yet, so there is nothing to cancel; Stop still holds.
+    chat.update(cx, |chat, cx| chat.stop(cx));
+    wait_idle(&chat, cx);
+    assert_eq!(std::fs::read(&md).unwrap(), NOTES.as_bytes());
+    assert_eq!(editor_text(&view, cx), NOTES);
+    let stopped = chat.read_with(cx, |chat, _| {
+        matches!(chat.items().last(), Some(ChatItem::Notice { text }) if text == "Stopped.")
+    });
+    assert!(stopped);
+}
+
+#[gpui::test]
+fn a_person_save_between_turns_is_not_an_outside_change(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    let (view, cx) = open_window(cx, &f.home, vec![md.clone()]);
+    let chat = chat(&view, cx);
+    send(&chat, "echo hello", cx);
+    wait_idle(&chat, cx);
+    // Type, save, type again, then prompt.
+    let editor = view
+        .read_with(cx, |this, _| this.active_text_editor())
+        .unwrap();
+    let state = editor.read_with(cx, |e, _| e.state().clone());
+    let type_at_end = |text: &str, cx: &mut VisualTestContext| {
+        let text = text.to_string();
+        cx.update(|window, cx| {
+            state.update(cx, |s, cx| {
+                let end = s.text().len();
+                s.set_selected_range(end..end, cx);
+                s.insert(text, window, cx)
+            })
+        });
+    };
+    type_at_end("Saved line.\n", cx);
+    cx.dispatch_action(Save);
+    cx.run_until_parked();
+    type_at_end("Unsaved line.\n", cx);
+    send(&chat, "add a summary heading", cx);
+    wait_idle(&chat, cx);
+    let items = chat.read_with(cx, |chat, _| format!("{:?}", chat.items()));
+    assert!(!items.contains("also changed on disk"), "{items}");
+    let entries = chat.read_with(cx, |chat, cx| chat.history_entries(cx));
+    assert!(
+        !entries
+            .iter()
+            .any(|e| e.summary.contains("Version on disk")),
+        "{entries:?}"
+    );
+    // The turn saved everything, the unsaved line included.
+    assert!(
+        std::fs::read_to_string(&md)
+            .unwrap()
+            .contains("Unsaved line.")
+    );
+}

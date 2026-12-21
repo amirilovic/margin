@@ -420,6 +420,10 @@ impl MarginWindow {
                     }
                     cx.notify();
                 }
+                ChatPanelEvent::TurnEnded => {
+                    // Disk changes were left to the chat while the turn ran.
+                    this.check_disk_stamps(&[id], window, cx);
+                }
                 ChatPanelEvent::OpenPath(path) => {
                     this.open_paths(vec![path.clone()], window, cx);
                 }
@@ -840,6 +844,13 @@ impl MarginWindow {
         };
         if editor.read(cx).matches_saved(&text) {
             // Our own save, or a touch that changed nothing.
+            return;
+        }
+        if editor.read(cx).text(cx) == text {
+            // The disk already holds what the editor shows, for example the
+            // chat's save whose notice has not arrived yet.
+            editor.update(cx, |editor, cx| editor.mark_saved(text, cx));
+            cx.notify();
             return;
         }
         if editor.read(cx).is_dirty() {

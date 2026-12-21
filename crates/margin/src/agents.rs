@@ -74,12 +74,22 @@ pub struct PermissionRequest {
 
 impl AppPolicy {
     /// Route requests for `path` to a chat.
-    pub fn register(&self, path: &Path, updates: futures::channel::mpsc::UnboundedSender<Update>) {
-        lock(&self.chats).insert(canonical(path), updates);
+    pub fn register(&self, path: &Path, updates: &futures::channel::mpsc::UnboundedSender<Update>) {
+        lock(&self.chats).insert(canonical(path), updates.clone());
     }
 
-    pub fn unregister(&self, path: &Path) {
-        lock(&self.chats).remove(&canonical(path));
+    /// Stops routing `path` to `updates`. Another chat that registered the
+    /// same path since keeps its routing.
+    pub fn unregister(
+        &self,
+        path: &Path,
+        updates: &futures::channel::mpsc::UnboundedSender<Update>,
+    ) {
+        let mut chats = lock(&self.chats);
+        let key = canonical(path);
+        if chats.get(&key).is_some_and(|tx| tx.same_receiver(updates)) {
+            chats.remove(&key);
+        }
     }
 }
 
@@ -137,7 +147,7 @@ impl AgentHub {
     /// `agents.json`; `shim` is how agents start Margin's MCP shim.
     pub fn new(support_dir: &Path, shim: ShimCommand) -> Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(4)
             .thread_name("margin-agent")
             .enable_all()
             .build()

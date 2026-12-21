@@ -79,11 +79,14 @@ impl ChatPanel {
             })
             .collect();
         let mut rows: Vec<AnyElement> = Vec::new();
-        let first_undoable = entries
-            .iter()
-            .position(|e| e.kind == EntryKind::Change && !undone.contains(&e.id.as_str()));
+        let first_undoable = entries.iter().position(|e| {
+            e.kind == EntryKind::Change && e.is_agent() && !undone.contains(&e.id.as_str())
+        });
         for (ix, entry) in entries.iter().enumerate() {
-            let can_undo = entry.kind == EntryKind::Change && !undone.contains(&entry.id.as_str());
+            // Undo is offered per agent step, as the brief asks.
+            let can_undo = entry.kind == EntryKind::Change
+                && entry.is_agent()
+                && !undone.contains(&entry.id.as_str());
             let who = match &entry.by {
                 Author::Agent { agent } => {
                     AgentHub::global(cx).map_or_else(|| agent.clone(), |h| h.agent_name(agent))
@@ -104,7 +107,7 @@ impl ChatPanel {
                         }))
                         .into_any_element(),
                 )
-            } else if entry.kind != EntryKind::Change {
+            } else if entry.kind != EntryKind::Change || !entry.is_agent() {
                 None
             } else {
                 Some(

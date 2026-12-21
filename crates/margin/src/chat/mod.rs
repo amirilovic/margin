@@ -41,6 +41,9 @@ pub use history::{agent_tile, clock_icon, describe_change};
 pub enum ChatPanelEvent {
     /// Margin wrote the file after an agent turn, undo or restore.
     FileSaved,
+    /// A turn ended. The window checks the file on disk again, since it left
+    /// disk changes to the chat while the turn ran.
+    TurnEnded,
     /// Open a file in a tab, for example the agents config.
     OpenPath(PathBuf),
 }
@@ -146,6 +149,12 @@ pub struct ChatPanel {
     /// The file as it was when the tab opened, for Restore.
     opened: Option<(String, SystemTime)>,
     scroll: ScrollHandle,
+    /// The chat's tokio task, aborted when the panel goes or changes file.
+    actor: Option<tokio::task::JoinHandle<()>>,
+    /// Set by Stop, read by the tokio side before it sends a prompt.
+    stop_flag: Arc<std::sync::atomic::AtomicBool>,
+    /// The sender the policy routes this chat's permission requests to.
+    updates_tx: Option<futures::channel::mpsc::UnboundedSender<Update>>,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -205,6 +214,9 @@ impl ChatPanel {
             undo_turn: None,
             opened,
             scroll: ScrollHandle::new(),
+            actor: None,
+            stop_flag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            updates_tx: None,
             _tasks: Vec::new(),
             _subscriptions: subscriptions,
         };
@@ -256,16 +268,18 @@ impl ChatPanel {
     /// Point the chat at another file, after Save As, or set it up first.
     /// Loads the saved transcript and starts the chat's tokio side.
     pub fn set_path(&mut self, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        if let (Some(policy), Some(old)) = (&self.policy, &self.path) {
-            policy.unregister(old);
-        }
+        self.detach();
         self.path = path.clone();
-        self.commands = None;
-        self.canceller = None;
         self.running = false;
         self.connecting = false;
+        self.undo_turn = None;
         self.items.clear();
         self._tasks.clear();
+        // After Save As, "the version when opened" is the one just saved.
+        self.opened = self
+            .editor
+            .as_ref()
+            .map(|e| (e.read(cx).text(cx), SystemTime::now()));
         let (Some(path), Some(editor)) = (path, self.editor.clone()) else {
             cx.notify();
             return;
@@ -302,7 +316,8 @@ impl ChatPanel {
         let (updates_tx, updates_rx) = unbounded::<Update>();
         let (commands_tx, commands_rx) = tokio_mpsc::unbounded_channel();
         let text = editor.read(cx).text(cx);
-        policy.register(&path, updates_tx.clone());
+        policy.register(&path, &updates_tx);
+        self.updates_tx = Some(updates_tx.clone());
         let setup = ActorSetup {
             path: path.clone(),
             buffer: Arc::new(EditorBuffer::new(ops_tx, text)),
@@ -310,8 +325,9 @@ impl ChatPanel {
             options,
             updates: updates_tx,
         };
+        let stop = self.stop_flag.clone();
         if let Some(hub) = AgentHub::global(cx) {
-            hub.runtime().spawn(actor::run(setup, commands_rx));
+            self.actor = Some(hub.runtime().spawn(actor::run(setup, commands_rx, stop)));
         }
         self.commands = Some(commands_tx);
         self.policy = Some(policy);
@@ -373,24 +389,37 @@ impl ChatPanel {
                     (range.start < range.end).then_some(margin_agent::Selection { range });
                 let _ = reply.send(selection);
             }
-            BufferOp::Replace(range, text, reply) => {
+            BufferOp::Replace {
+                range,
+                text,
+                withdrawn,
+                reply,
+            } => {
+                if withdrawn.load(std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
                 let current = editor.read(cx).text(cx);
-                let result = match current.get(range.clone()) {
-                    // Only the part that differs goes into the editor, so the
-                    // person's caret elsewhere stays where it is.
-                    Some(_) => match narrow_edit(&current, range, &text) {
-                        Some((narrow, middle)) => editor.replace_range(narrow, &middle, window, cx),
-                        None => Ok(()),
-                    },
-                    None => editor.replace_range(range, &text, window, cx),
-                };
+                let result = apply_edit(&editor, &current, range, &text, window, cx)
+                    .map(|()| editor.read(cx).text(cx));
                 let _ = reply.send(result);
             }
-            BufferOp::Saved => {
-                editor.update(cx, |editor, cx| {
-                    let text = editor.text(cx);
-                    editor.mark_saved(text, cx);
-                });
+            BufferOp::SetText {
+                text,
+                withdrawn,
+                reply,
+            } => {
+                if withdrawn.load(std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                let current = editor.read(cx).text(cx);
+                let result = apply_edit(&editor, &current, 0..current.len(), &text, window, cx)
+                    .map(|()| editor.read(cx).text(cx));
+                let _ = reply.send(result);
+            }
+            BufferOp::Saved(text) => {
+                // What is on disk now, not what the editor holds: the person
+                // may have typed since the write.
+                editor.update(cx, |editor, cx| editor.mark_saved(text, cx));
                 cx.emit(ChatPanelEvent::FileSaved);
             }
         }
@@ -424,6 +453,7 @@ impl ChatPanel {
                 self.running = false;
                 self.connecting = false;
                 self.cancel_pending_permissions();
+                cx.emit(ChatPanelEvent::TurnEnded);
                 match result {
                     Ok(outcome) => {
                         if let (Some(entry), Some(editor)) = (outcome.entry, &self.editor) {
@@ -440,6 +470,14 @@ impl ChatPanel {
                     }),
                 }
             }
+            Update::Stopped => {
+                self.running = false;
+                self.connecting = false;
+                self.items.push(ChatItem::Notice {
+                    text: "Stopped.".into(),
+                });
+                cx.emit(ChatPanelEvent::TurnEnded);
+            }
             Update::Undone(result) | Update::Restored(result) => match result {
                 Ok(entry) => {
                     self.undo_turn = None;
@@ -450,7 +488,7 @@ impl ChatPanel {
                     cx.emit(ChatPanelEvent::FileSaved);
                 }
                 Err(err) => {
-                    let text = format!("Can't do that: {err}.");
+                    let text = format!("Can't do that: {}.", err.trim_end_matches('.'));
                     if self.history_open {
                         self.history_message = Some(text.clone());
                     }
@@ -616,6 +654,30 @@ impl ChatPanel {
         }
     }
 
+    /// Stops the chat's tokio side: cancels a running turn, so the agent
+    /// writes nothing more, aborts the task, and stops permission routing.
+    fn detach(&mut self) {
+        if self.running
+            && let Some(canceller) = &self.canceller
+            && let Err(err) = canceller.cancel()
+        {
+            log::warn!("cannot cancel the turn: {err:#}");
+        }
+        self.stop_flag
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(actor) = self.actor.take() {
+            actor.abort();
+        }
+        self.cancel_pending_permissions();
+        if let (Some(policy), Some(path), Some(tx)) = (&self.policy, &self.path, &self.updates_tx) {
+            policy.unregister(path, tx);
+        }
+        self.commands = None;
+        self.canceller = None;
+        self.updates_tx = None;
+        self.stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    }
+
     /// Recomputes the selection chip when the editor's selection changed.
     fn refresh_selection(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = &self.editor else { return };
@@ -701,11 +763,23 @@ impl ChatPanel {
         self.items.push(ChatItem::AgentLabel {
             agent: agent.clone(),
         });
-        let _ = commands.send(Command::Prompt {
-            text,
-            context,
-            agent,
-        });
+        self.stop_flag
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        if commands
+            .send(Command::Prompt {
+                text,
+                context,
+                agent,
+            })
+            .is_err()
+        {
+            self.items.push(ChatItem::Error {
+                text: "The chat stopped working. Close and reopen the file to start it again."
+                    .into(),
+            });
+            cx.notify();
+            return;
+        }
         self.running = true;
         self.undo_turn = None;
         self.composer
@@ -716,6 +790,10 @@ impl ChatPanel {
 
     /// Stops the running turn.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
+        // While the agent is still starting there is no session to cancel;
+        // the tokio side checks this flag before it sends the prompt.
+        self.stop_flag
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         if let Some(canceller) = &self.canceller
             && let Err(err) = canceller.cancel()
         {
@@ -728,6 +806,8 @@ impl ChatPanel {
     /// Undoes history entry `id`, or the newest undoable step.
     pub fn undo(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         if self.running {
+            self.history_message = Some("Wait for the turn to end, then undo.".into());
+            cx.notify();
             return;
         }
         if let Some(commands) = &self.commands {
@@ -777,7 +857,14 @@ impl ChatPanel {
         let (Some(path), Some(hub)) = (&self.path, AgentHub::global(cx)) else {
             return;
         };
-        if before == after {
+        // The chat now knows the disk holds the person's text, so the next
+        // turn does not take the save for an outside change.
+        if let Some(commands) = &self.commands {
+            let _ = commands.send(Command::PersonSaved);
+        }
+        // During a turn the editor also holds the agent's edits so far; the
+        // turn's own step records them.
+        if before == after || self.running {
             return;
         }
         let (lines, _) = describe_change(before, after);
@@ -843,9 +930,26 @@ impl ChatPanel {
 
 impl Drop for ChatPanel {
     fn drop(&mut self) {
-        if let (Some(policy), Some(path)) = (&self.policy, &self.path) {
-            policy.unregister(path);
-        }
+        self.detach();
+    }
+}
+
+/// Puts `text` in place of `range`, touching only the part that differs, so
+/// the person's caret elsewhere stays where it is.
+fn apply_edit(
+    editor: &Entity<TextEditor>,
+    current: &str,
+    range: Range<usize>,
+    text: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> anyhow::Result<()> {
+    match current.get(range.clone()) {
+        Some(_) => match narrow_edit(current, range, text) {
+            Some((narrow, middle)) => editor.replace_range(narrow, &middle, window, cx),
+            None => Ok(()),
+        },
+        None => editor.replace_range(range, text, window, cx),
     }
 }
 

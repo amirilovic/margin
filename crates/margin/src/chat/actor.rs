@@ -8,6 +8,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures::channel::mpsc::UnboundedSender;
 use margin_agent::chat_store::{ChatRecord, ChatStore};
@@ -39,6 +40,8 @@ pub enum Command {
     Undo(Option<String>),
     /// Put back the version the file had when it was opened.
     Restore { bytes: Vec<u8>, summary: String },
+    /// The person saved the file in the editor.
+    PersonSaved,
 }
 
 /// What the chat reports back.
@@ -56,6 +59,8 @@ pub enum Update {
     Event(SessionEvent),
     /// The turn ended.
     TurnDone(Result<TurnOutcome, String>),
+    /// The person pressed Stop before the prompt was sent.
+    Stopped,
     /// The model selector changed.
     Models(Option<ModelSelector>),
     /// An undo finished or was refused.
@@ -77,7 +82,14 @@ pub struct ActorSetup {
     pub updates: UnboundedSender<Update>,
 }
 
-pub async fn run(setup: ActorSetup, mut commands: mpsc::UnboundedReceiver<Command>) {
+/// `stop` is set by the panel's Stop button; it is checked once the session
+/// is open, before the prompt goes out, since there is nothing to cancel yet
+/// while the agent starts.
+pub async fn run(
+    setup: ActorSetup,
+    mut commands: mpsc::UnboundedReceiver<Command>,
+    stop: Arc<AtomicBool>,
+) {
     let ActorSetup {
         path,
         buffer,
@@ -119,6 +131,10 @@ pub async fn run(setup: ActorSetup, mut commands: mpsc::UnboundedReceiver<Comman
                 let Some(open_chat) = chat.as_mut() else {
                     continue;
                 };
+                if stop.load(Ordering::SeqCst) {
+                    send(Update::Stopped);
+                    continue;
+                }
                 if let Some(model) = wanted_model.take()
                     && open_chat.models().is_some_and(|m| m.current != model)
                 {
@@ -159,6 +175,11 @@ pub async fn run(setup: ActorSetup, mut commands: mpsc::UnboundedReceiver<Comman
                     None => file_chat::undo(&options.data, &path, &*buffer, id.as_deref()),
                 };
                 send(Update::Undone(result.map_err(|e| format!("{e:#}"))));
+            }
+            Command::PersonSaved => {
+                if let Some(open_chat) = chat.as_mut() {
+                    open_chat.sync_disk();
+                }
             }
             Command::Restore { bytes, summary } => {
                 let result = match chat.as_mut() {
