@@ -5,10 +5,12 @@
 //! The surface handling is the T1 spike's (`spikes/surface/src/host/view.rs`), for one document of
 //! a shared process.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -51,7 +53,8 @@ pub fn key_bindings() -> [gpui::KeyBinding; 2] {
     ]
 }
 
-/// How long a replaced surface stays reserved: two refreshes at 60 Hz.
+/// How long a replaced surface stays reserved when the window draws no frame first: two
+/// refreshes at 60 Hz.
 const PRESENT_DELAY: Duration = Duration::from_millis(34);
 
 /// What the view tells its tab.
@@ -624,18 +627,34 @@ impl ExtensionView {
         }
     }
 
-    /// Runs `f` once a frame that no longer shows the previous surface has surely been drawn
-    /// and its GPU work finished: two refreshes at 60 Hz. A timer, not `on_next_frame`, because
-    /// GPUI draws no frames while the window is occluded, and the editor must not starve then.
+    /// Runs `f` once the previous surface is surely no longer read: at the window's next frame,
+    /// one display refresh after GPUI last drew it (the next-frame callbacks run before that
+    /// frame draws, and the new surface is in it), so a moving editor keeps up with 60 or 120 Hz.
+    /// GPUI draws no frames while the window is occluded, and the editor must not starve then,
+    /// so a timer of two 60 Hz refreshes runs `f` if no frame came first.
     fn after_present(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
+        let once: Rc<RefCell<Option<Box<dyn FnOnce(&mut Self, &mut Context<Self>)>>>> =
+            Rc::new(RefCell::new(Some(Box::new(f))));
+        let on_frame = once.clone();
+        let view = cx.entity().downgrade();
+        window.on_next_frame(move |_, cx| {
+            if let Some(f) = on_frame.borrow_mut().take() {
+                log::trace!("surface released on the next frame");
+                let _ = view.update(cx, |this, cx| f(this, cx));
+            }
+        });
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(PRESENT_DELAY).await;
-            let _ = this.update(cx, |this, cx| f(this, cx));
+            let f = once.borrow_mut().take();
+            if let Some(f) = f {
+                log::trace!("surface released by the timer");
+                let _ = this.update(cx, |this, cx| f(this, cx));
+            }
         })
         .detach();
     }
