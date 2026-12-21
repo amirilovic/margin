@@ -170,12 +170,10 @@ impl ChatPanel {
                 change,
             } => self.render_edited(ix, entry_id, summary, *bytes, change.as_ref(), t, cx),
             ChatItem::Step { text } => div()
-                .flex()
-                .gap(px(6.))
                 .text_size(px(12.))
+                .line_height(px(17.))
                 .text_color(t.text_2)
-                .child(div().flex_none().child("↺"))
-                .child(div().flex_1().min_w_0().child(text.clone()))
+                .child(format!("↺ {text}"))
                 .into_any_element(),
             ChatItem::Notice { text } => div()
                 .text_size(px(12.))

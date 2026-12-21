@@ -1015,10 +1015,10 @@ fn items_from_transcript(
 
 /// One line for a step that is not an agent change.
 fn step_text(entry: &HistoryEntry) -> String {
-    match &entry.kind {
-        EntryKind::Undo { .. } => format!("{}. The file is saved.", entry.summary),
-        EntryKind::Change => format!("{}. The file is saved.", entry.summary),
-    }
+    format!(
+        "{}. The file is saved.",
+        entry.summary.trim_end_matches('.')
+    )
 }
 
 #[cfg(test)]
