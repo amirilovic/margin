@@ -13,6 +13,8 @@
 
 mod editor;
 mod mcp;
+#[cfg(test)]
+mod single_document_tests;
 
 use std::process::ExitCode;
 
