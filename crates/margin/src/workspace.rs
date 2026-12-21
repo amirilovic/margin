@@ -74,6 +74,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-9", ActivateTab9, None),
         KeyBinding::new("cmd-y", ToggleHistory, None),
     ]);
+    cx.bind_keys(crate::extensions::view::key_bindings());
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -2226,6 +2227,70 @@ mod tests {
     }
 
     #[gpui::test]
+    fn tab_and_shift_tab_reach_an_extension_editor_and_focus_stays(cx: &mut TestAppContext) {
+        use margin_editor_protocol::protocol::{InputEvent, Modifiers};
+        init(cx);
+        let f = Fixture::new();
+        let board = f.file("plan.board", b"board");
+        // An editor whose executable is missing: the tab stops, but it still takes the keys.
+        let editor = crate::extensions::manifest::FileEditor {
+            id: "test.board".into(),
+            extension: "test".into(),
+            label: "Test".into(),
+            extensions: vec!["board".into()],
+            file_names: Vec::new(),
+            writes: Vec::new(),
+            executable: f.dir.path().join("missing"),
+            tools: Vec::new(),
+            create: Vec::new(),
+        };
+        cx.update(|cx| ExtensionHost::init_with(vec![editor], cx));
+        let home = f.home.clone();
+        let (_tx, rx) = unbounded();
+        let margin = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let slot = margin.clone();
+        // Inside gpui-component's Root, as main.rs builds the window: Root binds Tab to focus
+        // cycling.
+        let (_root, cx) = cx.add_window_view(move |window, cx| {
+            let view = cx.new(|cx| MarginWindow::new(home, vec![board], rx, window, cx));
+            *slot.borrow_mut() = Some(view.clone());
+            gpui_component::Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        let margin: Entity<MarginWindow> = margin.borrow().clone().unwrap();
+        let ext = margin
+            .read_with(cx, |this, _| this.extension_view_at(0))
+            .unwrap();
+        cx.update(|window, cx| {
+            let handle = ext.read(cx).focus_handle(cx);
+            handle.focus(window, cx);
+        });
+        cx.simulate_keystrokes("tab shift-tab");
+        let downs: Vec<InputEvent> = ext.read_with(cx, |view, _| {
+            view.forwarded_keys()
+                .iter()
+                .filter(|e| matches!(e, InputEvent::KeyDown { .. }))
+                .cloned()
+                .collect()
+        });
+        let tab = |shift| InputEvent::KeyDown {
+            key: "tab".into(),
+            mods: Modifiers {
+                shift,
+                ..Modifiers::default()
+            },
+            repeat: false,
+        };
+        assert_eq!(downs, vec![tab(false), tab(true)]);
+        cx.update(|window, cx| {
+            assert!(
+                ext.read(cx).focus_handle(cx).is_focused(window),
+                "focus left the tab"
+            );
+        });
+    }
+
+    #[gpui::test]
     fn margin_shortcuts_are_never_forwarded_to_an_extension_editor(cx: &mut TestAppContext) {
         init(cx);
         cx.update(|cx| {
@@ -2310,8 +2375,16 @@ mod tests {
             tab_names(&view, cx),
             ["notes.md", "lib.rs", "todo.txt", "budget.xlsx"]
         );
-        view.read_with(cx, |this, _| {
-            let kinds: Vec<EditorKind> = this.tabs.iter().map(|t| t.spec.kind).collect();
+        view.read_with(cx, |this, cx| {
+            let kinds: Vec<EditorKind> = this
+                .tabs
+                .iter()
+                .map(|t| match &t.editor {
+                    TabEditor::Text(editor) => EditorKind::Text(editor.read(cx).kind()),
+                    TabEditor::Extension(_) => EditorKind::Extension(0),
+                    TabEditor::Unsupported => EditorKind::Unsupported,
+                })
+                .collect();
             assert_eq!(
                 kinds,
                 [

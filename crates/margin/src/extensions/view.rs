@@ -19,8 +19,8 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, EntityInputHandler,
     EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent, KeyUpEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, Render, ScrollDelta,
-    ScrollEvent, SharedString, Task, TouchPhase, UTF16Selection, Window, canvas, div, prelude::*,
-    px, surface,
+    ScrollEvent, SharedString, Task, TouchPhase, UTF16Selection, Window, actions, canvas, div,
+    prelude::*, px, surface,
 };
 use margin_editor_protocol::protocol::{
     CursorShape, EditorMessage, FileInfo, HostMessage, InputEvent, Modifiers, PointerButton, Rect,
@@ -36,6 +36,20 @@ use super::agent::DocLink;
 use super::manifest::FileEditor;
 use super::process::{DocEvent, ExtensionProcess};
 use crate::theme::{self, Appearance};
+
+/// The key context of an extension editor. Tab and Shift+Tab are bound in it, so they reach the
+/// editor instead of the window's focus cycling (gpui-base's Root binds them window-wide).
+pub const KEY_CONTEXT: &str = "ExtensionEditor";
+
+actions!(extension_editor, [ForwardTab, ForwardShiftTab]);
+
+/// The bindings that keep Tab and Shift+Tab in an extension editor.
+pub fn key_bindings() -> [gpui::KeyBinding; 2] {
+    [
+        gpui::KeyBinding::new("tab", ForwardTab, Some(KEY_CONTEXT)),
+        gpui::KeyBinding::new("shift-tab", ForwardShiftTab, Some(KEY_CONTEXT)),
+    ]
+}
 
 /// How long a replaced surface stays reserved: two refreshes at 60 Hz.
 const PRESENT_DELAY: Duration = Duration::from_millis(34);
@@ -138,6 +152,9 @@ pub struct ExtensionView {
     /// The chat refers to the selection, so the context outline shows.
     show_context: bool,
     theme_sent: Option<ThemeMode>,
+    /// Every key event sent to the editor, for tests.
+    #[cfg(test)]
+    forwarded_keys: Vec<InputEvent>,
     _task: Option<Task<()>>,
 }
 
@@ -180,6 +197,8 @@ impl ExtensionView {
             selection: None,
             show_context: false,
             theme_sent: None,
+            #[cfg(test)]
+            forwarded_keys: Vec::new(),
             _task: None,
         };
         cx.on_focus(&view.focus_handle, window, |this, _, _| {
@@ -930,6 +949,9 @@ impl Render for ExtensionView {
                 }
             }))
             .on_scroll(cx.listener(Self::scroll))
+            .key_context(KEY_CONTEXT)
+            .on_action(cx.listener(|this, _: &ForwardTab, _, _| this.forward_tab(false)))
+            .on_action(cx.listener(|this, _: &ForwardShiftTab, _, _| this.forward_tab(true)))
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up));
 
@@ -1036,18 +1058,43 @@ impl ExtensionView {
         }
         // Text arrives through the input handler; this forwards the key itself, for editing keys
         // and shortcuts. Propagation continues so the IME still sees the key.
-        self.send_input(InputEvent::KeyDown {
+        self.forward_key(InputEvent::KeyDown {
             key: event.keystroke.key.clone(),
             mods: mods(&event.keystroke.modifiers),
             repeat: event.is_held,
         });
     }
 
+    /// Tab and Shift+Tab arrive as actions, because a binding matches them before any key
+    /// listener runs. Their key up comes through [`Self::key_up`].
+    fn forward_tab(&mut self, shift: bool) {
+        self.forward_key(InputEvent::KeyDown {
+            key: "tab".into(),
+            mods: Modifiers {
+                shift,
+                ..Modifiers::default()
+            },
+            repeat: false,
+        });
+    }
+
+    fn forward_key(&mut self, event: InputEvent) {
+        #[cfg(test)]
+        self.forwarded_keys.push(event.clone());
+        self.send_input(event);
+    }
+
+    /// The key events sent to the editor so far, for tests.
+    #[cfg(test)]
+    pub(crate) fn forwarded_keys(&self) -> &[InputEvent] {
+        &self.forwarded_keys
+    }
+
     fn key_up(&mut self, event: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         if margin_owns(&event.keystroke, cx) {
             return;
         }
-        self.send_input(InputEvent::KeyUp {
+        self.forward_key(InputEvent::KeyUp {
             key: event.keystroke.key.clone(),
             mods: mods(&event.keystroke.modifiers),
         });
