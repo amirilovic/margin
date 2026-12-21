@@ -326,6 +326,7 @@ pub(crate) fn random_hex(n: usize) -> anyhow::Result<String> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
     use crate::document::MemoryDocument;
@@ -348,9 +349,7 @@ mod tests {
         let mut text = msg.to_string();
         text.push('\n');
         write.write_all(text.as_bytes()).await.unwrap();
-        if msg.get("id").is_none() {
-            return None;
-        }
+        msg.get("id")?;
         let line = lines.next_line().await.unwrap().unwrap();
         Some(serde_json::from_str(&line).unwrap())
     }
@@ -434,6 +433,37 @@ mod tests {
         let socket = ep.socket_path().to_path_buf();
         drop(ep);
         assert!(!socket.exists());
+    }
+
+    #[tokio::test]
+    async fn one_sessions_token_does_not_open_another_sessions_server() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let a = McpEndpoint::start(endpoint_tools("A\n"), tx.clone())
+            .await
+            .unwrap();
+        let b = McpEndpoint::start(endpoint_tools("B\n"), tx).await.unwrap();
+        assert_ne!(a.socket_path(), b.socket_path());
+        assert_ne!(a.token(), b.token());
+        let mut s = UnixStream::connect(b.socket_path()).await.unwrap();
+        s.write_all(format!("{}\n", a.token()).as_bytes())
+            .await
+            .unwrap();
+        s.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n")
+            .await
+            .unwrap_or(());
+        let mut buf = Vec::new();
+        let n = tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut buf))
+            .await
+            .unwrap()
+            .unwrap_or(0);
+        assert_eq!(n, 0, "got {:?}", String::from_utf8_lossy(&buf));
+        // The socket folder is private to this user.
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(a.socket_path().parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700);
     }
 
     #[test]

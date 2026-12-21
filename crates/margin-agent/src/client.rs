@@ -488,6 +488,7 @@ fn slice_lines(text: &str, line: Option<u32>, limit: Option<u32>) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 

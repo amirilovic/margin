@@ -166,6 +166,7 @@ pub fn same_file(document: &Path, other: &Path) -> bool {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
     use agent_client_protocol::v1::schema::{

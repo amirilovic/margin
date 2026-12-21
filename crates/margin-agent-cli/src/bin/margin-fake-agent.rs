@@ -277,20 +277,19 @@ async fn run_turn(
         SessionUpdate::AgentThoughtChunk(text_chunk("Looking at the request. ")),
     );
 
-    let reply: String;
     let mut stop = StopReason::EndTurn;
-    if lower.contains("recall") {
+    let reply: String = if lower.contains("recall") {
         let earlier: Vec<String> = live.saved.turns.iter().map(|(u, _)| u.clone()).collect();
-        reply = format!(
+        format!(
             "Earlier in this session you said: {}",
             if earlier.is_empty() {
                 "nothing".into()
             } else {
                 earlier.join(" | ")
             }
-        );
+        )
     } else if lower.contains("model") {
-        reply = format!("I am running as {}.", live.model);
+        format!("I am running as {}.", live.model)
     } else if lower.contains("slow") {
         for _ in 0..100 {
             if live.cancelled.load(std::sync::atomic::Ordering::SeqCst) {
@@ -299,11 +298,11 @@ async fn run_turn(
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        reply = if stop == StopReason::Cancelled {
+        if stop == StopReason::Cancelled {
             "Stopped.".into()
         } else {
             "Done waiting.".into()
-        };
+        }
     } else if lower.contains("permission") {
         let outcome = cx
             .send_request(RequestPermissionRequest::new(
@@ -321,10 +320,10 @@ async fn run_turn(
             ))
             .block_task()
             .await?;
-        reply = match outcome.outcome {
+        match outcome.outcome {
             RequestPermissionOutcome::Selected(s) => format!("Permission answer: {}.", s.option_id),
             _ => "Permission answer: cancelled.".into(),
-        };
+        }
     } else if lower.contains("fs-write") {
         let path = document.ok_or_else(|| anyhow::anyhow!("no document in the prompt"))?;
         let disk_before = std::fs::read_to_string(&path).unwrap_or_default();
@@ -356,9 +355,9 @@ async fn run_turn(
             .block_task()
             .await
             .is_ok();
-        reply = format!(
+        format!(
             "Wrote the document twice with fs/write_text_file. Disk unchanged during the turn: {disk_unchanged}. Write elsewhere allowed: {elsewhere}."
-        );
+        )
     } else if lower.contains("shell") {
         let path = document.ok_or_else(|| anyhow::anyhow!("no document in the prompt"))?;
         tool_call(cx, session, "sh-1", "echo >> file", ToolKind::Execute);
@@ -366,7 +365,7 @@ async fn run_turn(
         text.push_str("Appended by the shell.\n");
         std::fs::write(&path, text)?;
         tool_done(cx, session, "sh-1");
-        reply = "Appended a line through the shell.".into();
+        "Appended a line through the shell.".into()
     } else if lower.contains("probe") {
         let (tools, first_line) = with_mcp(&live.mcp, async |client| {
             let tools = client.list_all_tools().await?;
@@ -383,12 +382,12 @@ async fn run_turn(
                 .and_then(Value::as_object)
                 .is_some_and(|p| p.contains_key("doc") || p.contains_key("document"))
         });
-        reply = format!(
+        format!(
             "MCP servers: {}. Tools: {}. Doc arguments visible: {doc_args}. Document starts with: {}",
             live.mcp.len(),
             names.join(", "),
             first_line.lines().next().unwrap_or("")
-        );
+        )
     } else {
         say(
             cx,
@@ -430,8 +429,8 @@ async fn run_turn(
         })
         .await?;
         tool_done(cx, session, "mcp-1");
-        reply = "Added a summary heading.".into();
-    }
+        "Added a summary heading.".into()
+    };
 
     for word in reply.split_inclusive(' ') {
         say(
