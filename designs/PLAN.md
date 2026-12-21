@@ -30,6 +30,7 @@ This file is the source of truth for the first implementation round. Read it wit
 | T3a Agent core (ACP, MCP, history), no UI | `agent/core` | 3 | now |
 | T3b Chat UI per tab | `app/chat` | 3 | after T2 and T3a are merged |
 | T4 Board editor (FigCraft boards) | `ext/boards` | 4 | after T3b is merged |
+| T5 Board tab shows one file, no FigCraft chrome | `ext/boards-chrome` | 4 | after T4 is merged |
 
 Each task works in its own git worktree on its branch, commits there and reports to the coordinator. The coordinator reviews and merges into `main`. There is no remote.
 
@@ -209,3 +210,31 @@ Acceptance scenarios:
 - Given nothing changes for 10 s, then the board process uses 0% CPU. Record its footprint with one and with two boards open.
 
 Evidence: real window captures where possible (the screen is unlocked now; `screencapture -l <window id>` works from the coordinator's terminal, ask if yours is denied), otherwise offscreen captures of the host plus PNG dumps of the shown IOSurface, in light and dark.
+
+---
+
+## T5 Board tab shows one file, with no FigCraft chrome (step 4)
+
+Goal: a board tab is an editor for that one file and nothing else. Today `figcraft-margin` shows the whole FigCraft app inside the tab: its own file tabs, the home button and "+", the left rail (File, Assets, Icons, Agent, Variables) with its panels, and FigCraft's built-in AI agent. The person can open more files inside the tab (Aleksandar ended up with "Landing page" and two "Untitled" tabs inside one Margin tab). Margin already provides tabs, files and the agent, so all of that goes.
+
+What the tab shows: the board canvas and FigCraft's bottom board toolbar (select, sticky, shapes, connector, text, section, stamps and the rest). Nothing else, except FigCraft's floating editing controls that belong to the canvas (the colour and size bar over a selected sticky, selection handles, the "+" handles to add connected stickies). The right properties panel stays hidden; if FigCraft opens it on selection, turn that off too.
+
+Where: `extensions/figcraft/` and, only if needed, a patch of FigCraft itself.
+
+Scope:
+
+1. Use what FigCraft already has first. Read `crates/ui-egui/src/app.rs` at the pinned rev (the cargo checkout is in `~/.cargo/git/checkouts/figcraft-*`): `view.ui_minimized` (Minimize UI) removes the rail and both sidebars and keeps the toolbar; `view.ui_hidden` (Hide UI) takes the toolbar too, so do not use it; the tab strip is drawn by `tabs::tab_bar` unless the window is view-only.
+2. Where no switch exists (the tab strip while still editing, the right panel on selection, the Agent panel, Share and presence), add the smallest change to FigCraft: an "embedded editor" option on `FigApp` that skips those parts. Carry it as a patch: vendor only the crates you change under `extensions/figcraft/vendor/` with `[patch]` in the extension workspace, and write the diff to `extensions/figcraft/vendor/PATCHES.md` so it can go upstream to storytold later. Do not fork or push anything to GitHub.
+3. One document per `FigApp`, for good. Block every way FigCraft creates, opens, switches or closes files or tabs inside the editor: menu commands, shortcuts (⌘N, ⌘T, ⌘O, ⌘W, ⌘1 to ⌘9, Ctrl+Tab), the home screen, templates, drops of other files, and the `file.*` and `tab.*` commands from input. Margin's own shortcuts for those keep working, because Margin handles them before forwarding input.
+4. FigCraft's built-in AI agent is off: no Agent panel, no agent shortcut, no agent settings, and no network calls from it. The agent tools from T4 that Margin's chat uses stay as they are.
+5. Keep the board's own collaboration features that work offline (timer, voting) only if they need no panel; otherwise leave them out and say which.
+6. The start state of a board tab: the whole board fitted in view, nothing selected.
+
+Acceptance scenarios:
+
+- Given `retro.figcraft` opens in Margin, then the tab shows only the canvas and the bottom board toolbar: no FigCraft tabs, home button, "+", left rail, panels, Share or avatars. Capture it in light and dark.
+- Given the board, when the person selects a sticky, then the canvas controls for it appear (colour bar, handles) and no side panel opens.
+- Given the board has focus, when the person presses ⌘N, ⌘T, ⌘O or ⌘1, then FigCraft opens or switches nothing, and Margin's own action for that key happens (for example ⌘N opens a new Markdown tab in Margin).
+- Given a file is dropped onto the board, then it opens as a Margin tab (or is refused), never as a FigCraft tab.
+- Given the board, then there is no way to reach FigCraft's own AI agent, and Margin's chat can still add and connect stickies as in T4.
+- Given everything T4 covered (drag, type, save, the agent turn, undo, the selection chip, two board tabs, `.jam`, restart), then it still passes. Rerun T4's `board-scenarios.sh`.
