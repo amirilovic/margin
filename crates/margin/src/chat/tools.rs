@@ -257,6 +257,47 @@ impl ChatPanel {
         }
     }
 
+    /// Each tool group's first index and its row text, such as
+    /// "Searched the web · 1 failed", for tests.
+    #[cfg(test)]
+    pub fn tool_group_rows(&self, cx: &App) -> Vec<(usize, String)> {
+        let mut rows = Vec::new();
+        let mut ix = 0;
+        while ix < self.items.len() {
+            if !matches!(self.items[ix], ChatItem::Tool { .. }) {
+                ix += 1;
+                continue;
+            }
+            let end = group_end(&self.items, ix);
+            let mut classes = Vec::new();
+            let mut failed = 0;
+            for item in &self.items[ix..end] {
+                if let ChatItem::Tool {
+                    kind,
+                    title,
+                    input,
+                    status,
+                    ..
+                } = item
+                {
+                    classes.push(classify(kind, title, input.as_deref()));
+                    failed += usize::from(*status == ToolStatus::Failed);
+                }
+            }
+            let text =
+                summary(&classes, &self.edit_noun(cx)) + &failed_suffix(failed).unwrap_or_default();
+            rows.push((ix, text));
+            ix = end;
+        }
+        rows
+    }
+
+    /// Whether the tool group starting at `start` is expanded.
+    #[cfg(test)]
+    pub fn tool_group_open(&self, start: usize) -> bool {
+        self.open_groups.contains(&start)
+    }
+
     /// The tool calls `start..end`, as one collapsed or expanded group.
     pub fn render_tool_group(
         &self,
@@ -298,6 +339,7 @@ impl ChatPanel {
         let running = self.group_running(start, end);
         let header = div()
             .id(("tool-group", start))
+            .debug_selector(|| format!("tool-group-{start}"))
             .flex()
             .items_center()
             .gap(px(5.))
@@ -341,6 +383,7 @@ impl ChatPanel {
                             } = call;
                             let row = div()
                                 .id(("tool-call", ix))
+                                .debug_selector(|| format!("tool-call-{ix}"))
                                 .min_h(px(36.))
                                 .px(px(12.))
                                 .flex()

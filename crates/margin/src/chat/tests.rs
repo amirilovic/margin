@@ -625,3 +625,193 @@ fn a_person_save_between_turns_is_not_an_outside_change(cx: &mut TestAppContext)
     });
     assert!(breaks.is_empty(), "{breaks:?}");
 }
+
+/// Clicks the element drawn with debug selector `selector`.
+fn click(cx: &mut VisualTestContext, selector: String) {
+    let selector: &'static str = Box::leak(selector.into_boxed_str());
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("nothing drawn as {selector}"));
+    cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// The index, title, input and output of each tool call.
+type CallRow = (usize, String, Option<String>, Option<String>, bool);
+
+fn tool_calls(chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> Vec<CallRow> {
+    chat.read_with(cx, |chat, _| {
+        chat.items()
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, item)| match item {
+                ChatItem::Tool {
+                    title,
+                    input,
+                    output,
+                    open,
+                    ..
+                } => Some((ix, title.clone(), input.clone(), output.clone(), *open)),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn web_searches_collapse_into_one_row_that_expands(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    let (view, cx) = open_window(cx, &f.home, vec![md]);
+    let chat = chat(&view, cx);
+    send(&chat, "search the web", cx);
+    wait_idle(&chat, cx);
+
+    // One group row, before the text.
+    let groups = chat.read_with(cx, |chat, cx| chat.tool_group_rows(cx));
+    assert_eq!(groups.len(), 1, "{groups:?}");
+    let (start, text) = groups[0].clone();
+    assert_eq!(text, "Searched the web");
+    let calls = tool_calls(&chat, cx);
+    assert_eq!(calls.len(), 3);
+    let text_at = chat.read_with(cx, |chat, _| {
+        chat.items()
+            .iter()
+            .position(|i| matches!(i, ChatItem::Agent { .. }))
+    });
+    assert!(text_at > Some(calls[2].0), "the text comes after the group");
+    assert!(!chat.read_with(cx, |chat, _| chat.tool_group_open(start)));
+
+    // Clicking the row lists the three queries.
+    click(cx, format!("tool-group-{start}"));
+    assert!(chat.read_with(cx, |chat, _| chat.tool_group_open(start)));
+    for (ix, title, ..) in &calls {
+        assert!(
+            title.contains("margin editor")
+                || title.contains("tool kinds")
+                || title.contains("gpui")
+        );
+        assert!(
+            cx.debug_bounds(Box::leak(format!("tool-call-{ix}").into_boxed_str()))
+                .is_some()
+        );
+    }
+
+    // Clicking one call shows its input and output.
+    click(cx, format!("tool-call-{}", calls[0].0));
+    let calls = tool_calls(&chat, cx);
+    let (_, _, input, output, open) = &calls[0];
+    assert!(*open);
+    assert!(
+        input
+            .as_deref()
+            .unwrap()
+            .contains("\"query\": \"margin editor ACP agents\"")
+    );
+    assert!(
+        output
+            .as_deref()
+            .unwrap()
+            .contains("margin editor ACP agents: overview")
+    );
+    assert!(!calls[1].4, "the other calls stay collapsed");
+}
+
+#[gpui::test]
+fn a_mix_of_tools_is_one_used_tools_row_and_failures_show(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    let (view, cx) = open_window(cx, &f.home, vec![md]);
+    let chat = chat(&view, cx);
+    send(&chat, "use your tools", cx);
+    wait_idle(&chat, cx);
+    let groups = chat.read_with(cx, |chat, cx| chat.tool_group_rows(cx));
+    assert_eq!(
+        groups.iter().map(|g| g.1.as_str()).collect::<Vec<_>>(),
+        ["Used 3 tools"]
+    );
+
+    send(&chat, "search, failing once", cx);
+    wait_idle(&chat, cx);
+    let groups = chat.read_with(cx, |chat, cx| chat.tool_group_rows(cx));
+    assert_eq!(groups.len(), 2, "the person's message splits the groups");
+    assert_eq!(groups[1].1, "Searched the web · 1 failed");
+    let failed: Vec<String> = chat.read_with(cx, |chat, _| {
+        chat.items()
+            .iter()
+            .filter_map(|i| match i {
+                ChatItem::Tool { title, status, .. }
+                    if *status == margin_agent::events::ToolStatus::Failed =>
+                {
+                    Some(title.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    });
+    assert_eq!(failed, ["\"agent client protocol tool kinds\""]);
+    // The failed call's row draws its mark.
+    let start = groups[1].0;
+    click(cx, format!("tool-group-{start}"));
+    let failed_ix = start + 1;
+    click(cx, format!("tool-call-{failed_ix}"));
+    let output = tool_calls(&chat, cx)
+        .into_iter()
+        .find(|c| c.0 == failed_ix)
+        .and_then(|c| c.3);
+    assert_eq!(output.as_deref(), Some("The search timed out."));
+}
+
+#[gpui::test]
+fn working_dots_show_while_a_turn_runs_and_go_after(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    let (view, cx) = open_window(cx, &f.home, vec![md]);
+    let chat = chat(&view, cx);
+    assert!(!chat.read_with(cx, |chat, _| chat.working_dots_visible()));
+    send(&chat, "slow please", cx);
+    assert!(chat.read_with(cx, |chat, _| chat.working_dots_visible()));
+    // Still there once the agent's thought arrived and no text streams.
+    wait_for(cx, "the thought", |cx| {
+        chat.read_with(cx, |chat, _| {
+            chat.items()
+                .iter()
+                .any(|i| matches!(i, ChatItem::Thought { .. }))
+        })
+    });
+    assert!(chat.read_with(cx, |chat, _| chat.working_dots_visible()));
+    chat.update(cx, |chat, cx| chat.stop(cx));
+    wait_idle(&chat, cx);
+    assert!(!chat.read_with(cx, |chat, _| chat.working_dots_visible()));
+}
+
+#[gpui::test]
+fn restored_tool_groups_show_collapsed(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    {
+        let (view, cx) = open_window(cx, &f.home, vec![md.clone()]);
+        let chat = chat(&view, cx);
+        send(&chat, "search the web", cx);
+        wait_idle(&chat, cx);
+        let start = chat.read_with(cx, |chat, cx| chat.tool_group_rows(cx))[0].0;
+        click(cx, format!("tool-group-{start}"));
+        assert!(chat.read_with(cx, |chat, _| chat.tool_group_open(start)));
+        cx.update(|window, _| window.remove_window());
+    }
+    let (view, cx) = open_window(cx, &f.home, vec![]);
+    let chat = chat(&view, cx);
+    let groups = chat.read_with(cx, |chat, cx| chat.tool_group_rows(cx));
+    assert_eq!(groups.len(), 1, "{groups:?}");
+    assert_eq!(groups[0].1, "Searched the web");
+    assert!(!chat.read_with(cx, |chat, _| chat.tool_group_open(groups[0].0)));
+    // Input and output came back from disk too.
+    let calls = tool_calls(&chat, cx);
+    assert!(calls.iter().all(|c| c.2.is_some() && c.3.is_some() && !c.4));
+}
