@@ -7,7 +7,7 @@ Margin carries one FigCraft crate with a change, `figcraft-ui-egui`, vendored fr
 It adds an embedded editor option, `FigApp::set_embedded(true)`, for a host application that has its own tabs, files and agent and shows FigCraft as the editor of one file. When it is on:
 
 - The window draws the canvas and the bottom toolbar, with the canvas's floating controls (the colour and size bar over a selection, selection handles, the "+" handles). The tab strip, the home screen, the left rail and both side panels, the Expand button and the narrow window's panel buttons, the Motion timeline, the Design panel button at the end of a board's toolbar, the "?" help button, and the people and Share at the end of a board's timer and vote pill are not drawn.
-- Commands that create, open, switch or close files or windows are refused in `FigApp::run_command`, so shortcuts (⌘N, ⌘O, ⌘W, ⇧⌘T, Ctrl+Tab), menus and the Actions palette cannot reach them, and the palette lists none of them. The list is `embedded::REFUSED` and `REFUSED_FAMILIES`: `file.new*`, `file.open*`, `file.close`, `file.reopenClosed`, `file.duplicate`, `file.moveTab`, `file.saveAs`, `file.recover`, `file.revert`, `file.versionHistory`, `doc.switch`, `doc.nextTab`, `doc.previousTab`, `doc.home`, `window.new`, `window.focus`, `app.preferences`, `app.quit`, `app.checkForUpdates`, the panel toggles, and every `agent.*`, `home.*`, `tab.*`, `live.*`, `share.*` and `collab.*` command.
+- Commands that create, open, switch or close files or windows are refused, without a message (only a log line), in `FigApp::run_command`, so shortcuts (⌘N, ⌘O, ⌘W, ⇧⌘T, Ctrl+Tab), menus and the Actions palette cannot reach them, and the palette lists none of them. The list is `embedded::REFUSED` and `REFUSED_FAMILIES`: `file.new*`, `file.open*`, `file.close`, `file.reopenClosed`, `file.duplicate`, `file.moveTab`, `file.saveAs`, `file.recover`, `file.revert`, `file.versionHistory`, `doc.switch`, `doc.nextTab`, `doc.previousTab`, `doc.home`, `window.new`, `window.focus`, `app.preferences`, `app.quit`, `app.checkForUpdates`, the panel toggles, and every `agent.*`, `home.*`, `tab.*`, `live.*`, `share.*` and `collab.*` command.
 - A file dropped on the canvas that FigCraft would open as a document shows a notice instead. Images and other imports still land on the canvas.
 - The built-in agent is off: its settings are never read, ⌘⇧M does nothing, the canvas context menu has no Agent entries, `vector.generate` and `object.renameFromContent` are refused, and the session reports no agent model, so nothing calls a provider.
 - The update check is off (`disable_updates`).
@@ -173,16 +173,36 @@ The host still opens its file through the control channel (`engine.execute` with
              self.expand_button(&ctx, egui::pos2(x, rows.min + ruler + 8.0));
 --- a/crates/ui-egui/src/app/commands.rs
 +++ b/crates/ui-egui/src/app/commands.rs
-@@ -35,6 +35,9 @@
+@@ -31,10 +31,19 @@
+ 
+     /// Run a command, surfacing errors as a toast. Returns the result.
+     pub fn run(&mut self, id: &str, params: Value) -> Option<Value> {
++        if self.embedded_refusal(id).is_some() {
++            return self.run_command(id, &params).ok();
++        }
+         self.run_command(id, &params).map_err(|e| self.failed(id, &e)).ok()
      }
  
      fn run_command(&mut self, id: &str, params: &Value) -> figcraft_engine::Result<Value> {
 +        if let Some(refused) = self.embedded_refusal(id) {
++            // A key or menu item the person used: nothing to say in the editor, the app around
++            // it has its own (crate::embedded).
++            log::info!("{refused}");
 +            return Err(refused);
 +        }
          let layers_generation = self.session.clipboard.layers_generation;
          let r = self.session.execute(id, params);
          self.clear_comment_draft_after_tool_set(id, r.is_ok());
+@@ -107,6 +116,9 @@
+     /// [`run`](Self::run) for something the user did (a dialog, a drop, a paste, a recent file):
+     /// a file it imports shows its import report. Programmatic calls use `run` and never open one.
+     pub fn run_user(&mut self, id: &str, params: Value) -> Option<Value> {
++        if self.embedded_refusal(id).is_some() {
++            return self.run_command(id, &params).ok();
++        }
+         match self.run_command(id, &params) {
+             Ok(result) => {
+                 self.user_ran(id, params, &result);
 --- a/crates/ui-egui/src/canvas/board_facilitate.rs
 +++ b/crates/ui-egui/src/canvas/board_facilitate.rs
 @@ -79,7 +79,8 @@

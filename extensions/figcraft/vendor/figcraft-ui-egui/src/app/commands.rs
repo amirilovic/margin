@@ -31,11 +31,17 @@ impl FigApp {
 
     /// Run a command, surfacing errors as a toast. Returns the result.
     pub fn run(&mut self, id: &str, params: Value) -> Option<Value> {
+        if self.embedded_refusal(id).is_some() {
+            return self.run_command(id, &params).ok();
+        }
         self.run_command(id, &params).map_err(|e| self.failed(id, &e)).ok()
     }
 
     fn run_command(&mut self, id: &str, params: &Value) -> figcraft_engine::Result<Value> {
         if let Some(refused) = self.embedded_refusal(id) {
+            // A key or menu item the person used: nothing to say in the editor, the app around
+            // it has its own (crate::embedded).
+            log::info!("{refused}");
             return Err(refused);
         }
         let layers_generation = self.session.clipboard.layers_generation;
@@ -110,6 +116,9 @@ impl FigApp {
     /// [`run`](Self::run) for something the user did (a dialog, a drop, a paste, a recent file):
     /// a file it imports shows its import report. Programmatic calls use `run` and never open one.
     pub fn run_user(&mut self, id: &str, params: Value) -> Option<Value> {
+        if self.embedded_refusal(id).is_some() {
+            return self.run_command(id, &params).ok();
+        }
         match self.run_command(id, &params) {
             Ok(result) => {
                 self.user_ran(id, params, &result);
