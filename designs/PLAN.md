@@ -35,6 +35,7 @@ This file is the source of truth for the first implementation round. Read it wit
 | T7 GridCraft spreadsheets | `ext/gridcraft` | 4 | with T5; final checks after T5 is merged |
 | T8 DeckCraft presentations | `ext/deckcraft` | 4 | with T5; final checks after T5 is merged |
 | T9 App bundle, icon and extensions installed on demand | `app/install` | 5 | after T5 is merged; final checks after T6 to T8 |
+| T10 Chat polish: working dots and collapsed tool calls | `app/chat-polish` | 3 | now |
 
 Each task works in its own git worktree on its branch, commits there and reports to the coordinator. The coordinator reviews and merges into `main`. There is no remote.
 
@@ -332,3 +333,31 @@ Acceptance scenarios:
 - Given "Remove extension…", then the chosen extension is gone and its files show the install card again.
 
 Evidence: a real screen capture of the Finder icon and of the install card if the screen is unlocked, otherwise offscreen renders, plus the icon PNG.
+
+---
+
+## T10 Chat polish: working dots and collapsed tool calls (step 3)
+
+Goal: the chat reads like a conversation, not a log. Aleksandar's references are in `~/.local/state/margin/tasks/chat-polish/` (`ref-17.png` is today's "Working…" label, `ref-18.png` and `ref-19.png` show the collapsed and expanded tool group he wants).
+
+Where: `crates/margin/src/chat` (T3b's chat panel). Leave the composer's chips alone; T5 is removing the file chip there.
+
+Scope:
+
+1. Working indicator. Remove the "Working…" label. While a turn runs and nothing is streaming into the newest message, show three dots that pulse in turn (opacity, `text-3`), where the next text will appear. The animation runs only while a turn runs; an idle chat requests no frames and uses 0% CPU.
+2. Collapsed tool calls. Consecutive tool calls within an agent message collapse into one row with a short summary and a chevron: "Searched the web ›", "Read 3 files ›", "Edited the board ›", "Ran 2 commands ›", "Used 4 tools ›" for a mix. The summary comes from the ACP tool kinds (`search`, `read`, `edit`, `execute`, `fetch`, `think`, `other`) and counts. Text the agent writes between tool calls splits groups.
+3. Expanded, the group shows a bordered list with one row per call: the kind in `text-3`, then the call's title (the query, the path, the command), cut with an ellipsis, and its own chevron. Expanding a call shows its input and output, collapsed again by default.
+4. States: while a call in the group runs, the group row shows the three dots after its summary. A failed call shows a `danger` mark on its row and on the group row ("Searched the web · 1 failed ›"). Permission requests stay as their own cards, outside groups.
+5. Collapsed is the default, also for transcripts restored from disk. Expanded state is per group and need not survive a restart.
+6. The Edited card, thoughts and the person's messages stay as they are.
+
+Acceptance scenarios:
+
+- Given a turn is running and no text has arrived yet, then three pulsing dots show and no "Working…" label; when the turn ends, the dots go and the chat requests no more frames (0% CPU over 10 s).
+- Given the fake agent makes three web searches then writes text, then the chat shows one "Searched the web ›" row before the text; clicking it shows three rows with the queries; clicking one shows its input and output.
+- Given a mix of a read, an edit and a command, then one "Used 3 tools ›" row shows.
+- Given one call in a group fails, then the group row and that call's row show the failure.
+- Given the real Claude Code agent searches the web for an answer, then its searches collapse as in `ref-18.png`.
+- Given a restored transcript, then its tool groups show collapsed.
+
+Evidence: offscreen captures in light and dark of the dots, a collapsed group, an expanded group and an expanded call.
