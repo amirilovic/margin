@@ -6,12 +6,26 @@
 //! - `type:<text>` types into the active editor at the caret (`\n` is a newline).
 //! - `action:<save|close|new|tab1|tab2|tab3>` runs a command.
 //! - `write:<path>=<text>` writes a file on disk, as another program would.
+//! - `copy:<from>=<to>` copies a file, to keep what was on disk at that step.
 //! - `prompt:<text>` sends a prompt in the active tab's chat.
 //! - `idle` waits until the active chat's turn ends (at most 3 minutes).
 //! - `select:<start>..<end>` selects a byte range in the active editor.
 //! - `picker` and `history` open the agent picker and the history popover.
 //! - `undo` undoes the active chat's last agent turn, like the Edited card.
 //! - `shot:<png>` renders the window offscreen to a PNG.
+//!
+//! Board (extension editor) steps act on the active tab's extension view and go through the
+//! same GPUI handlers real input takes (`Window::dispatch_event` and the input handler):
+//!
+//! - `bwait` draws the window until the active tab's editor showed its first frame (at most
+//!   30 s).
+//! - `click:<x>,<y>`, `dclick:<x>,<y>` and `drag:<x1>,<y1>,<x2>,<y2>` in view points.
+//! - `key:<keystroke>` presses and releases a key, for example `escape` or `cmd-a`.
+//! - `mark:<text>` and `commit:<text>` are AppKit's `setMarkedText:` and `insertText:`.
+//! - `surface:<png>` writes the frame on screen (the IOSurface) as a PNG.
+//! - `open:<path>` opens a file in a tab.
+//! - `kill` ends the editor's process; `restart` presses Restart.
+//! - `state:<json>` writes the window's tabs, dirty marks, selections and chat chips.
 //! - `quit` quits.
 //!
 //! Rendering goes through `Window::render_to_image`, so it works while the
@@ -158,6 +172,10 @@ async fn run(
                     }
                 })?;
             }
+            "copy" => {
+                let (from, to) = arg.split_once('=').context("copy needs <from>=<to>")?;
+                std::fs::copy(from, to).with_context(|| format!("copying {from}"))?;
+            }
             "write" => {
                 let (path, text) = arg.split_once('=').context("write needs <path>=<text>")?;
                 std::fs::write(path, text.replace("\\n", "\n"))?;
@@ -177,6 +195,149 @@ async fn run(
                 image.save(arg).with_context(|| format!("saving {arg}"))?;
                 log::info!("captured {arg}");
             }
+            "bwait" => {
+                let started = std::time::Instant::now();
+                loop {
+                    let view = view.clone();
+                    // An offscreen window gets no display-link frames: lay it out here, so a
+                    // tab that was never shown starts its editor.
+                    let frame = cx.update_window(window, move |_, window, cx| {
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                        view.read_with(cx, |this, cx| {
+                            this.active_extension_view()
+                                .and_then(|v| v.read(cx).first_frame())
+                        })
+                        .ok()
+                        .flatten()
+                    })?;
+                    if let Some(frame) = frame {
+                        log::info!("board first frame {:.1} ms", frame.as_secs_f64() * 1000.0);
+                        break;
+                    }
+                    if started.elapsed() > Duration::from_secs(30) {
+                        return Err(anyhow!("no board frame within 30 s"));
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(50))
+                        .await;
+                }
+            }
+            "click" | "dclick" | "drag" => {
+                let n: Vec<f32> = arg
+                    .split(',')
+                    .map(|v| v.trim().parse::<f32>())
+                    .collect::<Result<_, _>>()
+                    .context("coordinates")?;
+                let points: Vec<(f32, f32)> = match (verb, n.as_slice()) {
+                    ("drag", [x1, y1, x2, y2]) => (0..=10)
+                        .map(|i| {
+                            let t = i as f32 / 10.0;
+                            (x1 + (x2 - x1) * t, y1 + (y2 - y1) * t)
+                        })
+                        .collect(),
+                    (_, [x, y]) => vec![(*x, *y)],
+                    _ => return Err(anyhow!("{verb} needs coordinates")),
+                };
+                let clicks = if verb == "dclick" { 2 } else { 1 };
+                for click in 1..=clicks {
+                    pointer(view, window, cx, &points, click).await?;
+                }
+            }
+            "key" => {
+                // `Keystroke::parse`'s error borrows its input for 'static; capture steps are few, so
+                // the step's text is leaked.
+                let source: &'static str = Box::leak(arg.to_string().into_boxed_str());
+                let keystroke =
+                    gpui::Keystroke::parse(source).map_err(|e| anyhow!("bad keystroke: {e}"))?;
+                cx.update_window(window, move |_, window, cx| {
+                    window.dispatch_event(
+                        gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                            keystroke: keystroke.clone(),
+                            is_held: false,
+                            prefer_character_input: false,
+                        }),
+                        cx,
+                    );
+                    window.dispatch_event(
+                        gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }),
+                        cx,
+                    );
+                })?;
+            }
+            "mark" | "commit" => {
+                let text = arg.to_string();
+                let marking = verb == "mark";
+                let view = view.clone();
+                cx.update_window(window, move |_, window, cx| {
+                    let board = view
+                        .read_with(cx, |this, _| this.active_extension_view())
+                        .ok()
+                        .flatten();
+                    if let Some(board) = board {
+                        board.update(cx, |board, cx| {
+                            use gpui::EntityInputHandler as _;
+                            if marking {
+                                let len = text.encode_utf16().count();
+                                board.replace_and_mark_text_in_range(
+                                    None,
+                                    &text,
+                                    Some(len..len),
+                                    window,
+                                    cx,
+                                );
+                            } else {
+                                board.replace_text_in_range(None, &text, window, cx);
+                            }
+                        });
+                    }
+                })?;
+            }
+            "surface" => {
+                let path = arg.to_string();
+                let view = view.clone();
+                cx.update_window(window, move |_, _, cx| {
+                    view.read_with(cx, |this, cx| match this.active_extension_view() {
+                        Some(board) => board.read(cx).write_png(std::path::Path::new(&path)),
+                        None => Err(anyhow!("the active tab has no extension editor")),
+                    })
+                })???;
+                log::info!("wrote the surface to {arg}");
+            }
+            "open" => {
+                let path = std::path::PathBuf::from(arg);
+                let view = view.clone();
+                cx.update_window(window, move |_, window, cx| {
+                    view.update(cx, |this, cx| this.open_path(&path, window, cx))
+                })???;
+            }
+            "kill" | "restart" => {
+                let restart = verb == "restart";
+                let view = view.clone();
+                cx.update_window(window, move |_, window, cx| {
+                    let board = view
+                        .read_with(cx, |this, _| this.active_extension_view())
+                        .ok()
+                        .flatten();
+                    if let Some(board) = board {
+                        board.update(cx, |board, cx| {
+                            if restart {
+                                board.restart(window, cx);
+                            } else {
+                                board.kill_process();
+                            }
+                        });
+                    }
+                })?;
+            }
+            "state" => {
+                let path = arg.to_string();
+                let view = view.clone();
+                let state =
+                    cx.update_window(window, move |_, _, cx| view.read_with(cx, state_json))??;
+                std::fs::write(&path, serde_json::to_vec_pretty(&state)?)?;
+                log::info!("wrote state to {path}");
+            }
             "quit" => {
                 cx.update(|cx| cx.quit());
             }
@@ -184,4 +345,115 @@ async fn run(
         }
     }
     Ok(())
+}
+
+/// Moves to the points in turn with the button down from the first to the last: a click for one
+/// point, a drag for several.
+async fn pointer(
+    view: &WeakEntity<MarginWindow>,
+    window: AnyWindowHandle,
+    cx: &mut AsyncApp,
+    points: &[(f32, f32)],
+    click_count: usize,
+) -> Result<()> {
+    use gpui::{Modifiers, MouseButton, PlatformInput, point, px};
+    let view = view.clone();
+    let origin = cx.update_window(window, move |_, _, cx| {
+        view.read_with(cx, |this, cx| {
+            this.active_extension_view().map(|b| b.read(cx).origin())
+        })
+        .ok()
+        .flatten()
+    })?;
+    let origin = origin.context("the active tab has no extension editor")?;
+    let at = |(x, y): (f32, f32)| origin + point(px(x), px(y));
+    let (first, last) = match (points.first(), points.last()) {
+        (Some(f), Some(l)) => (*f, *l),
+        _ => return Ok(()),
+    };
+    let send = |event: PlatformInput, cx: &mut AsyncApp| {
+        cx.update_window(window, move |_, window, cx| {
+            window.dispatch_event(event, cx);
+        })
+    };
+    send(
+        PlatformInput::MouseMove(gpui::MouseMoveEvent {
+            position: at(first),
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        }),
+        cx,
+    )?;
+    cx.background_executor()
+        .timer(Duration::from_millis(40))
+        .await;
+    send(
+        PlatformInput::MouseDown(gpui::MouseDownEvent {
+            button: MouseButton::Left,
+            position: at(first),
+            modifiers: Modifiers::default(),
+            click_count,
+            first_mouse: false,
+        }),
+        cx,
+    )?;
+    for p in points.iter().skip(1) {
+        cx.background_executor()
+            .timer(Duration::from_millis(30))
+            .await;
+        send(
+            PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                position: at(*p),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::default(),
+            }),
+            cx,
+        )?;
+    }
+    cx.background_executor()
+        .timer(Duration::from_millis(40))
+        .await;
+    send(
+        PlatformInput::MouseUp(gpui::MouseUpEvent {
+            button: MouseButton::Left,
+            position: at(last),
+            modifiers: Modifiers::default(),
+            click_count,
+        }),
+        cx,
+    )?;
+    cx.background_executor()
+        .timer(Duration::from_millis(60))
+        .await;
+    Ok(())
+}
+
+/// The window's tabs as JSON, for evidence.
+fn state_json(this: &MarginWindow, cx: &App) -> serde_json::Value {
+    let mut tabs = Vec::new();
+    let mut ix = 0;
+    while let Some(chat) = this.chat_at(ix) {
+        let chat = chat.read(cx);
+        let board = this.extension_view_at(ix).map(|b| {
+            let b = b.read(cx);
+            serde_json::json!({
+                "doc": b.doc_id(),
+                "pid": b.pid(),
+                "status": format!("{:?}", b.status()),
+                "dirty": b.is_dirty(),
+                "frames": b.frames(),
+                "firstFrameMs": b.first_frame().map(|d| d.as_secs_f64() * 1000.0),
+                "selection": b.selection(),
+            })
+        });
+        tabs.push(serde_json::json!({
+            "path": this.tab_path(ix),
+            "dirty": this.tab_dirty(ix, cx),
+            "chip": chat.selection_chip().map(|c| c.label.clone()),
+            "items": chat.items().iter().map(|i| format!("{i:?}").chars().take(300).collect::<String>()).collect::<Vec<_>>(),
+            "board": board,
+        }));
+        ix += 1;
+    }
+    serde_json::json!({"active": this.active_index(), "tabs": tabs})
 }

@@ -6,7 +6,7 @@ pub mod input;
 pub mod ui;
 
 use crate::{
-    mach::{self, RENDEZVOUS_ENV, ReceiveRight},
+    mach::{RENDEZVOUS_ENV, SurfaceInbox},
     protocol::{API, CursorShape, EditorMessage, HostMessage, Rect, View},
     transport::{read_message, write_message},
 };
@@ -36,7 +36,7 @@ struct Child {
     ctx: egui::Context,
     demo: ui::Demo,
     input: input::InputState,
-    inbox: ReceiveRight,
+    inbox: SurfaceInbox,
     writer: UnixStream,
     start: Instant,
     doc: Option<String>,
@@ -63,7 +63,7 @@ pub fn run() -> Result<()> {
     let stream = unsafe { UnixStream::from_raw_fd(CONTROL_FD) };
     let service = std::env::var(RENDEZVOUS_ENV)
         .with_context(|| format!("{RENDEZVOUS_ENV} is not set; run me from surface-host"))?;
-    let inbox = mach::check_in(&service).context("Mach rendezvous")?;
+    let inbox = SurfaceInbox::check_in(&service).context("Mach rendezvous")?;
     log::debug!("checked in after {:?}", start.elapsed());
 
     let (sender, receiver) = mpsc::channel::<HostMessage>();
@@ -177,10 +177,7 @@ impl Child {
     }
 
     fn take_surfaces(&mut self, ids: [u32; 2]) -> Result<()> {
-        let received = mach::receive_surfaces(&self.inbox, ids[0], SURFACE_TIMEOUT)?;
-        if received.ids != ids {
-            bail!("expected surfaces {ids:?}, got {:?}", received.ids);
-        }
+        let received = self.inbox.take(ids, SURFACE_TIMEOUT)?;
         let [a, b] = received.surfaces;
         self.slots = vec![
             Slot {
@@ -215,6 +212,7 @@ impl Child {
                 doc,
                 view,
                 surfaces,
+                ..
             } => {
                 self.doc = Some(doc);
                 self.view = Some(view);
@@ -271,6 +269,8 @@ impl Child {
                 self.suspended = false;
                 self.needs_frame = true;
             }
+            // The spike has no document: file, save, MCP and theme messages do not apply.
+            _ => {}
         }
         Ok(())
     }

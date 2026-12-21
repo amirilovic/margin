@@ -32,6 +32,8 @@ use tokio::sync::mpsc as tokio_mpsc;
 
 use crate::agents::{AgentHub, AppPolicy, PermissionRequest};
 use crate::editors::{TextDocument, TextEditor};
+use crate::extensions::agent::{ExtensionBuffer, ExtensionTools};
+use crate::extensions::{ExtensionView, ExtensionViewEvent};
 use actor::{ActorSetup, Command, Update};
 use buffer::{BufferOp, EditorBuffer, narrow_edit};
 
@@ -46,6 +48,33 @@ pub enum ChatPanelEvent {
     TurnEnded,
     /// Open a file in a tab, for example the agents config.
     OpenPath(PathBuf),
+    /// The agent's first save went to another file, and the chat moved there: the tab follows.
+    Moved(PathBuf),
+}
+
+/// The editor a chat works on.
+#[derive(Clone)]
+pub enum PanelEditor {
+    Text(Entity<TextEditor>),
+    Extension(Entity<ExtensionView>),
+}
+
+impl PanelEditor {
+    fn text(&self) -> Option<&Entity<TextEditor>> {
+        match self {
+            PanelEditor::Text(editor) => Some(editor),
+            PanelEditor::Extension(_) => None,
+        }
+    }
+
+    /// The document as bytes, for Restore: a text editor's text, or the file on disk for an
+    /// extension editor, which keeps the document in its own process.
+    fn bytes(&self, path: Option<&std::path::Path>, cx: &App) -> Option<Vec<u8>> {
+        match self {
+            PanelEditor::Text(editor) => Some(editor.read(cx).text(cx).into_bytes()),
+            PanelEditor::Extension(_) => std::fs::read(path?).ok(),
+        }
+    }
 }
 
 /// One row of the transcript.
@@ -109,8 +138,11 @@ pub enum PermissionState {
 /// The person's selection, shown as a chip in the composer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SelectionChip {
+    /// The byte range in a text editor; empty for an extension editor.
     pub range: Range<usize>,
     pub label: String,
+    /// An extension editor's address for the selection, which its tools accept.
+    pub address: Option<String>,
 }
 
 /// The agent picker while it is open.
@@ -126,7 +158,7 @@ pub struct PickerState {
 pub struct ChatPanel {
     path: Option<PathBuf>,
     file_name: SharedString,
-    editor: Option<Entity<TextEditor>>,
+    editor: Option<PanelEditor>,
     items: Vec<ChatItem>,
     /// Registry id of the agent this chat uses.
     agent: Option<String>,
@@ -139,7 +171,7 @@ pub struct ChatPanel {
     composer: Entity<TextareaState>,
     selection: Option<SelectionChip>,
     /// A selection whose chip the person removed.
-    dismissed: Option<Range<usize>>,
+    dismissed: Option<SelectionChip>,
     picker: Option<PickerState>,
     history_open: bool,
     /// A short message in the history popover, such as an undo refusal.
@@ -147,7 +179,7 @@ pub struct ChatPanel {
     /// The last agent turn's history entry and the text it left, for ⌘Z.
     undo_turn: Option<(String, String)>,
     /// The file as it was when the tab opened, for Restore.
-    opened: Option<(String, SystemTime)>,
+    opened: Option<(Vec<u8>, SystemTime)>,
     scroll: ScrollHandle,
     /// The chat's tokio task, aborted when the panel goes or changes file.
     actor: Option<tokio::task::JoinHandle<()>>,
@@ -165,15 +197,21 @@ impl ChatPanel {
     pub fn new(
         path: Option<PathBuf>,
         file_name: impl Into<SharedString>,
-        editor: Option<Entity<TextEditor>>,
+        editor: Option<PanelEditor>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let placeholder = match &editor {
+            Some(PanelEditor::Extension(_)) => {
+                "Ask about this file, or select something in it to add it"
+            }
+            _ => "Ask about this file, or select lines to add them",
+        };
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 8)
                 .submit_on_enter(true)
-                .placeholder("Ask about this file, or select lines to add them")
+                .placeholder(placeholder)
         });
         let mut subscriptions = vec![cx.subscribe_in(
             &composer,
@@ -184,15 +222,29 @@ impl ChatPanel {
                 }
             },
         )];
-        if let Some(editor) = &editor {
-            let state = editor.read(cx).state().clone();
-            subscriptions.push(cx.observe(&state, |this: &mut Self, _, cx| {
-                this.refresh_selection(cx);
-            }));
+        match &editor {
+            Some(PanelEditor::Text(editor)) => {
+                let state = editor.read(cx).state().clone();
+                subscriptions.push(cx.observe(&state, |this: &mut Self, _, cx| {
+                    this.refresh_selection(cx);
+                }));
+            }
+            Some(PanelEditor::Extension(view)) => {
+                subscriptions.push(cx.subscribe(
+                    view,
+                    |this: &mut Self, _, event: &ExtensionViewEvent, cx| {
+                        if matches!(event, ExtensionViewEvent::SelectionChanged) {
+                            this.refresh_selection(cx);
+                        }
+                    },
+                ));
+            }
+            None => {}
         }
         let opened = editor
             .as_ref()
-            .map(|e| (e.read(cx).text(cx), SystemTime::now()));
+            .and_then(|e| e.bytes(path.as_deref(), cx))
+            .map(|bytes| (bytes, SystemTime::now()));
         let mut this = Self {
             path: None,
             file_name: file_name.into(),
@@ -250,7 +302,7 @@ impl ChatPanel {
     pub fn selection_chip(&self) -> Option<&SelectionChip> {
         self.selection
             .as_ref()
-            .filter(|s| self.dismissed.as_ref() != Some(&s.range))
+            .filter(|s| self.dismissed.as_ref() != Some(*s))
     }
 
     pub fn models(&self) -> Option<&ModelSelector> {
@@ -279,7 +331,8 @@ impl ChatPanel {
         self.opened = self
             .editor
             .as_ref()
-            .map(|e| (e.read(cx).text(cx), SystemTime::now()));
+            .and_then(|e| e.bytes(path.as_deref(), cx))
+            .map(|bytes| (bytes, SystemTime::now()));
         let (Some(path), Some(editor)) = (path, self.editor.clone()) else {
             cx.notify();
             return;
@@ -315,12 +368,31 @@ impl ChatPanel {
         let (ops_tx, ops_rx) = unbounded::<BufferOp>();
         let (updates_tx, updates_rx) = unbounded::<Update>();
         let (commands_tx, commands_rx) = tokio_mpsc::unbounded_channel();
-        let text = editor.read(cx).text(cx);
         policy.register(&path, &updates_tx);
         self.updates_tx = Some(updates_tx.clone());
+        let (buffer, tools, write_to): (Arc<dyn margin_agent::TextBuffer>, _, _) = match &editor {
+            PanelEditor::Text(editor) => {
+                let text = editor.read(cx).text(cx);
+                (Arc::new(EditorBuffer::new(ops_tx, text)), None, None)
+            }
+            PanelEditor::Extension(view) => {
+                let view = view.read(cx);
+                let link = view.link();
+                let spec = view.editor().clone();
+                let tools: Arc<dyn margin_agent::tools::EditorTools> =
+                    Arc::new(ExtensionTools::new(spec.tools.clone(), link.clone()));
+                (
+                    Arc::new(ExtensionBuffer::new(link, &spec.label)),
+                    Some(tools),
+                    spec.save_path(&path),
+                )
+            }
+        };
         let setup = ActorSetup {
             path: path.clone(),
-            buffer: Arc::new(EditorBuffer::new(ops_tx, text)),
+            buffer,
+            tools,
+            write_to,
             pool,
             options,
             updates: updates_tx,
@@ -376,7 +448,7 @@ impl ChatPanel {
 
     /// Runs one request from the agent core against the editor.
     fn apply_buffer_op(&mut self, op: BufferOp, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = self.editor.clone() else {
+        let Some(editor) = self.editor.as_ref().and_then(PanelEditor::text).cloned() else {
             return;
         };
         match op {
@@ -456,7 +528,10 @@ impl ChatPanel {
                 cx.emit(ChatPanelEvent::TurnEnded);
                 match result {
                     Ok(outcome) => {
-                        if let (Some(entry), Some(editor)) = (outcome.entry, &self.editor) {
+                        if let (Some(entry), Some(editor)) = (
+                            outcome.entry,
+                            self.editor.as_ref().and_then(PanelEditor::text),
+                        ) {
                             self.undo_turn = Some((entry.id, editor.read(cx).text(cx)));
                         }
                         if outcome.stop_reason == "cancelled" {
@@ -497,6 +572,23 @@ impl ChatPanel {
             },
             Update::Switched { notice } => self.items.push(ChatItem::Notice { text: notice }),
             Update::Permission(request) => self.push_permission(request),
+            Update::Moved(path) => {
+                if let (Some(policy), Some(old), Some(tx)) =
+                    (&self.policy, &self.path, &self.updates_tx)
+                {
+                    policy.unregister(old, tx);
+                    policy.register(&path, tx);
+                }
+                self.file_name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+                    .into();
+                self.path = Some(path.clone());
+                // "As opened" was the other file's content; there is no opened version of this one.
+                self.opened = None;
+                cx.emit(ChatPanelEvent::Moved(path));
+            }
         }
         self.scroll.scroll_to_bottom();
         cx.notify();
@@ -565,7 +657,13 @@ impl ChatPanel {
                 let item = self.item_for_entry(&entry, cx);
                 self.items.push(item);
             }
-            SessionEvent::Saved { .. } => {}
+            SessionEvent::Saved { .. } => {
+                // A text editor reports the save through its buffer; an extension editor's
+                // buffer talks to its process, so the window hears it here.
+                if matches!(self.editor, Some(PanelEditor::Extension(_))) {
+                    cx.emit(ChatPanelEvent::FileSaved);
+                }
+            }
             SessionEvent::PermissionDecided { .. }
             | SessionEvent::UserMessage { .. }
             | SessionEvent::Mode { .. }
@@ -588,7 +686,7 @@ impl ChatPanel {
                 .ok()?
                 .mark(&entry.id)
                 .ok()?;
-            let after = self.editor.as_ref()?.read(cx).text(cx);
+            let after = self.editor.as_ref()?.text()?.read(cx).text(cx);
             Some(describe_change(&String::from_utf8_lossy(&before), &after))
         })();
         ChatItem::Edited {
@@ -680,7 +778,23 @@ impl ChatPanel {
 
     /// Recomputes the selection chip when the editor's selection changed.
     fn refresh_selection(&mut self, cx: &mut Context<Self>) {
-        let Some(editor) = &self.editor else { return };
+        let editor = match &self.editor {
+            Some(PanelEditor::Text(editor)) => editor,
+            Some(PanelEditor::Extension(view)) => {
+                let chip = view.read(cx).selection().map(|s| SelectionChip {
+                    range: 0..0,
+                    label: s.label.clone(),
+                    address: Some(s.address.clone()),
+                });
+                if chip != self.selection {
+                    self.selection = chip;
+                    self.show_context(cx);
+                    cx.notify();
+                }
+                return;
+            }
+            None => return,
+        };
         let state = editor.read(cx).state().read(cx);
         let range = state.selected_range();
         if self.selection.as_ref().map(|s| &s.range) == Some(&range) {
@@ -703,6 +817,7 @@ impl ChatPanel {
             SelectionChip {
                 range: range.clone(),
                 label,
+                address: None,
             }
         });
         if chip != self.selection {
@@ -712,8 +827,17 @@ impl ChatPanel {
     }
 
     pub fn dismiss_selection(&mut self, cx: &mut Context<Self>) {
-        self.dismissed = self.selection.as_ref().map(|s| s.range.clone());
+        self.dismissed = self.selection.clone();
+        self.show_context(cx);
         cx.notify();
+    }
+
+    /// An extension editor outlines the selection while its chip is in the composer.
+    fn show_context(&self, cx: &mut Context<Self>) {
+        if let Some(PanelEditor::Extension(view)) = &self.editor {
+            let show = self.selection_chip().is_some();
+            view.update(cx, |view, cx| view.set_show_context(show, cx));
+        }
     }
 
     /// Puts `text` in the composer, as if the person typed it.
@@ -748,11 +872,22 @@ impl ChatPanel {
             return;
         };
         let chip = self.selection_chip().cloned();
-        let context = chip.as_ref().and_then(|chip| {
-            let text = self.editor.as_ref()?.read(cx).text(cx);
-            PromptContext::selection(&self.file_name, &text, chip.range.clone())
+        let context = chip.as_ref().and_then(|chip| match self.editor.as_ref()? {
+            PanelEditor::Text(editor) => {
+                let text = editor.read(cx).text(cx);
+                PromptContext::selection(&self.file_name, &text, chip.range.clone())
+            }
+            PanelEditor::Extension(view) => {
+                let view = view.read(cx);
+                let selection = view.selection()?;
+                Some(extension_context(
+                    &self.file_name,
+                    &view.editor().label,
+                    selection,
+                ))
+            }
         });
-        if let Some(editor) = &self.editor {
+        if let Some(editor) = self.editor.as_ref().and_then(PanelEditor::text) {
             let range = context.as_ref().and(chip.as_ref()).map(|c| c.range.clone());
             editor.update(cx, |editor, cx| editor.set_chat_context(range, cx));
         }
@@ -784,6 +919,13 @@ impl ChatPanel {
         self.undo_turn = None;
         self.composer
             .update(cx, |composer, cx| composer.clean(window, cx));
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// Adds a one-line notice to the transcript, for example after a save moved the file.
+    pub fn push_notice(&mut self, text: String, cx: &mut Context<Self>) {
+        self.items.push(ChatItem::Notice { text });
         self.scroll.scroll_to_bottom();
         cx.notify();
     }
@@ -822,7 +964,7 @@ impl ChatPanel {
         let Some((id, after)) = &self.undo_turn else {
             return false;
         };
-        let Some(editor) = &self.editor else {
+        let Some(editor) = self.editor.as_ref().and_then(PanelEditor::text) else {
             return false;
         };
         if self.running || editor.read(cx).text(cx) != *after {
@@ -839,12 +981,12 @@ impl ChatPanel {
         if self.running {
             return;
         }
-        let Some((text, _)) = &self.opened else {
+        let Some((bytes, _)) = &self.opened else {
             return;
         };
         if let Some(commands) = &self.commands {
             let _ = commands.send(Command::Restore {
-                bytes: text.clone().into_bytes(),
+                bytes: bytes.clone(),
                 summary: format!("Restored {} as it was when opened", self.file_name),
             });
         }
@@ -852,8 +994,8 @@ impl ChatPanel {
     }
 
     /// Records the person's save as a step in the file's history, so the
-    /// history popover lists it. `before` is the text that was on disk.
-    pub fn record_person_save(&self, before: &str, after: &str, cx: &App) {
+    /// history popover lists it. `before` is what was on disk.
+    pub fn record_person_save(&self, before: &[u8], after: &[u8], cx: &App) {
         let (Some(path), Some(hub)) = (&self.path, AgentHub::global(cx)) else {
             return;
         };
@@ -867,15 +1009,20 @@ impl ChatPanel {
         if before == after || self.running {
             return;
         }
-        let (lines, _) = describe_change(before, after);
-        let summary = format!("Edited {}", lines.to_lowercase());
+        let summary = match (std::str::from_utf8(before), std::str::from_utf8(after)) {
+            (Ok(before), Ok(after)) => {
+                let (lines, _) = describe_change(before, after);
+                format!("Edited {}", lines.to_lowercase())
+            }
+            _ => format!("Edited {}", self.file_name),
+        };
         let result = History::open(hub.data(), &canonical(path)).and_then(|mut history| {
             history.record(
                 margin_agent::history::Author::Person,
                 EntryKind::Change,
                 summary,
-                before.as_bytes(),
-                after.as_bytes(),
+                before,
+                after,
             )
         });
         if let Err(err) = result {
@@ -931,6 +1078,25 @@ impl ChatPanel {
 impl Drop for ChatPanel {
     fn drop(&mut self) {
         self.detach();
+    }
+}
+
+/// What the agent gets with a prompt about an extension editor's selection.
+fn extension_context(
+    file_name: &str,
+    editor_label: &str,
+    selection: &margin_editor_protocol::protocol::Selection,
+) -> PromptContext {
+    let mut text = format!(
+        "The person selected {} in {file_name}, open in the {editor_label} editor. Its address is `{}`, which the editor's tools take as an id.",
+        selection.label, selection.address
+    );
+    if let Some(selected) = selection.text.as_deref().filter(|t| !t.is_empty()) {
+        text.push_str(&format!("\nIts text:\n```\n{selected}\n```"));
+    }
+    PromptContext {
+        label: selection.label.clone(),
+        text,
     }
 }
 

@@ -35,6 +35,35 @@ pub trait TextBuffer: Send + Sync {
         let len = self.text().len();
         self.replace(0..len, text)
     }
+
+    /// The document as the bytes of its file, without saving it. The agent core compares these
+    /// and keeps them as history snapshots. A text document's bytes are its text; an extension
+    /// editor encodes its document.
+    fn bytes(&self) -> anyhow::Result<Vec<u8>> {
+        Ok(self.text().into_bytes())
+    }
+
+    /// Whether [`TextBuffer::set_bytes`] can take `bytes`. A text document takes only UTF-8.
+    fn can_hold(&self, bytes: &[u8]) -> bool {
+        std::str::from_utf8(bytes).is_ok()
+    }
+
+    /// Replace the document with the bytes of a file: a reload or an undo.
+    fn set_bytes(&self, bytes: &[u8]) -> anyhow::Result<()> {
+        let text = std::str::from_utf8(bytes)
+            .map_err(|_| anyhow::anyhow!("the version is not UTF-8 text"))?;
+        self.set_text(text)
+    }
+
+    /// The bytes the agent core writes when it saves after a turn. An extension editor counts
+    /// this as a save it waits to hear about, through [`TextBuffer::saved`] or
+    /// [`TextBuffer::save_failed`]. The default is [`TextBuffer::bytes`].
+    fn bytes_to_save(&self) -> anyhow::Result<Vec<u8>> {
+        self.bytes()
+    }
+
+    /// The agent core could not write the bytes from [`TextBuffer::bytes_to_save`].
+    fn save_failed(&self, _error: &str) {}
 }
 
 /// An in-memory [`TextBuffer`], used by the CLI and tests.

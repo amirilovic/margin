@@ -1,0 +1,523 @@
+//! One open document: its egui context, its editor, its two surfaces and what was last reported
+//! to Margin.
+
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context as _, Result};
+use margin_editor_protocol::mach::ReceivedSurfaces;
+use margin_editor_protocol::protocol::{
+    CursorShape, EditorMessage, FileInfo, HostMessage, Rect, Selection, ThemeMode, View,
+};
+
+use crate::gpu::{FORMAT, Gpu, Target};
+use crate::input::InputState;
+use crate::{Editor, Host, SURFACE_TIMEOUT, Wake};
+
+/// How long a new selection must stay the same before it is reported.
+const SELECTION_SETTLE: Duration = Duration::from_millis(250);
+
+/// Repaint requests further out than this are treated as "never".
+const FAR_FUTURE: Duration = Duration::from_secs(3600);
+
+struct Slot {
+    target: Target,
+    /// Margin holds this surface: a frame went out and no `frameDone` came back yet.
+    held: bool,
+}
+
+pub(crate) struct Doc {
+    id: String,
+    ctx: egui::Context,
+    editor: Box<dyn Editor>,
+    renderer: egui_wgpu::Renderer,
+    input: InputState,
+    view: View,
+    theme: ThemeMode,
+    slots: Vec<Slot>,
+    events: Vec<egui::Event>,
+    suspended: bool,
+    needs_frame: bool,
+    repaint_at: Option<Instant>,
+    cursor: CursorShape,
+    caret: Option<Rect>,
+    dirty_sent: Option<bool>,
+    /// The selection Margin was last told about.
+    selection_sent: Option<Selection>,
+    /// A new selection waiting to settle, and since when.
+    selection_pending: Option<(Option<Selection>, Instant)>,
+    cjk_font_loaded: bool,
+    frames: u64,
+    started: Instant,
+}
+
+impl Doc {
+    pub(crate) fn new(
+        id: String,
+        ctx: egui::Context,
+        editor: Box<dyn Editor>,
+        gpu: &Gpu,
+        view: View,
+        theme: ThemeMode,
+        wake: mpsc::Sender<Wake>,
+    ) -> Self {
+        let renderer = egui_wgpu::Renderer::new(&gpu.device, FORMAT, Default::default());
+        let repaint_doc = id.clone();
+        ctx.set_request_repaint_callback(move |info| {
+            let _ = wake.send(Wake::Repaint {
+                doc: repaint_doc.clone(),
+                delay: info.delay,
+            });
+        });
+        let mut doc = Self {
+            id,
+            ctx,
+            editor,
+            renderer,
+            input: InputState::default(),
+            view,
+            theme,
+            slots: Vec::new(),
+            events: Vec::new(),
+            suspended: false,
+            needs_frame: true,
+            repaint_at: None,
+            cursor: CursorShape::Default,
+            caret: None,
+            dirty_sent: None,
+            selection_sent: None,
+            selection_pending: None,
+            cjk_font_loaded: false,
+            frames: 0,
+            started: Instant::now(),
+        };
+        doc.editor.set_theme(theme);
+        doc
+    }
+
+    pub(crate) fn open(&mut self, file: &FileInfo, bytes: Vec<u8>) -> Result<(), String> {
+        self.needs_frame = true;
+        self.editor.open(file, bytes)
+    }
+
+    pub(crate) fn set_surfaces(&mut self, gpu: &Gpu, received: ReceivedSurfaces) -> Result<()> {
+        let [a, b] = received.surfaces;
+        self.slots = vec![
+            Slot {
+                target: gpu.target(received.ids[0], a)?,
+                held: false,
+            },
+            Slot {
+                target: gpu.target(received.ids[1], b)?,
+                held: false,
+            },
+        ];
+        log::debug!(
+            "{}: surfaces {:?} at {}x{} px",
+            self.id,
+            received.ids,
+            received.width,
+            received.height
+        );
+        self.needs_frame = true;
+        Ok(())
+    }
+
+    /// Ask for a frame after `delay`.
+    pub(crate) fn schedule(&mut self, delay: Duration) {
+        if delay.is_zero() {
+            self.needs_frame = true;
+        } else if delay < FAR_FUTURE {
+            let at = Instant::now() + delay;
+            self.repaint_at = Some(self.repaint_at.map_or(at, |old| old.min(at)));
+        }
+    }
+
+    fn can_draw(&self) -> bool {
+        !self.suspended && self.slots.iter().any(|slot| !slot.held)
+    }
+
+    /// When this document next needs the main loop: a frame it can draw, or a selection to report.
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        let frame = if self.suspended {
+            None
+        } else if self.needs_frame && self.can_draw() {
+            Some(Instant::now())
+        } else {
+            self.repaint_at
+        };
+        let selection = self
+            .selection_pending
+            .as_ref()
+            .map(|(_, since)| *since + SELECTION_SETTLE);
+        [frame, selection].into_iter().flatten().min()
+    }
+
+    pub(crate) fn handle(
+        &mut self,
+        host: &mut Host,
+        message: HostMessage,
+        bytes: Option<Vec<u8>>,
+    ) -> Result<()> {
+        match message {
+            HostMessage::Resize {
+                width,
+                height,
+                scale,
+                surfaces,
+                ..
+            } => {
+                self.view = View {
+                    width,
+                    height,
+                    scale,
+                };
+                let received = host.inbox.take(surfaces, SURFACE_TIMEOUT)?;
+                self.set_surfaces(&host.gpu, received)?;
+            }
+            HostMessage::FrameDone { surface, .. } => {
+                for slot in &mut self.slots {
+                    if slot.target.id == surface {
+                        slot.held = false;
+                    }
+                }
+            }
+            HostMessage::Input { events, .. } => {
+                for event in events {
+                    self.input.push(event, &mut self.events);
+                }
+                self.needs_frame = true;
+            }
+            HostMessage::Ime {
+                preedit, commit, ..
+            } => {
+                let text = preedit.iter().chain(commit.iter());
+                if !self.cjk_font_loaded && text.flat_map(|t| t.chars()).any(|c| c >= '\u{2e80}') {
+                    self.cjk_font_loaded = true;
+                    load_cjk_font(&self.ctx);
+                }
+                self.input.push_ime(preedit, commit, &mut self.events);
+                self.needs_frame = true;
+            }
+            HostMessage::Suspend { .. } => {
+                // The surfaces belong to Margin. Dropping the textures lets Margin free them;
+                // `resume` comes with a `resize` that brings new ones.
+                self.suspended = true;
+                self.slots.clear();
+                self.repaint_at = None;
+            }
+            HostMessage::Resume { .. } => {
+                self.suspended = false;
+                self.needs_frame = true;
+            }
+            HostMessage::Theme { mode, .. } => {
+                self.theme = mode;
+                self.editor.set_theme(mode);
+                self.needs_frame = true;
+            }
+            HostMessage::RequestSave { id, .. } => self.save(host, id)?,
+            HostMessage::Saved { .. } => self.editor.save_answered(true),
+            HostMessage::SaveFailed { error, .. } => {
+                log::warn!("{}: Margin could not save: {error}", self.id);
+                self.editor.save_answered(false);
+            }
+            HostMessage::Reload { .. } => {
+                self.editor.reload(bytes.unwrap_or_default());
+                self.needs_frame = true;
+            }
+            HostMessage::Encode { id, .. } => {
+                let doc = self.id.clone();
+                match self.editor.encode() {
+                    Ok(bytes) => host.send_bytes(
+                        &EditorMessage::Encoded {
+                            doc,
+                            id,
+                            error: None,
+                        },
+                        &bytes,
+                    )?,
+                    Err(error) => host.send(&EditorMessage::Encoded {
+                        doc,
+                        id,
+                        error: Some(error),
+                    })?,
+                }
+            }
+            HostMessage::Mcp { message, .. } => {
+                if let Some(reply) = self.editor.mcp(message) {
+                    host.send(&EditorMessage::Mcp {
+                        doc: self.id.clone(),
+                        message: reply,
+                    })?;
+                }
+                // The tool may have changed the document: show it while the turn runs.
+                self.needs_frame = true;
+            }
+            HostMessage::Hello { .. } | HostMessage::Init { .. } | HostMessage::Close { .. } => {}
+        }
+        Ok(())
+    }
+
+    fn save(&mut self, host: &mut Host, id: Option<u64>) -> Result<()> {
+        let doc = self.id.clone();
+        match self.editor.save() {
+            Ok(bytes) => host.send_bytes(
+                &EditorMessage::Save {
+                    doc,
+                    id,
+                    error: None,
+                },
+                &bytes,
+            ),
+            Err(error) => host.send(&EditorMessage::Save {
+                doc,
+                id,
+                error: Some(error),
+            }),
+        }
+    }
+
+    /// Draws when needed, then reports the dirty flag, a save the editor asked for and the
+    /// selection.
+    pub(crate) fn tick(&mut self, host: &mut Host) -> Result<()> {
+        if let Some(at) = self.repaint_at
+            && at <= Instant::now()
+        {
+            self.repaint_at = None;
+            self.needs_frame = true;
+        }
+        if self.needs_frame && self.can_draw() {
+            self.draw(host)?;
+        }
+        if self.editor.take_save_request() {
+            self.save(host, None)?;
+        }
+        let dirty = self.editor.is_dirty();
+        if self.dirty_sent != Some(dirty) {
+            self.dirty_sent = Some(dirty);
+            host.send(&EditorMessage::Dirty {
+                doc: self.id.clone(),
+                dirty,
+            })?;
+        }
+        self.report_selection(host)
+    }
+
+    fn report_selection(&mut self, host: &mut Host) -> Result<()> {
+        let now = self.editor.selection(&self.ctx);
+        if now == self.selection_sent {
+            self.selection_pending = None;
+            return Ok(());
+        }
+        let same_target = |a: &Option<Selection>, b: &Option<Selection>| match (a, b) {
+            (Some(a), Some(b)) => a.address == b.address,
+            (None, None) => true,
+            _ => false,
+        };
+        // The same node moved on screen (a scroll or zoom): report at once, so the outline
+        // follows it.
+        let settled = if same_target(&now, &self.selection_sent) {
+            true
+        } else {
+            match &self.selection_pending {
+                Some((pending, since)) if same_target(pending, &now) => {
+                    since.elapsed() >= SELECTION_SETTLE
+                }
+                _ => {
+                    self.selection_pending = Some((now.clone(), Instant::now()));
+                    false
+                }
+            }
+        };
+        if settled {
+            self.selection_pending = None;
+            self.selection_sent = now.clone();
+            host.send(&EditorMessage::Selection {
+                doc: self.id.clone(),
+                selection: now,
+            })?;
+        }
+        Ok(())
+    }
+
+    fn draw(&mut self, host: &mut Host) -> Result<()> {
+        let Some(index) = self.slots.iter().position(|slot| !slot.held) else {
+            return Ok(());
+        };
+        let view = self.view;
+        let started = Instant::now();
+        self.needs_frame = false;
+
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(view.width, view.height),
+            )),
+            time: Some(host.start.elapsed().as_secs_f64()),
+            events: std::mem::take(&mut self.events),
+            focused: self.input.focused,
+            max_texture_side: Some(host.gpu.max_texture_side),
+            system_theme: Some(match self.theme {
+                ThemeMode::Light => egui::Theme::Light,
+                ThemeMode::Dark => egui::Theme::Dark,
+            }),
+            ..Default::default()
+        };
+        {
+            let viewport = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
+            viewport.native_pixels_per_point = Some(view.scale);
+            viewport.focused = Some(self.input.focused);
+            viewport.inner_rect = raw.screen_rect;
+        }
+        self.editor.before_input(&self.ctx, &mut raw);
+        let editor = &mut self.editor;
+        let output = self.ctx.run_ui(raw, |ui| editor.ui(ui));
+
+        let primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
+        let device = &host.gpu.device;
+        let queue = &host.gpu.queue;
+        let mut textures = output.textures_delta;
+        for (id, deltas) in textures.set.drain() {
+            for delta in &deltas {
+                self.renderer.update_texture(device, queue, id, delta);
+            }
+        }
+        let slot = self.slots.get_mut(index).context("surface slot")?;
+        let screen = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [slot.target.width, slot.target.height],
+            pixels_per_point: output.pixels_per_point,
+        };
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("egui"),
+        });
+        let mut commands =
+            self.renderer
+                .update_buffers(device, queue, &mut encoder, &primitives, &screen);
+        let fill = self.ctx.global_style().visuals.panel_fill;
+        {
+            let mut pass = encoder
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("egui"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &slot.target.view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color {
+                                r: f64::from(fill.r()) / 255.0,
+                                g: f64::from(fill.g()) / 255.0,
+                                b: f64::from(fill.b()) / 255.0,
+                                a: 1.0,
+                            }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                })
+                .forget_lifetime();
+            self.renderer.render(&mut pass, &primitives, &screen);
+        }
+        commands.push(encoder.finish());
+        queue.submit(commands);
+        // The protocol says to announce a frame only once the GPU finished it.
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .context("waiting for the GPU")?;
+        for id in textures.free.drain() {
+            self.renderer.free_texture(&id);
+        }
+        slot.held = true;
+        let surface = slot.target.id;
+        self.frames += 1;
+        if self.frames == 1 {
+            log::info!(
+                "{}: first frame {:?} after init",
+                self.id,
+                self.started.elapsed()
+            );
+        }
+        log::trace!(
+            "{}: frame {} into surface {surface} in {:?}",
+            self.id,
+            self.frames,
+            started.elapsed()
+        );
+
+        let doc = self.id.clone();
+        host.send(&EditorMessage::Frame {
+            doc: doc.clone(),
+            surface,
+            damage: None,
+        })?;
+
+        let cursor = cursor_shape(output.platform_output.cursor_icon);
+        if cursor != self.cursor {
+            self.cursor = cursor;
+            host.send(&EditorMessage::Cursor {
+                doc: doc.clone(),
+                shape: cursor,
+            })?;
+        }
+        let caret = output.platform_output.ime.map(|ime| {
+            let rect = ime.cursor_rect;
+            Rect {
+                x: rect.min.x,
+                y: rect.min.y,
+                width: rect.width(),
+                height: rect.height(),
+            }
+        });
+        if caret != self.caret {
+            self.caret = caret;
+            host.send(&EditorMessage::Caret { doc, rect: caret })?;
+        }
+
+        let delay = output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|viewport| viewport.repaint_delay)
+            .unwrap_or(Duration::MAX);
+        self.schedule(delay);
+        Ok(())
+    }
+}
+
+/// Adds a system CJK font as a fallback after egui's own fonts. Loaded lazily because it costs a
+/// few megabytes and most sessions never need it.
+fn load_cjk_font(ctx: &egui::Context) {
+    const PATH: &str = "/System/Library/Fonts/Hiragino Sans GB.ttc";
+    match std::fs::read(PATH) {
+        Ok(bytes) => {
+            let families = [egui::FontFamily::Proportional, egui::FontFamily::Monospace]
+                .into_iter()
+                .map(|family| egui::epaint::text::InsertFontFamily {
+                    family,
+                    priority: egui::epaint::text::FontPriority::Lowest,
+                })
+                .collect();
+            ctx.add_font(egui::epaint::text::FontInsert::new(
+                "cjk-fallback",
+                egui::FontData::from_owned(bytes),
+                families,
+            ));
+        }
+        Err(error) => log::warn!("no CJK fallback font at {PATH}: {error}"),
+    }
+}
+
+fn cursor_shape(icon: egui::CursorIcon) -> CursorShape {
+    use egui::CursorIcon as I;
+    match icon {
+        I::Text | I::VerticalText => CursorShape::Text,
+        I::PointingHand => CursorShape::Pointer,
+        I::Crosshair => CursorShape::Crosshair,
+        I::Grab => CursorShape::Grab,
+        I::Grabbing => CursorShape::Grabbing,
+        I::ResizeHorizontal | I::ResizeColumn | I::ResizeEast | I::ResizeWest => {
+            CursorShape::ResizeH
+        }
+        I::ResizeVertical | I::ResizeRow | I::ResizeNorth | I::ResizeSouth => CursorShape::ResizeV,
+        I::NotAllowed | I::NoDrop => CursorShape::NotAllowed,
+        _ => CursorShape::Default,
+    }
+}

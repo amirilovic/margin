@@ -2,11 +2,13 @@
 //! left and its chat panel on the right, or the first-launch screen when no
 //! tab is open.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
+use futures::channel::oneshot;
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, ExternalPaths, FocusHandle,
     Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, MouseButton,
@@ -16,10 +18,12 @@ use gpui::{
 };
 
 use crate::agents::{AgentHub, badge_for as agent_badge, display_path};
-use crate::chat::{ChatPanel, ChatPanelEvent};
+use crate::chat::{ChatPanel, ChatPanelEvent, PanelEditor};
 use crate::editors::{
     EditorKind, EditorRegistry, EditorSpec, TextEditor, TextEditorEvent, TextKind,
 };
+use crate::extensions::view::Status;
+use crate::extensions::{ExtensionHost, ExtensionView, ExtensionViewEvent};
 use crate::icons;
 use crate::session::Session;
 use crate::theme::{self, CHAT_MAX, CHAT_MIN, CHAT_WIDTH, CRUMB_HEIGHT, TITLEBAR_HEIGHT, Tokens};
@@ -71,8 +75,10 @@ pub fn bind_keys(cx: &mut App) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct TabId(u64);
 
+#[derive(Clone)]
 enum TabEditor {
     Text(Entity<TextEditor>),
+    Extension(Entity<ExtensionView>),
     Unsupported,
 }
 
@@ -89,6 +95,13 @@ struct Tab {
     disk_changed: bool,
     /// Modification time and size when Margin last read or wrote the file.
     disk_stamp: Option<DiskStamp>,
+    /// An extension tab's file as Margin last read or wrote it, to tell its own saves from
+    /// changes by others.
+    known_bytes: Option<Vec<u8>>,
+    /// Person saves of an extension tab waiting for the editor's bytes, oldest first.
+    pending_saves: VecDeque<oneshot::Sender<Result<bool>>>,
+    /// The editor's name in the breadcrumb bar, for an extension tab.
+    editor_label: SharedString,
     _subscription: Option<Subscription>,
     _chat_subscription: Subscription,
 }
@@ -104,6 +117,7 @@ impl Tab {
     fn is_dirty(&self, cx: &App) -> bool {
         match &self.editor {
             TabEditor::Text(editor) => editor.read(cx).is_dirty(),
+            TabEditor::Extension(view) => view.read(cx).is_dirty(),
             TabEditor::Unsupported => false,
         }
     }
@@ -111,6 +125,7 @@ impl Tab {
     fn focus_handle(&self, cx: &App) -> Option<FocusHandle> {
         match &self.editor {
             TabEditor::Text(editor) => Some(editor.focus_handle(cx)),
+            TabEditor::Extension(view) => Some(view.focus_handle(cx)),
             TabEditor::Unsupported => None,
         }
     }
@@ -183,7 +198,7 @@ impl MarginWindow {
         let (watcher, mut changes) = FileWatcher::new();
         let session = Session::load(&support_dir);
         let mut this = Self {
-            registry: EditorRegistry::builtin(),
+            registry: EditorRegistry::builtin().with_extensions(&ExtensionHost::editors(cx)),
             tabs: Vec::new(),
             active: None,
             next_id: 0,
@@ -287,7 +302,7 @@ impl MarginWindow {
         let tab = self.tabs.get(self.active?)?;
         match &tab.editor {
             TabEditor::Text(editor) => Some(editor.clone()),
-            TabEditor::Unsupported => None,
+            TabEditor::Extension(_) | TabEditor::Unsupported => None,
         }
     }
 
@@ -296,8 +311,36 @@ impl MarginWindow {
         let ix = self.tab_for_path(path)?;
         match &self.tabs[ix].editor {
             TabEditor::Text(editor) => Some(editor.clone()),
-            TabEditor::Unsupported => None,
+            TabEditor::Extension(_) | TabEditor::Unsupported => None,
         }
+    }
+
+    /// The extension view of the tab at `ix`, for tests and captures.
+    pub fn extension_view_at(&self, ix: usize) -> Option<Entity<ExtensionView>> {
+        match &self.tabs.get(ix)?.editor {
+            TabEditor::Extension(view) => Some(view.clone()),
+            _ => None,
+        }
+    }
+
+    /// The active tab's extension view, if it has one.
+    pub fn active_extension_view(&self) -> Option<Entity<ExtensionView>> {
+        self.extension_view_at(self.active?)
+    }
+
+    /// Index of the active tab.
+    pub fn active_index(&self) -> Option<usize> {
+        self.active
+    }
+
+    /// The path of the tab at `ix`.
+    pub fn tab_path(&self, ix: usize) -> Option<PathBuf> {
+        self.tabs.get(ix)?.path.clone()
+    }
+
+    /// Whether the tab at `ix` has unsaved changes.
+    pub fn tab_dirty(&self, ix: usize, cx: &App) -> bool {
+        self.tabs.get(ix).is_some_and(|tab| tab.is_dirty(cx))
     }
 
     fn tab_for_path(&self, path: &Path) -> Option<usize> {
@@ -366,7 +409,7 @@ impl MarginWindow {
             format!("Untitled {}.md", self.untitled_count)
         };
         let spec = EditorSpec {
-            id: "markdown",
+            id: "markdown".into(),
             kind: EditorKind::Text(TextKind::Markdown),
         };
         self.push_tab(None, name, spec, String::new(), window, cx);
@@ -383,6 +426,8 @@ impl MarginWindow {
     ) {
         let id = TabId(self.next_id);
         self.next_id += 1;
+        let mut editor_label = SharedString::default();
+        let mut known_bytes = None;
         let (editor, subscription) = match spec.kind {
             EditorKind::Text(kind) => {
                 let editor = cx.new(|cx| TextEditor::new(kind, text, window, cx));
@@ -395,6 +440,23 @@ impl MarginWindow {
                     });
                 (TabEditor::Text(editor), Some(subscription))
             }
+            EditorKind::Extension(index) => match (ExtensionHost::editor(index, cx), &path) {
+                (Some(ext), Some(file)) => {
+                    editor_label = ext.label.clone().into();
+                    known_bytes = std::fs::read(file).ok();
+                    let file = file.clone();
+                    let view = cx.new(|cx| ExtensionView::new(ext, file, window, cx));
+                    let subscription = cx.subscribe_in(
+                        &view,
+                        window,
+                        move |this: &mut Self, _, event: &ExtensionViewEvent, window, cx| {
+                            this.on_extension_event(id, event, window, cx);
+                        },
+                    );
+                    (TabEditor::Extension(view), Some(subscription))
+                }
+                _ => (TabEditor::Unsupported, None),
+            },
             EditorKind::Unsupported => (TabEditor::Unsupported, None),
         };
         let disk_stamp = path.as_deref().and_then(DiskStamp::of);
@@ -402,24 +464,30 @@ impl MarginWindow {
             Some(path) => file_name(path),
             None => untitled_name.clone(),
         };
-        let text_editor = match &editor {
-            TabEditor::Text(editor) => Some(editor.clone()),
+        let panel_editor = match &editor {
+            TabEditor::Text(editor) => Some(PanelEditor::Text(editor.clone())),
+            TabEditor::Extension(view) => Some(PanelEditor::Extension(view.clone())),
             TabEditor::Unsupported => None,
         };
         let chat_path = path.clone();
-        let chat = cx.new(|cx| ChatPanel::new(chat_path, name, text_editor, window, cx));
+        let chat = cx.new(|cx| ChatPanel::new(chat_path, name, panel_editor, window, cx));
         let chat_subscription = cx.subscribe_in(
             &chat,
             window,
             move |this: &mut Self, _, event: &ChatPanelEvent, window, cx| match event {
                 ChatPanelEvent::FileSaved => {
                     if let Some(ix) = this.index_of(id) {
-                        this.tabs[ix].disk_changed = false;
-                        this.tabs[ix].disk_stamp =
-                            this.tabs[ix].path.as_deref().and_then(DiskStamp::of);
+                        let tab = &mut this.tabs[ix];
+                        tab.disk_changed = false;
+                        tab.disk_stamp = tab.path.as_deref().and_then(DiskStamp::of);
+                        if matches!(tab.editor, TabEditor::Extension(_)) {
+                            tab.known_bytes =
+                                tab.path.as_deref().and_then(|p| std::fs::read(p).ok());
+                        }
                     }
                     cx.notify();
                 }
+                ChatPanelEvent::Moved(path) => this.follow_moved_file(id, path.clone(), cx),
                 ChatPanelEvent::TurnEnded => {
                     // Disk changes were left to the chat while the turn ran.
                     this.check_disk_stamps(&[id], window, cx);
@@ -438,6 +506,9 @@ impl MarginWindow {
             chat,
             disk_changed: false,
             disk_stamp,
+            known_bytes,
+            pending_saves: VecDeque::new(),
+            editor_label,
             _subscription: subscription,
             _chat_subscription: chat_subscription,
         };
@@ -470,6 +541,12 @@ impl MarginWindow {
         }
         self.active = Some(ix);
         let id = self.tabs[ix].id;
+        // Extension editors draw only while their tab shows.
+        for (i, tab) in self.tabs.iter().enumerate() {
+            if let TabEditor::Extension(view) = &tab.editor {
+                view.update(cx, |view, cx| view.set_hidden(i != ix, cx));
+            }
+        }
         self.check_disk_stamps(&[id], window, cx);
         if let Some(handle) = self.tabs[ix].focus_handle(cx) {
             handle.focus(window, cx);
@@ -585,6 +662,29 @@ impl MarginWindow {
         let Some(ix) = self.index_of(id) else {
             return Task::ready(Ok(false));
         };
+        if let TabEditor::Extension(view) = &self.tabs[ix].editor {
+            // During a turn the agent core saves the board when the turn ends, with every edit
+            // in it. A save of its own now could land on disk before or after that one, or move
+            // a `.jam` tab from under the running turn.
+            if self.tabs[ix].chat.read(cx).is_running() {
+                let notice = "Margin saves this file when the agent's turn ends.".to_string();
+                self.tabs[ix]
+                    .chat
+                    .update(cx, |chat, cx| chat.push_notice(notice, cx));
+                return Task::ready(Ok(false));
+            }
+            // The editor encodes the file; `on_extension_event` writes it and settles this.
+            if save_as {
+                log::info!("Save As is not available for {} yet", self.tabs[ix].name());
+                return Task::ready(Ok(false));
+            }
+            if !view.read(cx).request_save() {
+                return Task::ready(Err(anyhow::anyhow!("the editor is not running")));
+            }
+            let (tx, rx) = oneshot::channel();
+            self.tabs[ix].pending_saves.push_back(tx);
+            return cx.spawn(async move |_, _| rx.await.unwrap_or(Ok(false)));
+        }
         let TabEditor::Text(editor) = &self.tabs[ix].editor else {
             return Task::ready(Ok(false));
         };
@@ -654,10 +754,11 @@ impl MarginWindow {
         if let Some(ix) = self.index_of(id) {
             // Same file, saved by the person: a step in the file's history.
             if self.tabs[ix].path.as_deref() == Some(path) {
-                self.tabs[ix]
-                    .chat
-                    .read(cx)
-                    .record_person_save(&before, &text, cx);
+                self.tabs[ix].chat.read(cx).record_person_save(
+                    before.as_bytes(),
+                    text.as_bytes(),
+                    cx,
+                );
             }
             self.tabs[ix].disk_changed = false;
             self.tabs[ix].disk_stamp = DiskStamp::of(path);
@@ -823,14 +924,19 @@ impl MarginWindow {
         }) else {
             return;
         };
-        let TabEditor::Text(editor) = &self.tabs[ix].editor else {
-            return;
-        };
         // During an agent turn the chat picks up disk changes itself when the
         // turn ends, and records them as part of it.
         if self.tabs[ix].chat.read(cx).is_running() {
             return;
         }
+        if let TabEditor::Extension(view) = &self.tabs[ix].editor {
+            let view = view.clone();
+            self.extension_disk_change(ix, &view, cx);
+            return;
+        }
+        let TabEditor::Text(editor) = &self.tabs[ix].editor else {
+            return;
+        };
         let editor = editor.clone();
         let Some(path) = self.tabs[ix].path.clone() else {
             return;
@@ -892,6 +998,205 @@ impl MarginWindow {
                 Err(err) => log::warn!("cannot reload {}: {err}", path.display()),
             }
         }
+        if let (TabEditor::Extension(view), Some(path)) =
+            (self.tabs[ix].editor.clone(), self.tabs[ix].path.clone())
+        {
+            match std::fs::read(&path) {
+                Ok(bytes) => {
+                    self.tabs[ix].known_bytes = Some(bytes.clone());
+                    view.read(cx).reload(bytes);
+                }
+                Err(err) => log::warn!("cannot reload {}: {err}", path.display()),
+            }
+        }
+        cx.notify();
+    }
+
+    /// An extension tab's file changed on disk: reload a clean tab, flag a dirty one.
+    fn extension_disk_change(
+        &mut self,
+        ix: usize,
+        view: &Entity<ExtensionView>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = self.tabs[ix].path.clone() else {
+            return;
+        };
+        let Ok(bytes) = std::fs::read(&path) else {
+            return;
+        };
+        self.tabs[ix].disk_stamp = DiskStamp::of(&path);
+        if self.tabs[ix].known_bytes.as_deref() == Some(bytes.as_slice()) {
+            // Our own save, or a touch that changed nothing.
+            return;
+        }
+        if view.read(cx).is_dirty() {
+            self.tabs[ix].disk_changed = true;
+        } else {
+            self.tabs[ix].known_bytes = Some(bytes.clone());
+            view.read(cx).reload(bytes);
+            log::info!("reloaded {} after it changed on disk", path.display());
+        }
+        cx.notify();
+    }
+
+    fn on_extension_event(
+        &mut self,
+        id: TabId,
+        event: &ExtensionViewEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            ExtensionViewEvent::Save(result) => {
+                self.write_extension_save(id, result.clone(), window, cx)
+            }
+            ExtensionViewEvent::StatusChanged => {
+                // Saves waiting on an editor that stopped or restarted get no answer.
+                if let Some(ix) = self.index_of(id)
+                    && let TabEditor::Extension(view) = &self.tabs[ix].editor
+                    && !matches!(view.read(cx).status(), Status::Running | Status::Failed(_))
+                {
+                    for waiter in self.tabs[ix].pending_saves.drain(..) {
+                        let _ = waiter.send(Err(anyhow::anyhow!("the editor stopped")));
+                    }
+                }
+                cx.notify();
+            }
+            ExtensionViewEvent::DirtyChanged(_) | ExtensionViewEvent::SelectionChanged => {
+                cx.notify()
+            }
+        }
+    }
+
+    /// Writes the bytes an extension editor encoded for the person's save. A format the editor
+    /// can't write is saved as `<name>.<ext>` next to it, and the tab moves to that file.
+    fn write_extension_save(
+        &mut self,
+        id: TabId,
+        result: Result<Vec<u8>, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ix) = self.index_of(id) else { return };
+        let waiter = self.tabs[ix].pending_saves.pop_front();
+        let settle = |waiter: Option<oneshot::Sender<Result<bool>>>, result: Result<bool>| {
+            if let Some(waiter) = waiter {
+                let _ = waiter.send(result);
+            }
+        };
+        let (TabEditor::Extension(view), Some(path)) =
+            (self.tabs[ix].editor.clone(), self.tabs[ix].path.clone())
+        else {
+            settle(waiter, Ok(false));
+            return;
+        };
+        if self.tabs[ix].chat.read(cx).is_running() {
+            // The editor's own File > Save during a turn: the turn's save will hold it.
+            if result.is_ok() {
+                view.read(cx)
+                    .save_answered(Err("an agent turn is running".into()));
+            }
+            settle(waiter, Ok(false));
+            return;
+        }
+        let bytes = match result {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                let err = anyhow::anyhow!(error);
+                self.show_save_error(&path, &err, window, cx);
+                settle(waiter, Err(err));
+                return;
+            }
+        };
+        let target = view
+            .read(cx)
+            .editor()
+            .save_path(&path)
+            .unwrap_or_else(|| path.clone());
+        let before = std::fs::read(&target).ok();
+        match write_atomically(&target, &bytes)
+            .with_context(|| format!("writing {}", target.display()))
+        {
+            Ok(()) => {
+                view.read(cx).save_answered(Ok(()));
+                let tab = &mut self.tabs[ix];
+                tab.disk_changed = false;
+                tab.known_bytes = Some(bytes.clone());
+                tab.disk_stamp = DiskStamp::of(&target);
+                if target == path {
+                    tab.chat.read(cx).record_person_save(
+                        before.as_deref().unwrap_or_default(),
+                        &bytes,
+                        cx,
+                    );
+                } else {
+                    self.move_tab_file(id, target, window, cx);
+                }
+                settle(waiter, Ok(true));
+            }
+            Err(err) => {
+                view.read(cx).save_answered(Err(format!("{err:#}")));
+                self.show_save_error(&target, &err, window, cx);
+                settle(waiter, Err(err));
+            }
+        }
+        cx.notify();
+    }
+
+    /// The person saved a file the editor can't write as another file: the tab, its chat and
+    /// its history move there. The file it came from stays as it was.
+    fn move_tab_file(
+        &mut self,
+        id: TabId,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ix) = self.index_of(id) else { return };
+        let Some(old) = self.tabs[ix].path.clone() else {
+            return;
+        };
+        if let Some(hub) = AgentHub::global(cx) {
+            let data = hub.data().clone();
+            if let Err(err) = margin_agent::chat_store::move_chat(&data, &old, &path) {
+                log::warn!("cannot move the chat to {}: {err:#}", path.display());
+            }
+        }
+        self.set_tab_path(id, path.clone(), window, cx);
+        if let TabEditor::Extension(view) = &self.tabs[ix].editor {
+            view.update(cx, |view, _| view.set_path(path.clone()));
+        }
+        let notice = format!(
+            "Saved as {} next to {}, which stays as it was. This editor opens .{} files but can't write them.",
+            file_name(&path),
+            file_name(&old),
+            old.extension()
+                .map(|e| e.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        );
+        self.tabs[ix]
+            .chat
+            .update(cx, |chat, cx| chat.push_notice(notice, cx));
+    }
+
+    /// The chat moved to another file after the agent's first save there: the tab follows
+    /// without restarting the chat, which already runs on the new file.
+    fn follow_moved_file(&mut self, id: TabId, path: PathBuf, cx: &mut Context<Self>) {
+        let Some(ix) = self.index_of(id) else { return };
+        let path = absolute(&path).unwrap_or(path);
+        if let Some(old) = self.tabs[ix].path.replace(path.clone()) {
+            self.watcher.unwatch(&old);
+        }
+        self.watcher.watch(&path);
+        let tab = &mut self.tabs[ix];
+        tab.disk_stamp = DiskStamp::of(&path);
+        tab.known_bytes = std::fs::read(&path).ok();
+        tab.disk_changed = false;
+        if let TabEditor::Extension(view) = &tab.editor {
+            view.update(cx, |view, _| view.set_path(path.clone()));
+        }
+        self.save_session();
         cx.notify();
     }
 
@@ -1148,9 +1453,10 @@ impl MarginWindow {
         }
         parts.push(tab.name());
         let last = parts.len() - 1;
-        let kind = match tab.spec.kind {
-            EditorKind::Text(kind) => kind.display_name(),
-            EditorKind::Unsupported => "",
+        let kind: SharedString = match tab.spec.kind {
+            EditorKind::Text(kind) => kind.display_name().into(),
+            EditorKind::Extension(_) => tab.editor_label.clone(),
+            EditorKind::Unsupported => SharedString::default(),
         };
         div()
             .h(CRUMB_HEIGHT)
@@ -1522,6 +1828,7 @@ impl MarginWindow {
         let tab = &self.tabs[ix];
         let editor: AnyElement = match &tab.editor {
             TabEditor::Text(editor) => editor.clone().into_any_element(),
+            TabEditor::Extension(view) => view.clone().into_any_element(),
             TabEditor::Unsupported => self.render_no_editor(tab, &t).into_any_element(),
         };
         let max_chat = (window.viewport_size().width.as_f32() - 320.).max(CHAT_MIN);
@@ -2076,7 +2383,7 @@ mod tests {
         view.update_in(cx, |this, window, cx| this.on_disk_change(&a, window, cx));
         let text = view.read_with(cx, |this, cx| match &this.tabs[0].editor {
             TabEditor::Text(editor) => editor.read(cx).text(cx),
-            TabEditor::Unsupported => String::new(),
+            TabEditor::Extension(_) | TabEditor::Unsupported => String::new(),
         });
         assert_eq!(text, "one, changed\n");
         view.read_with(cx, |this, _| assert!(!this.tabs[0].disk_changed));
@@ -2110,7 +2417,7 @@ mod tests {
         let text_of = |ix: usize, view: &Entity<MarginWindow>, cx: &mut VisualTestContext| {
             view.read_with(cx, |this, cx| match &this.tabs[ix].editor {
                 TabEditor::Text(editor) => editor.read(cx).text(cx),
-                TabEditor::Unsupported => String::new(),
+                TabEditor::Extension(_) | TabEditor::Unsupported => String::new(),
             })
         };
 

@@ -1,0 +1,28 @@
+[package]
+name = "margin-editor"
+description = "The child side of Margin's editor protocol: offscreen egui on wgpu into the host's IOSurfaces"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Outside Margin's root workspace: each extension builds this against its own egui. The egui and
+# egui-wgpu requirements below resolve through the extension's own lock and [patch] section.
+[dependencies]
+margin-editor-protocol = { path = "../../crates/margin-editor-protocol" }
+egui = { version = "0.37", default-features = false }
+egui-wgpu = { version = "0.37", default-features = false }
+anyhow = "1"
+log = "0.4"
+serde_json = "1"
+futures = "0.3"
+# The wgpu egui-wgpu 0.37 uses, with only the Metal backend.
+wgpu = { version = "30", default-features = false, features = ["std", "metal", "wgsl", "parking_lot"] }
+objc2-core-foundation = "0.3"
+objc2-io-surface = "0.3"
+objc2-metal = { version = "0.3", features = ["objc2-io-surface"] }
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"

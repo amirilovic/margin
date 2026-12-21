@@ -145,6 +145,7 @@ fn main() -> std::process::ExitCode {
             Err(err) => log::error!("agents are off: {err:#}"),
         }
         theme::apply(theme::Appearance::from_window(cx.window_appearance()), cx);
+        margin::extensions::ExtensionHost::init(cx);
         workspace::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| workspace::quit_app(cx));
         cx.set_menus(vec![

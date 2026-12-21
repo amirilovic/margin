@@ -1,12 +1,17 @@
 //! Built-in editors and the registry that picks one per file.
 //!
-//! The registry maps a file to an [`EditorSpec`]. Step 4 adds extension
-//! editors as another [`EditorKind`] and registers them the same way.
+//! The registry maps a file to an [`EditorSpec`]. Extension editors are
+//! another [`EditorKind`], registered from the extensions Margin found.
 
 mod text;
 
 use std::ops::Range;
 use std::path::Path;
+use std::sync::Arc;
+
+use gpui::SharedString;
+
+use crate::extensions::manifest::FileEditor;
 
 pub use text::{TextEditor, TextEditorEvent};
 
@@ -43,6 +48,8 @@ impl TextKind {
 pub enum EditorKind {
     /// A built-in GPUI text editor.
     Text(TextKind),
+    /// An extension editor, by its index in [`crate::extensions::ExtensionHost::editors`].
+    Extension(usize),
     /// No editor handles this file yet.
     Unsupported,
 }
@@ -51,15 +58,15 @@ pub enum EditorKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditorSpec {
     /// Stable id of the editor, for logs and the session file.
-    pub id: &'static str,
+    pub id: SharedString,
     pub kind: EditorKind,
 }
 
 struct Entry {
-    id: &'static str,
-    extensions: &'static [&'static str],
+    id: SharedString,
+    extensions: Vec<String>,
     /// File names matched exactly, for files without an extension.
-    file_names: &'static [&'static str],
+    file_names: Vec<String>,
     kind: EditorKind,
 }
 
@@ -77,24 +84,25 @@ impl Default for EditorRegistry {
 
 impl EditorRegistry {
     pub fn builtin() -> Self {
-        let code = |id, extensions, language| Entry {
-            id,
-            extensions,
-            file_names: &[],
+        let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let code = |id: &'static str, extensions: &[&str], language| Entry {
+            id: id.into(),
+            extensions: names(extensions),
+            file_names: Vec::new(),
             kind: EditorKind::Text(TextKind::Code(language)),
         };
         Self {
             entries: vec![
                 Entry {
-                    id: "markdown",
-                    extensions: &["md", "markdown"],
-                    file_names: &[],
+                    id: "markdown".into(),
+                    extensions: names(&["md", "markdown"]),
+                    file_names: Vec::new(),
                     kind: EditorKind::Text(TextKind::Markdown),
                 },
                 code("rust", &["rs"], "rust"),
                 code("toml", &["toml"], "toml"),
                 Entry {
-                    file_names: &["Cargo.lock"],
+                    file_names: names(&["Cargo.lock"]),
                     ..code("toml-lock", &[], "toml")
                 },
                 code("json", &["json", "jsonc"], "json"),
@@ -103,11 +111,24 @@ impl EditorRegistry {
                 code("tsx", &["tsx"], "tsx"),
                 code("python", &["py", "pyi"], "python"),
                 Entry {
-                    file_names: &[".bashrc", ".zshrc", ".profile", ".bash_profile"],
+                    file_names: names(&[".bashrc", ".zshrc", ".profile", ".bash_profile"]),
                     ..code("shell", &["sh", "bash", "zsh"], "bash")
                 },
             ],
         }
+    }
+
+    /// Registers extension editors after the built-in ones, so they win for their types.
+    pub fn with_extensions(mut self, editors: &[Arc<FileEditor>]) -> Self {
+        for (index, editor) in editors.iter().enumerate() {
+            self.entries.push(Entry {
+                id: editor.id.clone().into(),
+                extensions: editor.extensions.clone(),
+                file_names: editor.file_names.clone(),
+                kind: EditorKind::Extension(index),
+            });
+        }
+        self
     }
 
     /// Picks the editor for `path`. `bytes` is the file content when known;
@@ -119,28 +140,28 @@ impl EditorRegistry {
             .and_then(|e| e.to_str())
             .map(str::to_ascii_lowercase);
         let hit = self.entries.iter().rev().find(|entry| {
-            entry.file_names.contains(&file_name)
+            entry.file_names.iter().any(|n| n == file_name)
                 || extension
                     .as_deref()
-                    .is_some_and(|ext| entry.extensions.contains(&ext))
+                    .is_some_and(|ext| entry.extensions.iter().any(|e| e == ext))
         });
         if let Some(entry) = hit {
             // A built-in text editor cannot show binary content.
             let is_text_editor = matches!(entry.kind, EditorKind::Text(_));
             if !is_text_editor || bytes.is_none_or(is_text) {
                 return EditorSpec {
-                    id: entry.id,
+                    id: entry.id.clone(),
                     kind: entry.kind,
                 };
             }
         }
         match bytes {
             Some(bytes) if is_text(bytes) => EditorSpec {
-                id: "plain",
+                id: "plain".into(),
                 kind: EditorKind::Text(TextKind::Plain),
             },
             _ => EditorSpec {
-                id: "none",
+                id: "none".into(),
                 kind: EditorKind::Unsupported,
             },
         }
@@ -229,6 +250,32 @@ mod tests {
         assert_eq!(kind("budget.xlsx", None), EditorKind::Unsupported);
         // A .rs file with binary content cannot open in the text editor.
         assert_eq!(kind("x.rs", Some(&[0xff, 0x00])), EditorKind::Unsupported);
+    }
+
+    #[test]
+    fn extension_editors_take_their_types() {
+        let board = Arc::new(FileEditor {
+            id: "figcraft.board".into(),
+            extension: "figcraft".into(),
+            label: "Boards".into(),
+            extensions: vec!["figcraft".into(), "jam".into()],
+            file_names: Vec::new(),
+            writes: vec!["figcraft".into()],
+            executable: "bin/figcraft-margin".into(),
+            tools: Vec::new(),
+        });
+        let registry = EditorRegistry::builtin().with_extensions(&[board]);
+        let spec = registry.resolve(Path::new("retro.FIGCRAFT"), Some(b"PK\x03\x04\0"));
+        assert_eq!(spec.kind, EditorKind::Extension(0));
+        assert_eq!(spec.id, "figcraft.board");
+        assert_eq!(
+            registry.resolve(Path::new("retro.jam"), None).kind,
+            EditorKind::Extension(0)
+        );
+        assert_eq!(
+            registry.resolve(Path::new("a.md"), None).kind,
+            EditorKind::Text(TextKind::Markdown)
+        );
     }
 
     #[test]

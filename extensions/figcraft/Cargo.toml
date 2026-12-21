@@ -1,0 +1,66 @@
+# FigCraft's board editor as a Margin extension. This is its own Cargo workspace, with FigCraft's
+# Cargo.lock at the pinned rev, because FigCraft pins forks of egui and winit through
+# [patch.crates-io] and a newer egui than the rest of Margin. The root workspace excludes it.
+[workspace]
+resolver = "3"
+members = ["app"]
+
+[workspace.package]
+version = "0.21.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# FigCraft is consumed only as git dependencies at one pinned rev, the v0.21.0 release.
+[workspace.dependencies]
+margin-editor = { path = "../../editors/margin-editor" }
+figcraft-doc = { git = "https://github.com/storytold/figcraft.git", rev = "8484515ecdaaeb1da86e4a452cad52b4d9bd5857", package = "figcraft-doc" }
+figcraft-engine = { git = "https://github.com/storytold/figcraft.git", rev = "8484515ecdaaeb1da86e4a452cad52b4d9bd5857", package = "figcraft-engine" }
+figcraft-mcp = { git = "https://github.com/storytold/figcraft.git", rev = "8484515ecdaaeb1da86e4a452cad52b4d9bd5857", package = "figcraft-mcp" }
+figcraft-text = { git = "https://github.com/storytold/figcraft.git", rev = "8484515ecdaaeb1da86e4a452cad52b4d9bd5857", package = "figcraft-text" }
+figcraft-ui-egui = { git = "https://github.com/storytold/figcraft.git", rev = "8484515ecdaaeb1da86e4a452cad52b4d9bd5857", package = "figcraft-ui-egui" }
+# These resolve to the versions in FigCraft's own Cargo.lock at that rev.
+egui = "0.37"
+anyhow = "1"
+log = "0.4"
+serde_json = { version = "1", features = ["float_roundtrip"] }
+base64 = "0.22"
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+# Cargo ignores a dependency's profiles and [patch] sections, so FigCraft's are repeated here.
+[profile.dev]
+opt-level = 0
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.dev.package.figcraft-render]
+opt-level = 1
+
+[profile.dev.package.figcraft-format]
+opt-level = 1
+
+[profile.dev.package.figcraft-plugin]
+opt-level = 1
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+
+# The egui fork FigCraft pins, at its rev. Only the patches this build uses are repeated.
+[patch.crates-io]
+ecolor = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+emath = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+epaint = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui_extras = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+krilla = { git = "https://github.com/storytold/craft-libs", rev = "6086036ba1adcaca4dc460da2810a870b02a837a" }

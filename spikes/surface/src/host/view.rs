@@ -259,6 +259,8 @@ impl SurfaceView {
                 window.invalidate_character_coordinates();
             }
             EditorMessage::Cursor { shape, .. } => self.cursor = shape,
+            // The spike opens no file, so there is no lifecycle, selection or MCP.
+            _ => {}
         }
     }
 
@@ -319,6 +321,8 @@ impl SurfaceView {
         };
         let message = if self.sent.is_none() {
             HostMessage::Init {
+                file: Default::default(),
+                theme: Default::default(),
                 doc: DOC.into(),
                 view: points,
                 surfaces: ids,
@@ -645,6 +649,7 @@ impl SurfaceView {
             x,
             y,
             button,
+            clicks: u32::try_from(event.click_count).unwrap_or(1),
             mods: mods(&event.modifiers),
         });
     }

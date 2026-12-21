@@ -16,6 +16,7 @@ use margin_agent::client::AgentPool;
 use margin_agent::events::ModelSelector;
 use margin_agent::file_chat::{self, Canceller, SessionStart};
 use margin_agent::history::HistoryEntry;
+use margin_agent::tools::EditorTools;
 use margin_agent::{
     FileChat, FileChatOptions, PromptContext, SessionEvent, TextBuffer, TurnOutcome,
 };
@@ -71,12 +72,18 @@ pub enum Update {
     Switched { notice: String },
     /// A permission request the policy left to the person.
     Permission(PermissionRequest),
+    /// The first save went to another file, and the chat moved there with it.
+    Moved(PathBuf),
 }
 
 /// Everything the task needs. Built on the GPUI side, moved to tokio.
 pub struct ActorSetup {
     pub path: PathBuf,
     pub buffer: Arc<dyn TextBuffer>,
+    /// The editor's own tools. `None` gives the text tools.
+    pub tools: Option<Arc<dyn EditorTools>>,
+    /// Where to save when the editor cannot write the opened file's format.
+    pub write_to: Option<PathBuf>,
     pub pool: Arc<AgentPool>,
     pub options: FileChatOptions,
     pub updates: UnboundedSender<Update>,
@@ -91,12 +98,17 @@ pub async fn run(
     stop: Arc<AtomicBool>,
 ) {
     let ActorSetup {
-        path,
+        mut path,
         buffer,
+        tools,
+        mut write_to,
         pool,
         options,
         updates,
     } = setup;
+    // The chat keeps its path canonical; compare against the same form, so only a real move
+    // (a `.jam` saved as `.figcraft`) counts as one.
+    path = margin_agent::policy::canonical(&path);
     let send = |update: Update| {
         let _ = updates.unbounded_send(update);
     };
@@ -112,8 +124,9 @@ pub async fn run(
                 if chat.as_ref().is_none_or(|c| c.agent_id() != agent) {
                     chat = None;
                     send(Update::Connecting);
-                    match open(&pool, &agent, &path, &buffer, &options).await {
-                        Ok(opened) => {
+                    match open(&pool, &agent, &path, &buffer, tools.as_ref(), &options).await {
+                        Ok(mut opened) => {
+                            opened.set_write_to(write_to.clone());
                             send(Update::Opened {
                                 agent: agent.clone(),
                                 models: opened.models().cloned(),
@@ -148,6 +161,11 @@ pub async fn run(
                         send(Update::Event(event.clone()));
                     })
                     .await;
+                if open_chat.path() != path {
+                    path = open_chat.path().to_path_buf();
+                    write_to = None;
+                    send(Update::Moved(path.clone()));
+                }
                 send(Update::TurnDone(result.map_err(|e| format!("{e:#}"))));
             }
             Command::SetModel(model) => match chat.as_mut() {
@@ -197,10 +215,16 @@ async fn open(
     agent: &str,
     path: &std::path::Path,
     buffer: &Arc<dyn TextBuffer>,
+    tools: Option<&Arc<dyn EditorTools>>,
     options: &FileChatOptions,
 ) -> anyhow::Result<FileChat> {
     let conn = pool.connect(agent).await?;
-    FileChat::open(conn, path, buffer.clone(), options).await
+    match tools {
+        Some(tools) => {
+            FileChat::open_with_tools(conn, path, buffer.clone(), tools.clone(), options).await
+        }
+        None => FileChat::open(conn, path, buffer.clone(), options).await,
+    }
 }
 
 /// Record the new agent in the saved chat so a restart shows it, and drop

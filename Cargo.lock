@@ -3783,9 +3783,15 @@ dependencies = [
  "gpui-component",
  "gpui_platform",
  "image",
+ "libc",
  "log",
  "margin-agent",
+ "margin-editor-protocol",
  "notify 8.2.2",
+ "objc2-core-foundation",
+ "objc2-core-video",
+ "objc2-io-surface",
+ "png",
  "serde",
  "serde_json",
  "tempfile",
@@ -3820,6 +3826,19 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "margin-editor-protocol"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "log",
+ "mach2",
+ "objc2-core-foundation",
+ "objc2-io-surface",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -6272,6 +6291,7 @@ dependencies = [
  "libc",
  "log",
  "mach2",
+ "margin-editor-protocol",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-core-video",

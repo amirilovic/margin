@@ -80,6 +80,7 @@ impl InputState {
                 y,
                 button: b,
                 mods,
+                ..
             }
             | InputEvent::PointerUp {
                 x,
@@ -119,6 +120,7 @@ impl InputState {
                     modifiers: self.modifiers,
                 });
             }
+            InputEvent::Zoom { delta, .. } => out.push(egui::Event::Zoom(1.0 + delta)),
             InputEvent::KeyDown {
                 key: name,
                 mods,

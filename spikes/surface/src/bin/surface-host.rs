@@ -1,7 +1,6 @@
 //! Opens a GPUI window that hosts surface-child.
 
 use gpui::{App, Bounds, Focusable, WindowBounds, WindowOptions, prelude::*, px, size};
-use std::sync::Arc;
 use surface::{
     host::view::{SurfaceView, selftest},
     mach::RendezvousServer,
@@ -18,8 +17,8 @@ fn main() {
         .position(|arg| arg == "--selftest")
         .and_then(|index| args.get(index + 1))
         .map(std::path::PathBuf::from);
-    let server = match RendezvousServer::start() {
-        Ok(server) => Arc::new(server),
+    let server = match RendezvousServer::shared() {
+        Ok(server) => server,
         Err(error) => {
             log::error!("starting the Mach rendezvous: {error:#}");
             std::process::exit(1);
