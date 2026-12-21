@@ -17,13 +17,17 @@ use std::{
 /// One BGRA IOSurface plus the `CVPixelBuffer` view of it that GPUI's `surface()` paints.
 pub struct SharedSurface {
     pub id: u32,
+    /// Size in device pixels and the backing scale it was made for.
+    pub width: u32,
+    pub height: u32,
+    pub scale: f32,
     pub surface: CFRetained<IOSurfaceRef>,
     pub pixel_buffer: CFRetained<CVPixelBuffer>,
 }
 
 impl SharedSurface {
-    /// Creates a BGRA surface of `width` by `height` device pixels.
-    pub fn new(id: u32, width: u32, height: u32) -> Result<Self> {
+    /// Creates a BGRA surface of `width` by `height` device pixels for a view at `scale`.
+    pub fn new(id: u32, width: u32, height: u32, scale: f32) -> Result<Self> {
         if width == 0 || height == 0 {
             bail!("surface size {width}x{height} is empty");
         }
@@ -64,6 +68,9 @@ impl SharedSurface {
         let pixel_buffer = unsafe { CFRetained::from_raw(pixel_buffer) };
         Ok(Self {
             id,
+            width,
+            height,
+            scale,
             surface,
             pixel_buffer,
         })
@@ -115,7 +122,7 @@ mod tests {
 
     #[test]
     fn creates_bgra_pixel_buffer() -> Result<()> {
-        let surface = SharedSurface::new(7, 64, 32)?;
+        let surface = SharedSurface::new(7, 64, 32, 2.0)?;
         assert_eq!(CVPixelBufferGetWidth(&surface.pixel_buffer), 64);
         assert_eq!(CVPixelBufferGetHeight(&surface.pixel_buffer), 32);
         assert_eq!(
@@ -127,6 +134,6 @@ mod tests {
 
     #[test]
     fn rejects_empty_size() {
-        assert!(SharedSurface::new(1, 0, 10).is_err());
+        assert!(SharedSurface::new(1, 0, 10, 1.0).is_err());
     }
 }

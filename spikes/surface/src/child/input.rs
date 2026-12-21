@@ -3,10 +3,21 @@
 use crate::protocol::{self, InputEvent, WheelPhase, WheelUnit};
 
 /// Tracks the pointer and modifiers between messages, and whether an IME composition is open.
-#[derive(Default)]
 pub struct InputState {
     pub modifiers: egui::Modifiers,
+    /// Whether the host view has keyboard focus. Starts true; the host reports changes.
+    pub focused: bool,
     composing: bool,
+}
+
+impl Default for InputState {
+    fn default() -> Self {
+        Self {
+            modifiers: egui::Modifiers::default(),
+            focused: true,
+            composing: false,
+        }
+    }
 }
 
 fn modifiers(mods: protocol::Modifiers) -> egui::Modifiers {
@@ -143,7 +154,10 @@ impl InputState {
                     });
                 }
             }
-            InputEvent::Focus { focused } => out.push(egui::Event::WindowFocused(focused)),
+            InputEvent::Focus { focused } => {
+                self.focused = focused;
+                out.push(egui::Event::WindowFocused(focused));
+            }
         }
     }
 

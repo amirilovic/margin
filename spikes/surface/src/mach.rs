@@ -377,9 +377,14 @@ pub fn send_surfaces(
     };
     let result = send(&mut message.header, size_of::<SurfacesMessage>());
     if result.is_err() {
-        // A failed send leaves the moved rights with us.
-        for port in ports {
-            drop(SendRight(port));
+        // A failed send leaves the moved rights with us. After a timeout the kernel
+        // pseudo-receives the message and may hand the rights back under new names, which it
+        // writes into the descriptors, so read the names from there.
+        let returned = message.ports;
+        for port in returned {
+            if port.name != MACH_PORT_NULL {
+                drop(SendRight(port.name));
+            }
         }
     }
     result
@@ -456,8 +461,8 @@ mod tests {
         let inbox = check_in(server.name())?;
         let port = server.wait_for(std::process::id() as i32, Duration::from_secs(2))?;
 
-        let a = SharedSurface::new(5, 32, 16)?;
-        let b = SharedSurface::new(6, 32, 16)?;
+        let a = SharedSurface::new(5, 32, 16, 1.0)?;
+        let b = SharedSurface::new(6, 32, 16, 1.0)?;
         send_surfaces(&port, [3, 4], [&a.surface, &b.surface], 32, 16)?;
         send_surfaces(&port, [5, 6], [&a.surface, &b.surface], 32, 16)?;
 

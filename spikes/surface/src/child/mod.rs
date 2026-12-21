@@ -292,7 +292,7 @@ impl Child {
             )),
             time: Some(self.start.elapsed().as_secs_f64()),
             events: std::mem::take(&mut self.events),
-            focused: true,
+            focused: self.input.focused,
             ..Default::default()
         };
         raw.viewports

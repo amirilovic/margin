@@ -103,6 +103,14 @@ impl SurfaceView {
             scale_override: None,
             last_layout: None,
         };
+        cx.on_focus(&view.focus_handle, window, |this, _, _| {
+            this.send_input(InputEvent::Focus { focused: true });
+        })
+        .detach();
+        cx.on_blur(&view.focus_handle, window, |this, _, _| {
+            this.send_input(InputEvent::Focus { focused: false });
+        })
+        .detach();
         view.start(window, cx);
         view
     }
@@ -282,8 +290,8 @@ impl SurfaceView {
         let ids = [self.next_surface_id, self.next_surface_id + 1];
         self.next_surface_id += 2;
         let pair = match (
-            SharedSurface::new(ids[0], wanted.width, wanted.height),
-            SharedSurface::new(ids[1], wanted.width, wanted.height),
+            SharedSurface::new(ids[0], wanted.width, wanted.height, wanted.scale),
+            SharedSurface::new(ids[1], wanted.width, wanted.height, wanted.scale),
         ) {
             (Ok(a), Ok(b)) => [a, b],
             (Err(error), _) | (_, Err(error)) => {
@@ -350,10 +358,9 @@ impl SurfaceView {
             height,
             scale,
         };
-        if self.wanted != Some(wanted) {
-            self.wanted = Some(wanted);
-            self.sync_size();
-        }
+        self.wanted = Some(wanted);
+        // Cheap when nothing changed; also retries a pair that failed to go out.
+        self.sync_size();
     }
 
     fn local(&self, position: Point<Pixels>) -> (f32, f32) {
@@ -490,7 +497,13 @@ impl Render for SurfaceView {
         let displayed = self
             .displayed
             .and_then(|id| self.surfaces.get(&id))
-            .map(|surface| (surface.pixel_buffer.clone(), self.sent));
+            .map(|surface| {
+                (
+                    surface.pixel_buffer.clone(),
+                    surface.width as f32 / surface.scale,
+                    surface.height as f32 / surface.scale,
+                )
+            });
         let stopped = match &self.status {
             Status::Stopped(reason) => Some(reason.clone()),
             _ => None,
@@ -533,6 +546,8 @@ impl Render for SurfaceView {
             .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_up_out(MouseButton::Right, cx.listener(Self::mouse_up))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_hover(cx.listener(|this, hovered: &bool, _, _| {
                 if !hovered {
@@ -543,7 +558,7 @@ impl Render for SurfaceView {
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up));
 
-        if let Some((pixel_buffer, Some(size))) = displayed {
+        if let Some((pixel_buffer, width, height)) = displayed {
             // Draw at the surface's own pixel size, pinned top left, so a frame is never
             // scaled (and blurred) while a resize is in flight.
             content = content.child(
@@ -552,8 +567,8 @@ impl Render for SurfaceView {
                     .absolute()
                     .top_0()
                     .left_0()
-                    .w(px(size.width as f32 / size.scale))
-                    .h(px(size.height as f32 / size.scale)),
+                    .w(px(width))
+                    .h(px(height)),
             );
         }
         let input_entity = entity.clone();

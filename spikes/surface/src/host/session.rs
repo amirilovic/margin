@@ -15,7 +15,11 @@ use std::{
     },
     path::PathBuf,
     process::{Command, Stdio},
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
@@ -33,6 +37,18 @@ pub struct Session {
     /// The newest `demo state:` line the child logged. The self-test reads it.
     pub last_state: Arc<Mutex<String>>,
     writer: mpsc::Sender<HostMessage>,
+    /// Set once the waiter thread reaped the child, so its pid is never signalled again.
+    reaped: Arc<AtomicBool>,
+}
+
+/// Sends SIGKILL to the child unless it was already reaped and its pid may be reused.
+fn kill_unless_reaped(pid: i32, reaped: &AtomicBool) {
+    if !reaped.load(Ordering::SeqCst) {
+        // SAFETY: Plain kill(2) on our own, not yet reaped child.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+        }
+    }
 }
 
 /// The child binary sits next to the host binary.
@@ -138,28 +154,29 @@ impl Session {
                 }
             })?;
 
+        let reaped = Arc::new(AtomicBool::new(false));
+
         // Rendezvous thread: waits for the child's Mach check-in.
+        let rendezvous_reaped = reaped.clone();
         let rendezvous_events = events.clone();
         let rendezvous_server = server.clone();
         std::thread::Builder::new()
             .name("rendezvous-wait".into())
-            .spawn(move || {
-                match rendezvous_server.wait_for(pid, Duration::from_secs(5)) {
+            .spawn(
+                move || match rendezvous_server.wait_for(pid, Duration::from_secs(5)) {
                     Ok(port) => {
                         log::debug!("pid {pid} checked in after {:?}", spawned_at.elapsed());
                         let _ = rendezvous_events.unbounded_send(SessionEvent::Ready(port));
                     }
                     Err(error) => {
                         log::error!("{error:#}");
-                        // SAFETY: Plain kill(2) on our own child.
-                        unsafe {
-                            libc::kill(pid, libc::SIGKILL);
-                        }
+                        kill_unless_reaped(pid, &rendezvous_reaped);
                     }
-                }
-            })?;
+                },
+            )?;
 
         // Waiter thread: owns the child and reports its exit.
+        let waiter_reaped = reaped.clone();
         std::thread::Builder::new()
             .name("child-waiter".into())
             .spawn(move || {
@@ -167,6 +184,7 @@ impl Session {
                     Ok(status) => status.to_string(),
                     Err(error) => format!("wait failed: {error}"),
                 };
+                waiter_reaped.store(true, Ordering::SeqCst);
                 server.forget(pid);
                 let _ = events.unbounded_send(SessionEvent::Exited(status));
             })?;
@@ -175,6 +193,7 @@ impl Session {
             pid,
             spawned_at,
             last_state,
+            reaped,
             writer,
         };
         session.send(HostMessage::Hello { api: API.into() });
@@ -189,9 +208,6 @@ impl Session {
 
     /// Ends the child at once, as a crash would.
     pub fn kill(&self) {
-        // SAFETY: Plain kill(2) on our own child.
-        unsafe {
-            libc::kill(self.pid, libc::SIGKILL);
-        }
+        kill_unless_reaped(self.pid, &self.reaped);
     }
 }
