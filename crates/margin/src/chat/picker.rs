@@ -189,6 +189,8 @@ impl ChatPanel {
                             .child(radio(selected, &t))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .flex()
                                     .flex_col()
                                     .child(option.name.clone())
@@ -307,6 +309,7 @@ impl ChatPanel {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .p(px(14.))
                             .pt(px(6.))
                             .flex()
@@ -322,7 +325,12 @@ impl ChatPanel {
                                     .gap(px(10.))
                                     .cursor_pointer()
                                     .child(checkbox(make_default, &t))
-                                    .child("Make this the default for files I open next")
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child("Make this the default for files I open next"),
+                                    )
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.set_picker_default(!make_default, cx)
                                     })),
@@ -333,6 +341,7 @@ impl ChatPanel {
                                     .text_size(px(11.5))
                                     .line_height(px(16.))
                                     .text_color(t.text_2)
+                                    .w_full()
                                     .child("This file has one chat and one agent. Changing the agent here hands the same chat, with its messages, the file and the selection, to the new agent."),
                             ),
                     ),
