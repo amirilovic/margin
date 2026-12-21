@@ -1,0 +1,234 @@
+//! Chat persistence: the transcript and the ACP session id per file, so
+//! reopening a file shows the same chat and can resume the session.
+//!
+//! One JSON file per document under `chats/<path key>.json`.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::data_dir::{DataDir, path_key, write_atomic};
+use crate::events::{PlanItem, SessionEvent, ToolStatus};
+
+/// One item in a chat transcript.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "type")]
+pub enum TranscriptItem {
+    User {
+        text: String,
+    },
+    Agent {
+        text: String,
+    },
+    Thought {
+        text: String,
+    },
+    ToolCall {
+        id: String,
+        title: String,
+        kind: String,
+        status: ToolStatus,
+    },
+    Plan {
+        entries: Vec<PlanItem>,
+    },
+    /// The Edited card: a history entry this chat produced.
+    Edited {
+        entry_id: String,
+        summary: String,
+        bytes: usize,
+    },
+    Notice {
+        text: String,
+    },
+}
+
+/// A file's saved chat.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ChatRecord {
+    pub path: PathBuf,
+    /// Registry id of the agent the session belongs to.
+    pub agent: Option<String>,
+    /// The ACP session id, for `session/load`.
+    pub session_id: Option<String>,
+    pub items: Vec<TranscriptItem>,
+}
+
+impl ChatRecord {
+    pub fn new(path: &Path) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            ..Self::default()
+        }
+    }
+
+    /// Add the person's prompt.
+    pub fn push_user(&mut self, text: &str) {
+        self.items.push(TranscriptItem::User { text: text.into() });
+    }
+
+    /// Fold an event into the transcript. Message and thought chunks join the
+    /// previous item of the same kind; tool call updates change their call.
+    pub fn apply(&mut self, event: &SessionEvent) {
+        match event {
+            SessionEvent::AgentMessage { text } => {
+                if let Some(TranscriptItem::Agent { text: last }) = self.items.last_mut() {
+                    last.push_str(text);
+                } else {
+                    self.items
+                        .push(TranscriptItem::Agent { text: text.clone() });
+                }
+            }
+            SessionEvent::AgentThought { text } => {
+                if let Some(TranscriptItem::Thought { text: last }) = self.items.last_mut() {
+                    last.push_str(text);
+                } else {
+                    self.items
+                        .push(TranscriptItem::Thought { text: text.clone() });
+                }
+            }
+            SessionEvent::ToolCall {
+                id,
+                title,
+                kind,
+                status,
+            } => self.items.push(TranscriptItem::ToolCall {
+                id: id.clone(),
+                title: title.clone(),
+                kind: kind.clone(),
+                status: *status,
+            }),
+            SessionEvent::ToolCallUpdate { id, title, status } => {
+                for item in self.items.iter_mut().rev() {
+                    if let TranscriptItem::ToolCall {
+                        id: item_id,
+                        title: item_title,
+                        status: item_status,
+                        ..
+                    } = item
+                        && item_id == id
+                    {
+                        if let Some(t) = title {
+                            *item_title = t.clone();
+                        }
+                        if let Some(s) = status {
+                            *item_status = *s;
+                        }
+                        break;
+                    }
+                }
+            }
+            SessionEvent::Plan { entries } => {
+                if let Some(TranscriptItem::Plan { entries: last }) = self.items.last_mut() {
+                    *last = entries.clone();
+                } else {
+                    self.items.push(TranscriptItem::Plan {
+                        entries: entries.clone(),
+                    });
+                }
+            }
+            SessionEvent::HistoryRecorded { entry } => self.items.push(TranscriptItem::Edited {
+                entry_id: entry.id.clone(),
+                summary: entry.summary.clone(),
+                bytes: entry.bytes_after,
+            }),
+            SessionEvent::Notice { text } => self
+                .items
+                .push(TranscriptItem::Notice { text: text.clone() }),
+            SessionEvent::ExternalChangeConflict => self.items.push(TranscriptItem::Notice {
+                text: "The file also changed on disk during the turn. Margin kept its own version."
+                    .into(),
+            }),
+            _ => {}
+        }
+    }
+}
+
+/// Reads and writes saved chats.
+#[derive(Debug, Clone)]
+pub struct ChatStore {
+    dir: PathBuf,
+}
+
+impl ChatStore {
+    pub fn new(data: &DataDir) -> Self {
+        Self {
+            dir: data.chats_dir(),
+        }
+    }
+
+    fn file(&self, path: &Path) -> PathBuf {
+        self.dir.join(format!("{}.json", path_key(path)))
+    }
+
+    /// The saved chat of `path`, or `None` when there is none.
+    pub fn load(&self, path: &Path) -> anyhow::Result<Option<ChatRecord>> {
+        match std::fs::read(self.file(path)) {
+            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn save(&self, record: &ChatRecord) -> anyhow::Result<()> {
+        write_atomic(
+            &self.file(&record.path),
+            &serde_json::to_vec_pretty(record)?,
+        )?;
+        Ok(())
+    }
+
+    /// Forget the chat of `path`.
+    pub fn remove(&self, path: &Path) -> anyhow::Result<()> {
+        match std::fs::remove_file(self.file(path)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunks_merge_and_round_trip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ChatStore::new(&DataDir::new(tmp.path()));
+        let path = Path::new("/x/notes.md");
+        assert!(store.load(path).unwrap().is_none());
+        let mut rec = ChatRecord::new(path);
+        rec.push_user("hi");
+        rec.apply(&SessionEvent::AgentMessage { text: "Hel".into() });
+        rec.apply(&SessionEvent::AgentMessage { text: "lo".into() });
+        rec.apply(&SessionEvent::ToolCall {
+            id: "t1".into(),
+            title: "Edit".into(),
+            kind: "edit".into(),
+            status: ToolStatus::Pending,
+        });
+        rec.apply(&SessionEvent::ToolCallUpdate {
+            id: "t1".into(),
+            title: None,
+            status: Some(ToolStatus::Completed),
+        });
+        rec.session_id = Some("s1".into());
+        store.save(&rec).unwrap();
+        let back = store.load(path).unwrap().unwrap();
+        assert_eq!(back, rec);
+        assert_eq!(
+            back.items[1],
+            TranscriptItem::Agent {
+                text: "Hello".into()
+            }
+        );
+        assert!(matches!(
+            back.items[2],
+            TranscriptItem::ToolCall {
+                status: ToolStatus::Completed,
+                ..
+            }
+        ));
+    }
+}

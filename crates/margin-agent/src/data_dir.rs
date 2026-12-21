@@ -1,0 +1,117 @@
+//! Where Margin keeps history, chats and the agent config on disk.
+
+use std::path::{Path, PathBuf};
+
+/// Environment variable that overrides the data folder, used by tests and the CLI.
+pub const DATA_DIR_ENV: &str = "MARGIN_DATA_DIR";
+
+/// Margin's data folder, by default `~/Library/Application Support/Margin`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataDir {
+    root: PathBuf,
+}
+
+impl DataDir {
+    /// Use `root` as the data folder.
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    /// `$MARGIN_DATA_DIR` when set, otherwise `~/Library/Application Support/Margin`.
+    pub fn from_env() -> anyhow::Result<Self> {
+        if let Some(dir) = std::env::var_os(DATA_DIR_ENV).filter(|v| !v.is_empty()) {
+            return Ok(Self::new(dir));
+        }
+        let home = std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("HOME is not set"))?;
+        Ok(Self::new(
+            PathBuf::from(home).join("Library/Application Support/Margin"),
+        ))
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// `history/`, one folder per file.
+    pub fn history_dir(&self) -> PathBuf {
+        self.root.join("history")
+    }
+
+    /// `chats/`, one JSON file per file.
+    pub fn chats_dir(&self) -> PathBuf {
+        self.root.join("chats")
+    }
+
+    /// `agents.json`, extra agents added by the person.
+    pub fn agents_config(&self) -> PathBuf {
+        self.root.join("agents.json")
+    }
+}
+
+/// A stable, file-system-safe key for a document path: the file name plus a
+/// 64-bit FNV-1a hash of the full path, for example `notes.md-3f2a9c0d1e4b5a67`.
+pub fn path_key(path: &Path) -> String {
+    let hash = fnv64(path.as_os_str().as_encoded_bytes());
+    let name: String = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(64)
+        .collect();
+    format!("{name}-{hash:016x}")
+}
+
+/// 64-bit FNV-1a hash. Not cryptographic; used for stable keys and for
+/// telling whether bytes changed.
+pub fn fnv64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// Write `bytes` to `path` through a temporary file in the same folder and a rename.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".into());
+    let tmp = dir.join(format!(".{name}.margin-{}.tmp", std::process::id()));
+    std::fs::write(&tmp, bytes)?;
+    if let Ok(meta) = std::fs::metadata(path) {
+        // Keep the original file's permissions.
+        let _ = std::fs::set_permissions(&tmp, meta.permissions());
+    }
+    std::fs::rename(&tmp, path)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_key_is_stable_and_safe() {
+        let a = path_key(Path::new("/tmp/a b/notes.md"));
+        let b = path_key(Path::new("/tmp/a b/notes.md"));
+        let c = path_key(Path::new("/tmp/other/notes.md"));
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        assert!(a.starts_with("notes.md-"));
+        assert!(!a.contains('/'));
+    }
+}
