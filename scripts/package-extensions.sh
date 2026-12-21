@@ -1,0 +1,126 @@
+#!/bin/bash
+# Packs every extension in extensions/* into dist/catalog: one <id>-<version>-macos-arm64.tar.gz per
+# extension with its manifest, tools.json, the templates its `create` entries name and the
+# executable for this Mac, plus the catalog index.json that lists them (designs/PROTOCOL.md,
+# "Catalog").
+#
+# Usage: scripts/package-extensions.sh [--no-build] [extension ...]
+#
+#   --no-build   use the executables already built instead of running cargo build.
+#   extension    only these folder names under extensions/ (default: all of them).
+#
+# Environment:
+#   CARGO_TARGET_DIR   where the executables are built (default: target/ in this repo).
+#   PROFILE            cargo profile: debug, release or another profile (default: debug).
+#   CATALOG_DIR        output folder (default: dist/catalog).
+#
+# Extensions not named keep their archive and catalog entry from an earlier run.
+set -euo pipefail
+shopt -s nullglob
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+TARGET=${CARGO_TARGET_DIR:-$ROOT/target}
+PROFILE=${PROFILE:-debug}
+OUT=${CATALOG_DIR:-$ROOT/dist/catalog}
+PLATFORM=macos-arm64
+BUILD=1
+if [ "${1:-}" = --no-build ]; then
+  BUILD=0
+  shift
+fi
+
+die() {
+  echo "package-extensions: $*" >&2
+  exit 1
+}
+[ "$(uname -m)" = arm64 ] || die "this Mac is not $PLATFORM"
+command -v jq >/dev/null || die "needs jq"
+
+case $PROFILE in
+  debug) PROFILE_FLAG=""; PROFILE_DIR=debug ;;
+  release) PROFILE_FLAG="--release"; PROFILE_DIR=release ;;
+  *) PROFILE_FLAG="--profile=$PROFILE"; PROFILE_DIR=$PROFILE ;;
+esac
+
+names=()
+if [ $# -gt 0 ]; then
+  names=("$@")
+else
+  for manifest in "$ROOT"/extensions/*/margin-extension.json; do
+    names+=("$(basename "$(dirname "$manifest")")")
+  done
+fi
+[ ${#names[@]} -gt 0 ] || die "no extensions in $ROOT/extensions"
+
+mkdir -p "$OUT"
+INDEX=$OUT/index.json
+[ -f "$INDEX" ] || echo '{"catalogVersion":1,"extensions":[]}' > "$INDEX"
+STAGE=$(mktemp -d)
+trap 'rm -rf -- "${STAGE:?}"' EXIT
+
+for name in "${names[@]}"; do
+  src=$ROOT/extensions/$name
+  manifest=$src/margin-extension.json
+  [ -f "$manifest" ] || die "$src has no margin-extension.json"
+  id=$(jq -r .id "$manifest")
+  version=$(jq -r .version "$manifest")
+  case $id$version in
+    */* | .* | *' '*) die "$manifest has an id or version that can't be a file name" ;;
+  esac
+  echo "== $id $version ($src)"
+
+  pkg=$STAGE/$id
+  mkdir -p "$pkg"
+  cp "$manifest" "$pkg/"
+  # tools.json and the templates the create entries name.
+  while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    [ -f "$src/$file" ] || die "$id names $file, which is missing"
+    mkdir -p "$pkg/$(dirname "$file")"
+    cp "$src/$file" "$pkg/$file"
+  done < <(jq -r '[.contributes.fileEditors[] | (.tools // empty), (.create // [] | .[].template // empty)] | unique | .[]' "$manifest")
+
+  # The executables for this Mac, as the manifest names them (for example bin/figcraft-margin).
+  exes=0
+  while IFS= read -r exe; do
+    [ -n "$exe" ] || continue
+    exes=$((exes + 1))
+    bin=$(basename "$exe")
+    if [ $BUILD = 1 ]; then
+      cargo build --manifest-path "$src/Cargo.toml" --target-dir "$TARGET" $PROFILE_FLAG --bin "$bin"
+    fi
+    built=$TARGET/$PROFILE_DIR/$bin
+    [ -x "$built" ] || die "$built is not built"
+    mkdir -p "$pkg/$(dirname "$exe")"
+    cp "$built" "$pkg/$exe"
+    # Debug info is most of a debug build's size. Stripping breaks the linker's ad-hoc
+    # signature, so sign again: Apple silicon runs no unsigned code.
+    strip -S "$pkg/$exe"
+    codesign --force --sign - "$pkg/$exe" 2>/dev/null
+  done < <(jq -r --arg p "$PLATFORM" '[.contributes.fileEditors[].executable[$p] // empty] | unique | .[]' "$manifest")
+  [ $exes -gt 0 ] || die "$id has no $PLATFORM executable"
+
+  archive=$id-$version-$PLATFORM.tar.gz
+  # Older archives of this extension go; the catalog lists only the new one.
+  for old in "${OUT:?}/${id:?}"-*-"${PLATFORM:?}".tar.gz; do
+    rm -f -- "$old"
+  done
+  COPYFILE_DISABLE=1 tar -czf "$OUT/$archive" -C "$pkg" .
+  sha=$(shasum -a 256 "$OUT/$archive" | cut -d' ' -f1)
+  size=$(stat -f%z "$OUT/$archive")
+  echo "   $archive  $size bytes  sha256 $sha"
+
+  entry=$(jq --arg url "$archive" --arg sha "$sha" --argjson size "$size" --arg p "$PLATFORM" '{
+      id, name, version,
+      description: (.description // ""),
+      selector: ([.contributes.fileEditors[].selector[]] | unique),
+      create: [.contributes.fileEditors[].create // [] | .[] | {label, extension}],
+      platforms: {($p): {url: $url, sha256: $sha, size: $size}}
+    }' "$manifest")
+  jq --argjson e "$entry" '.extensions = ([.extensions[] | select(.id != $e.id)] + [$e] | sort_by(.id))' \
+    "$INDEX" > "$INDEX.tmp"
+  mv "$INDEX.tmp" "$INDEX"
+done
+
+echo "catalog: $INDEX"
+jq -r '.extensions[] | "  \(.id) \(.version): \(.selector | join(" "))"' "$INDEX"
