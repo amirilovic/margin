@@ -1,0 +1,507 @@
+//! The ACP client: one agent process, several sessions.
+//!
+//! [`AgentConnection::spawn`] starts the agent, sends `initialize` with the
+//! client file-system capabilities, and keeps the connection running in a
+//! background task. Sessions register a [`SessionRoute`] so that the agent's
+//! `session/update` notifications, `fs/*` requests and permission requests
+//! reach the right file.
+//!
+//! The write guard lives here: `fs/write_text_file` to the open document's
+//! path edits the in-memory document instead of the disk.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use agent_client_protocol::schema::ProtocolVersion;
+use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::v1::schema::{
+    CancelNotification, ClientCapabilities, ContentBlock, FileSystemCapabilities, Implementation,
+    InitializeRequest, InitializeResponse, LoadSessionRequest, LoadSessionResponse, McpServer,
+    NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse, ReadTextFileRequest,
+    ReadTextFileResponse, RequestPermissionRequest, ResourceLink, SessionConfigOptionValue,
+    SessionId, SessionNotification, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse,
+    TextContent, WriteTextFileRequest, WriteTextFileResponse,
+};
+use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, Client, LineDirection};
+use tokio::sync::{mpsc, oneshot};
+
+use crate::document::{TextBuffer, lock};
+use crate::events::{ChangeVia, SessionEvent};
+use crate::policy::{PermissionAsk, PermissionPolicy, is_document_edit, response_for, same_file};
+use crate::registry::ResolvedLaunch;
+
+/// What the connection needs to know about one session.
+pub struct SessionRoute {
+    /// The open document's path, canonical.
+    pub document: PathBuf,
+    pub buffer: Arc<dyn TextBuffer>,
+    pub events: mpsc::UnboundedSender<SessionEvent>,
+}
+
+type Job = Box<dyn FnOnce(ConnectionTo<Agent>) + Send>;
+
+#[derive(Default)]
+struct Routes {
+    sessions: Mutex<HashMap<String, Arc<SessionRoute>>>,
+    /// Updates for sessions not registered yet, delivered on registration.
+    pending: Mutex<HashMap<String, Vec<SessionNotification>>>,
+}
+
+impl Routes {
+    fn get(&self, id: &SessionId) -> Option<Arc<SessionRoute>> {
+        lock(&self.sessions).get(id.0.as_ref()).cloned()
+    }
+
+    fn deliver(&self, notification: SessionNotification) {
+        let route = self.get(&notification.session_id);
+        match route {
+            Some(route) => {
+                if let Some(event) = SessionEvent::from_update(notification.update) {
+                    let _ = route.events.send(event);
+                }
+            }
+            None => {
+                let mut pending = lock(&self.pending);
+                let list = pending
+                    .entry(notification.session_id.0.to_string())
+                    .or_default();
+                if list.len() < 1000 {
+                    list.push(notification);
+                }
+            }
+        }
+    }
+}
+
+/// A running agent process and its ACP connection.
+pub struct AgentConnection {
+    agent_id: String,
+    jobs: mpsc::UnboundedSender<Job>,
+    routes: Arc<Routes>,
+    init: InitializeResponse,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl AgentConnection {
+    /// Start the agent and initialize the connection.
+    pub async fn spawn(
+        agent_id: impl Into<String>,
+        launch: &ResolvedLaunch,
+        policy: Arc<dyn PermissionPolicy>,
+    ) -> anyhow::Result<Arc<Self>> {
+        let agent_id = agent_id.into();
+        let config = AcpAgentConfig::new(launch.program.clone())
+            .args(launch.args.clone())
+            .envs(launch.env.clone());
+        let log_id = agent_id.clone();
+        let agent = AcpAgent::new(config).with_debug(move |line, direction| {
+            if matches!(direction, LineDirection::Stderr) {
+                log::debug!("[{log_id} stderr] {line}");
+            } else {
+                log::trace!("[{log_id} {direction:?}] {line}");
+            }
+        });
+
+        let routes = Arc::new(Routes::default());
+        let (jobs_tx, mut jobs_rx) = mpsc::unbounded_channel::<Job>();
+        let (init_tx, init_rx) = oneshot::channel();
+
+        let notify_routes = routes.clone();
+        let read_routes = routes.clone();
+        let write_routes = routes.clone();
+        let perm_routes = routes.clone();
+        let read_policy = policy.clone();
+        let write_policy = policy.clone();
+        let perm_policy = policy;
+
+        let builder = Client
+            .v1()
+            .name("margin")
+            .on_receive_notification(
+                async move |n: SessionNotification, _cx| {
+                    notify_routes.deliver(n);
+                    Ok(())
+                },
+                agent_client_protocol::on_receive_notification!(),
+            )
+            .on_receive_request(
+                async move |req: ReadTextFileRequest, responder, _cx| {
+                    responder.respond_with_result(handle_read(&read_routes, &*read_policy, req))
+                },
+                agent_client_protocol::on_receive_request!(),
+            )
+            .on_receive_request(
+                async move |req: WriteTextFileRequest, responder, _cx| {
+                    responder.respond_with_result(handle_write(&write_routes, &*write_policy, req))
+                },
+                agent_client_protocol::on_receive_request!(),
+            )
+            .on_receive_request(
+                async move |req: RequestPermissionRequest, responder, cx| {
+                    let Some(route) = perm_routes.get(&req.session_id) else {
+                        return responder
+                            .respond(response_for(&req, crate::policy::Decision::Cancel));
+                    };
+                    let policy = perm_policy.clone();
+                    // The policy may wait for the person, so answer from a
+                    // task instead of blocking the dispatch loop.
+                    cx.spawn(async move {
+                        let ask = PermissionAsk {
+                            document: route.document.clone(),
+                            is_document_edit: is_document_edit(&route.document, &req),
+                            request: req.clone(),
+                        };
+                        let decision = policy.decide(ask).await;
+                        let title = req
+                            .tool_call
+                            .fields
+                            .title
+                            .clone()
+                            .unwrap_or_else(|| req.tool_call.tool_call_id.to_string());
+                        let _ = route.events.send(SessionEvent::PermissionDecided {
+                            title,
+                            allowed: decision == crate::policy::Decision::Allow,
+                        });
+                        responder.respond(response_for(&req, decision))
+                    })
+                },
+                agent_client_protocol::on_receive_request!(),
+            );
+
+        let task_agent_id = agent_id.clone();
+        let task = tokio::spawn(async move {
+            let result = builder
+                .connect_with(agent, async move |cx: ConnectionTo<Agent>| {
+                    let init = cx
+                        .send_request(
+                            InitializeRequest::new(ProtocolVersion::V1)
+                                .client_capabilities(
+                                    ClientCapabilities::new().fs(FileSystemCapabilities::new()
+                                        .read_text_file(true)
+                                        .write_text_file(true)),
+                                )
+                                .client_info(Implementation::new(
+                                    "margin",
+                                    env!("CARGO_PKG_VERSION"),
+                                )),
+                        )
+                        .block_task()
+                        .await;
+                    let ok = init.is_ok();
+                    let _ = init_tx.send(init.map_err(|e| anyhow::anyhow!("initialize: {e}")));
+                    if !ok {
+                        return Ok(());
+                    }
+                    while let Some(job) = jobs_rx.recv().await {
+                        job(cx.clone());
+                    }
+                    Ok(())
+                })
+                .await;
+            if let Err(e) = result {
+                log::warn!("agent {task_agent_id} connection ended: {e}");
+            }
+        });
+
+        let init = match init_rx.await {
+            Ok(result) => result?,
+            Err(_) => anyhow::bail!(
+                "agent {agent_id} exited before answering initialize; is it installed and signed in?"
+            ),
+        };
+        Ok(Arc::new(Self {
+            agent_id,
+            jobs: jobs_tx,
+            routes,
+            init,
+            task,
+        }))
+    }
+
+    pub fn agent_id(&self) -> &str {
+        &self.agent_id
+    }
+
+    /// The agent's `initialize` answer.
+    pub fn init(&self) -> &InitializeResponse {
+        &self.init
+    }
+
+    /// Whether the agent supports `session/load`.
+    pub fn supports_load(&self) -> bool {
+        self.init.agent_capabilities.load_session
+    }
+
+    /// Whether the connection is still running.
+    pub fn is_alive(&self) -> bool {
+        !self.task.is_finished()
+    }
+
+    /// Route a session's traffic to `route`, and deliver updates that arrived
+    /// before the session was registered.
+    pub fn register(&self, session_id: &str, route: SessionRoute) {
+        let route = Arc::new(route);
+        lock(&self.routes.sessions).insert(session_id.to_string(), route.clone());
+        let pending = lock(&self.routes.pending).remove(session_id);
+        for n in pending.into_iter().flatten() {
+            if let Some(event) = SessionEvent::from_update(n.update) {
+                let _ = route.events.send(event);
+            }
+        }
+    }
+
+    pub fn unregister(&self, session_id: &str) {
+        lock(&self.routes.sessions).remove(session_id);
+        lock(&self.routes.pending).remove(session_id);
+    }
+
+    /// Send `request` and wait for the answer.
+    async fn request<Req>(&self, request: Req) -> anyhow::Result<Req::Response>
+    where
+        Req: agent_client_protocol::JsonRpcRequest + Send + 'static,
+        Req::Response: Send + 'static,
+    {
+        let (tx, rx) = oneshot::channel();
+        let job: Job = Box::new(move |cx: ConnectionTo<Agent>| {
+            tokio::spawn(async move {
+                let result = cx.send_request(request).block_task().await;
+                let _ = tx.send(result);
+            });
+        });
+        self.jobs
+            .send(job)
+            .map_err(|_| anyhow::anyhow!("agent {} is not running", self.agent_id))?;
+        match rx.await {
+            Ok(result) => result.map_err(|e| anyhow::anyhow!("{e}")),
+            Err(_) => anyhow::bail!("agent {} stopped", self.agent_id),
+        }
+    }
+
+    pub async fn new_session(
+        &self,
+        cwd: &Path,
+        mcp_servers: Vec<McpServer>,
+    ) -> anyhow::Result<NewSessionResponse> {
+        self.request(NewSessionRequest::new(cwd).mcp_servers(mcp_servers))
+            .await
+    }
+
+    pub async fn load_session(
+        &self,
+        session_id: &str,
+        cwd: &Path,
+        mcp_servers: Vec<McpServer>,
+    ) -> anyhow::Result<LoadSessionResponse> {
+        self.request(
+            LoadSessionRequest::new(SessionId::new(session_id), cwd).mcp_servers(mcp_servers),
+        )
+        .await
+    }
+
+    /// Send `session/prompt` with the person's text and, when given, a
+    /// resource link to the open document.
+    pub async fn prompt(
+        &self,
+        session_id: &str,
+        text: &str,
+        document: Option<&Path>,
+    ) -> anyhow::Result<PromptResponse> {
+        let mut blocks = vec![ContentBlock::Text(TextContent::new(text))];
+        if let Some(path) = document {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            blocks.push(ContentBlock::ResourceLink(ResourceLink::new(
+                name,
+                file_uri(path),
+            )));
+        }
+        self.request(PromptRequest::new(SessionId::new(session_id), blocks))
+            .await
+    }
+
+    /// Send `session/cancel`. The running prompt then ends with stop reason
+    /// `cancelled`.
+    pub fn cancel(&self, session_id: &str) -> anyhow::Result<()> {
+        let session_id = SessionId::new(session_id);
+        let job: Job = Box::new(move |cx: ConnectionTo<Agent>| {
+            if let Err(e) = cx.send_notification(CancelNotification::new(session_id)) {
+                log::warn!("session/cancel failed: {e}");
+            }
+        });
+        self.jobs
+            .send(job)
+            .map_err(|_| anyhow::anyhow!("agent {} is not running", self.agent_id))
+    }
+
+    pub async fn set_config_option(
+        &self,
+        session_id: &str,
+        config_id: &str,
+        value: &str,
+    ) -> anyhow::Result<SetSessionConfigOptionResponse> {
+        self.request(SetSessionConfigOptionRequest::new(
+            SessionId::new(session_id),
+            config_id.to_string(),
+            SessionConfigOptionValue::value_id(value.to_string()),
+        ))
+        .await
+    }
+}
+
+impl Drop for AgentConnection {
+    fn drop(&mut self) {
+        // Dropping the connection future kills the agent's process group.
+        self.task.abort();
+    }
+}
+
+/// Agent processes by agent id. One process serves every session of an
+/// agent when its spec allows several sessions.
+pub struct AgentPool {
+    registry: crate::registry::Registry,
+    policy: Arc<dyn PermissionPolicy>,
+    running: tokio::sync::Mutex<HashMap<String, Arc<AgentConnection>>>,
+}
+
+impl AgentPool {
+    pub fn new(registry: crate::registry::Registry, policy: Arc<dyn PermissionPolicy>) -> Self {
+        Self {
+            registry,
+            policy,
+            running: tokio::sync::Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn registry(&self) -> &crate::registry::Registry {
+        &self.registry
+    }
+
+    /// The running process for `agent_id`, starting it if needed. Agents
+    /// that serve only one session get a new process each time.
+    pub async fn connect(&self, agent_id: &str) -> anyhow::Result<Arc<AgentConnection>> {
+        let spec = self
+            .registry
+            .get(agent_id)
+            .ok_or_else(|| anyhow::anyhow!("unknown agent `{agent_id}`"))?;
+        let launch = spec
+            .resolve()
+            .ok_or_else(|| anyhow::anyhow!("{} is not installed", spec.name))?;
+        if !spec.multi_session {
+            return AgentConnection::spawn(agent_id, &launch, self.policy.clone()).await;
+        }
+        let mut running = self.running.lock().await;
+        if let Some(conn) = running.get(agent_id).filter(|c| c.is_alive()) {
+            return Ok(conn.clone());
+        }
+        let conn = AgentConnection::spawn(agent_id, &launch, self.policy.clone()).await?;
+        running.insert(agent_id.to_string(), conn.clone());
+        Ok(conn)
+    }
+}
+
+fn handle_read(
+    routes: &Routes,
+    policy: &dyn PermissionPolicy,
+    req: ReadTextFileRequest,
+) -> Result<ReadTextFileResponse, agent_client_protocol::Error> {
+    let route = routes
+        .get(&req.session_id)
+        .ok_or_else(|| agent_client_protocol::Error::invalid_params().data("unknown session"))?;
+    let text = if same_file(&route.document, &req.path) {
+        route.buffer.text()
+    } else {
+        if !policy.allow_read(&route.document, &req.path) {
+            return Err(agent_client_protocol::Error::invalid_params()
+                .data(format!("reading {} is not allowed", req.path.display())));
+        }
+        std::fs::read_to_string(&req.path).map_err(|e| {
+            agent_client_protocol::Error::internal_error()
+                .data(format!("{}: {e}", req.path.display()))
+        })?
+    };
+    Ok(ReadTextFileResponse::new(slice_lines(
+        &text, req.line, req.limit,
+    )))
+}
+
+fn handle_write(
+    routes: &Routes,
+    policy: &dyn PermissionPolicy,
+    req: WriteTextFileRequest,
+) -> Result<WriteTextFileResponse, agent_client_protocol::Error> {
+    let route = routes
+        .get(&req.session_id)
+        .ok_or_else(|| agent_client_protocol::Error::invalid_params().data("unknown session"))?;
+    if same_file(&route.document, &req.path) {
+        // The write guard: edit the open document, do not touch the disk.
+        // Margin saves once at the end of the turn.
+        if route.buffer.text() != req.content {
+            route
+                .buffer
+                .set_text(&req.content)
+                .map_err(|e| agent_client_protocol::Error::internal_error().data(e.to_string()))?;
+            let _ = route.events.send(SessionEvent::DocumentChanged {
+                change: ChangeVia::FsWrite,
+            });
+        }
+        return Ok(WriteTextFileResponse::new());
+    }
+    if !policy.allow_write(&route.document, &req.path) {
+        return Err(agent_client_protocol::Error::invalid_params().data(format!(
+            "writing {} is not allowed; only the open document {} can be edited",
+            req.path.display(),
+            route.document.display()
+        )));
+    }
+    crate::data_dir::write_atomic(&req.path, req.content.as_bytes()).map_err(|e| {
+        agent_client_protocol::Error::internal_error().data(format!("{}: {e}", req.path.display()))
+    })?;
+    Ok(WriteTextFileResponse::new())
+}
+
+/// A `file://` URI for an absolute path, percent-encoding everything but
+/// unreserved characters and `/`.
+pub fn file_uri(path: &Path) -> String {
+    let mut out = String::from("file://");
+    for byte in path.as_os_str().as_encoded_bytes() {
+        let c = *byte as char;
+        if c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '.' | '_' | '~') {
+            out.push(c);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Lines `line..line+limit` (1-based) of `text`, or all of it.
+fn slice_lines(text: &str, line: Option<u32>, limit: Option<u32>) -> String {
+    if line.is_none() && limit.is_none() {
+        return text.to_string();
+    }
+    let start = line.unwrap_or(1).max(1) as usize - 1;
+    let take = limit.map_or(usize::MAX, |l| l as usize);
+    text.split_inclusive('\n').skip(start).take(take).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slices_lines() {
+        let t = "a\nb\nc\n";
+        assert_eq!(slice_lines(t, None, None), t);
+        assert_eq!(slice_lines(t, Some(2), None), "b\nc\n");
+        assert_eq!(slice_lines(t, Some(2), Some(1)), "b\n");
+        assert_eq!(slice_lines(t, None, Some(1)), "a\n");
+    }
+
+    #[test]
+    fn file_uris() {
+        assert_eq!(file_uri(Path::new("/a b/é.md")), "file:///a%20b/%C3%A9.md");
+    }
+}
