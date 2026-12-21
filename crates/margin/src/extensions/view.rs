@@ -1,0 +1,1145 @@
+//! A tab's extension editor: shows the editor's frames with `surface()`, forwards input and IME,
+//! sends resizes, and runs the file lifecycle (`init`, `dirty`, `save`, `reload`, `selection`).
+//! When the process dies it shows the stopped state with Restart, which reopens the file from disk.
+//!
+//! The surface handling is the T1 spike's (`spikes/surface/src/host/view.rs`), for one document of
+//! a shared process.
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::ptr::NonNull;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context as _, Result, bail};
+use futures::StreamExt as _;
+use futures::channel::mpsc;
+use gpui::{
+    App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, EntityInputHandler,
+    EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent, KeyUpEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, Render, ScrollDelta,
+    ScrollEvent, SharedString, Task, TouchPhase, UTF16Selection, Window, canvas, div, prelude::*,
+    px, surface,
+};
+use margin_editor_protocol::protocol::{
+    CursorShape, EditorMessage, FileInfo, HostMessage, InputEvent, Modifiers, PointerButton, Rect,
+    Selection, ThemeMode, View, WheelPhase, WheelUnit,
+};
+use margin_editor_protocol::surface::{bgra_surface, read_rgba};
+use objc2_core_foundation::CFRetained;
+use objc2_core_video::{CVPixelBuffer, CVPixelBufferCreateWithIOSurface, kCVReturnSuccess};
+use objc2_io_surface::IOSurfaceRef;
+
+use super::ExtensionHost;
+use super::agent::DocLink;
+use super::manifest::FileEditor;
+use super::process::{DocEvent, ExtensionProcess};
+use crate::theme::{self, Appearance};
+
+/// How long a replaced surface stays reserved: two refreshes at 60 Hz.
+const PRESENT_DELAY: Duration = Duration::from_millis(34);
+
+/// What the view tells its tab.
+#[derive(Debug)]
+pub enum ExtensionViewEvent {
+    DirtyChanged(bool),
+    SelectionChanged,
+    /// The editor encoded the file for the person's save. The tab writes it and answers with
+    /// [`ExtensionView::save_answered`].
+    Save(Result<Vec<u8>, String>),
+    /// The editor started, failed to open the file, or stopped.
+    StatusChanged,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Status {
+    Starting,
+    Running,
+    /// The file did not open; the editor shows why and refuses to save.
+    Failed(String),
+    Stopped(String),
+}
+
+/// A surface size in device pixels plus the scale it was made for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PixelSize {
+    width: u32,
+    height: u32,
+    scale: f32,
+}
+
+/// One BGRA IOSurface plus the `CVPixelBuffer` view of it that GPUI's `surface()` paints.
+struct HostSurface {
+    width: u32,
+    height: u32,
+    scale: f32,
+    surface: CFRetained<IOSurfaceRef>,
+    pixel_buffer: CFRetained<CVPixelBuffer>,
+}
+
+impl HostSurface {
+    fn new(width: u32, height: u32, scale: f32) -> Result<Self> {
+        let surface = bgra_surface(width, height)?;
+        let mut pixel_buffer: *mut CVPixelBuffer = std::ptr::null_mut();
+        // SAFETY: The surface is valid and the out pointer is writable.
+        let status = unsafe {
+            CVPixelBufferCreateWithIOSurface(None, &surface, None, NonNull::from(&mut pixel_buffer))
+        };
+        if status != kCVReturnSuccess {
+            bail!("CVPixelBufferCreateWithIOSurface failed: {status}");
+        }
+        let pixel_buffer = NonNull::new(pixel_buffer).context("CVPixelBuffer is null")?;
+        // SAFETY: The create call returned a +1 reference.
+        let pixel_buffer = unsafe { CFRetained::from_raw(pixel_buffer) };
+        Ok(Self {
+            width,
+            height,
+            scale,
+            surface,
+            pixel_buffer,
+        })
+    }
+}
+
+pub struct ExtensionView {
+    editor: Arc<FileEditor>,
+    path: PathBuf,
+    focus_handle: FocusHandle,
+    process: Option<Arc<ExtensionProcess>>,
+    doc: String,
+    link: DocLink,
+    /// Bumped on every start, so events for an earlier document are ignored.
+    generation: u64,
+    status: Status,
+    /// The process checked in, so surfaces can go to it.
+    ready: bool,
+    /// The file's bytes, read at start and sent with `init`.
+    initial: Option<Vec<u8>>,
+    next_surface_id: u32,
+    /// Every surface the editor may still draw into or that is still shown, by id.
+    surfaces: HashMap<u32, HostSurface>,
+    current_pair: Option<[u32; 2]>,
+    displayed: Option<u32>,
+    origin: Point<Pixels>,
+    wanted: Option<PixelSize>,
+    sent: Option<PixelSize>,
+    resize_in_flight: bool,
+    /// The tab is not shown, so the editor is suspended.
+    hidden: bool,
+    cursor: CursorShape,
+    caret: Option<Rect>,
+    caret_moved: bool,
+    marked_text: Option<String>,
+    started_at: Instant,
+    first_frame: Option<Duration>,
+    frames: u64,
+    dirty: bool,
+    selection: Option<Selection>,
+    /// The chat refers to the selection, so the context outline shows.
+    show_context: bool,
+    theme_sent: Option<ThemeMode>,
+    _task: Option<Task<()>>,
+}
+
+impl EventEmitter<ExtensionViewEvent> for ExtensionView {}
+
+impl ExtensionView {
+    pub fn new(
+        editor: Arc<FileEditor>,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view = Self {
+            editor,
+            path,
+            focus_handle: cx.focus_handle(),
+            process: None,
+            doc: String::new(),
+            link: DocLink::default(),
+            generation: 0,
+            status: Status::Starting,
+            ready: false,
+            initial: None,
+            next_surface_id: 1,
+            surfaces: HashMap::new(),
+            current_pair: None,
+            displayed: None,
+            origin: Point::default(),
+            wanted: None,
+            sent: None,
+            resize_in_flight: false,
+            hidden: false,
+            cursor: CursorShape::Default,
+            caret: None,
+            caret_moved: false,
+            marked_text: None,
+            started_at: Instant::now(),
+            first_frame: None,
+            frames: 0,
+            dirty: false,
+            selection: None,
+            show_context: false,
+            theme_sent: None,
+            _task: None,
+        };
+        cx.on_focus(&view.focus_handle, window, |this, _, _| {
+            this.send_input(InputEvent::Focus { focused: true });
+        })
+        .detach();
+        cx.on_blur(&view.focus_handle, window, |this, _, _| {
+            this.send_input(InputEvent::Focus { focused: false });
+        })
+        .detach();
+        cx.on_release(|this: &mut Self, cx| this.close_doc(cx))
+            .detach();
+        view.start(window, cx);
+        view
+    }
+
+    /// Opens the file in the editor's process, starting the process when none runs.
+    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_doc(cx);
+        self.generation += 1;
+        let generation = self.generation;
+        self.status = Status::Starting;
+        self.ready = false;
+        self.surfaces.clear();
+        self.current_pair = None;
+        self.displayed = None;
+        self.sent = None;
+        self.resize_in_flight = false;
+        self.cursor = CursorShape::Default;
+        self.caret = None;
+        self.marked_text = None;
+        self.first_frame = None;
+        self.frames = 0;
+        self.dirty = false;
+        self.selection = None;
+        self.theme_sent = None;
+        self.started_at = Instant::now();
+        cx.emit(ExtensionViewEvent::StatusChanged);
+
+        match std::fs::read(&self.path) {
+            Ok(bytes) => self.initial = Some(bytes),
+            Err(err) => {
+                self.status = Status::Stopped(format!("Margin can't read the file: {err}"));
+                cx.notify();
+                return;
+            }
+        }
+        let process = match ExtensionHost::process_for(&self.editor, cx) {
+            Ok(process) => process,
+            Err(err) => {
+                self.status = Status::Stopped(format!("{err:#}"));
+                cx.notify();
+                return;
+            }
+        };
+        self.doc = ExtensionHost::next_doc_id(cx);
+        let (tx, mut rx) = mpsc::unbounded();
+        process.attach(&self.doc, tx);
+        self.process = Some(process);
+        self._task = Some(cx.spawn_in(window, async move |this, cx| {
+            while let Some(event) = rx.next().await {
+                let alive = this.update_in(cx, |this, window, cx| {
+                    if this.generation == generation {
+                        this.on_doc_event(event, window, cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        }));
+        cx.notify();
+    }
+
+    /// Lets the editor forget the current document.
+    fn close_doc(&mut self, cx: &mut App) {
+        self.link.set(None);
+        if let Some(process) = self.process.take() {
+            process.close(&self.doc);
+            ExtensionHost::release_if_idle(&self.editor.id, cx);
+        }
+    }
+
+    pub fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start(window, cx);
+    }
+
+    /// Ends the editor's process at once, as a crash would. For tests and evidence.
+    pub fn kill_process(&self) {
+        if let Some(process) = &self.process {
+            process.kill();
+        }
+    }
+
+    pub fn editor(&self) -> &Arc<FileEditor> {
+        &self.editor
+    }
+
+    /// The link the agent core reaches this tab's document through.
+    pub fn link(&self) -> DocLink {
+        self.link.clone()
+    }
+
+    pub fn status(&self) -> &Status {
+        &self.status
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    pub fn selection(&self) -> Option<&Selection> {
+        self.selection.as_ref()
+    }
+
+    pub fn pid(&self) -> Option<i32> {
+        self.process.as_ref().map(|p| p.pid)
+    }
+
+    pub fn first_frame(&self) -> Option<Duration> {
+        self.first_frame
+    }
+
+    pub fn frames(&self) -> u64 {
+        self.frames
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The view's top left in window coordinates, from the last layout.
+    pub fn origin(&self) -> Point<Pixels> {
+        self.origin
+    }
+
+    pub fn doc_id(&self) -> &str {
+        &self.doc
+    }
+
+    /// The file moved, for example after a `.jam` was first saved as `.figcraft`.
+    pub fn set_path(&mut self, path: PathBuf) {
+        self.path = path;
+    }
+
+    /// Whether the chat refers to the selection, which shows the context outline.
+    pub fn set_show_context(&mut self, show: bool, cx: &mut Context<Self>) {
+        if self.show_context != show {
+            self.show_context = show;
+            cx.notify();
+        }
+    }
+
+    /// Asks the editor to encode the file for the person's save. The bytes come back as
+    /// [`ExtensionViewEvent::Save`]. Returns false when the editor is not running.
+    pub fn request_save(&self) -> bool {
+        if !matches!(self.status, Status::Running | Status::Failed(_)) {
+            return false;
+        }
+        self.send(HostMessage::RequestSave {
+            doc: self.doc.clone(),
+            id: None,
+        });
+        true
+    }
+
+    /// The tab wrote (or failed to write) the bytes of the last [`ExtensionViewEvent::Save`].
+    pub fn save_answered(&self, result: Result<(), String>) {
+        let doc = self.doc.clone();
+        match result {
+            Ok(()) => self.send(HostMessage::Saved { doc }),
+            Err(error) => self.send(HostMessage::SaveFailed { doc, error }),
+        }
+    }
+
+    /// The file changed on disk and the tab has no unsaved edits.
+    pub fn reload(&self, bytes: Vec<u8>) {
+        if matches!(self.status, Status::Running | Status::Failed(_)) {
+            self.send_bytes(
+                HostMessage::Reload {
+                    doc: self.doc.clone(),
+                },
+                bytes,
+            );
+        }
+    }
+
+    /// The tab was hidden or shown. A hidden editor releases its GPU memory and draws nothing;
+    /// the last frame stays for when the tab comes back.
+    pub fn set_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        if self.hidden == hidden {
+            return;
+        }
+        self.hidden = hidden;
+        if !matches!(self.status, Status::Running | Status::Failed(_)) || self.sent.is_none() {
+            return;
+        }
+        if hidden {
+            self.send(HostMessage::Suspend {
+                doc: self.doc.clone(),
+            });
+            let displayed = self.displayed;
+            self.surfaces.retain(|id, _| Some(*id) == displayed);
+            self.current_pair = None;
+            self.resize_in_flight = false;
+        } else {
+            self.send(HostMessage::Resume {
+                doc: self.doc.clone(),
+            });
+            // The editor gave up its surfaces: a `resize` brings a new pair.
+            self.sent = self.wanted.map(|size| PixelSize {
+                width: 0,
+                height: 0,
+                scale: size.scale,
+            });
+            self.sync_size(cx);
+        }
+        cx.notify();
+    }
+
+    /// Writes the frame on screen as a PNG. For evidence.
+    pub fn write_png(&self, path: &Path) -> Result<()> {
+        let surface = self
+            .displayed
+            .and_then(|id| self.surfaces.get(&id))
+            .context("no frame on screen")?;
+        let (width, height, rgba) = read_rgba(&surface.surface)?;
+        write_png(path, width, height, &rgba)
+    }
+
+    fn send(&self, message: HostMessage) {
+        if let Some(process) = &self.process {
+            process.send(message, None);
+        }
+    }
+
+    fn send_bytes(&self, message: HostMessage, bytes: Vec<u8>) {
+        if let Some(process) = &self.process {
+            process.send(message, Some(bytes));
+        }
+    }
+
+    fn send_input(&self, event: InputEvent) {
+        if self.accepts_input() {
+            self.send(HostMessage::Input {
+                doc: self.doc.clone(),
+                events: vec![event],
+            });
+        }
+    }
+
+    fn accepts_input(&self) -> bool {
+        matches!(self.status, Status::Running | Status::Failed(_))
+            && !self.hidden
+            && self.sent.is_some()
+    }
+
+    fn on_doc_event(&mut self, event: DocEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            DocEvent::Ready => {
+                self.ready = true;
+                self.sync_size(cx);
+            }
+            DocEvent::Message(message, bytes) => self.on_message(message, bytes, window, cx),
+            DocEvent::Exited(status) => {
+                self.link.set(None);
+                self.process = None;
+                self.ready = false;
+                self.dirty = false;
+                self.status = Status::Stopped(status);
+                self.cursor = CursorShape::Default;
+                self.caret = None;
+                self.marked_text = None;
+                cx.emit(ExtensionViewEvent::StatusChanged);
+                cx.emit(ExtensionViewEvent::DirtyChanged(false));
+            }
+        }
+        cx.notify();
+    }
+
+    fn on_message(
+        &mut self,
+        message: EditorMessage,
+        bytes: Option<Vec<u8>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match message {
+            EditorMessage::Ready { error, .. } => {
+                match error {
+                    Some(error) => {
+                        log::warn!("{} did not open: {error}", self.path.display());
+                        self.status = Status::Failed(error);
+                    }
+                    None => {
+                        self.status = Status::Running;
+                        if let Some(process) = &self.process {
+                            self.link.set(Some((process.clone(), self.doc.clone())));
+                        }
+                    }
+                }
+                cx.emit(ExtensionViewEvent::StatusChanged);
+            }
+            EditorMessage::Frame { surface, .. } => self.on_frame(surface, window, cx),
+            EditorMessage::Caret { rect, .. } => {
+                self.caret = rect;
+                self.caret_moved = true;
+            }
+            EditorMessage::Cursor { shape, .. } => self.cursor = shape,
+            EditorMessage::Dirty { dirty, .. } => {
+                if self.dirty != dirty {
+                    self.dirty = dirty;
+                    cx.emit(ExtensionViewEvent::DirtyChanged(dirty));
+                }
+            }
+            EditorMessage::Save { error, .. } => {
+                let result = match error {
+                    Some(error) => Err(error),
+                    None => Ok(bytes.unwrap_or_default()),
+                };
+                cx.emit(ExtensionViewEvent::Save(result));
+            }
+            EditorMessage::Selection { selection, .. } => {
+                if self.selection != selection {
+                    self.selection = selection;
+                    cx.emit(ExtensionViewEvent::SelectionChanged);
+                }
+            }
+            // Routed to the agent core by the process, or not about a document.
+            EditorMessage::Hello { .. }
+            | EditorMessage::Mcp { .. }
+            | EditorMessage::Encoded { .. } => {}
+        }
+    }
+
+    fn on_frame(&mut self, surface: u32, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.surfaces.contains_key(&surface) {
+            log::debug!("frame for released surface {surface}");
+            return;
+        }
+        if self.first_frame.is_none() {
+            let elapsed = self.started_at.elapsed();
+            log::info!(
+                "{}: first frame {:.1} ms after the tab opened",
+                self.editor.id,
+                elapsed.as_secs_f64() * 1000.0
+            );
+            self.first_frame = Some(elapsed);
+        }
+        self.frames += 1;
+        let previous = self.displayed.replace(surface);
+        let in_current = self
+            .current_pair
+            .is_some_and(|pair| pair.contains(&surface));
+        if in_current && self.resize_in_flight {
+            // The editor moved to the new pair; the old one goes once it is off screen.
+            self.resize_in_flight = false;
+            let keep = self.current_pair;
+            let stale: Vec<u32> = self
+                .surfaces
+                .keys()
+                .copied()
+                .filter(|id| !keep.is_some_and(|pair| pair.contains(id)))
+                .collect();
+            self.after_present(window, cx, move |this, _| {
+                for id in stale {
+                    this.surfaces.remove(&id);
+                }
+            });
+            self.sync_size(cx);
+        } else if let Some(previous) = previous
+            && previous != surface
+            && self
+                .current_pair
+                .is_some_and(|pair| pair.contains(&previous))
+        {
+            // Hand the old surface back once GPUI can no longer be reading it.
+            let doc = self.doc.clone();
+            self.after_present(window, cx, move |this, _| {
+                this.send(HostMessage::FrameDone {
+                    doc,
+                    surface: previous,
+                });
+            });
+        }
+    }
+
+    /// Runs `f` once a frame that no longer shows the previous surface has surely been drawn
+    /// and its GPU work finished: two refreshes at 60 Hz. A timer, not `on_next_frame`, because
+    /// GPUI draws no frames while the window is occluded, and the editor must not starve then.
+    fn after_present(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(PRESENT_DELAY).await;
+            let _ = this.update(cx, |this, cx| f(this, cx));
+        })
+        .detach();
+    }
+
+    /// Sends a new pair of surfaces, with `init` the first time, when the view's pixel size or
+    /// scale changed.
+    fn sync_size(&mut self, cx: &mut App) {
+        let Some(wanted) = self.wanted else {
+            return;
+        };
+        let Some(process) = self.process.clone() else {
+            return;
+        };
+        if !self.ready || self.resize_in_flight || self.sent == Some(wanted) || self.hidden {
+            return;
+        }
+        if matches!(self.status, Status::Stopped(_)) {
+            return;
+        }
+        let first = self.sent.is_none();
+        if first && self.initial.is_none() {
+            return;
+        }
+        let ids = [self.next_surface_id, self.next_surface_id + 1];
+        self.next_surface_id += 2;
+        let pair = match (
+            HostSurface::new(wanted.width, wanted.height, wanted.scale),
+            HostSurface::new(wanted.width, wanted.height, wanted.scale),
+        ) {
+            (Ok(a), Ok(b)) => [a, b],
+            (Err(error), _) | (_, Err(error)) => {
+                log::error!("creating surfaces: {error:#}");
+                return;
+            }
+        };
+        if let Err(error) = process.send_surfaces(
+            ids,
+            [&pair[0].surface, &pair[1].surface],
+            wanted.width,
+            wanted.height,
+        ) {
+            log::error!("sending surfaces: {error:#}");
+            return;
+        }
+        let [a, b] = pair;
+        self.surfaces.insert(ids[0], a);
+        self.surfaces.insert(ids[1], b);
+        let view = View {
+            width: wanted.width as f32 / wanted.scale,
+            height: wanted.height as f32 / wanted.scale,
+            scale: wanted.scale,
+        };
+        if first {
+            let theme = theme_mode(cx);
+            self.theme_sent = Some(theme);
+            let file = FileInfo {
+                name: self
+                    .path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                path: Some(self.path.to_string_lossy().into_owned()),
+                read_only: false,
+            };
+            let bytes = self.initial.take().unwrap_or_default();
+            process.send(
+                HostMessage::Init {
+                    doc: self.doc.clone(),
+                    file,
+                    theme,
+                    view,
+                    surfaces: ids,
+                },
+                Some(bytes),
+            );
+        } else {
+            process.send(
+                HostMessage::Resize {
+                    doc: self.doc.clone(),
+                    width: view.width,
+                    height: view.height,
+                    scale: view.scale,
+                    surfaces: ids,
+                },
+                None,
+            );
+        }
+        self.current_pair = Some(ids);
+        self.sent = Some(wanted);
+        self.resize_in_flight = true;
+    }
+
+    fn layout_changed(&mut self, bounds: Bounds<Pixels>, scale: f32, cx: &mut App) {
+        self.origin = bounds.origin;
+        let width = (f32::from(bounds.size.width) * scale).round() as u32;
+        let height = (f32::from(bounds.size.height) * scale).round() as u32;
+        if width == 0 || height == 0 {
+            return;
+        }
+        self.wanted = Some(PixelSize {
+            width,
+            height,
+            scale,
+        });
+        // Cheap when nothing changed; also retries a pair that failed to go out.
+        self.sync_size(cx);
+        // Margin's light or dark mode changed since the editor last heard.
+        if self.sent.is_some()
+            && let Some(sent) = self.theme_sent
+            && sent != theme_mode(cx)
+        {
+            let mode = theme_mode(cx);
+            self.theme_sent = Some(mode);
+            self.send(HostMessage::Theme {
+                doc: self.doc.clone(),
+                mode,
+            });
+        }
+    }
+
+    fn local(&self, position: Point<Pixels>) -> (f32, f32) {
+        let local = position - self.origin;
+        (f32::from(local.x), f32::from(local.y))
+    }
+
+    fn send_ime(&self, preedit: Option<String>, commit: Option<String>) {
+        if self.accepts_input() {
+            self.send(HostMessage::Ime {
+                doc: self.doc.clone(),
+                preedit,
+                commit,
+            });
+        }
+    }
+
+    fn marked_len(&self) -> usize {
+        self.marked_text
+            .as_deref()
+            .map(|text| text.encode_utf16().count())
+            .unwrap_or(0)
+    }
+
+    /// Test and capture path: runs a key down and up through the same code a real key takes.
+    pub fn simulate_key(&mut self, key: &str, mods: Modifiers) {
+        self.send_input(InputEvent::KeyDown {
+            key: key.into(),
+            mods,
+            repeat: false,
+        });
+        self.send_input(InputEvent::KeyUp {
+            key: key.into(),
+            mods,
+        });
+    }
+}
+
+/// Writes tightly packed RGBA rows as a PNG.
+fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
+    let file =
+        std::fs::File::create(path).with_context(|| format!("creating {}", path.display()))?;
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(rgba)?;
+    Ok(())
+}
+
+fn theme_mode(cx: &App) -> ThemeMode {
+    match theme::tokens(cx).appearance {
+        Appearance::Light => ThemeMode::Light,
+        Appearance::Dark => ThemeMode::Dark,
+    }
+}
+
+fn mods(modifiers: &gpui::Modifiers) -> Modifiers {
+    Modifiers {
+        shift: modifiers.shift,
+        ctrl: modifiers.control,
+        alt: modifiers.alt,
+        cmd: modifiers.platform,
+    }
+}
+
+fn pointer_button(button: MouseButton) -> Option<PointerButton> {
+    match button {
+        MouseButton::Left => Some(PointerButton::Left),
+        MouseButton::Right => Some(PointerButton::Right),
+        MouseButton::Middle => Some(PointerButton::Middle),
+        _ => None,
+    }
+}
+
+fn cursor_style(shape: CursorShape) -> CursorStyle {
+    match shape {
+        CursorShape::Default => CursorStyle::Arrow,
+        CursorShape::Text => CursorStyle::IBeam,
+        CursorShape::Pointer => CursorStyle::PointingHand,
+        CursorShape::Crosshair => CursorStyle::Crosshair,
+        CursorShape::Grab => CursorStyle::OpenHand,
+        CursorShape::Grabbing => CursorStyle::ClosedHand,
+        CursorShape::ResizeH => CursorStyle::ResizeLeftRight,
+        CursorShape::ResizeV => CursorStyle::ResizeUpDown,
+        CursorShape::NotAllowed => CursorStyle::OperationNotAllowed,
+    }
+}
+
+impl Focusable for ExtensionView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl ExtensionView {
+    /// The `context` outline and "In chat" label over the selection the chat refers to.
+    fn render_context(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        if !self.show_context || !matches!(self.status, Status::Running) {
+            return None;
+        }
+        let rect = self.selection.as_ref()?.view_rect?;
+        let t = theme::tokens(cx);
+        let pad = 3.0;
+        let label = div()
+            .absolute()
+            .bottom_full()
+            .right(px(0.))
+            .mb(px(3.))
+            .px(px(5.))
+            .py(px(1.))
+            .rounded(px(4.))
+            .bg(t.bg_editor)
+            .border_1()
+            .border_color(t.context_line)
+            .text_size(px(11.))
+            .line_height(px(14.))
+            .font_family(t.ui_font.clone())
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(t.context_line)
+            .whitespace_nowrap()
+            .child("In chat");
+        Some(
+            div()
+                .absolute()
+                .left(px(rect.x - pad))
+                .top(px(rect.y - pad))
+                .w(px(rect.width + 2. * pad))
+                .h(px(rect.height + 2. * pad))
+                .rounded(px(4.))
+                .border_2()
+                .border_color(t.context_line)
+                .bg(t.context)
+                .child(label),
+        )
+    }
+
+    fn render_overlay(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let t = theme::tokens(cx).clone();
+        let (title, detail, restart) = match &self.status {
+            Status::Starting if self.displayed.is_none() => (
+                SharedString::from(format!("Starting {}…", self.editor.label)),
+                None,
+                false,
+            ),
+            Status::Stopped(reason) => (
+                SharedString::from("The editor stopped"),
+                Some(SharedString::from(reason.clone())),
+                true,
+            ),
+            _ => return None,
+        };
+        let mut overlay = div()
+            .absolute()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(12.))
+            .bg(t.bg_editor)
+            .font_family(t.ui_font.clone())
+            .text_color(t.text)
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            );
+        if let Some(detail) = detail {
+            overlay = overlay.child(div().text_size(px(12.)).text_color(t.text_2).child(detail));
+        }
+        if restart {
+            overlay = overlay.child(
+                div()
+                    .id("restart")
+                    .h(px(26.))
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(6.))
+                    .bg(t.accent)
+                    .text_color(gpui::white())
+                    .text_size(px(13.))
+                    .cursor(CursorStyle::PointingHand)
+                    .child("Restart")
+                    .on_click(cx.listener(|this, _, window, cx| this.restart(window, cx))),
+            );
+        }
+        Some(overlay)
+    }
+}
+
+impl Render for ExtensionView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.caret_moved) {
+            window.invalidate_character_coordinates();
+        }
+        let entity = cx.entity();
+        let t = theme::tokens(cx).clone();
+        let displayed = self
+            .displayed
+            .and_then(|id| self.surfaces.get(&id))
+            .map(|surface| {
+                (
+                    surface.pixel_buffer.clone(),
+                    surface.width as f32 / surface.scale,
+                    surface.height as f32 / surface.scale,
+                )
+            });
+
+        let mut content = div()
+            .id("extension-editor")
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .bg(t.bg_editor)
+            .track_focus(&self.focus_handle)
+            .cursor(cursor_style(self.cursor))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_up_out(MouseButton::Right, cx.listener(Self::mouse_up))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::mouse_up))
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_hover(cx.listener(|this, hovered: &bool, _, _| {
+                if !hovered {
+                    this.send_input(InputEvent::PointerLeave);
+                }
+            }))
+            .on_scroll(cx.listener(Self::scroll))
+            .on_key_down(cx.listener(Self::key_down))
+            .on_key_up(cx.listener(Self::key_up));
+
+        if let Some((pixel_buffer, width, height)) = displayed {
+            // Drawn at the surface's own pixel size, pinned top left, so a frame is never
+            // scaled (and blurred) while a resize is in flight.
+            content = content.child(
+                surface(pixel_buffer)
+                    .object_fit(ObjectFit::Fill)
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w(px(width))
+                    .h(px(height)),
+            );
+        }
+        let input_entity = entity.clone();
+        content = content.child(
+            canvas(
+                move |bounds, window, cx| {
+                    let scale = window.scale_factor();
+                    entity.update(cx, |this, cx| this.layout_changed(bounds, scale, cx));
+                    bounds
+                },
+                move |bounds, _, window, cx| {
+                    let focus = input_entity.read(cx).focus_handle.clone();
+                    window.handle_input(&focus, ElementInputHandler::new(bounds, input_entity), cx);
+                },
+            )
+            .absolute()
+            .size_full(),
+        );
+        content = content.children(self.render_context(cx));
+        content = content.children(self.render_overlay(cx));
+        content
+    }
+}
+
+impl ExtensionView {
+    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle, cx);
+        let Some(button) = pointer_button(event.button) else {
+            return;
+        };
+        let (x, y) = self.local(event.position);
+        self.send_input(InputEvent::PointerDown {
+            x,
+            y,
+            button,
+            mods: mods(&event.modifiers),
+            clicks: u32::try_from(event.click_count).unwrap_or(1),
+        });
+    }
+
+    fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        let Some(button) = pointer_button(event.button) else {
+            return;
+        };
+        let (x, y) = self.local(event.position);
+        self.send_input(InputEvent::PointerUp {
+            x,
+            y,
+            button,
+            mods: mods(&event.modifiers),
+        });
+    }
+
+    fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, _: &mut Context<Self>) {
+        let (x, y) = self.local(event.position);
+        self.send_input(InputEvent::PointerMove {
+            x,
+            y,
+            mods: mods(&event.modifiers),
+        });
+    }
+
+    fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, _: &mut Context<Self>) {
+        let (dx, dy, unit) = match event.delta {
+            ScrollDelta::Pixels(delta) => {
+                (f32::from(delta.x), f32::from(delta.y), WheelUnit::Pixel)
+            }
+            ScrollDelta::Lines(delta) => (delta.x, delta.y, WheelUnit::Line),
+        };
+        let phase = match event.touch_phase {
+            TouchPhase::Started => WheelPhase::Started,
+            TouchPhase::Moved => WheelPhase::Moved,
+            TouchPhase::Ended | TouchPhase::Cancelled => WheelPhase::Ended,
+        };
+        self.send_input(InputEvent::Wheel {
+            dx,
+            dy,
+            unit,
+            phase,
+            mods: mods(&event.modifiers),
+        });
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, _: &mut Context<Self>) {
+        // Text arrives through the input handler; this forwards the key itself, for editing keys
+        // and shortcuts. Propagation continues so the IME still sees the key.
+        self.send_input(InputEvent::KeyDown {
+            key: event.keystroke.key.clone(),
+            mods: mods(&event.keystroke.modifiers),
+            repeat: event.is_held,
+        });
+    }
+
+    fn key_up(&mut self, event: &KeyUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.send_input(InputEvent::KeyUp {
+            key: event.keystroke.key.clone(),
+            mods: mods(&event.keystroke.modifiers),
+        });
+    }
+}
+
+/// The host keeps no copy of the document. It tracks only the marked (composing) text, which is
+/// all AppKit needs to drive dead keys and input methods.
+impl EntityInputHandler for ExtensionView {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let marked: Vec<u16> = self.marked_text.as_deref()?.encode_utf16().collect();
+        let end = range.end.min(marked.len());
+        let start = range.start.min(end);
+        *adjusted_range = Some(start..end);
+        Some(String::from_utf16_lossy(&marked[start..end]))
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let len = self.marked_len();
+        Some(UTF16Selection {
+            range: len..len,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        self.marked_text
+            .as_ref()
+            .map(|text| 0..text.encode_utf16().count())
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        if let Some(text) = self.marked_text.take() {
+            self.send_ime(None, Some(text));
+        }
+    }
+
+    fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = item.text() {
+            self.replace_text_in_range(None, &text, window, cx);
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+        self.marked_text = None;
+        self.send_ime(None, Some(text.to_string()));
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        new_text: &str,
+        _: Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+        self.marked_text = (!new_text.is_empty()).then(|| new_text.to_string());
+        self.send_ime(Some(new_text.to_string()), None);
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let caret = self.caret?;
+        Some(Bounds::new(
+            element_bounds.origin + gpui::point(px(caret.x), px(caret.y)),
+            gpui::size(px(caret.width.max(1.0)), px(caret.height)),
+        ))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+}

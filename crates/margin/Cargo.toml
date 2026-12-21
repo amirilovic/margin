@@ -34,6 +34,12 @@ notify.workspace = true
 futures.workspace = true
 tokio.workspace = true
 margin-agent = { path = "../margin-agent" }
+margin-editor-protocol = { path = "../margin-editor-protocol" }
+libc = "0.2"
+png = "0.18"
+objc2-core-foundation = "0.3"
+objc2-core-video = { version = "0.3", features = ["objc2-io-surface"] }
+objc2-io-surface = "0.3"
 
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 

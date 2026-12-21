@@ -9,6 +9,7 @@
         "id": "board",
         "label": "Boards",
         "selector": ["*.figcraft", "*.jam"],
+        "writes": ["*.figcraft"],
         "default": true,
         "binary": true,
         "tools": "tools.json",

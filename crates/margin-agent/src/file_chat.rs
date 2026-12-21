@@ -151,8 +151,14 @@ impl Canceller {
 /// One file's chat.
 pub struct FileChat {
     path: PathBuf,
+    /// Where the agent core saves, when that is not `path`: a file format the editor opens but
+    /// cannot write, such as FigJam's `.jam`. The first save moves the chat to this file.
+    write_to: Option<PathBuf>,
+    data: DataDir,
     conn: Arc<AgentConnection>,
     buffer: Arc<dyn TextBuffer>,
+    /// The session's event channel, kept to register the session again after a move.
+    events_tx: mpsc::UnboundedSender<SessionEvent>,
     session_id: String,
     start: SessionStart,
     endpoint: McpEndpoint,
@@ -271,7 +277,7 @@ impl FileChat {
             SessionRoute {
                 document: path.clone(),
                 buffer: buffer.clone(),
-                events: events_tx,
+                events: events_tx.clone(),
             },
         );
 
@@ -287,8 +293,11 @@ impl FileChat {
         let known_disk = std::fs::read(&path).ok();
         Ok(Self {
             path,
+            write_to: None,
+            data: options.data.clone(),
             conn,
             buffer,
+            events_tx,
             session_id,
             start,
             endpoint,
@@ -304,6 +313,12 @@ impl FileChat {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Save to `path` instead of the opened file, which stays as it is. The first save moves the
+    /// chat, its history and its session to `path`, and [`FileChat::path`] returns it from then on.
+    pub fn set_write_to(&mut self, path: Option<PathBuf>) {
+        self.write_to = path.map(|p| canonical(&p));
     }
 
     pub fn session_id(&self) -> &str {
@@ -385,12 +400,13 @@ impl FileChat {
         // document has no unsaved edits; otherwise the turn's end treats it
         // as a conflict.
         let disk_now = std::fs::read(&self.path).ok();
+        let doc_now = self.buffer.bytes()?;
         if disk_now != self.known_disk
             && let Some(disk) = &disk_now
-            && self.known_disk.as_deref() == Some(self.buffer.text().as_bytes())
-            && let Ok(text) = std::str::from_utf8(disk)
+            && self.known_disk.as_deref() == Some(doc_now.as_slice())
+            && self.buffer.can_hold(disk)
         {
-            self.buffer.set_text(text)?;
+            self.buffer.set_bytes(disk)?;
             self.buffer.saved();
             self.known_disk = disk_now.clone();
             self.emit(
@@ -399,9 +415,7 @@ impl FileChat {
                 },
                 &mut on_event,
             );
-        } else if disk_now != self.known_disk
-            && disk_now.as_deref() == Some(self.buffer.text().as_bytes())
-        {
+        } else if disk_now != self.known_disk && disk_now.as_deref() == Some(doc_now.as_slice()) {
             // The disk already holds the document, for example after the
             // person saved in the editor. Nothing to reconcile.
             self.known_disk = disk_now.clone();
@@ -410,7 +424,7 @@ impl FileChat {
         // because of unsaved edits, the disk differs from this and the end of
         // the turn keeps the disk version in history before saving.
         let disk_before = self.known_disk.clone();
-        let mark = self.buffer.text().into_bytes();
+        let mark = self.buffer.bytes()?;
         while self.activity.try_recv().is_ok() {}
 
         self.record
@@ -495,13 +509,13 @@ impl FileChat {
         if disk_after.as_deref() != disk_before
             && let Some(disk) = &disk_after
         {
-            let doc_now = self.buffer.text().into_bytes();
+            let doc_now = self.buffer.bytes()?;
             // Reload only when nothing else changed the document: no edits in
             // this turn and no unsaved edits from before it.
             if doc_now == mark && disk_before == Some(mark) {
-                match std::str::from_utf8(disk) {
-                    Ok(text) => {
-                        self.buffer.set_text(text)?;
+                match self.buffer.can_hold(disk) {
+                    true => {
+                        self.buffer.set_bytes(disk)?;
                         outcome.external_reload = true;
                         self.emit(
                             SessionEvent::DocumentChanged {
@@ -510,7 +524,7 @@ impl FileChat {
                             on_event,
                         );
                     }
-                    Err(_) => {
+                    false => {
                         outcome.external_conflict = true;
                         self.emit(
                             SessionEvent::Notice {
@@ -524,7 +538,7 @@ impl FileChat {
                 // Keep the disk version in history before Margin's save
                 // replaces it, so it can be recovered.
                 outcome.external_conflict = true;
-                let doc_now = self.buffer.text().into_bytes();
+                let doc_now = self.buffer.bytes()?;
                 let kept = self.history.record(
                     Author::Agent {
                         agent: self.conn.agent_id().to_string(),
@@ -539,16 +553,32 @@ impl FileChat {
             }
         }
 
-        let doc = self.buffer.text().into_bytes();
+        let mut doc = self.buffer.bytes()?;
         if doc != mark {
             outcome.changed = true;
-            if disk_after.as_deref() != Some(doc.as_slice()) {
-                write_atomic(&self.path, &doc)?;
+            let target = self.write_to.clone().unwrap_or_else(|| self.path.clone());
+            if target != self.path || disk_after.as_deref() != Some(doc.as_slice()) {
+                let to_save = self.buffer.bytes_to_save()?;
+                if let Err(err) = write_atomic(&target, &to_save) {
+                    self.buffer.save_failed(&err.to_string());
+                    return Err(err.into());
+                }
+                doc = to_save;
                 outcome.saves += 1;
                 self.emit(SessionEvent::Saved { bytes: doc.len() }, on_event);
             }
             self.known_disk = Some(doc.clone());
             self.buffer.saved();
+            if target != self.path {
+                let opened = self.path.clone();
+                self.move_to(target)?;
+                self.emit(
+                    SessionEvent::Notice {
+                        text: moved_notice(&opened, &self.path),
+                    },
+                    on_event,
+                );
+            }
             let entry = self.history.record(
                 Author::Agent {
                     agent: self.conn.agent_id().to_string(),
@@ -579,9 +609,28 @@ impl FileChat {
 
     /// Undo history entry `id`, or the newest change that is not undone yet.
     /// Fails when the file changed after that entry.
+    /// Moves the chat to `path` after the first save there: the transcript, the history and the
+    /// session's document all follow. The file it came from is left as it is.
+    fn move_to(&mut self, path: PathBuf) -> anyhow::Result<()> {
+        self.history = History::open(&self.data, &path)?;
+        self.record.path = path.clone();
+        self.store.save(&self.record)?;
+        self.conn.register(
+            &self.session_id,
+            SessionRoute {
+                document: path.clone(),
+                buffer: self.buffer.clone(),
+                events: self.events_tx.clone(),
+            },
+        );
+        self.path = path;
+        self.write_to = None;
+        Ok(())
+    }
+
     pub fn undo(&mut self, id: Option<&str>) -> anyhow::Result<HistoryEntry> {
         let entry = undo_in(&mut self.history, &self.path, &*self.buffer, id)?;
-        self.known_disk = Some(self.buffer.text().into_bytes());
+        self.known_disk = self.buffer.bytes().ok();
         self.record.apply(&SessionEvent::HistoryRecorded {
             entry: entry.clone(),
         });
@@ -609,6 +658,24 @@ impl FileChat {
         self.store.save(&self.record)?;
         Ok(entry)
     }
+}
+
+/// The chat notice after the first save moved the chat from `opened` to `saved`.
+fn moved_notice(opened: &Path, saved: &Path) -> String {
+    let name = |p: &Path| {
+        p.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let kind = opened
+        .extension()
+        .map(|e| format!(".{} files", e.to_string_lossy()))
+        .unwrap_or_else(|| "this file".into());
+    format!(
+        "Saved as {} next to {}, which stays as it was. This editor opens {kind} but can't write them.",
+        name(saved),
+        name(opened),
+    )
 }
 
 impl Drop for FileChat {
@@ -668,14 +735,15 @@ fn restore_in(
     bytes: &[u8],
     summary: &str,
 ) -> anyhow::Result<HistoryEntry> {
-    let text =
-        std::str::from_utf8(bytes).map_err(|_| anyhow::anyhow!("the version is not UTF-8 text"))?;
-    let current = buffer.text().into_bytes();
+    if !buffer.can_hold(bytes) {
+        anyhow::bail!("the version is not UTF-8 text");
+    }
+    let current = buffer.bytes()?;
     if current == bytes {
         anyhow::bail!("the file already is that version");
     }
     write_atomic(path, bytes)?;
-    buffer.set_text(text)?;
+    buffer.set_bytes(bytes)?;
     buffer.saved();
     history.record(Author::Person, EntryKind::Change, summary, &current, bytes)
 }
@@ -693,16 +761,17 @@ fn undo_in(
             .map(|e| e.id.clone())
             .ok_or_else(|| anyhow::anyhow!("nothing to undo for {}", path.display()))?,
     };
-    let current = buffer.text().into_bytes();
+    let current = buffer.bytes()?;
     let entry = history
         .entry(&target)
         .ok_or_else(|| anyhow::anyhow!("no history entry `{target}`"))?;
     history.check_undo(entry, &current)?;
     let restored = history.mark(&target)?;
-    let text = String::from_utf8(restored.clone())
-        .map_err(|_| anyhow::anyhow!("the snapshot is not UTF-8 text"))?;
+    if !buffer.can_hold(&restored) {
+        anyhow::bail!("the snapshot is not UTF-8 text");
+    }
     write_atomic(path, &restored)?;
-    buffer.set_text(&text)?;
+    buffer.set_bytes(&restored)?;
     buffer.saved();
     let (_, entry) = history.undo(&target, &current, Author::Person)?;
     Ok(entry)

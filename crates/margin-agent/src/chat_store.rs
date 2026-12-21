@@ -199,6 +199,18 @@ impl ChatStore {
     }
 }
 
+/// Moves the saved chat of `from` to `to`, for a file the person saved under another name. A
+/// chat already saved for `to` is replaced. Both paths are made canonical first.
+pub fn move_chat(data: &DataDir, from: &Path, to: &Path) -> anyhow::Result<()> {
+    let store = ChatStore::new(data);
+    let (from, to) = (crate::policy::canonical(from), crate::policy::canonical(to));
+    if let Some(mut record) = store.load(&from)? {
+        record.path = to;
+        store.save(&record)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {

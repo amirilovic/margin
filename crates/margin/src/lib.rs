@@ -8,6 +8,7 @@ pub mod agents;
 pub mod capture;
 pub mod chat;
 pub mod editors;
+pub mod extensions;
 pub mod icons;
 pub mod ipc;
 pub mod session;
