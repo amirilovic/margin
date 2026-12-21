@@ -34,6 +34,7 @@ This file is the source of truth for the first implementation round. Read it wit
 | T6 WordCraft documents | `ext/wordcraft` | 4 | with T5; final checks after T5 is merged |
 | T7 GridCraft spreadsheets | `ext/gridcraft` | 4 | with T5; final checks after T5 is merged |
 | T8 DeckCraft presentations | `ext/deckcraft` | 4 | with T5; final checks after T5 is merged |
+| T9 App bundle, icon and extensions installed on demand | `app/install` | 5 | after T5 is merged; final checks after T6 to T8 |
 
 Each task works in its own git worktree on its branch, commits there and reports to the coordinator. The coordinator reviews and merges into `main`. There is no remote.
 
@@ -241,6 +242,8 @@ Scope:
 
 9. FigCraft design files too, not only boards. A `.figcraft` file of the design kind, and a Figma `.fig` file, open in the same extension. A design tab keeps what design work needs: the canvas, the toolbar, the Layers panel on the left and the Design panel on the right (with FigCraft's own Prototype and Inspect tabs inside it). It drops the same app chrome as boards: FigCraft's file tabs, home, "+", the rail entries that open other files or libraries outside this file, FigCraft's AI agent, Share and avatars. `.fig` works like `.jam`: FigCraft opens it, and the first save writes `<name>.figcraft` next to it. The "+" menu offers both Board and Design file.
 
+10. No breadcrumb bar. Remove the bar above the editor (folder › file name, and the language or editor name on its right) from every editor: Markdown, code, plain text, the no-editor placeholder, the install card and extension editors. The editor starts right under the title bar. The tab's tooltip shows the full path instead.
+
 Acceptance scenarios:
 
 - Given `retro.figcraft` opens in Margin, then the tab shows only the canvas and the bottom board toolbar: no FigCraft tabs, home button, "+", left rail, panels, Share or avatars. Capture it in light and dark.
@@ -251,6 +254,7 @@ Acceptance scenarios:
 - Given a board tab has focus, when the person presses ⌘S, then Margin saves the board (the dirty mark clears and the file on disk changes) and FigCraft opens no dialog or tab. The same keys still work in Markdown and code tabs and from the File menu.
 - Given the "+" button after the last tab, when the person clicks it or presses ⌘N, then a menu lists Markdown, Plain text, the code languages and Board, each with its icon. Choosing Board and a name in the Save panel creates `<name>.figcraft` on disk, which opens as an empty board in a new tab, and FigCraft opens it again.
 - Given the Save panel is cancelled, then no file and no tab are created.
+- Given any tab (Markdown, code, board, design, placeholder), then no breadcrumb bar shows above the editor, and hovering the tab shows the file's full path.
 - Given a design-kind `.figcraft` (for example FigCraft's mobile-app template), when it opens, then the tab shows the canvas, toolbar, Layers and Design panels, and none of FigCraft's tabs, home, AI agent, Share or avatars; the agent can change a layer through Margin's chat, and undo works.
 - Given a `.fig` file, then it opens as a design, and the first save writes `<name>.figcraft` next to it and leaves the `.fig` unchanged.
 - Given everything T4 covered (drag, type, save, the agent turn, undo, the selection chip, two board tabs, `.jam`, restart), then it still passes. Rerun T4's `board-scenarios.sh`.
@@ -292,3 +296,34 @@ Acceptance scenarios, for each editor (use small real files: `/tmp/memtest/{doc.
 - Given the process is killed, then the tab shows the stopped state and Restart reopens the file.
 - Given the "+" menu (after T5 is merged), then the entry creates an empty file of the type through the Save panel and opens it.
 - Given nothing changes for 10 s, then the process uses 0% CPU; record its footprint with one and with two files.
+
+---
+
+## T9 App bundle, icon and extensions installed on demand (step 5)
+
+Goal: Margin is a real Mac app that Aleksandar can open from Finder, with its own icon. A fresh Margin has no extensions. When a file needs one, Margin offers to install it and then shows the file.
+
+What exists: the extension host and manifests (T4, T5), the `create` field (T5), and the extensions in `extensions/figcraft`, `extensions/wordcraft`, `extensions/gridcraft` and `extensions/deckcraft` (T4 to T8). Today Margin loads extensions from `MARGIN_EXTENSIONS_DIR` only.
+
+Scope:
+
+1. App bundle. A script (`scripts/bundle.sh`) builds `dist/Margin.app`: the `margin` binary, `Info.plist` with bundle id `dev.margin.Margin`, version, the icon, and document types for every built-in format and every format an extension in the catalog opens, so Finder's Open With and double-click work. Launching from Finder must find agents: read the person's login-shell `PATH` once at start (the way Zed does), since the Finder `PATH` is short. Ad-hoc signing is enough for now.
+2. Icon. Design an original icon in Margin's visual language (`designs/DESIGN.md`): a macOS-style rounded square, a page with a margin rule, and the `context` purple as its only accent. Source as SVG in `designs/icon/`, rendered to the full `.iconset` sizes and packed with `iconutil` into `Margin.icns`. Show it as a PNG in the report.
+3. Catalog. A catalog file in the format `PROTOCOL.md` describes (one `index.json` listing each extension: id, name, version, description, the selectors it opens, its `create` entries, and per platform the archive URL and sha256). For now the catalog and archives are local, built by `scripts/package-extensions.sh` into `dist/catalog/` (one `.tar.gz` per extension with the manifest, `tools.json` and the executable for this Mac's architecture). Margin reads the catalog from a URL in its settings, defaulting to the local `dist/catalog/index.json` as a `file://` URL, so moving it to a web server later changes only the URL. No network fetches beyond that URL.
+4. Installed extensions live in `~/Library/Application Support/Margin/extensions/<id>/<version>/`. Margin loads installed extensions at start. `MARGIN_EXTENSIONS_DIR` still works for development and wins over installed ones.
+5. First start has no extensions. Opening a file whose type no installed editor handles, but the catalog does: the tab shows an install card in place of the editor (the extension's name, what it opens, its size, and Install), and nothing is spawned yet. Install downloads the archive, checks its sha256, unpacks into a temporary folder, moves it into place, then the tab opens the file with it. Failures (checksum, unpack, missing executable) show in the card with Retry. A file type nobody handles keeps the existing placeholder.
+6. The "+" menu lists built-in types and installed extensions' `create` entries, and then, under "More", the catalog's `create` entries for extensions not installed yet; choosing one installs it first.
+7. The Extensions dialog (screen 04) is out of scope except for one thing: a way to remove an installed extension, so the first-run path can be tested again. A menu item "Remove extension…" listing installed ones is enough.
+
+Acceptance scenarios:
+
+- Given `dist/Margin.app`, then Finder shows the Margin icon for the app, and the app starts from Finder with the first-launch screen.
+- Given a fresh Margin (empty Application Support folder), then no extension is installed.
+- Given that fresh Margin, when the person opens `budget.xlsx`, then the tab shows the install card for GridCraft; when they click Install, then GridCraft is installed and the spreadsheet shows in the same tab, with its chat. The same holds for `.docx`, `.pptx`, a board `.figcraft` and a design `.figcraft`, each installing its extension once.
+- Given a tampered archive (wrong sha256), then the card shows the error and nothing is installed.
+- Given the "+" menu on a fresh Margin, then Markdown, Plain text and the code types are listed, and Board, Design file, Document, Spreadsheet and Presentation are under "More"; choosing Spreadsheet installs GridCraft, asks for a name, creates the file and opens it.
+- Given a new file, when the person edits it and presses ⌘S, then the file on disk has the change. Check one built-in and one extension type.
+- Given Margin started from Finder, then the agent picker finds the agents installed in the person's shell `PATH`.
+- Given "Remove extension…", then the chosen extension is gone and its files show the install card again.
+
+Evidence: a real screen capture of the Finder icon and of the install card if the screen is unlocked, otherwise offscreen renders, plus the icon PNG.
