@@ -395,6 +395,7 @@ fn shorten(text: &str, max: usize) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -402,6 +403,50 @@ mod tests {
     fn type_names_read_as_words() {
         assert_eq!(title_case("FRAME"), "Frame");
         assert_eq!(title_case("BOOLEAN_OPERATION"), "Boolean operation");
+    }
+
+    /// A board's bytes, as `--new-board empty` writes them.
+    fn empty_board() -> Vec<u8> {
+        let mut session = figcraft_engine::Session::empty();
+        session
+            .execute("file.newBoard", &json!({"name": "Board"}))
+            .unwrap();
+        FileSnapshot::of(session.ds().unwrap()).encode().unwrap()
+    }
+
+    #[test]
+    fn an_open_board_is_the_only_file_and_no_command_opens_another() {
+        let ctx = egui::Context::default();
+        let mut editor = FigcraftEditor::new(&ctx);
+        let file = FileInfo {
+            name: "plan.figcraft".into(),
+            ..FileInfo::default()
+        };
+        editor.open(&file, empty_board()).unwrap();
+        let mut app = editor.app.borrow_mut();
+        assert!(app.embedded);
+        for command in [
+            "file.new",
+            "file.newBoard",
+            "file.open",
+            "file.close",
+            "file.reopenClosed",
+            "doc.nextTab",
+            "doc.home",
+            "window.new",
+            "app.preferences",
+            "agent.renameLayers",
+        ] {
+            assert!(app.run(command, json!({})).is_none(), "{command} ran");
+            assert_eq!(
+                app.session.docs.len(),
+                1,
+                "{command} changed the open files"
+            );
+        }
+        // The rest still runs.
+        assert!(app.run("view.zoomFit", json!({})).is_some());
+        assert!(figcraft_ui_egui::embedded::refuses("file.new"));
     }
 
     #[test]

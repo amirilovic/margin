@@ -306,6 +306,26 @@ async fn run(
                 })???;
                 log::info!("wrote the surface to {arg}");
             }
+            "drop" => {
+                // `x,y,path`: a file from Finder let go at window point x, y.
+                let mut parts = arg.splitn(3, ',');
+                let (Some(x), Some(y), Some(path)) = (parts.next(), parts.next(), parts.next())
+                else {
+                    return Err(anyhow!("drop needs x,y,path"));
+                };
+                let position = gpui::point(gpui::px(x.parse()?), gpui::px(y.parse()?));
+                let paths =
+                    gpui::ExternalPaths(std::iter::once(std::path::PathBuf::from(path)).collect());
+                cx.update_window(window, move |_, window, cx| {
+                    for event in [
+                        gpui::FileDropEvent::Entered { position, paths },
+                        gpui::FileDropEvent::Pending { position },
+                        gpui::FileDropEvent::Submit { position },
+                    ] {
+                        window.dispatch_event(gpui::PlatformInput::FileDrop(event), cx);
+                    }
+                })?;
+            }
             "codemenu" => {
                 let view = view.clone();
                 cx.update_window(window, move |_, _, cx| {

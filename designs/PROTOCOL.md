@@ -1,6 +1,6 @@
 # Margin editor protocol
 
-Status: partly built, 2026-12-21. Task T4 built the transport, frames and input, the file lifecycle, selection and MCP pass-through, in `crates/margin-editor-protocol` (messages, framing, Mach channel), `editors/margin-editor` (the editor side) and `crates/margin/src/extensions` (the host side). "What is built" below lists the differences from this proposal. `history`, `highlight`, clipboard and the sandbox are not built yet.
+Status: partly built, 2026-12-22. Task T5 added the `create` field, the one-file-per-tab rules and Margin's shortcuts (see "Manifest" and "One file per tab"). Task T4 built the transport, frames and input, the file lifecycle, selection and MCP pass-through, in `crates/margin-editor-protocol` (messages, framing, Mach channel), `editors/margin-editor` (the editor side) and `crates/margin/src/extensions` (the host side). "What is built" below lists the differences from this proposal. `history`, `highlight`, clipboard and the sandbox are not built yet.
 
 ## What is built
 
@@ -129,7 +129,31 @@ The editor draws the outline because only it knows how document units such as ce
 
 `binary` keeps Band's meaning: the file is binary, not text.
 
-`writes` (Margin's addition, optional) lists the selectors of the formats the editor can write. A file of another type it opens is saved as `<name>.<first of these>` next to it, and the tab moves to that file. FigCraft opens `*.jam` but writes only `*.figcraft`.
+`writes` (Margin's addition, optional) lists the selectors of the formats the editor can write. A file of another type it opens is saved as `<name>.<first of these>` next to it, and the tab moves to that file. FigCraft opens `*.jam` and `*.fig` but writes only `*.figcraft`.
+
+`create` (Margin's addition, optional) lists the file types the editor creates. Each one is an entry in the "+" menu after the last tab, which ⌘N also opens:
+
+```json
+"create": [
+  { "label": "Board", "extension": "figcraft", "template": "templates/board.figcraft" },
+  { "label": "Notes", "extension": "txt", "init": "empty" }
+]
+```
+
+- `label` is what the menu says. `extension` is the new file's type, without the dot, and must be one the editor opens; an entry for another type is skipped.
+- `template` names a file in the extension's folder. A new file is a copy of it.
+- `"init": "empty"` instead makes a new file with no bytes. The editor then gets zero bytes in `init` and must open them as a new, empty document of the type. The first save writes the real format.
+- An entry needs one of the two. One with neither, or with a template that is missing, is skipped with a warning.
+
+Choosing an entry shows the macOS Save panel with `Untitled.<extension>`, writes the new file there and opens it in a new tab with its own chat. A name typed without the extension gets it. Cancel creates nothing. A tab is always a file on disk, so auto-save and history work from the first agent turn.
+
+## One file per tab
+
+A tab is an editor for one file, and Margin owns the tabs, files and the agent. An editor shows that file and nothing of the app around it: no document tabs, home or start screen, file menus, title bar, or built-in AI agent. It must not create, open, switch or close documents of its own, however that is asked for (menus, shortcuts, start screen, templates, drops, commands from input). FigCraft does this with an embedded editor option carried as a patch (`extensions/figcraft/vendor/PATCHES.md`): its commands for files, tabs and windows are refused, and the chrome is not drawn.
+
+Margin keeps its own shortcuts. A key bound to a window-wide Margin action (⌘S, ⇧⌘S, ⌘N, ⌘O, ⌘W, ⌘Q, ⌘Y, ⌘1 to ⌘9, and any later one without a key context) is handled by Margin and never sent to the editor, neither its `keyDown` nor its `keyUp` (`margin_owns` in `crates/margin/src/extensions/view.rs`). Every other key goes to the editor, including keys a Margin text field binds in its own context. The File menu runs Margin's actions directly.
+
+Every write of the file has a history step. The person's saves, the agent's turns and the unsaved edits a turn's save writes all record one, and `History::breaks` lists any write that has none.
 
 ## Requirements for every editor
 

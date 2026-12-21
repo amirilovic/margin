@@ -2571,20 +2571,36 @@ mod tests {
     }
 
     #[gpui::test]
-    fn new_markdown_file_saves_through_save_as(cx: &mut TestAppContext) {
+    fn new_file_menu_creates_the_file_on_disk_and_opens_it(cx: &mut TestAppContext) {
         init(cx);
         let f = Fixture::new();
         let (view, cx, _tx) = open(cx, &f.home, vec![]);
         cx.simulate_keystrokes("cmd-n");
-        assert_eq!(tab_names(&view, cx), ["Untitled.md"]);
-        type_text(&view, "# Draft\n", cx);
+        assert!(view.read_with(cx, |this, _| this.new_file_menu_open()));
+        let markdown = cx.update(|_, cx| new_file_types(cx).remove(0));
+        assert_eq!(markdown.extension, "md");
+        // A cancelled Save panel creates nothing.
+        view.update_in(cx, |this, window, cx| {
+            this.choose_new_file_type(markdown.clone(), window, cx)
+        });
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |this, _| !this.new_file_menu_open()));
+        assert!(tab_names(&view, cx).is_empty());
+        // A name without the extension gets it; the file is on disk before anything is typed.
         let target = f.dir.path().join("draft.md");
-        let chosen = target.clone();
-        cx.dispatch_action(Save);
-        cx.simulate_new_path_selection(move |_| Some(chosen));
+        let typed = f.dir.path().join("draft");
+        view.update_in(cx, |this, window, cx| {
+            this.choose_new_file_type(markdown.clone(), window, cx)
+        });
+        cx.simulate_new_path_selection(move |_| Some(typed));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "");
+        assert_eq!(tab_names(&view, cx), ["draft.md"]);
+        type_text(&view, "# Draft\n", cx);
+        cx.simulate_keystrokes("cmd-s");
         cx.run_until_parked();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "# Draft\n");
-        assert_eq!(tab_names(&view, cx), ["draft.md"]);
         assert!(!active_dirty(&view, cx));
         assert_eq!(Session::load(&f.home).tabs, vec![target]);
     }

@@ -120,7 +120,7 @@ impl MarginWindow {
     }
 
     /// The person chose `kind`: ask where to put it with the Save panel.
-    fn choose_new_file_type(
+    pub(super) fn choose_new_file_type(
         &mut self,
         kind: NewFileType,
         window: &mut Window,
