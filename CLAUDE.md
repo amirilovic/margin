@@ -12,6 +12,7 @@ Read before changing anything:
 Conventions:
 
 - Workspace crates live in `crates/`, spikes in `spikes/`. Shared dependency versions go in `[workspace.dependencies]`.
+- Extension editors live in `extensions/<name>/`, each its own Cargo workspace with its own lock, excluded from the root workspace, because each pins its own egui. `editors/margin-editor` is the shared child-side library they use by path.
 - GPUI is pinned to `=0.3.0` from crates.io, with `gpui_platform`'s `runtime_shaders` feature.
 - No `unwrap`, `expect` or `panic!` outside tests.
 - Gates: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.

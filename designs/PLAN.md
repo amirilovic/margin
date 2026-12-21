@@ -29,6 +29,7 @@ This file is the source of truth for the first implementation round. Read it wit
 | T2 App shell and built-in editors | `app/shell` | 2 | now |
 | T3a Agent core (ACP, MCP, history), no UI | `agent/core` | 3 | now |
 | T3b Chat UI per tab | `app/chat` | 3 | after T2 and T3a are merged |
+| T4 Board editor (FigCraft boards) | `ext/boards` | 4 | after T3b is merged |
 
 Each task works in its own git worktree on its branch, commits there and reports to the coordinator. The coordinator reviews and merges into `main`. There is no remote.
 
@@ -170,3 +171,41 @@ Acceptance scenarios:
 - Given ⌘Y, then the history popover opens for the active tab, matching screen 06's popover.
 
 Evidence: offscreen captures (T2's `capture` feature) in light and dark of the chat mid-turn, the Edited card, the picker, the history popover and first launch with the agent card.
+
+---
+
+## T4 Board editor: FigCraft boards in a tab (step 4)
+
+Goal: whiteboard files open in a Margin tab, drawn and edited by FigCraft's board mode running as an extension process, with the file's chat able to read and change the board. This is the first extension editor, so it also turns the T1 spike into the real editor protocol on both sides.
+
+Why FigCraft: storytold's FigCraft already has a board file kind (sticky notes, sections, shapes with text, connectors, mind maps, code blocks, stamps, templates, Mermaid to board) and opens FigJam `.jam` files. Margin hosts it; it does not write a whiteboard from scratch. In the UI, call the editor "Boards" or "FigCraft", not FigJam.
+
+What exists:
+
+- T1 (`spikes/surface`): Mach rendezvous, IOSurface pairs, `frame` and `frameDone`, input and IME forwarding, suspend, restart, the vendored BGRA patch. Read `spikes/surface/README.md` and `~/.local/state/margin/tasks/spike-surface/REPORT.md`.
+- T2 and T3b (`crates/margin`): tabs, the editor registry, the chat per tab, history and undo, the "In chat" context. T3a (`crates/margin-agent`): `EditorTools`, the tool filter, byte-snapshot history, auto-save after a turn.
+- Band's FigCraft extension: `~/Projects/band-extensions/extensions/figcraft/`. Its `app/src/editor.rs` and `mcp.rs` implement the editor contract and FigCraft's MCP tools against a pinned FigCraft rev. Reuse them; replace only the web start-up (`web.rs`).
+
+Layout and build:
+
+1. `crates/margin-editor-protocol`: message types and the transport (length-prefixed JSON on fd 3, `bytesLen` payloads, the Mach rendezvous), with no GPUI and no egui. Both sides use it. Move the reusable parts of `spikes/surface` here rather than copying them.
+2. `editors/margin-editor`: the child-side library. Offscreen egui on wgpu into the host's IOSurfaces, input and IME into egui, the `Editor` trait (open from bytes, save to bytes, dirty, reload, selection, MCP), and MCP over the socket. It is outside the root workspace, because each extension pins its own egui.
+3. `extensions/figcraft/`: its own Cargo workspace and `Cargo.lock`, excluded from the root workspace, with FigCraft as git dependencies at one pinned rev (start from Band's rev or the v0.21.0 release, whichever has the board features below) and storytold's egui fork as FigCraft requires. Binary `figcraft-margin`, plus `margin-extension.json` and a generated `tools.json` as in `PROTOCOL.md`. Selectors: `*.figcraft` and `*.jam`.
+4. Host side in `crates/margin`: an extension editor kind in the editor registry. It spawns the executable from a development extensions folder (`MARGIN_EXTENSIONS_DIR`, no install or catalog yet), runs one process per extension serving every tab of its type through `doc` ids, shows frames with `surface()`, forwards input and IME, handles `dirty`, `save`, `saveFailed`, `reload` and `selection`, and shows the stopped state with Restart if the process dies (reopen the tab from disk).
+5. Agent tools: an `EditorTools` implementation that proxies the extension's MCP tools over the socket, filtered by T3a's rules (hide `agent: false`, open, save, export, window-driving tools; fill `doc`). Board commands reach the agent through `list_commands` and `run_command`; keep `mermaid_to_board` if the pinned rev has it.
+6. History: byte snapshots through `save` and `reload`, as T3a does for text. Undo of an agent turn sends `reload` with the snapshot bytes. Auto-save after each agent turn sends `requestSave`.
+7. Context: the editor's `selection` (`address`, `label`, `rect`) becomes the composer chip (for example `Sticky · Went well`) and Margin draws the `context` outline and "In chat" label over the surface at `rect`.
+8. `.jam` files. FigCraft opens them but cannot write `.jam`. Opening a `.jam` shows the board; the first save, including the auto-save after an agent turn, writes `<name>.figcraft` next to it and the tab moves to that file, with a one-line notice in the chat. The `.jam` file is never written.
+
+Acceptance scenarios:
+
+- Given `retro.figcraft`, a board made from FigCraft's retrospective template, when it is opened, then the board shows in the tab with the chat panel beside it, and the first frame shows within 300 ms of a warm start.
+- Given the board, when the person drags a sticky and types into one (including Option+e then e), then the board changes, the tab shows the dirty mark, and ⌘S writes a file FigCraft opens again with the change.
+- Given the board, when the person asks the agent to add three stickies to "Next steps" and connect them, then the stickies appear live while the turn runs, the file is saved after the turn, the Edited card appears, and Undo returns the file and the shown board to the bytes before the turn.
+- Given a sticky is selected, then the composer shows its chip, the prompt carries it, and the `context` outline sits on the sticky.
+- Given two board tabs, then one `figcraft-margin` process serves both, and each tab's chat and tools reach only its own board.
+- Given a `.jam` file, when it is opened and the agent edits it, then `<name>.figcraft` is written next to it, the tab moves to it, and the `.jam` bytes are unchanged.
+- Given the process is killed, then the tab shows the stopped state, and Restart reopens the board from disk.
+- Given nothing changes for 10 s, then the board process uses 0% CPU. Record its footprint with one and with two boards open.
+
+Evidence: real window captures where possible (the screen is unlocked now; `screencapture -l <window id>` works from the coordinator's terminal, ask if yours is denied), otherwise offscreen captures of the host plus PNG dumps of the shown IOSurface, in light and dark.
