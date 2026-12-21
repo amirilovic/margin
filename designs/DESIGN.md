@@ -75,7 +75,7 @@ A 4 px grid: 2, 4, 6, 8, 12, 16, 24, 32.
 
 - Pane borders are 1 px `border`. No gaps or cards between panes.
 - Tabs are the only navigation. They show the file icon and the name. The active tab has `bg-editor` and a 2 px `accent` line on top.
-- The chat has no header. The agent and model dropdown sits in the composer's footer and opens the agent picker. Changing the agent hands the same chat to the new agent.
+- The chat has no header, and the transcript does not name the agent above its replies. The agent and model dropdown sits in the composer's footer and opens the agent picker. Changing the agent hands the same chat to the new agent.
 - The composer shows one context chip: the person's current selection, in the `context` colour with the selection's label from the editor protocol (`Budget!F5:F14`, `Lines 14–18`, `Path · moon`). There is no chip for the file: the chat always refers to the file open in the tab.
 - A finished edit appears in the chat as one card: what was edited, its size, where it was saved, and History and Undo (⌘Z) buttons.
 - Margin draws nothing on top of the editor. The selection the chat refers to shows only as the chip in the composer; the editor keeps its own selection look.
