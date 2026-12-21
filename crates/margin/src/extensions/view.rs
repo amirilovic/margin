@@ -1058,7 +1058,11 @@ impl ExtensionView {
 pub(crate) fn margin_owns(keystroke: &gpui::Keystroke, cx: &App) -> bool {
     cx.all_bindings_for_input(std::slice::from_ref(keystroke))
         .iter()
-        .any(|binding| binding.action().name().starts_with("margin::"))
+        .any(|binding| {
+            // Only Margin's window-wide bindings: one scoped to a context, such as a menu's own
+            // Escape, applies only where that context has focus.
+            binding.predicate().is_none() && binding.action().name().starts_with("margin::")
+        })
 }
 
 /// The host keeps no copy of the document. It tracks only the marked (composing) text, which is

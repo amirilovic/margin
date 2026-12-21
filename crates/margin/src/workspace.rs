@@ -29,10 +29,14 @@ use crate::session::Session;
 use crate::theme::{self, CHAT_MAX, CHAT_MIN, CHAT_WIDTH, CRUMB_HEIGHT, TITLEBAR_HEIGHT, Tokens};
 use crate::watcher::FileWatcher;
 
+mod new_file;
+pub use new_file::{NewFileType, new_file_types};
+
 actions!(
     margin,
     [
         OpenFile,
+        NewFile,
         NewMarkdownFile,
         Save,
         SaveAs,
@@ -54,7 +58,7 @@ actions!(
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-o", OpenFile, None),
-        KeyBinding::new("cmd-n", NewMarkdownFile, None),
+        KeyBinding::new("cmd-n", NewFile, None),
         KeyBinding::new("cmd-s", Save, None),
         KeyBinding::new("cmd-shift-s", SaveAs, None),
         KeyBinding::new("cmd-w", CloseTab, None),
@@ -177,6 +181,12 @@ pub struct MarginWindow {
     resizing_chat: bool,
     moving_window: bool,
     focus: FocusHandle,
+    /// The "+" menu of file types, while it is open.
+    new_file_menu: Option<new_file::NewFileMenu>,
+    new_file_focus: FocusHandle,
+    /// Where the press that last closed the "+" menu from outside it was, so the same press on
+    /// the "+" button does not open it again.
+    new_file_closed_at: Option<Point<gpui::Pixels>>,
     watcher: FileWatcher,
     support_dir: PathBuf,
     /// Set while restoring, so the half-built session is not written.
@@ -210,6 +220,9 @@ impl MarginWindow {
             resizing_chat: false,
             moving_window: false,
             focus: cx.focus_handle(),
+            new_file_menu: None,
+            new_file_focus: cx.focus_handle(),
+            new_file_closed_at: None,
             watcher,
             support_dir,
             restoring: true,
@@ -1231,7 +1244,7 @@ impl MarginWindow {
 
     // Rendering
 
-    fn render_titlebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_titlebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = theme::tokens(cx).clone();
         let has_tabs = !self.tabs.is_empty();
         let bar = div()
@@ -1260,15 +1273,19 @@ impl MarginWindow {
                     .child("Margin"),
                 cx,
             );
+            let new_file = self.render_new_file_button(&t, window, cx);
             return bar
                 .child(lights)
+                .child(new_file)
                 .child(title)
                 .child(div().w(px(84.)).flex_none())
                 .into_any_element();
         }
-        let tabs: Vec<AnyElement> = (0..self.tabs.len())
+        let mut tabs: Vec<AnyElement> = (0..self.tabs.len())
             .map(|ix| self.render_tab(ix, &t, cx).into_any_element())
             .collect();
+        // The "+" sits right after the last tab.
+        tabs.push(self.render_new_file_button(&t, window, cx));
         let filler = self
             .window_drag_area(
                 div().id("titlebar-fill").flex_1().h_full().min_w(px(40.)),
@@ -1611,8 +1628,8 @@ impl MarginWindow {
                     .on_click(cx.listener(|this, _, window, cx| this.prompt_open(window, cx))),
             )
             .child(
-                action_row("new-md", "+", "New Markdown file", "⌘N", false).on_click(
-                    cx.listener(|this, _, window, cx| this.new_markdown_file(window, cx)),
+                action_row("new-file", "+", "New file", "⌘N", false).on_click(
+                    cx.listener(|this, _, window, cx| this.toggle_new_file_menu(window, cx)),
                 ),
             )
             .child(
@@ -1910,7 +1927,7 @@ impl Focusable for MarginWindow {
 impl Render for MarginWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::tokens(cx).clone();
-        let titlebar = self.render_titlebar(cx);
+        let titlebar = self.render_titlebar(window, cx);
         let body = self.render_body(window, cx);
         div()
             .id("margin")
@@ -1926,6 +1943,9 @@ impl Render for MarginWindow {
             .line_height(px(18.))
             .when(self.resizing_chat, |this| this.cursor_col_resize())
             .on_action(cx.listener(|this, _: &OpenFile, window, cx| this.prompt_open(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &NewFile, window, cx| this.toggle_new_file_menu(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &NewMarkdownFile, window, cx| {
                 this.new_markdown_file(window, cx)
             }))

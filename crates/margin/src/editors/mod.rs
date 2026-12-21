@@ -263,6 +263,7 @@ mod tests {
             writes: vec!["figcraft".into()],
             executable: "bin/figcraft-margin".into(),
             tools: Vec::new(),
+            create: Vec::new(),
         });
         let registry = EditorRegistry::builtin().with_extensions(&[board]);
         let spec = registry.resolve(Path::new("retro.FIGCRAFT"), Some(b"PK\x03\x04\0"));
