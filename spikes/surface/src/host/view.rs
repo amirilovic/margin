@@ -1,6 +1,8 @@
 //! The GPUI side: shows the child's frames with `surface()`, forwards input and IME, sends
 //! resizes, and shows a stopped state with Restart when the child exits.
 
+pub mod selftest;
+
 use super::{
     session::{Session, SessionEvent},
     surfaces::SharedSurface,
@@ -21,6 +23,9 @@ use gpui::{
     surface,
 };
 use std::{collections::HashMap, ops::Range, sync::Arc, time::Duration};
+
+/// How long a replaced surface stays reserved: two refreshes at 60 Hz.
+const PRESENT_DELAY: Duration = Duration::from_millis(34);
 
 /// The single document id this spike uses.
 const DOC: &str = "doc-1";
@@ -67,6 +72,10 @@ pub struct SurfaceView {
     marked_text: Option<String>,
     first_frame: Option<Duration>,
     frames: u64,
+    /// Self-test only: pretend the window has this backing scale.
+    scale_override: Option<f32>,
+    /// Bounds and scale from the last paint.
+    last_layout: Option<(Bounds<Pixels>, f32)>,
 }
 
 impl SurfaceView {
@@ -92,6 +101,8 @@ impl SurfaceView {
             marked_text: None,
             first_frame: None,
             frames: 0,
+            scale_override: None,
+            last_layout: None,
         };
         view.start(window, cx);
         view
@@ -145,6 +156,7 @@ impl SurfaceView {
     }
 
     fn send_input(&self, event: InputEvent) {
+        log::trace!("input {event:?}");
         if matches!(self.status, Status::Running) && !self.suspended {
             self.send(HostMessage::Input {
                 doc: DOC.into(),
@@ -204,7 +216,7 @@ impl SurfaceView {
                         .copied()
                         .filter(|id| !keep.is_some_and(|pair| pair.contains(id)))
                         .collect();
-                    cx.on_next_frame(window, move |this, _, _| {
+                    self.after_present(window, cx, move |this| {
                         for id in stale {
                             this.surfaces.remove(&id);
                         }
@@ -214,13 +226,11 @@ impl SurfaceView {
                     && previous != surface
                     && self.current_pair.is_some_and(|pair| pair.contains(&previous))
                 {
-                    // Hand the old surface back once a frame without it reached the screen.
-                    cx.on_next_frame(window, move |_, window, cx| {
-                        cx.on_next_frame(window, move |this, _, _| {
-                            this.send(HostMessage::FrameDone {
-                                doc: DOC.into(),
-                                surface: previous,
-                            });
+                    // Hand the old surface back once GPUI can no longer be reading it.
+                    self.after_present(window, cx, move |this| {
+                        this.send(HostMessage::FrameDone {
+                            doc: DOC.into(),
+                            surface: previous,
                         });
                     });
                 }
@@ -231,6 +241,23 @@ impl SurfaceView {
             }
             EditorMessage::Cursor { shape, .. } => self.cursor = shape,
         }
+    }
+
+    /// Runs `f` once a frame that no longer shows the previous surface has surely been drawn
+    /// and its GPU work finished. GPUI draws at most once per display refresh, so two refresh
+    /// intervals are enough. A timer, not `on_next_frame`, because GPUI draws no frames while
+    /// the window is occluded, and the child must not starve then.
+    fn after_present(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Self) + 'static,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(PRESENT_DELAY).await;
+            let _ = this.update(cx, |this, _| f(this));
+        })
+        .detach();
     }
 
     /// Sends a new pair of surfaces when the view's pixel size or scale changed.
@@ -294,6 +321,8 @@ impl SurfaceView {
     }
 
     fn layout_changed(&mut self, bounds: Bounds<Pixels>, scale: f32) {
+        self.last_layout = Some((bounds, scale));
+        let scale = self.scale_override.unwrap_or(scale);
         self.origin = bounds.origin;
         let width = (f32::from(bounds.size.width) * scale).round() as u32;
         let height = (f32::from(bounds.size.height) * scale).round() as u32;

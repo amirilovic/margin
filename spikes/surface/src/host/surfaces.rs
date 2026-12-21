@@ -6,10 +6,13 @@ use objc2_core_video::{
     CVPixelBuffer, CVPixelBufferCreateWithIOSurface, kCVPixelFormatType_32BGRA, kCVReturnSuccess,
 };
 use objc2_io_surface::{
-    IOSurfaceRef, kIOSurfaceBytesPerElement, kIOSurfaceHeight, kIOSurfacePixelFormat,
+    IOSurfaceLockOptions, IOSurfaceRef, kIOSurfaceBytesPerElement, kIOSurfaceHeight, kIOSurfacePixelFormat,
     kIOSurfaceWidth,
 };
-use std::ptr::{self, NonNull};
+use std::{
+    path::Path,
+    ptr::{self, NonNull},
+};
 
 /// One BGRA IOSurface plus the `CVPixelBuffer` view of it that GPUI's `surface()` paints.
 pub struct SharedSurface {
@@ -64,6 +67,40 @@ impl SharedSurface {
             surface,
             pixel_buffer,
         })
+    }
+}
+
+impl SharedSurface {
+    /// Reads the surface on the CPU and writes it as an RGBA PNG. Test and report use only.
+    pub fn write_png(&self, path: &Path) -> Result<()> {
+        let surface = &self.surface;
+        // SAFETY: A read-only lock with no seed.
+        let kr = unsafe { surface.lock(IOSurfaceLockOptions::ReadOnly, ptr::null_mut()) };
+        if kr != 0 {
+            bail!("IOSurfaceLock failed: {kr:#x}");
+        }
+        let width = surface.width();
+        let height = surface.height();
+        let stride = surface.bytes_per_row();
+        let base = surface.base_address().cast::<u8>();
+        let mut rgba = Vec::with_capacity(width * height * 4);
+        for row in 0..height {
+            // SAFETY: The surface is locked and each row has `stride` readable bytes.
+            let line = unsafe { std::slice::from_raw_parts(base.as_ptr().add(row * stride), width * 4) };
+            for pixel in line.chunks_exact(4) {
+                rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
+            }
+        }
+        // SAFETY: Matches the lock above.
+        unsafe { surface.unlock(IOSurfaceLockOptions::ReadOnly, ptr::null_mut()) };
+        let file = std::fs::File::create(path)
+            .with_context(|| format!("creating {}", path.display()))?;
+        let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width as u32, height as u32);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(&rgba)?;
+        Ok(())
     }
 }
 

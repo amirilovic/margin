@@ -50,6 +50,10 @@ struct Child {
     caret: Option<Rect>,
     frames: u64,
     frame_time_total: Duration,
+    /// The demo state last written to the log, which the self-test reads.
+    last_state: String,
+    /// egui's built-in fonts have no CJK glyphs; a system font is added on first use.
+    cjk_font_loaded: bool,
 }
 
 /// Runs the child until the host closes the control channel.
@@ -112,6 +116,8 @@ pub fn run() -> Result<()> {
         caret: None,
         frames: 0,
         frame_time_total: Duration::ZERO,
+        last_state: String::new(),
+        cjk_font_loaded: false,
     };
 
     loop {
@@ -245,6 +251,11 @@ impl Child {
             HostMessage::Ime {
                 preedit, commit, ..
             } => {
+                let text = preedit.iter().chain(commit.iter());
+                if !self.cjk_font_loaded && text.flat_map(|t| t.chars()).any(|c| c >= '\u{2e80}') {
+                    self.cjk_font_loaded = true;
+                    load_cjk_font(&self.ctx);
+                }
                 self.input.push_ime(preedit, commit, &mut self.events);
                 self.needs_frame = true;
             }
@@ -289,6 +300,11 @@ impl Child {
             .native_pixels_per_point = Some(view.scale);
         let demo = &mut self.demo;
         let output = self.ctx.run_ui(raw, |ui| demo.ui(ui));
+        let state = self.demo.summary();
+        if state != self.last_state {
+            log::info!("demo state: {state}");
+            self.last_state = state;
+        }
 
         let primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
         let device = &self.gpu.device;
@@ -395,6 +411,30 @@ impl Child {
             self.repaint_at = Some(Instant::now() + delay);
         }
         Ok(())
+    }
+}
+
+/// Adds a system CJK font as a fallback after egui's own fonts. Loaded lazily because it
+/// costs a few megabytes and most sessions never need it.
+fn load_cjk_font(ctx: &egui::Context) {
+    const PATH: &str = "/System/Library/Fonts/Hiragino Sans GB.ttc";
+    match std::fs::read(PATH) {
+        Ok(bytes) => {
+            let families = [egui::FontFamily::Proportional, egui::FontFamily::Monospace]
+                .into_iter()
+                .map(|family| egui::epaint::text::InsertFontFamily {
+                    family,
+                    priority: egui::epaint::text::FontPriority::Lowest,
+                })
+                .collect();
+            ctx.add_font(egui::epaint::text::FontInsert::new(
+                "cjk-fallback",
+                egui::FontData::from_owned(bytes),
+                families,
+            ));
+            log::debug!("loaded CJK fallback font");
+        }
+        Err(error) => log::warn!("no CJK fallback font at {PATH}: {error}"),
     }
 }
 

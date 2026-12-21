@@ -2,12 +2,22 @@
 
 use gpui::{App, Bounds, Focusable, WindowBounds, WindowOptions, prelude::*, px, size};
 use std::sync::Arc;
-use surface::{host::view::SurfaceView, mach::RendezvousServer};
+use surface::{
+    host::view::{SurfaceView, selftest},
+    mach::RendezvousServer,
+};
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
         .format_target(false)
         .init();
+    // `--selftest <dir>` runs the scripted checks and quits.
+    let args: Vec<String> = std::env::args().collect();
+    let selftest_dir = args
+        .iter()
+        .position(|arg| arg == "--selftest")
+        .and_then(|index| args.get(index + 1))
+        .map(std::path::PathBuf::from);
     let server = match RendezvousServer::start() {
         Ok(server) => Arc::new(server),
         Err(error) => {
@@ -25,6 +35,9 @@ fn main() {
             move |window, cx| {
                 let view = cx.new(|cx| SurfaceView::new(server, window, cx));
                 window.focus(&view.read(cx).focus_handle(cx), cx);
+                if let Some(dir) = selftest_dir {
+                    selftest::start(view.downgrade(), dir, window, cx);
+                }
                 view
             },
         )

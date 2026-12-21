@@ -14,7 +14,8 @@ use std::{
     },
     path::PathBuf,
     process::{Command, Stdio},
-    sync::{Arc, mpsc},
+    io::{BufRead as _, BufReader},
+    sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
 
@@ -29,6 +30,8 @@ pub enum SessionEvent {
 pub struct Session {
     pub pid: i32,
     pub spawned_at: Instant,
+    /// The newest `demo state:` line the child logged. The self-test reads it.
+    pub last_state: Arc<Mutex<String>>,
     writer: mpsc::Sender<HostMessage>,
 }
 
@@ -52,7 +55,8 @@ impl Session {
         command
             .arg("--margin-editor")
             .env(RENDEZVOUS_ENV, server.name())
-            .stdin(Stdio::null());
+            .stdin(Stdio::null())
+            .stderr(Stdio::piped());
         // SAFETY: Only async-signal-safe calls (dup2, fcntl) run between fork and exec.
         unsafe {
             command.pre_exec(move || {
@@ -72,6 +76,24 @@ impl Session {
             .with_context(|| format!("spawning {}", executable.display()))?;
         drop(child_fd);
         let pid = child.id() as i32;
+
+        // Forward the child's log to ours, and keep its latest demo state.
+        let last_state = Arc::new(Mutex::new(String::new()));
+        if let Some(stderr) = child.stderr.take() {
+            let last_state = last_state.clone();
+            std::thread::Builder::new()
+                .name("child-stderr".into())
+                .spawn(move || {
+                    for line in BufReader::new(stderr).lines().map_while(std::result::Result::ok) {
+                        eprintln!("[child {pid}] {line}");
+                        if let Some((_, state)) = line.split_once("demo state: ")
+                            && let Ok(mut last) = last_state.lock()
+                        {
+                            *last = state.to_string();
+                        }
+                    }
+                })?;
+        }
         log::info!("spawned surface-child pid {pid}");
 
         // Writer thread: the UI thread never blocks on the socket.
@@ -149,6 +171,7 @@ impl Session {
         let session = Self {
             pid,
             spawned_at,
+            last_state,
             writer,
         };
         session.send(HostMessage::Hello { api: API.into() });
