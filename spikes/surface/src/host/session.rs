@@ -1,0 +1,171 @@
+//! One running child process: spawn, control channel threads and exit detection.
+
+use crate::{
+    mach::{RENDEZVOUS_ENV, RendezvousServer, SendRight},
+    protocol::{API, EditorMessage, HostMessage},
+    transport::{read_message, write_message},
+};
+use anyhow::{Context as _, Result};
+use futures::channel::mpsc::UnboundedSender;
+use std::{
+    os::{
+        fd::{AsRawFd, OwnedFd},
+        unix::{net::UnixStream, process::CommandExt},
+    },
+    path::PathBuf,
+    process::{Command, Stdio},
+    sync::{Arc, mpsc},
+    time::{Duration, Instant},
+};
+
+/// What a session reports to the view.
+pub enum SessionEvent {
+    /// The child checked in over Mach; surfaces can go to this port.
+    Ready(SendRight),
+    Message(EditorMessage),
+    Exited(String),
+}
+
+pub struct Session {
+    pub pid: i32,
+    pub spawned_at: Instant,
+    writer: mpsc::Sender<HostMessage>,
+}
+
+/// The child binary sits next to the host binary.
+pub fn child_executable() -> Result<PathBuf> {
+    let host = std::env::current_exe().context("locating surface-host")?;
+    Ok(host.with_file_name("surface-child"))
+}
+
+impl Session {
+    pub fn spawn(
+        server: Arc<RendezvousServer>,
+        events: UnboundedSender<SessionEvent>,
+    ) -> Result<Self> {
+        let (host_end, child_end) = UnixStream::pair().context("socketpair")?;
+        let child_fd: OwnedFd = child_end.into();
+        let raw = child_fd.as_raw_fd();
+        let executable = child_executable()?;
+        let spawned_at = Instant::now();
+        let mut command = Command::new(&executable);
+        command
+            .arg("--margin-editor")
+            .env(RENDEZVOUS_ENV, server.name())
+            .stdin(Stdio::null());
+        // SAFETY: Only async-signal-safe calls (dup2, fcntl) run between fork and exec.
+        unsafe {
+            command.pre_exec(move || {
+                if raw == 3 {
+                    let flags = libc::fcntl(3, libc::F_GETFD);
+                    if flags < 0 || libc::fcntl(3, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                } else if libc::dup2(raw, 3) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command
+            .spawn()
+            .with_context(|| format!("spawning {}", executable.display()))?;
+        drop(child_fd);
+        let pid = child.id() as i32;
+        log::info!("spawned surface-child pid {pid}");
+
+        // Writer thread: the UI thread never blocks on the socket.
+        let (writer, outbox) = mpsc::channel::<HostMessage>();
+        let mut write_stream = host_end.try_clone()?;
+        std::thread::Builder::new()
+            .name("control-writer".into())
+            .spawn(move || {
+                for message in outbox {
+                    if let Err(error) = write_message(&mut write_stream, &message) {
+                        log::debug!("control writer stopped: {error:#}");
+                        break;
+                    }
+                }
+            })?;
+
+        // Reader thread.
+        let mut read_stream = host_end;
+        let reader_events = events.clone();
+        std::thread::Builder::new()
+            .name("control-reader".into())
+            .spawn(move || {
+                loop {
+                    match read_message::<EditorMessage>(&mut read_stream) {
+                        Ok(Some(received)) => {
+                            if reader_events
+                                .unbounded_send(SessionEvent::Message(received.message))
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Ok(None) => break,
+                        Err(error) => {
+                            log::warn!("control reader: {error:#}");
+                            break;
+                        }
+                    }
+                }
+            })?;
+
+        // Rendezvous thread: waits for the child's Mach check-in.
+        let rendezvous_events = events.clone();
+        let rendezvous_server = server.clone();
+        std::thread::Builder::new()
+            .name("rendezvous-wait".into())
+            .spawn(move || {
+                match rendezvous_server.wait_for(pid, Duration::from_secs(5)) {
+                    Ok(port) => {
+                        log::debug!("pid {pid} checked in after {:?}", spawned_at.elapsed());
+                        let _ = rendezvous_events.unbounded_send(SessionEvent::Ready(port));
+                    }
+                    Err(error) => {
+                        log::error!("{error:#}");
+                        // SAFETY: Plain kill(2) on our own child.
+                        unsafe {
+                            libc::kill(pid, libc::SIGKILL);
+                        }
+                    }
+                }
+            })?;
+
+        // Waiter thread: owns the child and reports its exit.
+        std::thread::Builder::new()
+            .name("child-waiter".into())
+            .spawn(move || {
+                let status = match child.wait() {
+                    Ok(status) => status.to_string(),
+                    Err(error) => format!("wait failed: {error}"),
+                };
+                server.forget(pid);
+                let _ = events.unbounded_send(SessionEvent::Exited(status));
+            })?;
+
+        let session = Self {
+            pid,
+            spawned_at,
+            writer,
+        };
+        session.send(HostMessage::Hello { api: API.into() });
+        Ok(session)
+    }
+
+    pub fn send(&self, message: HostMessage) {
+        if self.writer.send(message).is_err() {
+            log::debug!("control writer is gone");
+        }
+    }
+
+    /// Ends the child at once, as a crash would.
+    pub fn kill(&self) {
+        // SAFETY: Plain kill(2) on our own child.
+        unsafe {
+            libc::kill(self.pid, libc::SIGKILL);
+        }
+    }
+}
