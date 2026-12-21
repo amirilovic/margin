@@ -1,0 +1,40 @@
+[package]
+name = "surface"
+description = "Spike: a child process draws egui into IOSurfaces that a GPUI window shows and drives"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "surface-host"
+path = "src/bin/surface-host.rs"
+
+[[bin]]
+name = "surface-child"
+path = "src/bin/surface-child.rs"
+
+[dependencies]
+anyhow.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+egui = { version = "0.36.2", default-features = false, features = ["default_fonts"] }
+egui-wgpu = { version = "0.36.2", default-features = false }
+wgpu = { version = "30", default-features = false, features = ["std", "metal", "wgsl", "parking_lot"] }
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+futures.workspace = true
+png = "0.18"
+libc = "0.2"
+mach2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-video = { version = "0.3", features = ["objc2-io-surface"] }
+objc2-io-surface = "0.3"
+objc2-metal = { version = "0.3", features = ["objc2-io-surface"] }
+
+[lints]
+workspace = true
