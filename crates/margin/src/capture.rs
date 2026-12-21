@@ -446,8 +446,19 @@ fn state_json(this: &MarginWindow, cx: &App) -> serde_json::Value {
                 "selection": b.selection(),
             })
         });
+        // Every write to the file should have a step: a break is a version history skipped.
+        let breaks = this.tab_path(ix).and_then(|path| {
+            let hub = crate::agents::AgentHub::global(cx)?;
+            let history = margin_agent::history::History::open(
+                hub.data(),
+                &margin_agent::policy::canonical(&path),
+            )
+            .ok()?;
+            Some(history.breaks(std::fs::read(&path).ok().as_deref()))
+        });
         tabs.push(serde_json::json!({
             "path": this.tab_path(ix),
+            "historyBreaks": breaks,
             "dirty": this.tab_dirty(ix, cx),
             "chip": chat.selection_chip().map(|c| c.label.clone()),
             "items": chat.items().iter().map(|i| format!("{i:?}").chars().take(300).collect::<String>()).collect::<Vec<_>>(),

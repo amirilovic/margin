@@ -557,6 +557,14 @@ impl FileChat {
         if doc != mark {
             outcome.changed = true;
             let target = self.write_to.clone().unwrap_or_else(|| self.path.clone());
+            // Unsaved edits from before the turn go to disk with the turn's save. They get a step
+            // of their own, so every version this save replaces stays in history. A conflict
+            // already kept the disk version above, and a save to another file replaces nothing.
+            let carried = disk_before
+                .filter(|disk| {
+                    *disk != mark && target == self.path && !outcome.external_conflict
+                })
+                .map(<[u8]>::to_vec);
             if target != self.path || disk_after.as_deref() != Some(doc.as_slice()) {
                 let to_save = self.buffer.bytes_to_save()?;
                 if let Err(err) = write_atomic(&target, &to_save) {
@@ -578,6 +586,16 @@ impl FileChat {
                     },
                     on_event,
                 );
+            }
+            if let Some(disk) = carried {
+                let kept = self.history.record(
+                    Author::Person,
+                    EntryKind::Change,
+                    "Unsaved edits, saved with the agent's turn",
+                    &disk,
+                    mark,
+                )?;
+                self.emit(SessionEvent::HistoryRecorded { entry: kept }, on_event);
             }
             let entry = self.history.record(
                 Author::Agent {

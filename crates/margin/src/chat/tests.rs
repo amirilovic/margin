@@ -611,9 +611,21 @@ fn a_person_save_between_turns_is_not_an_outside_change(cx: &mut TestAppContext)
         "{entries:?}"
     );
     // The turn saved everything, the unsaved line included.
+    let disk = std::fs::read(&md).unwrap();
+    assert!(String::from_utf8_lossy(&disk).contains("Unsaved line."));
+    // The unsaved line has a step of its own before the turn's, so no version is skipped.
     assert!(
-        std::fs::read_to_string(&md)
-            .unwrap()
-            .contains("Unsaved line.")
+        entries
+            .iter()
+            .any(|e| e.by == margin_agent::history::Author::Person
+                && e.summary == "Unsaved edits, saved with the agent's turn"),
+        "{entries:?}"
     );
+    let breaks = cx.update(|_, cx| {
+        let hub = AgentHub::global(cx).unwrap();
+        History::open(hub.data(), &canonical(&md))
+            .unwrap()
+            .breaks(Some(&disk))
+    });
+    assert!(breaks.is_empty(), "{breaks:?}");
 }

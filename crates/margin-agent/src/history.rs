@@ -201,6 +201,37 @@ impl History {
         Ok(())
     }
 
+    /// Where the history skips a version of the file: a step whose "before" is not what the step
+    /// ahead of it left, or a file on disk (`disk`) that is not what the last step left. Each
+    /// break means something wrote the file without recording a step. Steps without a hash or
+    /// whose snapshot was pruned are not checked.
+    pub fn breaks(&self, disk: Option<&[u8]>) -> Vec<String> {
+        let mut breaks = Vec::new();
+        for pair in self.index.entries.windows(2) {
+            let [ahead, next] = pair else { continue };
+            let (Some(left), Ok(before)) = (&ahead.after_hash, self.mark(&next.id)) else {
+                continue;
+            };
+            if *left != hash_hex(&before) {
+                breaks.push(format!(
+                    "\"{}\" starts from {} bytes that \"{}\" did not leave ({} bytes)",
+                    next.summary, next.bytes_before, ahead.summary, ahead.bytes_after
+                ));
+            }
+        }
+        if let (Some(last), Some(disk)) = (self.index.entries.last(), disk)
+            && last.after_hash.as_ref().is_some_and(|h| *h != hash_hex(disk))
+        {
+            breaks.push(format!(
+                "the file on disk ({} bytes) is not what \"{}\" left ({} bytes)",
+                disk.len(),
+                last.summary,
+                last.bytes_after
+            ));
+        }
+        breaks
+    }
+
     /// The entry with `id`.
     pub fn entry(&self, id: &str) -> Option<&HistoryEntry> {
         self.index.entries.iter().find(|e| e.id == id)
