@@ -220,7 +220,10 @@ impl History {
             }
         }
         if let (Some(last), Some(disk)) = (self.index.entries.last(), disk)
-            && last.after_hash.as_ref().is_some_and(|h| *h != hash_hex(disk))
+            && last
+                .after_hash
+                .as_ref()
+                .is_some_and(|h| *h != hash_hex(disk))
         {
             breaks.push(format!(
                 "the file on disk ({} bytes) is not what \"{}\" left ({} bytes)",

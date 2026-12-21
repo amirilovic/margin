@@ -561,9 +561,7 @@ impl FileChat {
             // of their own, so every version this save replaces stays in history. A conflict
             // already kept the disk version above, and a save to another file replaces nothing.
             let carried = disk_before
-                .filter(|disk| {
-                    *disk != mark && target == self.path && !outcome.external_conflict
-                })
+                .filter(|disk| *disk != mark && target == self.path && !outcome.external_conflict)
                 .map(<[u8]>::to_vec);
             if target != self.path || disk_after.as_deref() != Some(doc.as_slice()) {
                 let to_save = self.buffer.bytes_to_save()?;
