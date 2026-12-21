@@ -834,3 +834,23 @@ fn restored_tool_groups_show_collapsed(cx: &mut TestAppContext) {
     let calls = tool_calls(&chat, cx);
     assert!(calls.iter().all(|c| c.2.is_some() && c.3.is_some() && !c.4));
 }
+
+#[gpui::test]
+fn the_composer_sits_right_under_the_transcript(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    let (view, cx) = open_window(cx, &f.home, vec![md]);
+    let chat = chat(&view, cx);
+    send(&chat, "echo hello", cx);
+    wait_idle(&chat, cx);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let transcript = cx.debug_bounds("chat-transcript").unwrap();
+    let composer = cx.debug_bounds("composer-box").unwrap();
+    // No line, padding or margin between the scroll area and the box.
+    assert_eq!(composer.top(), transcript.bottom());
+    // The box keeps its 12 pt side inset.
+    assert_eq!(composer.left() - transcript.left(), gpui::px(12.));
+    assert_eq!(transcript.right() - composer.right(), gpui::px(12.));
+}

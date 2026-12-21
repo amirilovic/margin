@@ -404,12 +404,13 @@ impl ChatPanel {
         div()
             .relative()
             .flex_none()
-            .p(px(12.))
-            .bg(t.bg_panel)
-            .border_t_1()
-            .border_color(t.border)
+            // One surface with the transcript: no line, no fill of its own and no
+            // space above the box, only the side and bottom inset.
+            .px(px(12.))
+            .pb(px(12.))
             .child(
                 div()
+                    .debug_selector(|| "composer-box".into())
                     .rounded(px(8.))
                     .border_1()
                     .border_color(if focused { t.accent } else { t.border_strong })
@@ -500,6 +501,7 @@ impl Render for ChatPanel {
         } else {
             div()
                 .id("transcript")
+                .debug_selector(|| "chat-transcript".into())
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
