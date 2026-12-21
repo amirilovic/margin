@@ -69,6 +69,7 @@ impl FigApp {
             agents: None,
             control_input_doc: None,
             control_synthetic: false,
+            embedded: false,
             input_acks: Vec::new(),
             applied_acks: Vec::new(),
             applied_input: None,
@@ -312,8 +313,9 @@ impl FigApp {
         let t = theme::Tokens::get(&ctx);
         // The agent's settings are read once, before the first frame lays out the panels: a
         // window last left on the Agent tab opens on it.
+        // An embedded editor has no built-in agent (crate::embedded): its settings are never read.
         #[cfg(not(target_arch = "wasm32"))]
-        if !self.chat.is_loaded() {
+        if !self.embedded && !self.chat.is_loaded() {
             let path = self.services.agent_config_path();
             self.chat.ensure_loaded(path);
             if self.chat.agents.panel {
@@ -322,9 +324,10 @@ impl FigApp {
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
-        crate::chat::publish_model(self);
-        #[cfg(not(target_arch = "wasm32"))]
-        crate::chat::shortcut(self, &ctx);
+        if !self.embedded {
+            crate::chat::publish_model(self);
+            crate::chat::shortcut(self, &ctx);
+        }
         // A field that had the keyboard when the frame began keeps its keys from the shortcuts
         // even if it lets go during the frame (Enter commits it), or as it began (egui drops the
         // focus on Escape before the frame, which cancels the field's edit and nothing else).
@@ -371,7 +374,8 @@ impl FigApp {
         let embed_canvas = view_only && crate::view_only::canvas(self);
         // A presentation in a window of its own plays on whatever this window shows.
         present::show_window(self, &ctx);
-        if !view_only {
+        // An embedded editor's host draws the tabs (crate::embedded).
+        if !view_only && !self.embedded {
             tabs::tab_bar(self, ui);
         }
         // Control/window work and this pass's physical tab click may have replaced the owner.
@@ -405,12 +409,20 @@ impl FigApp {
             self.leave_return_to_instance();
             let docs = &self.session.docs;
             self.canvas.drop_closed(|uid| docs.iter().any(|d| d.uid == uid));
-            home::show(self, ui);
+            // An embedded editor has no home screen: between closing its file and opening the next
+            // (the host replacing it), it shows the empty canvas (crate::embedded).
+            if self.embedded {
+                egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.canvas)).show(ui, |_| {});
+            } else {
+                home::show(self, ui);
+            }
             // The shortcuts panel belongs to the canvas; it doesn't hang over the home screen
             // (cleared after the home widgets, which may have just asked for it).
             self.ui.shortcuts_panel = false;
             // The keymap runs with the canvas; here only the shortcuts that still apply are read.
-            shortcuts::home_keys(self, &ctx);
+            if !self.embedded {
+                shortcuts::home_keys(self, &ctx);
+            }
             dialogs::keys(self, &ctx);
             dialogs::show(self, &ctx);
             updates_ui::show(self, ui);
@@ -426,15 +438,17 @@ impl FigApp {
         // panels are minimized, the left sidebar remains minimized while the right sidebar expands
         // [...] Once all objects are deselected, the right panel minimizes again" (Explore the
         // navigation bar and left sidebar). The toolbar stays; Hide UI takes everything.
-        let narrow = !hidden && ui.available_width() < NARROW_WIDTH;
+        // An embedded editor keeps the minimized layout at every width, without the buttons that
+        // bring the panels back (crate::embedded).
+        let narrow = !hidden && !self.embedded && ui.available_width() < NARROW_WIDTH;
         // A narrow window has no sidebars beside the canvas to take: its panels open from their
         // buttons as before, and the interface is minimized again once the window is wide.
-        let minimized = !hidden && !narrow && self.session.ds().is_ok_and(|d| d.view.ui_minimized);
+        let minimized = !hidden && !narrow && (self.embedded || self.session.ds().is_ok_and(|d| d.view.ui_minimized));
         let right_minimized = minimized && self.session.selection().is_empty();
         let mobile = self.ui.mobile_panel.filter(|_| narrow);
         self.ui.narrow = narrow;
         // A narrow window shows the right panel when its button asks for it, a board's too.
-        let right_open = (self.right_panel_shown(hidden) && !narrow && !right_minimized) || mobile == Some(MobilePanel::Right);
+        let right_open = !self.embedded && ((self.right_panel_shown(hidden) && !narrow && !right_minimized) || mobile == Some(MobilePanel::Right));
         // A field left for the canvas commits as the panels draw, before the canvas takes the press.
         canvas::release_fields_for_press(&ctx);
         // A highlighted fill, stroke or effect row goes with the panel it's in, before it draws.
@@ -444,7 +458,7 @@ impl FigApp {
         let mirrored = self.ui.mirrored;
         let side = |start: bool, id: &'static str| if start != mirrored { egui::Panel::left(id) } else { egui::Panel::right(id) };
         // The Motion timeline docks at the bottom of the window, full width, above both side panels.
-        if !hidden && !narrow && self.ui.motion_open {
+        if !hidden && !narrow && !self.embedded && self.ui.motion_open {
             // The panel takes an exact size and its own top edge drags it. A shrunken window keeps
             // a strip of canvas rather than eating it whole.
             let tallest = (ui.available_height() - 160.0).max(motion::timeline::MIN_H);
@@ -572,7 +586,7 @@ impl FigApp {
             let at_right = (mobile == Some(MobilePanel::Left)) != mirrored;
             let x = if at_right { ctx.content_rect().max.x - strip } else { ctx.content_rect().min.x } + ruler + 4.0;
             self.mobile_buttons(&ctx, egui::pos2(x, rows.min + ruler + 8.0));
-        } else if minimized {
+        } else if minimized && !self.embedded {
             // Where the navigation bar was: on the right in a mirrored window.
             let x = if mirrored { ctx.content_rect().max.x - 40.0 } else { ctx.content_rect().min.x + ruler + 8.0 };
             self.expand_button(&ctx, egui::pos2(x, rows.min + ruler + 8.0));

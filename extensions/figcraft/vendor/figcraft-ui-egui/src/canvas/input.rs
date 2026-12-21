@@ -129,7 +129,12 @@ fn import_dropped(app: &mut FigApp, ctx: &egui::Context, hover_pos: Option<egui:
     for f in dropped {
         let path = f.path().to_path_buf();
         if crate::is_document(&path) {
-            crate::pending_open::open_dropped(app, &f);
+            // An embedded editor shows one file: another file is the host's to open.
+            if app.embedded {
+                app.toast(crate::i18n::tr("This editor shows one file. Open other files from the app around it."));
+            } else {
+                crate::pending_open::open_dropped(app, &f);
+            }
             continue;
         }
         if refused || crate::menus::dev_mode_refuses(app, "file.import") {

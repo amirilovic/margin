@@ -35,6 +35,9 @@ impl FigApp {
     }
 
     fn run_command(&mut self, id: &str, params: &Value) -> figcraft_engine::Result<Value> {
+        if let Some(refused) = self.embedded_refusal(id) {
+            return Err(refused);
+        }
         let layers_generation = self.session.clipboard.layers_generation;
         let r = self.session.execute(id, params);
         self.clear_comment_draft_after_tool_set(id, r.is_ok());

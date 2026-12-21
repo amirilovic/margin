@@ -79,7 +79,8 @@ pub fn show(app: &mut FigApp, ctx: &egui::Context, canvas: Rect) {
                         // for (and while the interface is minimized with nothing selected): they
                         // show here whenever it isn't drawn (it draws before the canvas), but not
                         // while the whole interface is hidden.
-                        if !hidden && app.ui.right_panel_rect.is_none() {
+                        // An embedded editor has no people or Share (crate::embedded).
+                        if !hidden && !app.embedded && app.ui.right_panel_rect.is_none() {
                             ui.add_space(4.0);
                             ui.separator();
                             ui.add_space(4.0);

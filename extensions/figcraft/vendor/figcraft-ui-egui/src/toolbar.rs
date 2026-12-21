@@ -236,7 +236,7 @@ fn width(kind: Kind, app: &FigApp, ctx: &egui::Context) -> f32 {
         }
         Kind::Edit(_) => edit_width(),
         Kind::Builder => builder_width(builder_hint(ctx, app).size().x),
-        Kind::Main(groups, board) => main_width(groups, board),
+        Kind::Main(groups, board) => main_width(groups, board, app.embedded),
     }
 }
 
@@ -284,23 +284,27 @@ pub(crate) fn clearance(covered: Option<Rect>, x: egui::Rangef, bottom: f32) -> 
 /// read as one bar.
 pub(crate) fn bar_width(app: &FigApp) -> f32 {
     let board = app.session.doc().is_ok_and(figcraft_engine::board::is_board);
-    main_width(groups_for(app, board), board)
+    main_width(groups_for(app, board), board, app.embedded)
 }
 
 /// The main toolbar pill's width: the tool groups with their flyout carets, Actions and the mode
 /// switcher (boards: the templates and the Design panel's buttons instead).
-fn main_width(groups: &[Group], board: bool) -> f32 {
+fn main_width(groups: &[Group], board: bool, embedded: bool) -> f32 {
     let tools: f32 = groups.iter().map(|g| TOOL_CELL + if g.has_flyout() { FLYOUT_GAP + FLYOUT_W } else { 0.0 }).sum();
     // The end, and the gaps that aren't a group's own: after Actions (and between a board's two
-    // buttons, which the end counts as one item).
-    let (end, gaps) = if board { (2.0 * TOOL_CELL, 2.0) } else { (5.0 * TOOL_CELL, 1.0) };
+    // buttons, which the end counts as one item). An embedded board has only the templates.
+    let (end, gaps) = match (board, embedded) {
+        (true, true) => (TOOL_CELL, 1.0),
+        (true, false) => (2.0 * TOOL_CELL, 2.0),
+        _ => (5.0 * TOOL_CELL, 1.0),
+    };
     PAD * 2.0 + tools + (groups.len() as f32 + gaps) * GAP + TOOL_CELL + end
 }
 
 /// The main toolbar pill: the tool groups with their flyouts, Actions, then the
 /// Draw · Design · Prototype · Animation · Inspect mode switcher (on a board, its two buttons).
 fn main_toolbar(app: &mut FigApp, ui: &mut Ui, canvas: Rect, t: &Tokens, groups: &'static [Group], board: bool) {
-    let width = main_width(groups, board);
+    let width = main_width(groups, board, app.embedded);
     let rect = pill(ui, &mut app.ui.nav, canvas, width, t);
     let row = Row::new(app, rect);
     let cy = rect.center().y;
@@ -319,10 +323,13 @@ fn main_toolbar(app: &mut FigApp, ui: &mut Ui, canvas: Rect, t: &Tokens, groups:
         let templates = row.place(Rect::from_min_size(pos2(x, cy - TOOL_CELL / 2.0), vec2(TOOL_CELL, TOOL_CELL)));
         crate::board_picker::button(app, ui, pos2(templates.min.x, cy), rect.min.y, t);
         x += TOOL_CELL + GAP;
-        let r = row.place(Rect::from_center_size(pos2(x + TOOL_CELL / 2.0, cy), vec2(TOOL_CELL, TOOL_CELL)));
-        let tip = crate::shortcuts::tip(tr("Design panel"), "view.design");
-        if tool_cell(ui, t, r, "board_panel", Icon::Panels, app.ui.board_panel, tip).clicked() {
-            app.run("view.design", json!({}));
+        // An embedded editor shows no Design panel (crate::embedded).
+        if !app.embedded {
+            let r = row.place(Rect::from_center_size(pos2(x + TOOL_CELL / 2.0, cy), vec2(TOOL_CELL, TOOL_CELL)));
+            let tip = crate::shortcuts::tip(tr("Design panel"), "view.design");
+            if tool_cell(ui, t, r, "board_panel", Icon::Panels, app.ui.board_panel, tip).clicked() {
+                app.run("view.design", json!({}));
+            }
         }
     } else {
         mode_switcher(app, ui, x, cy, row, t);
@@ -333,7 +340,10 @@ fn main_toolbar(app: &mut FigApp, ui: &mut Ui, canvas: Rect, t: &Tokens, groups:
     let above = if stands { stand_rect(rect) } else { rect };
     crate::canvas::ink_bar::show(app, ui, above);
     return_button(app, ui, above, t);
-    help_button(app, ui, canvas, above, t);
+    // Its help links and update check are FigCraft's own; an embedded editor leaves them out.
+    if !app.embedded {
+        help_button(app, ui, canvas, above, t);
+    }
 }
 
 /// "Return to instance" above the toolbar pill at `pill`, after Go to main component while the main
@@ -1065,7 +1075,7 @@ mod tests {
 
     #[test]
     fn pill_never_outgrows_a_phone_canvas() {
-        let full = main_width(GROUPS, false);
+        let full = main_width(GROUPS, false, false);
         let phone = Rect::from_min_size(pos2(0.0, 0.0), vec2(375.0, 700.0));
         let pill = pill_rect(phone, phone, full);
         assert!(pill.width() <= phone.width() - 16.0 && pill.min.x >= 8.0 && pill.max.x <= phone.max.x - 8.0, "{pill:?}");
@@ -1082,7 +1092,7 @@ mod tests {
     /// them, centred on the canvas, and is moved along only as far as keeps it inside the window.
     #[test]
     fn the_pill_reaches_over_the_sidebars() {
-        let full = main_width(GROUPS, false);
+        let full = main_width(GROUPS, false, false);
         let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(full + 100.0, 800.0));
         let between = Rect::from_x_y_ranges(300.0..=full - 100.0, 40.0..=800.0);
         assert!(between.width() < full, "the canvas is narrower than the pill");
@@ -1102,7 +1112,7 @@ mod tests {
     fn the_pill_is_as_wide_as_its_items() {
         let canvas = Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 800.0));
         for (groups, board) in [(GROUPS, false), (DEV_GROUPS, false), (BOARD_GROUPS, true)] {
-            let pill = pill_rect(canvas, canvas, main_width(groups, board));
+            let pill = pill_rect(canvas, canvas, main_width(groups, board, false));
             let mut x = pill.min.x + PAD;
             for g in groups {
                 x += TOOL_CELL + if g.has_flyout() { FLYOUT_GAP + FLYOUT_W } else { 0.0 } + GAP;

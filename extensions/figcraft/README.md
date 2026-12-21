@@ -2,7 +2,9 @@
 
 FigCraft's board editor as a Margin extension. Margin starts `figcraft-margin --margin-editor`, one process for every board tab, and shows each board in its tab. The extension opens `*.figcraft` and `*.jam` and writes `*.figcraft`.
 
-FigCraft's crates are git dependencies pinned at the v0.21.0 release, rev `8484515ecdaa`. Band's FigCraft extension pins an older rev (FigCraft 0.15) that has no Mermaid to board, so this one uses v0.21.0. Nothing in FigCraft is edited, patched or vendored.
+FigCraft's crates are git dependencies pinned at the v0.21.0 release, rev `8484515ecdaa`. Band's FigCraft extension pins an older rev (FigCraft 0.15) that has no Mermaid to board, so this one uses v0.21.0.
+
+One crate is patched: `vendor/figcraft-ui-egui` adds an embedded editor option, so a board tab shows one file with only the canvas and the board toolbar, and FigCraft's tabs, panels, Share and built-in agent are gone. `vendor/PATCHES.md` describes it and has the diff for upstream.
 
 ## Build and run
 
@@ -49,7 +51,7 @@ RUSTC_WORKSPACE_WRAPPER= RUSTC_WRAPPER=$(rustup which clippy-driver) \
 
 ## What the files do
 
-- `app/src/editor.rs` implements `margin_editor::Editor` for one document: one `FigApp` per document, headless (`framework::install_headless`), drawn by `margin-editor`. It is ported from Band's `editor.rs`. Saving always encodes `.figcraft`. `encode` keeps the last encoding while the document is unchanged, so history snapshots of an unchanged board are equal. The selection label names the node and its section, for example `Sticky · Went well`, and carries its bounds in view points.
+- `app/src/editor.rs` implements `margin_editor::Editor` for one document: one `FigApp` per document, headless (`framework::install_headless`), drawn by `margin-editor`, with the embedded option on. It is ported from Band's `editor.rs`. A board opens fitted in view with nothing selected. Saving always encodes `.figcraft`. `encode` keeps the last encoding while the document is unchanged, so history snapshots of an unchanged board are equal. The selection label names the node and its section, for example `Sticky · Went well`, and carries its bounds in view points.
 - `app/src/mcp.rs` answers MCP with FigCraft's own server (`figcraft-mcp`), ported from Band's `mcp.rs`. It refuses `save_file`, `open_file`, `export` with a `path`, a window `screenshot`, and `run_command` or `batch` steps that save, open, close, create or revert files or pass a `path` to a `file.*` command.
 - `app/src/services.rs` is FigCraft's platform services: its own File > Save asks Margin to save, and nothing is written anywhere else.
 - `app/src/tools_json.rs` prints `tools.json`, FigCraft's `tools/list` with `"agent": false` on `open_file` and `save_file`. Every tool sets `readOnlyHint`.
@@ -57,6 +59,5 @@ RUSTC_WORKSPACE_WRAPPER= RUSTC_WRAPPER=$(rustup which clippy-driver) \
 
 ## Known limits
 
-- FigCraft draws its own tab strip, home button and panels inside the board's surface.
 - Clipboard: copy and paste inside FigCraft use egui's events, but nothing reaches the macOS pasteboard yet.
 - Save As is not offered for board tabs.

@@ -29,6 +29,7 @@ pub mod control;
 mod control_async;
 mod design_paste;
 pub mod dialogs;
+pub mod embedded;
 pub mod framework;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod generate_vector;
@@ -1185,6 +1186,10 @@ pub(crate) struct PendingAck {
 /// The whole FigCraft UI.
 pub struct FigApp {
     pub session: Session,
+    /// An editor for one file inside a host application that has its own tabs, files and agent
+    /// ([`FigApp::set_embedded`]): no tab strip, home screen, side panels, Share, presence, help
+    /// or built-in agent, and no command that creates, opens, switches or closes a file.
+    pub embedded: bool,
     pub ui: UiState,
     pub canvas: canvas::CanvasState,
     pub services: Box<dyn Services>,

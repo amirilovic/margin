@@ -245,7 +245,11 @@ pub fn invoke(app: &mut FigApp, id: &str) {
         "motion.fromStates" => app.ui.menu_input = Some(crate::dialogs::MenuInput::MotionFromStates),
         // The description is typed in the Agent tab's composer.
         #[cfg(not(target_arch = "wasm32"))]
-        "vector.generate" => crate::chat::describe_vector(app),
+        "vector.generate" => {
+            if !app.embedded {
+                crate::chat::describe_vector(app);
+            }
+        }
         "object.batchRename" => {
             let ids = app.session.selection();
             if !ids.is_empty() {
@@ -777,7 +781,7 @@ pub fn popups(app: &mut FigApp, ctx: &egui::Context) {
                 let has_sel = !ids.is_empty();
                 // The agent, first for a selection: ask about it, or one of the quick requests.
                 #[cfg(not(target_arch = "wasm32"))]
-                if has_sel && crate::chat::context_menu(app, ui, &t, &ids) {
+                if has_sel && !app.embedded && crate::chat::context_menu(app, ui, &t, &ids) {
                     close = true;
                 }
                 // Sections in the selection add a contents toggle naming what it will do.
