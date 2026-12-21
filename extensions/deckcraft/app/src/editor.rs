@@ -140,9 +140,12 @@ impl DeckcraftEditor {
 }
 
 /// DeckCraft's platform services inside Margin: none. Margin owns the file, so there are no
-/// pickers, reads or writes, and a download (an export or a picture) has nowhere to go.
+/// pickers, reads or writes, and a download (an export or a picture) has nowhere to go. One
+/// display, so a slide show plays without Presenter View: DeckCraft would draw it over the slides,
+/// because a tab has no second window to put it in.
 fn services() -> Services {
     Services {
+        displays: Some(Box::new(|| Some(1))),
         download: Some(Box::new(|name: &str, _bytes: &[u8]| {
             log::info!("refused a download of {name}: Margin keeps only the open file");
         })),

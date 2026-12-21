@@ -21,7 +21,9 @@ use deckcraft_engine::cmd::base64_encode;
 use serde_json::{Value, json};
 
 fn main() -> ExitCode {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+        .format_timestamp_millis()
+        .init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some(margin_editor::EDITOR_ARG) => margin_editor::run(
