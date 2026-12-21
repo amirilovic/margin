@@ -244,6 +244,8 @@ Scope:
 
 10. No breadcrumb bar. Remove the bar above the editor (folder › file name, and the language or editor name on its right) from every editor: Markdown, code, plain text, the no-editor placeholder, the install card and extension editors. The editor starts right under the title bar. The tab's tooltip shows the full path instead.
 
+11. Nothing drawn over editors, no file chip. Remove the "In chat" outline and label that Margin draws on the editor for the chat's context, in every editor (the Markdown and code decoration from T3b and the overlay at `viewRect` from T4). The person's selection shows only as the chip in the composer. Remove the file chip from the composer: the chat always refers to the file in its tab. Prompts still carry the file and the selection to the agent as before. `DESIGN.md` is updated to match.
+
 Acceptance scenarios:
 
 - Given `retro.figcraft` opens in Margin, then the tab shows only the canvas and the bottom board toolbar: no FigCraft tabs, home button, "+", left rail, panels, Share or avatars. Capture it in light and dark.
@@ -255,6 +257,7 @@ Acceptance scenarios:
 - Given the "+" button after the last tab, when the person clicks it or presses ⌘N, then a menu lists Markdown, Plain text, the code languages and Board, each with its icon. Choosing Board and a name in the Save panel creates `<name>.figcraft` on disk, which opens as an empty board in a new tab, and FigCraft opens it again.
 - Given the Save panel is cancelled, then no file and no tab are created.
 - Given any tab (Markdown, code, board, design, placeholder), then no breadcrumb bar shows above the editor, and hovering the tab shows the file's full path.
+- Given a selection in any editor, then the composer shows only the selection chip (no file chip), nothing is drawn over the editor, and the prompt still carries the file and the selection.
 - Given a design-kind `.figcraft` (for example FigCraft's mobile-app template), when it opens, then the tab shows the canvas, toolbar, Layers and Design panels, and none of FigCraft's tabs, home, AI agent, Share or avatars; the agent can change a layer through Margin's chat, and undo works.
 - Given a `.fig` file, then it opens as a design, and the first save writes `<name>.figcraft` next to it and leaves the `.fig` unchanged.
 - Given everything T4 covered (drag, type, save, the agent turn, undo, the selection chip, two board tabs, `.jam`, restart), then it still passes. Rerun T4's `board-scenarios.sh`.
