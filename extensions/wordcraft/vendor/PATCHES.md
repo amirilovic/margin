@@ -12,6 +12,8 @@ A new public field `WordApp::embedded`, off by default, for a host that owns the
 - the ribbon has no File tab and no Share button (Share opens Backstage's Export page);
 - every command that creates, opens, closes, saves, prints, exports or switches documents or windows is disabled in the ribbon and refused by `WordApp::run` and by the control channel: every `file.*` command except the few that only read or change the open document, and the `ui.*` and `view.*` commands listed in `src/embedded.rs`.
 
+- the caret blinks for 5.3 seconds after it last moved, then stays on, so an editor nobody touches asks for no frames (`src/canvas/caret.rs`).
+
 Two public helpers let a host place an outline over the selection: `WordApp::page_rect_on_screen` maps a rectangle on a page to egui points, and `WordApp::canvas_rect_on_screen` is the area the pages show in.
 
 The change could go upstream as is: with `embedded` off the app behaves exactly as before.
@@ -95,6 +97,132 @@ index 0242d08..c9e699a 100644
              .top(Slot::new("screenBar").screen_bar(), WordApp::screen_bar_slot_version, chrome::screen_bar::show)
              // The ribbon is a tab strip over a group row: its slots are as tall as it is and stack it. A slot of the
              // default size is one options bar high and lays its content in one line, which put the groups beside the
+diff --git a/crates/ui-egui/src/canvas/caret.rs b/crates/ui-egui/src/canvas/caret.rs
+index 5b79d9c..ad94802 100644
+--- a/crates/ui-egui/src/canvas/caret.rs
++++ b/crates/ui-egui/src/canvas/caret.rs
+@@ -157,6 +157,10 @@ pub(crate) fn paint_caret(app: &mut WordApp, ui: &mut Ui, pass: &ToolPass, body:
+     let content_origin = body.view.to_screen(Point::ZERO);
+     let now = craft::ui::runtime::pointer::frame(&ctx).time;
+     let since_ms = app.canvas.glide.since_restart_ms(craft::platform::clock::monotonic_ms());
++    // Margin's patch: embedded, the caret stops blinking a while after it last moved and stays on,
++    // so an editor nobody touches draws nothing.
++    let steady = app.embedded && since_ms >= crate::embedded::BLINK_TIMEOUT_MS;
++    let since_ms = if steady { 0.0 } else { since_ms };
+     let on = ((since_ms / 530.0) as u64).is_multiple_of(2);
+     let dim_body = dims_body(app, &doc);
+     let frame_nr = ctx.cumulative_frame_nr();
+@@ -214,7 +218,7 @@ pub(crate) fn paint_caret(app: &mut WordApp, ui: &mut Ui, pass: &ToolPass, body:
+             ctx.request_repaint();
+         } else if shown && animates(app, motion) && blink_fading(since_ms / 1000.0, app.canvas.glide.secs()) {
+             ctx.request_repaint_after(std::time::Duration::from_millis(16));
+-        } else if shown {
++        } else if shown && !steady {
+             ctx.request_repaint_after(std::time::Duration::from_millis(530 - (since_ms as u64 % 530)));
+         }
+     }
+diff --git a/crates/ui-egui/src/embedded.rs b/crates/ui-egui/src/embedded.rs
+new file mode 100644
+index 0000000..bf771ff
+--- /dev/null
++++ b/crates/ui-egui/src/embedded.rs
+@@ -0,0 +1,96 @@
++//! Embedded mode (Margin's patch): the app edits the one document a host gave it, inside the
++//! host's own window, tabs and file handling. [`WordApp::embedded`] turns it on. The window then
++//! has no title bar, no File tab or Backstage, and no Share button, and every command that
++//! creates, opens, closes, saves, prints, exports or switches documents or windows is disabled
++//! and refused, from the ribbon, from shortcuts and from the control channel alike.
++//!
++//! [`WordApp::embedded`]: crate::WordApp::embedded
++
++/// `file.*` commands that keep working: they read or change the open document only.
++const FILE_ALLOWED: &[&str] = &[
++    "file.properties",
++    "file.setAuthor",
++    "file.inspect",
++    "file.accessibility",
++    "file.compatibility",
++    "file.strictReport",
++    "file.listTemplates",
++    "file.privacy",
++    "file.privacyOptions",
++];
++
++/// Other commands that leave the document, open another one or a window, or reach the app's own
++/// files, settings pages, printing or updates.
++const BLOCKED: &[&str] = &[
++    "ui.backstage",
++    "ui.quit",
++    "ui.closeWindow",
++    "ui.openFileDialog",
++    "ui.fileBrowser",
++    "ui.startScreen",
++    "ui.makeDefaultApp",
++    "ui.checkForUpdates",
++    "ui.discord",
++    "ui.saveChanges",
++    "ui.saveAsTemplate",
++    "ui.print",
++    "ui.printPage",
++    "ui.printSubmit",
++    "ui.printSettings",
++    "ui.recentRemove",
++    "ui.recentClear",
++    "ui.recoveryDiscard",
++    "ui.openRecipientList",
++    "ui.displayServer",
++    "view.newWindow",
++    "view.switchWindows",
++    "view.arrangeAll",
++    "view.sideBySide",
++    "view.syncScroll",
++];
++
++/// How long the caret blinks after it last moved, in milliseconds: ten blink phases. Then it stays
++/// on and the editor asks for no more frames until something changes.
++pub const BLINK_TIMEOUT_MS: f64 = 5300.0;
++
++/// Whether embedded mode refuses command `id`.
++pub fn blocked(id: &str) -> bool {
++    if id.starts_with("file.") {
++        return !FILE_ALLOWED.contains(&id);
++    }
++    BLOCKED.contains(&id)
++}
++
++/// The refusal for a blocked command.
++pub(crate) fn refusal(id: &str) -> String {
++    format!("{id} is not available here: the host owns the file and its window")
++}
++
++impl crate::WordApp {
++    /// Where `rect`, in points on page `page` (zero-based) of the active document, showed in the
++    /// last pass, in egui points; `None` when that page was not on screen. A host uses it to place
++    /// its own outline over the selection.
++    pub fn page_rect_on_screen(&self, page: usize, rect: egui::Rect) -> Option<egui::Rect> {
++        let placed = self.canvas.shown.pages.iter().find(|placed| placed.page == page)?;
++        let point = |p: egui::Pos2| placed.to_screen(craft::behavior::kurbo::Point::new(f64::from(p.x), f64::from(p.y)));
++        Some(egui::Rect::from_two_pos(point(rect.min), point(rect.max)))
++    }
++
++    /// The canvas body on screen in the last pass, where the pages show.
++    pub fn canvas_rect_on_screen(&self) -> egui::Rect {
++        self.canvas.shown.view
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    #[test]
++    fn blocks_document_lifecycle_but_not_editing() {
++        for id in ["file.new", "file.open", "file.save", "file.saveAs", "file.close", "file.exportPdf", "ui.backstage", "view.newWindow"] {
++            assert!(super::blocked(id), "{id}");
++        }
++        for id in ["text.insert", "edit.undo", "file.properties", "view.zoom", "format.bold"] {
++            assert!(!super::blocked(id), "{id}");
++        }
++    }
++}
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
 index 856fcab..597206f 100644
 --- a/crates/ui-egui/src/lib.rs
@@ -167,102 +295,4 @@ index 8cd1b7b..2aeceee 100644
              session: _,
              services: _,
              host: _,
-diff --git a/crates/ui-egui/src/embedded.rs b/crates/ui-egui/src/embedded.rs
-new file mode 100644
-index 0000000..5d73a66
---- /dev/null
-+++ b/crates/ui-egui/src/embedded.rs
-@@ -0,0 +1,92 @@
-+//! Embedded mode (Margin's patch): the app edits the one document a host gave it, inside the
-+//! host's own window, tabs and file handling. [`WordApp::embedded`] turns it on. The window then
-+//! has no title bar, no File tab or Backstage, and no Share button, and every command that
-+//! creates, opens, closes, saves, prints, exports or switches documents or windows is disabled
-+//! and refused, from the ribbon, from shortcuts and from the control channel alike.
-+//!
-+//! [`WordApp::embedded`]: crate::WordApp::embedded
-+
-+/// `file.*` commands that keep working: they read or change the open document only.
-+const FILE_ALLOWED: &[&str] = &[
-+    "file.properties",
-+    "file.setAuthor",
-+    "file.inspect",
-+    "file.accessibility",
-+    "file.compatibility",
-+    "file.strictReport",
-+    "file.listTemplates",
-+    "file.privacy",
-+    "file.privacyOptions",
-+];
-+
-+/// Other commands that leave the document, open another one or a window, or reach the app's own
-+/// files, settings pages, printing or updates.
-+const BLOCKED: &[&str] = &[
-+    "ui.backstage",
-+    "ui.quit",
-+    "ui.closeWindow",
-+    "ui.openFileDialog",
-+    "ui.fileBrowser",
-+    "ui.startScreen",
-+    "ui.makeDefaultApp",
-+    "ui.checkForUpdates",
-+    "ui.discord",
-+    "ui.saveChanges",
-+    "ui.saveAsTemplate",
-+    "ui.print",
-+    "ui.printPage",
-+    "ui.printSubmit",
-+    "ui.printSettings",
-+    "ui.recentRemove",
-+    "ui.recentClear",
-+    "ui.recoveryDiscard",
-+    "ui.openRecipientList",
-+    "ui.displayServer",
-+    "view.newWindow",
-+    "view.switchWindows",
-+    "view.arrangeAll",
-+    "view.sideBySide",
-+    "view.syncScroll",
-+];
-+
-+/// Whether embedded mode refuses command `id`.
-+pub fn blocked(id: &str) -> bool {
-+    if id.starts_with("file.") {
-+        return !FILE_ALLOWED.contains(&id);
-+    }
-+    BLOCKED.contains(&id)
-+}
-+
-+/// The refusal for a blocked command.
-+pub(crate) fn refusal(id: &str) -> String {
-+    format!("{id} is not available here: the host owns the file and its window")
-+}
-+
-+impl crate::WordApp {
-+    /// Where `rect`, in points on page `page` (zero-based) of the active document, showed in the
-+    /// last pass, in egui points; `None` when that page was not on screen. A host uses it to place
-+    /// its own outline over the selection.
-+    pub fn page_rect_on_screen(&self, page: usize, rect: egui::Rect) -> Option<egui::Rect> {
-+        let placed = self.canvas.shown.pages.iter().find(|placed| placed.page == page)?;
-+        let point = |p: egui::Pos2| placed.to_screen(craft::behavior::kurbo::Point::new(f64::from(p.x), f64::from(p.y)));
-+        Some(egui::Rect::from_two_pos(point(rect.min), point(rect.max)))
-+    }
-+
-+    /// The canvas body on screen in the last pass, where the pages show.
-+    pub fn canvas_rect_on_screen(&self) -> egui::Rect {
-+        self.canvas.shown.view
-+    }
-+}
-+
-+#[cfg(test)]
-+mod tests {
-+    #[test]
-+    fn blocks_document_lifecycle_but_not_editing() {
-+        for id in ["file.new", "file.open", "file.save", "file.saveAs", "file.close", "file.exportPdf", "ui.backstage", "view.newWindow"] {
-+            assert!(super::blocked(id), "{id}");
-+        }
-+        for id in ["text.insert", "edit.undo", "file.properties", "view.zoom", "format.bold"] {
-+            assert!(!super::blocked(id), "{id}");
-+        }
-+    }
-+}
 ```

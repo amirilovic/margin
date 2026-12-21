@@ -157,6 +157,10 @@ pub(crate) fn paint_caret(app: &mut WordApp, ui: &mut Ui, pass: &ToolPass, body:
     let content_origin = body.view.to_screen(Point::ZERO);
     let now = craft::ui::runtime::pointer::frame(&ctx).time;
     let since_ms = app.canvas.glide.since_restart_ms(craft::platform::clock::monotonic_ms());
+    // Margin's patch: embedded, the caret stops blinking a while after it last moved and stays on,
+    // so an editor nobody touches draws nothing.
+    let steady = app.embedded && since_ms >= crate::embedded::BLINK_TIMEOUT_MS;
+    let since_ms = if steady { 0.0 } else { since_ms };
     let on = ((since_ms / 530.0) as u64).is_multiple_of(2);
     let dim_body = dims_body(app, &doc);
     let frame_nr = ctx.cumulative_frame_nr();
@@ -214,7 +218,7 @@ pub(crate) fn paint_caret(app: &mut WordApp, ui: &mut Ui, pass: &ToolPass, body:
             ctx.request_repaint();
         } else if shown && animates(app, motion) && blink_fading(since_ms / 1000.0, app.canvas.glide.secs()) {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
-        } else if shown {
+        } else if shown && !steady {
             ctx.request_repaint_after(std::time::Duration::from_millis(530 - (since_ms as u64 % 530)));
         }
     }

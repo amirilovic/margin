@@ -509,7 +509,7 @@
       "title": "Inspect UI"
     },
     {
-      "agent": true,
+      "agent": false,
       "annotations": {
         "openWorldHint": false,
         "readOnlyHint": true,

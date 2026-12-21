@@ -49,6 +49,10 @@ const BLOCKED: &[&str] = &[
     "view.syncScroll",
 ];
 
+/// How long the caret blinks after it last moved, in milliseconds: ten blink phases. Then it stays
+/// on and the editor asks for no more frames until something changes.
+pub const BLINK_TIMEOUT_MS: f64 = 5300.0;
+
 /// Whether embedded mode refuses command `id`.
 pub fn blocked(id: &str) -> bool {
     if id.starts_with("file.") {
