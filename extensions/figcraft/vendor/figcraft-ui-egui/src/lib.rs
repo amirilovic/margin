@@ -1187,8 +1187,9 @@ pub(crate) struct PendingAck {
 pub struct FigApp {
     pub session: Session,
     /// An editor for one file inside a host application that has its own tabs, files and agent
-    /// ([`FigApp::set_embedded`]): no tab strip, home screen, side panels, Share, presence, help
-    /// or built-in agent, and no command that creates, opens, switches or closes a file.
+    /// ([`FigApp::set_embedded`]): no tab strip, home screen, rail, Share, presence, help or
+    /// built-in agent (a board has no side panels either), and no command that creates, opens,
+    /// switches or closes a file.
     pub embedded: bool,
     pub ui: UiState,
     pub canvas: canvas::CanvasState,

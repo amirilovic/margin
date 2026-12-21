@@ -104,7 +104,7 @@ The host still opens its file through the control channel (`engine.execute` with
              dialogs::keys(self, &ctx);
              dialogs::show(self, &ctx);
              updates_ui::show(self, ui);
-@@ -426,15 +438,17 @@
+@@ -426,15 +438,25 @@
          // panels are minimized, the left sidebar remains minimized while the right sidebar expands
          // [...] Once all objects are deselected, the right panel minimizes again" (Explore the
          // navigation bar and left sidebar). The toolbar stays; Hide UI takes everything.
@@ -115,17 +115,25 @@ The host still opens its file through the control channel (`engine.execute` with
          // A narrow window has no sidebars beside the canvas to take: its panels open from their
          // buttons as before, and the interface is minimized again once the window is wide.
 -        let minimized = !hidden && !narrow && self.session.ds().is_ok_and(|d| d.view.ui_minimized);
-+        let minimized = !hidden && !narrow && (self.embedded || self.session.ds().is_ok_and(|d| d.view.ui_minimized));
++        // An embedded board shows only the canvas and the toolbar; an embedded design file the
++        // Layers panel and the Design panel too, whatever the file's own Minimize UI says.
++        let embedded_design = self.embedded && !self.session.doc().is_ok_and(figcraft_engine::board::is_board);
++        if embedded_design {
++            self.ui.left_tab = LeftTab::File;
++            self.ui.versions.open = false;
++        }
++        let minimized = !hidden && !narrow && if self.embedded { !embedded_design } else { self.session.ds().is_ok_and(|d| d.view.ui_minimized) };
          let right_minimized = minimized && self.session.selection().is_empty();
          let mobile = self.ui.mobile_panel.filter(|_| narrow);
          self.ui.narrow = narrow;
          // A narrow window shows the right panel when its button asks for it, a board's too.
 -        let right_open = (self.right_panel_shown(hidden) && !narrow && !right_minimized) || mobile == Some(MobilePanel::Right);
-+        let right_open = !self.embedded && ((self.right_panel_shown(hidden) && !narrow && !right_minimized) || mobile == Some(MobilePanel::Right));
++        let right_open = (!self.embedded || embedded_design)
++            && ((self.right_panel_shown(hidden) && !narrow && !right_minimized) || mobile == Some(MobilePanel::Right));
          // A field left for the canvas commits as the panels draw, before the canvas takes the press.
          canvas::release_fields_for_press(&ctx);
          // A highlighted fill, stroke or effect row goes with the panel it's in, before it draws.
-@@ -444,7 +458,7 @@
+@@ -444,7 +466,7 @@
          let mirrored = self.ui.mirrored;
          let side = |start: bool, id: &'static str| if start != mirrored { egui::Panel::left(id) } else { egui::Panel::right(id) };
          // The Motion timeline docks at the bottom of the window, full width, above both side panels.
@@ -134,7 +142,27 @@ The host still opens its file through the control channel (`engine.execute` with
              // The panel takes an exact size and its own top edge drags it. A shrunken window keeps
              // a strip of canvas rather than eating it whole.
              let tallest = (ui.available_height() - 160.0).max(motion::timeline::MIN_H);
-@@ -572,7 +586,7 @@
+@@ -456,7 +478,9 @@
+                 .frame(egui::Frame::NONE.fill(t.panel))
+                 .show(ui, |ui| motion::timeline::panel(self, ui));
+         }
+-        let rail_shown = !hidden && !minimized && (!narrow || mobile == Some(MobilePanel::Left));
++        // The rail's other tabs (Assets and its libraries, Icons, the agent) reach outside the one
++        // file an embedded editor shows.
++        let rail_shown = !hidden && !minimized && !self.embedded && (!narrow || mobile == Some(MobilePanel::Left));
+         if rail_shown && self.session.prefs.nav_bar_auto_hide {
+             self.nav_bar_peek(&ctx, ui.available_rect_before_wrap(), mirrored);
+         } else {
+@@ -473,7 +497,7 @@
+                 });
+         }
+         // The panels are as wide as asked, less in a window too small for them and the canvas.
+-        let left_open = !hidden && !minimized && if narrow { mobile == Some(MobilePanel::Left) } else { !self.ui.left_collapsed };
++        let left_open = !hidden && !minimized && if narrow { mobile == Some(MobilePanel::Left) } else { embedded_design || !self.ui.left_collapsed };
+         // The buttons floating at the canvas's top left sit inside the corner the rulers leave, not
+         // on them; a narrow window's strip beside the open panel grows by the left ruler to hold them.
+         let ruler = self.ruler_inset();
+@@ -572,7 +596,7 @@
              let at_right = (mobile == Some(MobilePanel::Left)) != mirrored;
              let x = if at_right { ctx.content_rect().max.x - strip } else { ctx.content_rect().min.x } + ruler + 4.0;
              self.mobile_buttons(&ctx, egui::pos2(x, rows.min + ruler + 8.0));
@@ -213,13 +241,14 @@ The host still opens its file through the control channel (`engine.execute` with
  pub mod framework;
  #[cfg(not(target_arch = "wasm32"))]
  pub(crate) mod generate_vector;
-@@ -1185,6 +1186,10 @@
+@@ -1185,6 +1186,11 @@
  /// The whole FigCraft UI.
  pub struct FigApp {
      pub session: Session,
 +    /// An editor for one file inside a host application that has its own tabs, files and agent
-+    /// ([`FigApp::set_embedded`]): no tab strip, home screen, side panels, Share, presence, help
-+    /// or built-in agent, and no command that creates, opens, switches or closes a file.
++    /// ([`FigApp::set_embedded`]): no tab strip, home screen, rail, Share, presence, help or
++    /// built-in agent (a board has no side panels either), and no command that creates, opens,
++    /// switches or closes a file.
 +    pub embedded: bool,
      pub ui: UiState,
      pub canvas: canvas::CanvasState,
@@ -263,6 +292,31 @@ The host still opens its file through the control channel (`engine.execute` with
      }
      out.retain(|(_, rows)| !rows.is_empty());
      out
+--- a/crates/ui-egui/src/panels/right.rs
++++ b/crates/ui-egui/src/panels/right.rs
+@@ -180,7 +180,10 @@
+     // As wide as its label needs (longer in some languages).
+     let sw = share_width(ui);
+     let share = Rect::from_min_size(pos2(top.max.x - 14.0 - sw, top.center().y - 16.0), vec2(sw, 32.0));
+-    share_button(app, ui, share);
++    // An embedded editor has no Share or people (crate::embedded); Play stays where it was.
++    if !app.embedded {
++        share_button(app, ui, share);
++    }
+     // Play presents; its chevron opens the play menu (present, or preview in a pane).
+     let play = Rect::from_min_size(pos2(share.min.x - 50.0, top.center().y - 14.0), vec2(42.0, 28.0));
+     let (tri_r, chev_r) =
+@@ -195,7 +198,9 @@
+     let c = tri.center();
+     ui.painter().add(egui::Shape::closed_line(vec![c + vec2(-5.0, -7.0), c + vec2(7.0, 0.0), c + vec2(-5.0, 7.0)], Stroke::new(1.4, t.icon)));
+     icons::paint(ui.painter(), Rect::from_center_size(play.center() + vec2(12.0, 0.0), vec2(10.0, 10.0)), Icon::Chevron, t.icon_secondary);
+-    crate::live::people_bar(app, ui, Rect::from_min_max(pos2(top.min.x + 12.0, top.min.y), pos2(play.min.x - 6.0, top.max.y)));
++    if !app.embedded {
++        crate::live::people_bar(app, ui, Rect::from_min_max(pos2(top.min.x + 12.0, top.min.y), pos2(play.min.x - 6.0, top.max.y)));
++    }
+     if presp.clicked() {
+         app.run("proto.present", json!({}));
+     }
 --- a/crates/ui-egui/src/theme.rs
 +++ b/crates/ui-egui/src/theme.rs
 @@ -821,7 +821,7 @@
@@ -377,13 +431,14 @@ The host still opens its file through the control channel (`engine.execute` with
                  x += TOOL_CELL + if g.has_flyout() { FLYOUT_GAP + FLYOUT_W } else { 0.0 } + GAP;
 --- /dev/null
 +++ b/crates/ui-egui/src/embedded.rs
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,92 @@
 +//! The embedded editor: FigCraft as the editor of one file inside a host application (Margin)
 +//! that has its own tabs, files and agent.
 +//!
-+//! [`FigApp::set_embedded`] turns it on. The window then shows the canvas and the bottom toolbar
-+//! with the canvas's own floating controls, and nothing else: no tab strip, home screen, side
-+//! panels, Share, presence, help button or built-in agent. Commands that create, open, switch or
++//! [`FigApp::set_embedded`] turns it on. A board then shows the canvas and the bottom toolbar
++//! with the canvas's own floating controls, and nothing else. A design file also keeps the Layers
++//! panel and the Design panel (with its Prototype and Inspect tabs). Neither has the tab strip,
++//! home screen, rail, Share, presence, help button or built-in agent. Commands that create, open, switch or
 +//! close files or windows are refused however they are asked for (shortcuts, menus, Actions,
 +//! drops), so the app always holds the one file the host gave it. The host itself still opens
 +//! that file through the control channel (`engine.execute`), which this does not check.
@@ -419,10 +474,6 @@ The host still opens its file through the control channel (`engine.execute` with
 +    "view.minimize",
 +    "view.layers",
 +    "view.assets",
-+    "view.design",
-+    "view.prototype",
-+    "view.designPrototype",
-+    "view.devMode",
 +    "libraries.open",
 +    "vector.generate",
 +    "object.renameFromContent",

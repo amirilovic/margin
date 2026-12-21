@@ -119,10 +119,7 @@ impl FigcraftEditor {
             return;
         }
         self.fit_pending = false;
-        for (command, params) in [
-            ("select.set", json!({"ids": []})),
-            ("view.zoomFit", json!({})),
-        ] {
+        for (command, params) in [("select.none", json!({})), ("view.zoomFit", json!({}))] {
             if let Err(why) = app.session.execute(command, &params) {
                 log::warn!("{command} on open: {why}");
             }

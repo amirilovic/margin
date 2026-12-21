@@ -5,7 +5,10 @@
 //! FigCraft app into the IOSurfaces Margin sends.
 //!
 //! `figcraft-margin --new-board <template> <out.figcraft>` writes a board made from one of
-//! FigCraft's board templates (`retrospective`, `brainstorm`, ...), for test fixtures.
+//! FigCraft's board templates (`retrospective`, `brainstorm`, ...), or an empty board for
+//! `empty`, for test fixtures and the templates the "+" menu creates files from.
+//! `figcraft-margin --new-design <template> <out.figcraft>` does the same for a design file, from
+//! one of FigCraft's file templates (`template.list`) or `empty`.
 //! `figcraft-margin --export-fig <board.figcraft> <out.fig>` writes FigCraft's `.fig` export of
 //! a file, from which a test makes a synthetic FigJam `.jam` (the same archive with a `fig-jam.`
 //! canvas header, as FigCraft's own tests do).
@@ -45,10 +48,10 @@ fn main() -> ExitCode {
                 "usage: figcraft-margin --export-fig <board.figcraft> <out.fig>"
             )),
         },
-        Some("--new-board") => match (args.get(1), args.get(2)) {
-            (Some(template), Some(out)) => new_board(template, out),
+        Some(kind @ ("--new-board" | "--new-design")) => match (args.get(1), args.get(2)) {
+            (Some(template), Some(out)) => new_file(kind == "--new-board", template, out),
             _ => Err(anyhow::anyhow!(
-                "usage: figcraft-margin --new-board <template> <out.figcraft>"
+                "usage: figcraft-margin {kind} <template|empty> <out.figcraft>"
             )),
         },
         _ => Err(anyhow::anyhow!(
@@ -65,20 +68,28 @@ fn main() -> ExitCode {
     }
 }
 
-/// Writes a new board made from the board template `template` to `out`.
-fn new_board(template: &str, out: &str) -> anyhow::Result<()> {
+/// Writes a new board, or a design file, made from `template` (`empty` for none) to `out`.
+fn new_file(board: bool, template: &str, out: &str) -> anyhow::Result<()> {
     figcraft_text::scan_system_fonts_on_demand();
     let name = std::path::Path::new(out)
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| template.to_string());
     let mut session = Session::empty();
-    session
-        .execute("file.newBoard", &json!({"name": name}))
-        .map_err(|e| anyhow::anyhow!("file.newBoard: {e}"))?;
-    session
-        .execute("board.template", &json!({"name": template, "x": 0, "y": 0}))
-        .map_err(|e| anyhow::anyhow!("board.template {template}: {e}"))?;
+    let steps = match (board, template) {
+        (true, "empty") => vec![("file.newBoard", json!({"name": name}))],
+        (true, _) => vec![
+            ("file.newBoard", json!({"name": name})),
+            ("board.template", json!({"name": template, "x": 0, "y": 0})),
+        ],
+        (false, "empty") => vec![("file.new", json!({"name": name}))],
+        (false, _) => vec![("file.newFromTemplate", json!({"template": template}))],
+    };
+    for (command, params) in steps {
+        session
+            .execute(command, &params)
+            .map_err(|e| anyhow::anyhow!("{command} {params}: {e}"))?;
+    }
     let ds = session.ds().map_err(|e| anyhow::anyhow!("{e}"))?;
     let bytes = FileSnapshot::of(ds)
         .encode()

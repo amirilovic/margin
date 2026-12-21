@@ -1,9 +1,10 @@
 //! The embedded editor: FigCraft as the editor of one file inside a host application (Margin)
 //! that has its own tabs, files and agent.
 //!
-//! [`FigApp::set_embedded`] turns it on. The window then shows the canvas and the bottom toolbar
-//! with the canvas's own floating controls, and nothing else: no tab strip, home screen, side
-//! panels, Share, presence, help button or built-in agent. Commands that create, open, switch or
+//! [`FigApp::set_embedded`] turns it on. A board then shows the canvas and the bottom toolbar
+//! with the canvas's own floating controls, and nothing else. A design file also keeps the Layers
+//! panel and the Design panel (with its Prototype and Inspect tabs). Neither has the tab strip,
+//! home screen, rail, Share, presence, help button or built-in agent. Commands that create, open, switch or
 //! close files or windows are refused however they are asked for (shortcuts, menus, Actions,
 //! drops), so the app always holds the one file the host gave it. The host itself still opens
 //! that file through the control channel (`engine.execute`), which this does not check.
@@ -39,10 +40,6 @@ const REFUSED: &[&str] = &[
     "view.minimize",
     "view.layers",
     "view.assets",
-    "view.design",
-    "view.prototype",
-    "view.designPrototype",
-    "view.devMode",
     "libraries.open",
     "vector.generate",
     "object.renameFromContent",

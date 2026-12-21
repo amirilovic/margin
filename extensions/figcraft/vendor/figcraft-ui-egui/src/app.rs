@@ -443,12 +443,20 @@ impl FigApp {
         let narrow = !hidden && !self.embedded && ui.available_width() < NARROW_WIDTH;
         // A narrow window has no sidebars beside the canvas to take: its panels open from their
         // buttons as before, and the interface is minimized again once the window is wide.
-        let minimized = !hidden && !narrow && (self.embedded || self.session.ds().is_ok_and(|d| d.view.ui_minimized));
+        // An embedded board shows only the canvas and the toolbar; an embedded design file the
+        // Layers panel and the Design panel too, whatever the file's own Minimize UI says.
+        let embedded_design = self.embedded && !self.session.doc().is_ok_and(figcraft_engine::board::is_board);
+        if embedded_design {
+            self.ui.left_tab = LeftTab::File;
+            self.ui.versions.open = false;
+        }
+        let minimized = !hidden && !narrow && if self.embedded { !embedded_design } else { self.session.ds().is_ok_and(|d| d.view.ui_minimized) };
         let right_minimized = minimized && self.session.selection().is_empty();
         let mobile = self.ui.mobile_panel.filter(|_| narrow);
         self.ui.narrow = narrow;
         // A narrow window shows the right panel when its button asks for it, a board's too.
-        let right_open = !self.embedded && ((self.right_panel_shown(hidden) && !narrow && !right_minimized) || mobile == Some(MobilePanel::Right));
+        let right_open = (!self.embedded || embedded_design)
+            && ((self.right_panel_shown(hidden) && !narrow && !right_minimized) || mobile == Some(MobilePanel::Right));
         // A field left for the canvas commits as the panels draw, before the canvas takes the press.
         canvas::release_fields_for_press(&ctx);
         // A highlighted fill, stroke or effect row goes with the panel it's in, before it draws.
@@ -470,7 +478,9 @@ impl FigApp {
                 .frame(egui::Frame::NONE.fill(t.panel))
                 .show(ui, |ui| motion::timeline::panel(self, ui));
         }
-        let rail_shown = !hidden && !minimized && (!narrow || mobile == Some(MobilePanel::Left));
+        // The rail's other tabs (Assets and its libraries, Icons, the agent) reach outside the one
+        // file an embedded editor shows.
+        let rail_shown = !hidden && !minimized && !self.embedded && (!narrow || mobile == Some(MobilePanel::Left));
         if rail_shown && self.session.prefs.nav_bar_auto_hide {
             self.nav_bar_peek(&ctx, ui.available_rect_before_wrap(), mirrored);
         } else {
@@ -487,7 +497,7 @@ impl FigApp {
                 });
         }
         // The panels are as wide as asked, less in a window too small for them and the canvas.
-        let left_open = !hidden && !minimized && if narrow { mobile == Some(MobilePanel::Left) } else { !self.ui.left_collapsed };
+        let left_open = !hidden && !minimized && if narrow { mobile == Some(MobilePanel::Left) } else { embedded_design || !self.ui.left_collapsed };
         // The buttons floating at the canvas's top left sit inside the corner the rulers leave, not
         // on them; a narrow window's strip beside the open panel grows by the left ruler to hold them.
         let ruler = self.ruler_inset();
