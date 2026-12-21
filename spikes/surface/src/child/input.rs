@@ -1,0 +1,225 @@
+//! Turns protocol input into egui events.
+
+use crate::protocol::{self, InputEvent, WheelPhase, WheelUnit};
+
+/// Tracks the pointer and modifiers between messages, and whether an IME composition is open.
+pub struct InputState {
+    pub modifiers: egui::Modifiers,
+    /// Whether the host view has keyboard focus. Starts true; the host reports changes.
+    pub focused: bool,
+    composing: bool,
+}
+
+impl Default for InputState {
+    fn default() -> Self {
+        Self {
+            modifiers: egui::Modifiers::default(),
+            focused: true,
+            composing: false,
+        }
+    }
+}
+
+fn modifiers(mods: protocol::Modifiers) -> egui::Modifiers {
+    egui::Modifiers {
+        alt: mods.alt,
+        ctrl: mods.ctrl,
+        shift: mods.shift,
+        mac_cmd: mods.cmd,
+        command: mods.cmd,
+    }
+}
+
+fn button(button: protocol::PointerButton) -> egui::PointerButton {
+    match button {
+        protocol::PointerButton::Left => egui::PointerButton::Primary,
+        protocol::PointerButton::Right => egui::PointerButton::Secondary,
+        protocol::PointerButton::Middle => egui::PointerButton::Middle,
+    }
+}
+
+/// Maps a GPUI key name to an egui key.
+pub fn key(name: &str) -> Option<egui::Key> {
+    let mapped = match name {
+        "backspace" => "Backspace",
+        "delete" => "Delete",
+        "enter" => "Enter",
+        "escape" => "Escape",
+        "tab" => "Tab",
+        "space" => "Space",
+        "left" => "ArrowLeft",
+        "right" => "ArrowRight",
+        "up" => "ArrowUp",
+        "down" => "ArrowDown",
+        "home" => "Home",
+        "end" => "End",
+        "pageup" => "PageUp",
+        "pagedown" => "PageDown",
+        "insert" => "Insert",
+        other => {
+            let mut chars = other.chars();
+            return match (chars.next(), chars.next()) {
+                (Some(c), None) => egui::Key::from_name(&c.to_ascii_uppercase().to_string()),
+                _ => egui::Key::from_name(other),
+            };
+        }
+    };
+    egui::Key::from_name(mapped)
+}
+
+impl InputState {
+    /// Converts one protocol event. Appends zero or more egui events.
+    pub fn push(&mut self, event: InputEvent, out: &mut Vec<egui::Event>) {
+        match event {
+            InputEvent::PointerMove { x, y, mods } => {
+                self.modifiers = modifiers(mods);
+                out.push(egui::Event::PointerMoved(egui::pos2(x, y)));
+            }
+            InputEvent::PointerDown {
+                x,
+                y,
+                button: b,
+                mods,
+            }
+            | InputEvent::PointerUp {
+                x,
+                y,
+                button: b,
+                mods,
+            } => {
+                let pressed = matches!(event, InputEvent::PointerDown { .. });
+                self.modifiers = modifiers(mods);
+                out.push(egui::Event::PointerButton {
+                    pos: egui::pos2(x, y),
+                    button: button(b),
+                    pressed,
+                    modifiers: self.modifiers,
+                });
+            }
+            InputEvent::PointerLeave => out.push(egui::Event::PointerGone),
+            InputEvent::Wheel {
+                dx,
+                dy,
+                unit,
+                phase,
+                mods,
+            } => {
+                self.modifiers = modifiers(mods);
+                out.push(egui::Event::MouseWheel {
+                    unit: match unit {
+                        WheelUnit::Pixel => egui::MouseWheelUnit::Point,
+                        WheelUnit::Line => egui::MouseWheelUnit::Line,
+                    },
+                    delta: egui::vec2(dx, dy),
+                    phase: match phase {
+                        WheelPhase::Started => egui::TouchPhase::Start,
+                        WheelPhase::Moved => egui::TouchPhase::Move,
+                        WheelPhase::Ended => egui::TouchPhase::End,
+                    },
+                    modifiers: self.modifiers,
+                });
+            }
+            InputEvent::KeyDown {
+                key: name,
+                mods,
+                repeat,
+            } => {
+                self.modifiers = modifiers(mods);
+                if let Some(key) = key(&name) {
+                    if mods.cmd {
+                        match key {
+                            egui::Key::C => out.push(egui::Event::Copy),
+                            egui::Key::X => out.push(egui::Event::Cut),
+                            _ => {}
+                        }
+                    }
+                    out.push(egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat,
+                        modifiers: self.modifiers,
+                    });
+                }
+            }
+            InputEvent::KeyUp { key: name, mods } => {
+                self.modifiers = modifiers(mods);
+                if let Some(key) = key(&name) {
+                    out.push(egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: false,
+                        repeat: false,
+                        modifiers: self.modifiers,
+                    });
+                }
+            }
+            InputEvent::Focus { focused } => {
+                self.focused = focused;
+                out.push(egui::Event::WindowFocused(focused));
+            }
+        }
+    }
+
+    /// Converts an `ime` message. Committed text with no open composition is plain typing.
+    pub fn push_ime(
+        &mut self,
+        preedit: Option<String>,
+        commit: Option<String>,
+        out: &mut Vec<egui::Event>,
+    ) {
+        if let Some(text) = commit {
+            if self.composing {
+                out.push(egui::Event::Ime(egui::ImeEvent::Commit(text)));
+            } else if !text.is_empty() {
+                out.push(egui::Event::Text(text));
+            }
+            self.composing = false;
+        }
+        if let Some(text) = preedit {
+            let chars = text.chars().count();
+            if text.is_empty() && !self.composing {
+                return;
+            }
+            self.composing = !text.is_empty();
+            out.push(egui::Event::Ime(egui::ImeEvent::Preedit {
+                text,
+                active_range_chars: Some(chars..chars),
+            }));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_gpui_key_names() {
+        assert_eq!(key("backspace"), Some(egui::Key::Backspace));
+        assert_eq!(key("left"), Some(egui::Key::ArrowLeft));
+        assert_eq!(key("a"), Some(egui::Key::A));
+        assert_eq!(key("7"), Some(egui::Key::Num7));
+        assert_eq!(key("f13-not-a-key"), None);
+    }
+
+    #[test]
+    fn dead_key_composition_commits_through_ime() {
+        let mut state = InputState::default();
+        let mut out = Vec::new();
+        state.push_ime(Some("´".into()), None, &mut out);
+        state.push_ime(None, Some("é".into()), &mut out);
+        state.push_ime(None, Some("x".into()), &mut out);
+        assert_eq!(
+            out,
+            vec![
+                egui::Event::Ime(egui::ImeEvent::Preedit {
+                    text: "´".into(),
+                    active_range_chars: Some(1..1)
+                }),
+                egui::Event::Ime(egui::ImeEvent::Commit("é".into())),
+                egui::Event::Text("x".into()),
+            ]
+        );
+    }
+}

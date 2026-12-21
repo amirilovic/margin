@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "spikes/*"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -27,3 +28,8 @@ tempfile = "3"
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
+
+# gpui 0.3.0 draws only NV12 surfaces. This vendored copy adds single-plane BGRA
+# (a port of zed PR #61291). See spikes/surface/README.md.
+[patch.crates-io]
+gpui_platform_apple = { path = "vendor/gpui_platform_apple" }
