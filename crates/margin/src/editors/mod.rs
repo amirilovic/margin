@@ -23,27 +23,6 @@ pub enum TextKind {
     Plain,
 }
 
-impl TextKind {
-    /// The name shown in the breadcrumb bar.
-    pub fn display_name(self) -> &'static str {
-        match self {
-            TextKind::Markdown => "Markdown",
-            TextKind::Plain => "Plain text",
-            TextKind::Code(language) => match language {
-                "rust" => "Rust",
-                "toml" => "TOML",
-                "json" => "JSON",
-                "javascript" => "JavaScript",
-                "typescript" => "TypeScript",
-                "tsx" => "TSX",
-                "python" => "Python",
-                "bash" => "Shell",
-                _ => "Code",
-            },
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditorKind {
     /// A built-in GPUI text editor.

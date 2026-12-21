@@ -26,7 +26,7 @@ use crate::extensions::view::Status;
 use crate::extensions::{ExtensionHost, ExtensionView, ExtensionViewEvent};
 use crate::icons;
 use crate::session::Session;
-use crate::theme::{self, CHAT_MAX, CHAT_MIN, CHAT_WIDTH, CRUMB_HEIGHT, TITLEBAR_HEIGHT, Tokens};
+use crate::theme::{self, CHAT_MAX, CHAT_MIN, CHAT_WIDTH, TITLEBAR_HEIGHT, Tokens};
 use crate::watcher::FileWatcher;
 
 mod new_file;
@@ -92,7 +92,6 @@ struct Tab {
     path: Option<PathBuf>,
     /// Name shown for an untitled file.
     untitled_name: String,
-    spec: EditorSpec,
     editor: TabEditor,
     chat: Entity<ChatPanel>,
     /// The file changed on disk while the tab had unsaved edits.
@@ -104,8 +103,6 @@ struct Tab {
     known_bytes: Option<Vec<u8>>,
     /// Person saves of an extension tab waiting for the editor's bytes, oldest first.
     pending_saves: VecDeque<oneshot::Sender<Result<bool>>>,
-    /// The editor's name in the breadcrumb bar, for an extension tab.
-    editor_label: SharedString,
     _subscription: Option<Subscription>,
     _chat_subscription: Subscription,
 }
@@ -439,7 +436,6 @@ impl MarginWindow {
     ) {
         let id = TabId(self.next_id);
         self.next_id += 1;
-        let mut editor_label = SharedString::default();
         let mut known_bytes = None;
         let (editor, subscription) = match spec.kind {
             EditorKind::Text(kind) => {
@@ -455,7 +451,6 @@ impl MarginWindow {
             }
             EditorKind::Extension(index) => match (ExtensionHost::editor(index, cx), &path) {
                 (Some(ext), Some(file)) => {
-                    editor_label = ext.label.clone().into();
                     known_bytes = std::fs::read(file).ok();
                     let file = file.clone();
                     let view = cx.new(|cx| ExtensionView::new(ext, file, window, cx));
@@ -514,14 +509,12 @@ impl MarginWindow {
             id,
             path,
             untitled_name,
-            spec,
             editor,
             chat,
             disk_changed: false,
             disk_stamp,
             known_bytes,
             pending_saves: VecDeque::new(),
-            editor_label,
             _subscription: subscription,
             _chat_subscription: chat_subscription,
         };
@@ -1412,8 +1405,18 @@ impl MarginWindow {
                 this.close_tab(id, window, cx);
             }));
 
+        // The tooltip shows the full path (an untitled tab, its name). There is no breadcrumb bar.
+        let full_path: SharedString = tab
+            .path
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| tab.name())
+            .into();
         div()
             .id(("tab", id.0))
+            .tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(full_path.clone()).build(window, cx)
+            })
             .relative()
             .h_full()
             .flex_none()
@@ -1456,44 +1459,6 @@ impl MarginWindow {
                     this.move_tab(dragged.id, to, cx);
                 }
             }))
-    }
-
-    fn render_crumbs(&self, tab: &Tab, t: &Tokens) -> impl IntoElement {
-        let mut parts: Vec<String> = Vec::new();
-        if let Some(parent) = tab
-            .path
-            .as_ref()
-            .and_then(|p| p.parent())
-            .and_then(|p| p.file_name())
-        {
-            parts.push(parent.to_string_lossy().into_owned());
-        }
-        parts.push(tab.name());
-        let last = parts.len() - 1;
-        let kind: SharedString = match tab.spec.kind {
-            EditorKind::Text(kind) => kind.display_name().into(),
-            EditorKind::Extension(_) => tab.editor_label.clone(),
-            EditorKind::Unsupported => SharedString::default(),
-        };
-        div()
-            .h(CRUMB_HEIGHT)
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .px(px(20.))
-            .border_b_1()
-            .border_color(t.border)
-            .text_size(px(12.))
-            .text_color(t.text_2)
-            .children(parts.into_iter().enumerate().flat_map(|(i, part)| {
-                let sep = (i > 0).then(|| div().text_color(t.text_3).child("›").into_any_element());
-                sep.into_iter().chain([div()
-                    .when(i == last, |this| this.text_color(t.text))
-                    .child(part)
-                    .into_any_element()])
-            }))
-            .child(div().ml_auto().child(kind))
     }
 
     fn render_banner(&self, tab: &Tab, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1862,7 +1827,6 @@ impl MarginWindow {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .child(self.render_crumbs(tab, &t))
                     .when(tab.disk_changed, |this| {
                         this.child(self.render_banner(tab, &t, cx))
                     })

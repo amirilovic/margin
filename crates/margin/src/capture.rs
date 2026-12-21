@@ -326,6 +326,23 @@ async fn run(
                     }
                 })?;
             }
+            "move" => {
+                // `x,y`: the pointer moves to window point x, y, for hover states and tooltips.
+                let (x, y) = arg
+                    .split_once(',')
+                    .ok_or_else(|| anyhow!("move needs x,y"))?;
+                let position = gpui::point(gpui::px(x.parse()?), gpui::px(y.parse()?));
+                cx.update_window(window, move |_, window, cx| {
+                    window.dispatch_event(
+                        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                            position,
+                            pressed_button: None,
+                            modifiers: gpui::Modifiers::default(),
+                        }),
+                        cx,
+                    );
+                })?;
+            }
             "codemenu" => {
                 let view = view.clone();
                 cx.update_window(window, move |_, _, cx| {
