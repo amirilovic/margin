@@ -788,7 +788,6 @@ impl ChatPanel {
                 });
                 if chip != self.selection {
                     self.selection = chip;
-                    self.show_context(cx);
                     cx.notify();
                 }
                 return;
@@ -828,16 +827,7 @@ impl ChatPanel {
 
     pub fn dismiss_selection(&mut self, cx: &mut Context<Self>) {
         self.dismissed = self.selection.clone();
-        self.show_context(cx);
         cx.notify();
-    }
-
-    /// An extension editor outlines the selection while its chip is in the composer.
-    fn show_context(&self, cx: &mut Context<Self>) {
-        if let Some(PanelEditor::Extension(view)) = &self.editor {
-            let show = self.selection_chip().is_some();
-            view.update(cx, |view, cx| view.set_show_context(show, cx));
-        }
     }
 
     /// Puts `text` in the composer, as if the person typed it.
@@ -896,10 +886,6 @@ impl ChatPanel {
             )),
             (context, _) => context,
         };
-        if let Some(editor) = self.editor.as_ref().and_then(PanelEditor::text) {
-            let range = context.as_ref().and(chip.as_ref()).map(|c| c.range.clone());
-            editor.update(cx, |editor, cx| editor.set_chat_context(range, cx));
-        }
         self.items.push(ChatItem::User {
             text: text.clone(),
             context: context

@@ -5,14 +5,10 @@ use std::ops::Range;
 
 use anyhow::{Result, bail};
 use gpui::{
-    Anchor, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    IntoElement, ParentElement, Render, Styled, Subscription, Window, anchored, deferred, div,
-    point, prelude::FluentBuilder, px,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+    ParentElement, Render, Styled, Subscription, Window, div, px,
 };
-use gpui_component::input::{
-    Editor, EditorState, InputEvent, RangeDecoration, RangeDecorationCollection,
-    RangeDecorationStyle, RopeExt, TabSize,
-};
+use gpui_component::input::{Editor, EditorState, InputEvent, TabSize};
 
 use super::{TextDocument, TextKind};
 use crate::theme::{self, PROSE_WIDTH};
@@ -28,10 +24,7 @@ pub struct TextEditor {
     /// The text as last loaded from or written to disk.
     saved: String,
     dirty: bool,
-    /// The range the chat refers to, drawn with the `context` colour.
-    chat_context: Option<RangeDecorationCollection>,
     _subscription: Subscription,
-    _observe_state: Subscription,
 }
 
 impl EventEmitter<TextEditorEvent> for TextEditor {}
@@ -71,21 +64,12 @@ impl TextEditor {
                 this.refresh_dirty(cx);
             }
         });
-        // The "In chat" label is placed from the editor's layout, so redraw
-        // it when the editor scrolls or reflows.
-        let observe_state = cx.observe(&state, |this: &mut Self, _, cx| {
-            if this.chat_context.is_some() {
-                cx.notify();
-            }
-        });
         Self {
             kind,
             state,
             saved: text,
             dirty: false,
-            chat_context: None,
             _subscription: subscription,
-            _observe_state: observe_state,
         }
     }
 
@@ -109,44 +93,6 @@ impl TextEditor {
     /// The text as last loaded from or written to disk.
     pub fn saved_text(&self) -> &str {
         &self.saved
-    }
-
-    /// Marks `range` as the range the chat refers to, or clears the mark.
-    /// The range follows later edits.
-    pub fn set_chat_context(&mut self, range: Option<Range<usize>>, cx: &mut Context<Self>) {
-        let t = theme::tokens(cx);
-        let decorations = match range {
-            Some(range) if range.start < range.end => vec![
-                RangeDecoration::new(range.clone())
-                    .with_style(RangeDecorationStyle::Fill)
-                    .with_color(t.context),
-                RangeDecoration::new(range)
-                    .with_style(RangeDecorationStyle::Frame)
-                    .with_color(t.context_line),
-            ],
-            _ => Vec::new(),
-        };
-        match &self.chat_context {
-            Some(collection) => collection.set(decorations, cx),
-            None if decorations.is_empty() => {}
-            None => {
-                let collection = self.state.update(cx, |state, cx| {
-                    state.create_range_decorations_collection(decorations, cx)
-                });
-                self.chat_context = Some(collection);
-            }
-        }
-        cx.notify();
-    }
-
-    /// The range the chat refers to, moved by edits since it was set.
-    pub fn chat_context(&self, cx: &App) -> Option<Range<usize>> {
-        self.chat_context
-            .as_ref()?
-            .get_ranges(cx)
-            .into_iter()
-            .next()
-            .filter(|r| r.start < r.end)
     }
 
     /// Records that the current text is now on disk.
@@ -219,46 +165,14 @@ impl Focusable for TextEditor {
     }
 }
 
-impl TextEditor {
-    /// The small "In chat" label above the top-right corner of the range the
-    /// chat refers to, placed from the editor's last layout.
-    fn render_context_label(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        let range = self.chat_context(cx)?;
-        let state = self.state.read(cx);
-        let row = state.text().offset_to_point(range.start).row;
-        let bounds = state.row_bounds(row)?;
-        let t = theme::tokens(cx);
-        let label = div()
-            .px(px(5.))
-            .py(px(1.))
-            .rounded(px(4.))
-            .bg(t.bg_editor)
-            .border_1()
-            .border_color(t.context_line)
-            .text_size(px(11.))
-            .line_height(px(14.))
-            .font_family(t.ui_font.clone())
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(t.context_line)
-            .child("In chat");
-        Some(deferred(
-            anchored()
-                .anchor(Anchor::BottomRight)
-                .position(point(bounds.right() - px(8.), bounds.top() - px(2.)))
-                .child(label),
-        ))
-    }
-}
-
 impl Render for TextEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let label = self.render_context_label(cx);
         let t = theme::tokens(cx);
         let editor = Editor::new(&self.state)
             .bordered(false)
             .appearance(false)
             .h_full();
-        let body = match self.kind {
+        match self.kind {
             // Prose in a centred column at a readable width.
             TextKind::Markdown | TextKind::Plain => div()
                 .size_full()
@@ -283,8 +197,7 @@ impl Render for TextEditor {
                 .bg(t.bg_editor)
                 .pt(px(8.))
                 .child(editor.text_size(px(12.5)).line_height(px(20.))),
-        };
-        body.when_some(label, |this, label| this.child(label))
+        }
     }
 }
 

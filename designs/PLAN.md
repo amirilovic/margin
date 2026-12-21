@@ -34,6 +34,8 @@ This file is the source of truth for the first implementation round. Read it wit
 | T6 WordCraft documents | `ext/wordcraft` | 4 | with T5; final checks after T5 is merged |
 | T7 GridCraft spreadsheets | `ext/gridcraft` | 4 | with T5; final checks after T5 is merged |
 | T8 DeckCraft presentations | `ext/deckcraft` | 4 | with T5; final checks after T5 is merged |
+| T9 App bundle, icon and extensions installed on demand | `app/install` | 5 | after T5 is merged; final checks after T6 to T8 |
+| T10 Chat polish: working dots and collapsed tool calls | `app/chat-polish` | 3 | now |
 
 Each task works in its own git worktree on its branch, commits there and reports to the coordinator. The coordinator reviews and merges into `main`. There is no remote.
 
@@ -237,9 +239,14 @@ Scope:
 8. New file button. A "+" button sits right after the last tab in the title bar. It opens a menu of every file type Margin can create, each with its icon and extension:
    - Built in: Markdown (`.md`), Plain text (`.txt`), and a "Code file" submenu with the languages the code editor highlights (Rust, TOML, JSON, JavaScript, TypeScript, Python, Shell).
    - From extensions: each extension declares what it creates in `margin-extension.json` (a `create` list with a label, an extension and how to make an empty file: a template file shipped with the extension, or an empty `init` the editor fills in). FigCraft declares Board (`.figcraft`).
+   The "+" shows only when at least one tab is open. With no tabs, the first-launch screen's New file entry does the same job, and the title bar shows only the window controls and the title.
    Choosing a type shows the macOS Save panel (name and folder, with "Untitled" and the extension filled in), creates the file on disk, and opens it in a new tab with its own chat. A tab is always a file on disk, so auto-save and history work from the first agent turn. ⌘N opens the same menu. Document the `create` field in `PROTOCOL.md`.
 
 9. FigCraft design files too, not only boards. A `.figcraft` file of the design kind, and a Figma `.fig` file, open in the same extension. A design tab keeps what design work needs: the canvas, the toolbar, the Layers panel on the left and the Design panel on the right (with FigCraft's own Prototype and Inspect tabs inside it). It drops the same app chrome as boards: FigCraft's file tabs, home, "+", the rail entries that open other files or libraries outside this file, FigCraft's AI agent, Share and avatars. `.fig` works like `.jam`: FigCraft opens it, and the first save writes `<name>.figcraft` next to it. The "+" menu offers both Board and Design file.
+
+10. No breadcrumb bar. Remove the bar above the editor (folder › file name, and the language or editor name on its right) from every editor: Markdown, code, plain text, the no-editor placeholder, the install card and extension editors. The editor starts right under the title bar. The tab's tooltip shows the full path instead.
+
+11. Nothing drawn over editors, no file chip. Remove the "In chat" outline and label that Margin draws on the editor for the chat's context, in every editor (the Markdown and code decoration from T3b and the overlay at `viewRect` from T4). The person's selection shows only as the chip in the composer. Remove the file chip from the composer: the chat always refers to the file in its tab. Prompts still carry the file and the selection to the agent as before. `DESIGN.md` is updated to match.
 
 Acceptance scenarios:
 
@@ -250,7 +257,10 @@ Acceptance scenarios:
 - Given the board, then there is no way to reach FigCraft's own AI agent, and Margin's chat can still add and connect stickies as in T4.
 - Given a board tab has focus, when the person presses ⌘S, then Margin saves the board (the dirty mark clears and the file on disk changes) and FigCraft opens no dialog or tab. The same keys still work in Markdown and code tabs and from the File menu.
 - Given the "+" button after the last tab, when the person clicks it or presses ⌘N, then a menu lists Markdown, Plain text, the code languages and Board, each with its icon. Choosing Board and a name in the Save panel creates `<name>.figcraft` on disk, which opens as an empty board in a new tab, and FigCraft opens it again.
+- Given no tab is open (the first-launch screen), then the title bar has no "+"; after the first file opens, the "+" appears after its tab, and closing the last tab hides it again.
 - Given the Save panel is cancelled, then no file and no tab are created.
+- Given any tab (Markdown, code, board, design, placeholder), then no breadcrumb bar shows above the editor, and hovering the tab shows the file's full path.
+- Given a selection in any editor, then the composer shows only the selection chip (no file chip), nothing is drawn over the editor, and the prompt still carries the file and the selection.
 - Given a design-kind `.figcraft` (for example FigCraft's mobile-app template), when it opens, then the tab shows the canvas, toolbar, Layers and Design panels, and none of FigCraft's tabs, home, AI agent, Share or avatars; the agent can change a layer through Margin's chat, and undo works.
 - Given a `.fig` file, then it opens as a design, and the first save writes `<name>.figcraft` next to it and leaves the `.fig` unchanged.
 - Given everything T4 covered (drag, type, save, the agent turn, undo, the selection chip, two board tabs, `.jam`, restart), then it still passes. Rerun T4's `board-scenarios.sh`.
@@ -281,6 +291,8 @@ Scope, for each editor:
 6. Formats the app opens but cannot write go to a sibling file on first save, as `.jam` does (for example `.rtf` or `.odt` to `.docx` if WordCraft can't write them; `.csv` stays `.csv` if GridCraft writes it).
 7. Selection: report it with `address`, `label` and `viewRect`, so the chip and the "In chat" outline work.
 
+8. T8 only: presentation mode. Starting a slideshow in DeckCraft (its ribbon's "From beginning" and "From current slide", F5 and ⇧F5, or ⌘↩) plays the slides full screen. DeckCraft has no window of its own inside Margin, so this needs a small generic host capability, `present`: the editor sends `present {on: true}` (and `false` when the show ends), and Margin puts the window into macOS full screen with only that tab's surface filling the display (no tabs, title bar, chat or cursor while idle), forwards input as usual, and restores the window exactly on exit. Esc, the end of the show, and DeckCraft's own "End show" leave it; Margin's own exit (Esc twice, or the window leaving full screen) tells the editor with `present {on: false}`. Slides advance with click, Space, arrows, Page Up and Down and the presenter remote's keys; transitions and animations play; slides render at the display's full resolution and scale. Presenter view on a second display is out of scope; if DeckCraft has one, it may show the presenter view in the tab while the slides play full screen only if that needs no second window, otherwise leave it out and say so. Document `present` in `PROTOCOL.md` so FigCraft's prototype mode can use it later. Keep the host change small and in its own commit; T5 is also changing `crates/margin/src/extensions/view.rs`.
+
 Acceptance scenarios, for each editor (use small real files: `/tmp/memtest/{doc.docx,sheet.xlsx,deck.pptx}`, Band's fixtures, or the app's samples):
 
 - Given a file of the type, when it opens, then the tab shows the document with the app's ribbon and panels and none of its app chrome or AI agent, in light and dark; first frame within 300 ms of a warm start.
@@ -292,3 +304,63 @@ Acceptance scenarios, for each editor (use small real files: `/tmp/memtest/{doc.
 - Given the process is killed, then the tab shows the stopped state and Restart reopens the file.
 - Given the "+" menu (after T5 is merged), then the entry creates an empty file of the type through the Save panel and opens it.
 - Given nothing changes for 10 s, then the process uses 0% CPU; record its footprint with one and with two files.
+- T8 only: given a deck with three slides, one transition and one animation, when the person starts the slideshow from the beginning, then the slides fill the screen at full resolution, Space and the arrows move through slides and the animation, the transition plays, and Esc returns to the same tab, window size and position, with the chat as it was. Starting from the current slide starts there. The agent cannot start a slideshow (the start commands are refused for the agent). Record frame times during a transition.
+
+---
+
+## T9 App bundle, icon and extensions installed on demand (step 5)
+
+Goal: Margin is a real Mac app that Aleksandar can open from Finder, with its own icon. A fresh Margin has no extensions. When a file needs one, Margin offers to install it and then shows the file.
+
+What exists: the extension host and manifests (T4, T5), the `create` field (T5), and the extensions in `extensions/figcraft`, `extensions/wordcraft`, `extensions/gridcraft` and `extensions/deckcraft` (T4 to T8). Today Margin loads extensions from `MARGIN_EXTENSIONS_DIR` only.
+
+Scope:
+
+1. App bundle. A script (`scripts/bundle.sh`) builds `dist/Margin.app`: the `margin` binary, `Info.plist` with bundle id `dev.margin.Margin`, version, the icon, and document types for every built-in format and every format an extension in the catalog opens, so Finder's Open With and double-click work. Launching from Finder must find agents: read the person's login-shell `PATH` once at start (the way Zed does), since the Finder `PATH` is short. Ad-hoc signing is enough for now.
+2. Icon. Design an original icon in Margin's visual language (`designs/DESIGN.md`): a macOS-style rounded square, a page with a margin rule, and the `context` purple as its only accent. Source as SVG in `designs/icon/`, rendered to the full `.iconset` sizes and packed with `iconutil` into `Margin.icns`. Show it as a PNG in the report.
+3. Catalog. A catalog file in the format `PROTOCOL.md` describes (one `index.json` listing each extension: id, name, version, description, the selectors it opens, its `create` entries, and per platform the archive URL and sha256). For now the catalog and archives are local, built by `scripts/package-extensions.sh` into `dist/catalog/` (one `.tar.gz` per extension with the manifest, `tools.json` and the executable for this Mac's architecture). Margin reads the catalog from a URL in its settings, defaulting to the local `dist/catalog/index.json` as a `file://` URL, so moving it to a web server later changes only the URL. No network fetches beyond that URL.
+4. Installed extensions live in `~/Library/Application Support/Margin/extensions/<id>/<version>/`. Margin loads installed extensions at start. `MARGIN_EXTENSIONS_DIR` still works for development and wins over installed ones.
+5. First start has no extensions. Opening a file whose type no installed editor handles, but the catalog does: the tab shows an install card in place of the editor (the extension's name, what it opens, its size, and Install), and nothing is spawned yet. Install downloads the archive, checks its sha256, unpacks into a temporary folder, moves it into place, then the tab opens the file with it. Failures (checksum, unpack, missing executable) show in the card with Retry. A file type nobody handles keeps the existing placeholder.
+6. The "+" menu lists built-in types and installed extensions' `create` entries, and then, under "More", the catalog's `create` entries for extensions not installed yet; choosing one installs it first.
+7. The Extensions dialog (screen 04) is out of scope except for one thing: a way to remove an installed extension, so the first-run path can be tested again. A menu item "Remove extension…" listing installed ones is enough.
+
+Acceptance scenarios:
+
+- Given `dist/Margin.app`, then Finder shows the Margin icon for the app, and the app starts from Finder with the first-launch screen.
+- Given a fresh Margin (empty Application Support folder), then no extension is installed.
+- Given that fresh Margin, when the person opens `budget.xlsx`, then the tab shows the install card for GridCraft; when they click Install, then GridCraft is installed and the spreadsheet shows in the same tab, with its chat. The same holds for `.docx`, `.pptx`, a board `.figcraft` and a design `.figcraft`, each installing its extension once.
+- Given a tampered archive (wrong sha256), then the card shows the error and nothing is installed.
+- Given the "+" menu on a fresh Margin, then Markdown, Plain text and the code types are listed, and Board, Design file, Document, Spreadsheet and Presentation are under "More"; choosing Spreadsheet installs GridCraft, asks for a name, creates the file and opens it.
+- Given a new file, when the person edits it and presses ⌘S, then the file on disk has the change. Check one built-in and one extension type.
+- Given Margin started from Finder, then the agent picker finds the agents installed in the person's shell `PATH`.
+- Given "Remove extension…", then the chosen extension is gone and its files show the install card again.
+
+Evidence: a real screen capture of the Finder icon and of the install card if the screen is unlocked, otherwise offscreen renders, plus the icon PNG.
+
+---
+
+## T10 Chat polish: working dots and collapsed tool calls (step 3)
+
+Goal: the chat reads like a conversation, not a log. Aleksandar's references are in `~/.local/state/margin/tasks/chat-polish/` (`ref-17.png` is today's "Working…" label, `ref-18.png` and `ref-19.png` show the collapsed and expanded tool group he wants).
+
+Where: `crates/margin/src/chat` (T3b's chat panel). Leave the composer's chips alone; T5 is removing the file chip there.
+
+Scope:
+
+1. Working indicator. Remove the "Working…" label. While a turn runs and nothing is streaming into the newest message, show three dots that pulse in turn (opacity, `text-3`), where the next text will appear. The animation runs only while a turn runs; an idle chat requests no frames and uses 0% CPU.
+2. Collapsed tool calls. Consecutive tool calls within an agent message collapse into one row with a short summary and a chevron: "Searched the web ›", "Read 3 files ›", "Edited the board ›", "Ran 2 commands ›", "Used 4 tools ›" for a mix. The summary comes from the ACP tool kinds (`search`, `read`, `edit`, `execute`, `fetch`, `think`, `other`) and counts. Text the agent writes between tool calls splits groups.
+3. Expanded, the group shows a bordered list with one row per call: the kind in `text-3`, then the call's title (the query, the path, the command), cut with an ellipsis, and its own chevron. Expanding a call shows its input and output, collapsed again by default.
+4. States: while a call in the group runs, the group row shows the three dots after its summary. A failed call shows a `danger` mark on its row and on the group row ("Searched the web · 1 failed ›"). Permission requests stay as their own cards, outside groups.
+5. Collapsed is the default, also for transcripts restored from disk. Expanded state is per group and need not survive a restart.
+6. The Edited card, thoughts and the person's messages stay as they are.
+
+Acceptance scenarios:
+
+- Given a turn is running and no text has arrived yet, then three pulsing dots show and no "Working…" label; when the turn ends, the dots go and the chat requests no more frames (0% CPU over 10 s).
+- Given the fake agent makes three web searches then writes text, then the chat shows one "Searched the web ›" row before the text; clicking it shows three rows with the queries; clicking one shows its input and output.
+- Given a mix of a read, an edit and a command, then one "Used 3 tools ›" row shows.
+- Given one call in a group fails, then the group row and that call's row show the failure.
+- Given the real Claude Code agent searches the web for an answer, then its searches collapse as in `ref-18.png`.
+- Given a restored transcript, then its tool groups show collapsed.
+
+Evidence: offscreen captures in light and dark of the dots, a collapsed group, an expanded group and an expanded call.

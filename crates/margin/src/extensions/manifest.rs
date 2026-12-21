@@ -35,6 +35,31 @@ pub struct FileEditor {
     pub executable: PathBuf,
     /// The tools from `tools.json`, as MCP tool objects.
     pub tools: Vec<Value>,
+    /// The file types the "+" menu creates with this editor.
+    pub create: Vec<CreateEntry>,
+}
+
+/// One file type an editor creates (`create` in the manifest): an entry in the "+" menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreateEntry {
+    /// What the menu says, for example "Board".
+    pub label: String,
+    /// The new file's extension, lowercase, without the dot. One the editor opens.
+    pub extension: String,
+    /// The file a new file starts as, inside the extension's folder. `None`: the new file is
+    /// empty, and the editor opens zero bytes as a new document of the type (`"init": "empty"`).
+    pub template: Option<PathBuf>,
+}
+
+impl CreateEntry {
+    /// The bytes a new file of this type starts with.
+    pub fn initial_bytes(&self) -> Result<Vec<u8>> {
+        match &self.template {
+            Some(template) => std::fs::read(template)
+                .with_context(|| format!("reading the template {}", template.display())),
+            None => Ok(Vec::new()),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -67,6 +92,22 @@ struct ManifestEditor {
     writes: Vec<String>,
     #[serde(default)]
     executable: std::collections::HashMap<String, String>,
+    /// The file types the editor creates, for the "+" menu.
+    #[serde(default)]
+    create: Vec<ManifestCreate>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ManifestCreate {
+    label: String,
+    extension: String,
+    /// A file in the extension's folder that a new file is a copy of.
+    #[serde(default)]
+    template: Option<String>,
+    /// `"empty"`: the new file has no bytes and the editor fills it in.
+    #[serde(default)]
+    init: Option<String>,
 }
 
 impl FileEditor {
@@ -181,6 +222,41 @@ pub fn load_extension(folder: &Path) -> Result<Vec<FileEditor>> {
             .filter_map(|w| w.strip_prefix("*."))
             .map(str::to_ascii_lowercase)
             .collect();
+        let mut create = Vec::new();
+        for entry in editor.create {
+            let extension = entry.extension.trim_start_matches('.').to_ascii_lowercase();
+            if !extensions.contains(&extension) {
+                log::warn!(
+                    "{} creates .{extension}, which it does not open; skipped",
+                    editor.id
+                );
+                continue;
+            }
+            let template = match (entry.template, entry.init.as_deref()) {
+                (Some(file), None) => {
+                    let template = folder.join(file);
+                    if !template.is_file() {
+                        log::warn!("{} is missing; {} skipped", template.display(), entry.label);
+                        continue;
+                    }
+                    Some(template)
+                }
+                (None, Some("empty")) => None,
+                _ => {
+                    log::warn!(
+                        "{}: create entry {} needs either a template or \"init\": \"empty\"",
+                        editor.id,
+                        entry.label
+                    );
+                    continue;
+                }
+            };
+            create.push(CreateEntry {
+                label: entry.label,
+                extension,
+                template,
+            });
+        }
         editors.push(FileEditor {
             id: format!("{}.{}", manifest.id, editor.id),
             extension: manifest.id.clone(),
@@ -190,6 +266,7 @@ pub fn load_extension(folder: &Path) -> Result<Vec<FileEditor>> {
             writes,
             executable,
             tools,
+            create,
         });
     }
     Ok(editors)
@@ -218,6 +295,8 @@ mod tests {
         let ext = dir.path().join("figcraft");
         std::fs::create_dir_all(ext.join("bin")).unwrap();
         std::fs::write(ext.join("bin/figcraft-margin"), b"").unwrap();
+        std::fs::create_dir_all(ext.join("templates")).unwrap();
+        std::fs::write(ext.join("templates/board.figcraft"), b"PK board").unwrap();
         std::fs::write(
             ext.join("tools.json"),
             r#"{"tools":[{"name":"get_node","annotations":{"readOnlyHint":true}}]}"#,
@@ -228,6 +307,10 @@ mod tests {
             r#"{"id":"figcraft","name":"FigCraft","version":"0.21.0","marginApi":1,
             "contributes":{"fileEditors":[{"id":"board","label":"Boards",
             "selector":["*.figcraft","*.JAM","Board"],"writes":["*.figcraft"],"binary":true,"tools":"tools.json",
+            "create":[{"label":"Board","extension":"figcraft","template":"templates/board.figcraft"},
+              {"label":"Jam","extension":"JAM","init":"empty"},
+              {"label":"Missing","extension":"figcraft","template":"templates/none.figcraft"},
+              {"label":"Other type","extension":"png","init":"empty"}],
             "executable":{"macos-arm64":"bin/figcraft-margin"}}]}}"#,
         )
         .unwrap();
@@ -240,6 +323,15 @@ mod tests {
         assert_eq!(editor.extensions, vec!["figcraft", "jam"]);
         assert_eq!(editor.file_names, vec!["Board"]);
         assert_eq!(editor.tools.len(), 1);
+        // Entries with a missing template or a type the editor does not open are skipped.
+        let created: Vec<_> = editor
+            .create
+            .iter()
+            .map(|c| (c.label.as_str(), c.extension.as_str()))
+            .collect();
+        assert_eq!(created, vec![("Board", "figcraft"), ("Jam", "jam")]);
+        assert_eq!(editor.create[0].initial_bytes().unwrap(), b"PK board");
+        assert!(editor.create[1].initial_bytes().unwrap().is_empty());
         assert!(editor.executable.ends_with("bin/figcraft-margin"));
         assert_eq!(
             editor.save_path(Path::new("/b/retro.jam")),
