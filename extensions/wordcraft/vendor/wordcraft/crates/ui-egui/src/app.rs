@@ -149,6 +149,7 @@ impl WordApp {
             font_catalog: None,
             recovery_seen: false,
             no_document: None,
+            embedded: false,
             parked: Default::default(),
             windows: windows::Windows::new(shown_document),
             closing: None,

@@ -39,6 +39,8 @@ pub mod control;
 pub mod credits;
 pub mod crop;
 pub mod dialogs;
+/// Margin's patch: one document inside a host's window, with no app chrome.
+pub mod embedded;
 pub mod documents;
 pub mod equation_tab;
 pub mod file_dialogs;
@@ -429,6 +431,8 @@ pub struct WordApp {
     /// so a window can tell a new result from one it already said even when the text is the same.
     print_gen: u64,
     pub canvas: canvas::CanvasState,
+    /// Margin's patch: the app is embedded in a host that owns the file and the window ([`embedded`]).
+    pub embedded: bool,
     /// The Restrict Editing pane (#412).
     pub(crate) restrict: restrict_pane::RestrictPane,
     /// The language-aware spelling and grammar task pane.

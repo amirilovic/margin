@@ -39,6 +39,9 @@ impl WordApp {
     /// Close, Envelopes, Labels and Finish & Merge on a document with unsaved changes first ask
     /// Save / Don't Save / Cancel, and the command runs once that is answered (`ui.saveChanges`).
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        if self.embedded && crate::embedded::blocked(id) {
+            return Err(crate::embedded::refusal(id));
+        }
         if id == "file.close"
             && let Some(result) = self.raise_closing()
         {
@@ -238,6 +241,9 @@ impl WordApp {
     }
 
     fn execute_command(&mut self, id: &str, params: Value, bitmap_if_empty: bool) -> Result<Value, String> {
+        if self.embedded && crate::embedded::blocked(id) {
+            return Err(crate::embedded::refusal(id));
+        }
         self.clear_command_targets(id);
         if let Some(error) = self.document_required_error(id) {
             return Err(error);

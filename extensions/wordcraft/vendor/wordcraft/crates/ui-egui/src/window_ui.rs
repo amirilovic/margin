@@ -142,6 +142,8 @@ impl WordApp {
             // App-wide.
             // A close operation walks every window's documents, so it outlives a window swap.
             closing: _,
+            // Margin's patch: embedded is app-wide.
+            embedded: _,
             session: _,
             services: _,
             host: _,
