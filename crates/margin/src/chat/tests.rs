@@ -85,6 +85,7 @@ impl Fixture {
         .unwrap();
         Settings {
             default_agent: Some("fake".into()),
+            ..Settings::default()
         }
         .save(&home)
         .unwrap();

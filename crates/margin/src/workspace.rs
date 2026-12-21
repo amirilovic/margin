@@ -29,6 +29,7 @@ use crate::session::Session;
 use crate::theme::{self, CHAT_MAX, CHAT_MIN, CHAT_WIDTH, TITLEBAR_HEIGHT, Tokens};
 use crate::watcher::FileWatcher;
 
+mod install;
 mod new_file;
 pub use new_file::{NewFileType, new_file_types};
 
@@ -52,6 +53,7 @@ actions!(
         ActivateTab8,
         ActivateTab9,
         ToggleHistory,
+        RemoveExtension,
     ]
 );
 
@@ -84,6 +86,9 @@ struct TabId(u64);
 enum TabEditor {
     Text(Entity<TextEditor>),
     Extension(Entity<ExtensionView>),
+    /// No loaded editor opens the file; the catalog extension with this id does. The tab shows
+    /// its install card.
+    Install(String),
     Unsupported,
 }
 
@@ -120,7 +125,7 @@ impl Tab {
         match &self.editor {
             TabEditor::Text(editor) => editor.read(cx).is_dirty(),
             TabEditor::Extension(view) => view.read(cx).is_dirty(),
-            TabEditor::Unsupported => false,
+            TabEditor::Install(_) | TabEditor::Unsupported => false,
         }
     }
 
@@ -128,7 +133,7 @@ impl Tab {
         match &self.editor {
             TabEditor::Text(editor) => Some(editor.focus_handle(cx)),
             TabEditor::Extension(view) => Some(view.focus_handle(cx)),
-            TabEditor::Unsupported => None,
+            TabEditor::Install(_) | TabEditor::Unsupported => None,
         }
     }
 }
@@ -191,6 +196,10 @@ pub struct MarginWindow {
     restoring: bool,
     /// The person chose how to handle unsaved tabs before quitting.
     quit_confirmed: bool,
+    /// The [`ExtensionHost::generation`] the tabs and the registry were last brought up to.
+    extensions_seen: u64,
+    /// The extension being installed for the "+" menu, by name, while it installs.
+    installing_for_new_file: Option<String>,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -225,6 +234,8 @@ impl MarginWindow {
             support_dir,
             restoring: true,
             quit_confirmed: false,
+            extensions_seen: ExtensionHost::generation(cx),
+            installing_for_new_file: None,
             _tasks: Vec::new(),
             _subscriptions: Vec::new(),
         };
@@ -286,6 +297,12 @@ impl MarginWindow {
                 }
             }));
         this._subscriptions
+            .push(
+                cx.observe_global_in::<ExtensionHost>(window, |this, window, cx| {
+                    this.extensions_changed(window, cx);
+                }),
+            );
+        this._subscriptions
             .push(cx.observe_window_appearance(window, |_, window, cx| {
                 theme::apply(theme::Appearance::from_window(window.appearance()), cx);
             }));
@@ -313,7 +330,7 @@ impl MarginWindow {
         let tab = self.tabs.get(self.active?)?;
         match &tab.editor {
             TabEditor::Text(editor) => Some(editor.clone()),
-            TabEditor::Extension(_) | TabEditor::Unsupported => None,
+            TabEditor::Extension(_) | TabEditor::Install(_) | TabEditor::Unsupported => None,
         }
     }
 
@@ -322,7 +339,7 @@ impl MarginWindow {
         let ix = self.tab_for_path(path)?;
         match &self.tabs[ix].editor {
             TabEditor::Text(editor) => Some(editor.clone()),
-            TabEditor::Extension(_) | TabEditor::Unsupported => None,
+            TabEditor::Extension(_) | TabEditor::Install(_) | TabEditor::Unsupported => None,
         }
     }
 
@@ -391,25 +408,46 @@ impl MarginWindow {
             self.activate(ix, window, cx);
             return Ok(());
         }
-        let head = match read_head(&path) {
+        let (spec, text) = self.editor_for(&path, cx)?;
+        self.watcher.watch(&path);
+        self.push_tab(Some(path), String::new(), spec, text, window, cx);
+        Ok(())
+    }
+
+    /// The editor for `path` and, for a text editor, the file's text.
+    fn editor_for(&self, path: &Path, cx: &App) -> Result<(EditorSpec, String)> {
+        let head = match read_head(path) {
             Ok(head) => Some(head),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
             Err(err) => return Err(err).with_context(|| format!("reading {}", path.display())),
         };
-        let mut spec = self.registry.resolve(&path, head.as_deref());
+        let mut spec = self.resolve(path, head.as_deref(), cx);
         // Only text editors need the whole file; a large binary is never read.
         let mut text = String::new();
         if head.is_some() && matches!(spec.kind, EditorKind::Text(_)) {
             let bytes =
-                std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+                std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
             match String::from_utf8(bytes) {
                 Ok(full) => text = full,
-                Err(_) => spec = self.registry.resolve(&path, Some(&[0])),
+                Err(_) => spec = self.resolve(path, Some(&[0]), cx),
             }
         }
-        self.watcher.watch(&path);
-        self.push_tab(Some(path), String::new(), spec, text, window, cx);
-        Ok(())
+        Ok((spec, text))
+    }
+
+    /// The registry's editor for `path`. When no editor claims the type, a catalog extension
+    /// that opens it comes before the plain text and no-editor fallbacks.
+    fn resolve(&self, path: &Path, head: Option<&[u8]>, cx: &App) -> EditorSpec {
+        if let Some(spec) = self.registry.resolve_claimed(path, head) {
+            return spec;
+        }
+        if let Some(entry) = ExtensionHost::catalog_entry_for(path, cx) {
+            return EditorSpec {
+                id: entry.id.into(),
+                kind: EditorKind::Install,
+            };
+        }
+        self.registry.resolve(path, head)
     }
 
     fn new_markdown_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -466,6 +504,7 @@ impl MarginWindow {
                 }
                 _ => (TabEditor::Unsupported, None),
             },
+            EditorKind::Install => (TabEditor::Install(spec.id.to_string()), None),
             EditorKind::Unsupported => (TabEditor::Unsupported, None),
         };
         let disk_stamp = path.as_deref().and_then(DiskStamp::of);
@@ -476,7 +515,7 @@ impl MarginWindow {
         let panel_editor = match &editor {
             TabEditor::Text(editor) => Some(PanelEditor::Text(editor.clone())),
             TabEditor::Extension(view) => Some(PanelEditor::Extension(view.clone())),
-            TabEditor::Unsupported => None,
+            TabEditor::Install(_) | TabEditor::Unsupported => None,
         };
         let chat_path = path.clone();
         let chat = cx.new(|cx| ChatPanel::new(chat_path, name, panel_editor, window, cx));
@@ -1819,6 +1858,7 @@ impl MarginWindow {
         let editor: AnyElement = match &tab.editor {
             TabEditor::Text(editor) => editor.clone().into_any_element(),
             TabEditor::Extension(view) => view.clone().into_any_element(),
+            TabEditor::Install(id) => self.render_install_card(ix, id, &t, cx),
             TabEditor::Unsupported => self.render_no_editor(tab, &t).into_any_element(),
         };
         let max_chat = (window.viewport_size().width.as_f32() - 320.).max(CHAT_MIN);
@@ -1935,6 +1975,9 @@ impl Render for MarginWindow {
             }))
             .on_action(cx.listener(|this, _: &Quit, window, cx| this.quit(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleHistory, _, cx| this.toggle_history(cx)))
+            .on_action(cx.listener(|this, _: &RemoveExtension, window, cx| {
+                this.prompt_remove_extension(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &ActivateTab1, w, cx| this.activate_number(1, w, cx)))
             .on_action(cx.listener(|this, _: &ActivateTab2, w, cx| this.activate_number(2, w, cx)))
             .on_action(cx.listener(|this, _: &ActivateTab3, w, cx| this.activate_number(3, w, cx)))
@@ -2389,6 +2432,7 @@ mod tests {
                 .map(|t| match &t.editor {
                     TabEditor::Text(editor) => EditorKind::Text(editor.read(cx).kind()),
                     TabEditor::Extension(_) => EditorKind::Extension(0),
+                    TabEditor::Install(_) => EditorKind::Install,
                     TabEditor::Unsupported => EditorKind::Unsupported,
                 })
                 .collect();
@@ -2484,7 +2528,9 @@ mod tests {
         view.update_in(cx, |this, window, cx| this.on_disk_change(&a, window, cx));
         let text = view.read_with(cx, |this, cx| match &this.tabs[0].editor {
             TabEditor::Text(editor) => editor.read(cx).text(cx),
-            TabEditor::Extension(_) | TabEditor::Unsupported => String::new(),
+            TabEditor::Extension(_) | TabEditor::Install(_) | TabEditor::Unsupported => {
+                String::new()
+            }
         });
         assert_eq!(text, "one, changed\n");
         view.read_with(cx, |this, _| assert!(!this.tabs[0].disk_changed));
@@ -2518,7 +2564,9 @@ mod tests {
         let text_of = |ix: usize, view: &Entity<MarginWindow>, cx: &mut VisualTestContext| {
             view.read_with(cx, |this, cx| match &this.tabs[ix].editor {
                 TabEditor::Text(editor) => editor.read(cx).text(cx),
-                TabEditor::Extension(_) | TabEditor::Unsupported => String::new(),
+                TabEditor::Extension(_) | TabEditor::Install(_) | TabEditor::Unsupported => {
+                    String::new()
+                }
             })
         };
 
@@ -2612,6 +2660,128 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(tab_names(&view, cx), ["a.md", "notes.md"]);
         view.read_with(cx, |this, _| assert_eq!(this.active, Some(0)));
+    }
+
+    fn editor_kinds(view: &Entity<MarginWindow>, cx: &mut VisualTestContext) -> Vec<String> {
+        view.read_with(cx, |this, _| {
+            this.tabs
+                .iter()
+                .map(|tab| match &tab.editor {
+                    TabEditor::Text(_) => "text".to_string(),
+                    TabEditor::Extension(_) => "extension".to_string(),
+                    TabEditor::Install(id) => format!("install {id}"),
+                    TabEditor::Unsupported => "none".to_string(),
+                })
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn a_file_only_the_catalog_opens_installs_in_its_tab_and_removal_brings_the_card_back(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::extensions::catalog;
+        init(cx);
+        let f = Fixture::new();
+        let catalog = catalog::packed_for_tests(f.dir.path(), "gridcraft", "0.20.0", true);
+        let installs = f.home.join("extensions");
+        cx.update(|cx| {
+            ExtensionHost::init_with(Vec::new(), cx);
+            ExtensionHost::set_catalog_for_tests(catalog, installs.clone(), cx);
+        });
+        let sheet = f.file("budget.xlsx", b"PK\x03\x04\0\0");
+        let csv = f.file("costs.csv", b"a,b\n1,2\n");
+        let notes = f.file("notes.md", b"# Notes\n");
+        let blob = f.file("blob.bin", &[0, 1, 2]);
+        let (view, cx, _tx) = open(cx, &f.home, vec![notes, sheet.clone(), csv.clone(), blob]);
+        // Nothing is installed: both files only GridCraft opens show its card, and a type nobody
+        // opens keeps the placeholder.
+        assert_eq!(
+            editor_kinds(&view, cx),
+            ["text", "install gridcraft", "install gridcraft", "none"]
+        );
+        assert!(!installs.join("gridcraft").exists());
+        // The + menu has the catalog's type under More.
+        let more: Vec<NewFileType> = cx.update(|_, cx| {
+            new_file_types(cx)
+                .into_iter()
+                .filter(|k| k.install.is_some())
+                .collect()
+        });
+        assert_eq!(more.len(), 1);
+        assert_eq!(more[0].label.as_ref(), "Spreadsheet");
+        assert_eq!(more[0].group, Some(new_file::MORE_GROUP));
+
+        // Install, as the card's button does. Both tabs follow, in place, and the active tab stays.
+        view.update_in(cx, |this, window, cx| this.activate(1, window, cx));
+        cx.update(|_, cx| drop(ExtensionHost::install("gridcraft", cx)));
+        cx.run_until_parked();
+        assert_eq!(
+            editor_kinds(&view, cx),
+            ["text", "extension", "extension", "none"]
+        );
+        assert_eq!(
+            tab_names(&view, cx),
+            ["notes.md", "budget.xlsx", "costs.csv", "blob.bin"]
+        );
+        view.read_with(cx, |this, _| assert_eq!(this.active, Some(1)));
+        assert!(
+            installs
+                .join("gridcraft/0.20.0/margin-extension.json")
+                .is_file()
+        );
+        let created: Vec<NewFileType> = cx.update(|_, cx| {
+            new_file_types(cx)
+                .into_iter()
+                .filter(|k| k.label.as_ref() == "Spreadsheet")
+                .collect()
+        });
+        assert_eq!(created.len(), 1);
+        assert_eq!((created[0].install.clone(), created[0].group), (None, None));
+
+        // Remove it: the card is back and the files are gone from the support folder.
+        view.update_in(cx, |this, window, cx| {
+            this.remove_extension("gridcraft", window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            editor_kinds(&view, cx),
+            ["text", "install gridcraft", "install gridcraft", "none"]
+        );
+        assert!(!installs.join("gridcraft").exists());
+        assert!(std::fs::read(&sheet).is_ok_and(|b| b.starts_with(b"PK")));
+    }
+
+    #[gpui::test]
+    fn a_tampered_archive_shows_the_error_and_installs_nothing(cx: &mut TestAppContext) {
+        use crate::extensions::catalog;
+        init(cx);
+        let f = Fixture::new();
+        let catalog = catalog::packed_for_tests(f.dir.path(), "gridcraft", "0.20.0", true);
+        // Someone changed the archive after the catalog was written.
+        let archive = f.dir.path().join("catalog/gridcraft-0.20.0.tar.gz");
+        let mut bytes = std::fs::read(&archive).unwrap();
+        bytes.extend_from_slice(b"tampered");
+        std::fs::write(&archive, bytes).unwrap();
+        let installs = f.home.join("extensions");
+        cx.update(|cx| {
+            ExtensionHost::init_with(Vec::new(), cx);
+            ExtensionHost::set_catalog_for_tests(catalog, installs.clone(), cx);
+        });
+        let sheet = f.file("budget.xlsx", b"PK\x03\x04\0\0");
+        let (view, cx, _tx) = open(cx, &f.home, vec![sheet]);
+        cx.update(|_, cx| drop(ExtensionHost::install("gridcraft", cx)));
+        cx.run_until_parked();
+        assert_eq!(editor_kinds(&view, cx), ["install gridcraft"]);
+        let status = cx.update(|_, cx| ExtensionHost::install_status("gridcraft", cx));
+        match status {
+            Some(crate::extensions::InstallStatus::Failed(message)) => {
+                assert!(message.contains("checksum"), "{message}")
+            }
+            other => panic!("expected a failed install, got {other:?}"),
+        }
+        assert!(cx.update(|_, cx| ExtensionHost::installed(cx)).is_empty());
+        assert_eq!(std::fs::read_dir(&installs).unwrap().count(), 0);
     }
 
     #[gpui::test]

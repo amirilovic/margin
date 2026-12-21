@@ -15,7 +15,7 @@ pub const EXTENSIONS_DIR_ENV: &str = "MARGIN_EXTENSIONS_DIR";
 pub const MANIFEST: &str = "margin-extension.json";
 
 /// The executable key for this Mac.
-const PLATFORM: &str = "macos-arm64";
+pub const PLATFORM: &str = "macos-arm64";
 
 /// One file editor an extension contributes, ready to start.
 #[derive(Clone, Debug)]
