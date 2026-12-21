@@ -2241,6 +2241,43 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn margin_shortcuts_are_never_forwarded_to_an_extension_editor(cx: &mut TestAppContext) {
+        init(cx);
+        cx.update(|cx| {
+            let owns = |key: &'static str| {
+                crate::extensions::view::margin_owns(&gpui::Keystroke::parse(key).unwrap(), cx)
+            };
+            for key in [
+                "cmd-s",
+                "cmd-shift-s",
+                "cmd-n",
+                "cmd-o",
+                "cmd-w",
+                "cmd-q",
+                "cmd-y",
+                "cmd-1",
+                "cmd-9",
+            ] {
+                assert!(owns(key), "{key} is Margin's");
+            }
+            // Editing keys and the editor's own shortcuts still reach it, even where a
+            // gpui-component input binds them in its own context.
+            for key in [
+                "a",
+                "backspace",
+                "left",
+                "cmd-a",
+                "cmd-z",
+                "cmd-c",
+                "shift-1",
+                "q",
+            ] {
+                assert!(!owns(key), "{key} goes to the editor");
+            }
+        });
+    }
+
     fn open<'a>(
         cx: &'a mut TestAppContext,
         home: &Path,

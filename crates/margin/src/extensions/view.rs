@@ -1027,7 +1027,13 @@ impl ExtensionView {
         });
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // Margin's own shortcuts (⌘S, ⌘N, ⌘W, ⌘1 and the rest) are Margin's, even when an action
+        // let the key through: the editor never sees them, so it can't save, open or switch
+        // files of its own.
+        if margin_owns(&event.keystroke, cx) {
+            return;
+        }
         // Text arrives through the input handler; this forwards the key itself, for editing keys
         // and shortcuts. Propagation continues so the IME still sees the key.
         self.send_input(InputEvent::KeyDown {
@@ -1037,12 +1043,22 @@ impl ExtensionView {
         });
     }
 
-    fn key_up(&mut self, event: &KeyUpEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn key_up(&mut self, event: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if margin_owns(&event.keystroke, cx) {
+            return;
+        }
         self.send_input(InputEvent::KeyUp {
             key: event.keystroke.key.clone(),
             mods: mods(&event.keystroke.modifiers),
         });
     }
+}
+
+/// Whether `keystroke` is bound to one of Margin's own actions, which the editor never gets.
+pub(crate) fn margin_owns(keystroke: &gpui::Keystroke, cx: &App) -> bool {
+    cx.all_bindings_for_input(std::slice::from_ref(keystroke))
+        .iter()
+        .any(|binding| binding.action().name().starts_with("margin::"))
 }
 
 /// The host keeps no copy of the document. It tracks only the marked (composing) text, which is
