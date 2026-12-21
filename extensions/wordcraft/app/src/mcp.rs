@@ -88,7 +88,9 @@ impl McpHost {
         {
             return Some(tool_reply(
                 &id,
-                &format!("{name}: not available in Margin. Margin opened this document in the tab and saves it after your turn."),
+                &format!(
+                    "{name}: not available in Margin. Margin opened this document in the tab and saves it after your turn."
+                ),
             ));
         }
         if let Some((id, command)) = file_command(&message) {
@@ -162,12 +164,18 @@ mod tests {
     #[test]
     fn refuses_file_commands_in_execute_and_batch() {
         let save = call("execute", json!({"command": "file.save", "params": {}}));
-        assert_eq!(file_command(&save), Some((json!(3), "file.save".to_string())));
+        assert_eq!(
+            file_command(&save),
+            Some((json!(3), "file.save".to_string()))
+        );
         let batch = call(
             "batch",
             json!({"commands": [{"command": "text.insert", "params": {"text": "x"}}, {"command": "file.exportPdf"}]}),
         );
-        assert_eq!(file_command(&batch).map(|(_, c)| c), Some("file.exportPdf".into()));
+        assert_eq!(
+            file_command(&batch).map(|(_, c)| c),
+            Some("file.exportPdf".into())
+        );
         let edit = call("execute", json!({"command": "format.bold"}));
         assert_eq!(file_command(&edit), None);
         let props = call("execute", json!({"command": "file.properties"}));
@@ -180,7 +188,8 @@ mod tests {
             tool_call(&call("open_document", json!({}))),
             Some((json!(3), "open_document".into()))
         );
-        let note = json!({"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "get_text"}});
+        let note =
+            json!({"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "get_text"}});
         assert_eq!(tool_call(&note), None);
     }
 }

@@ -60,7 +60,8 @@ fn inspect(file: &str) -> anyhow::Result<()> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let doc = wordcraft_engine::io::open_bytes(&name, &bytes).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let doc =
+        wordcraft_engine::io::open_bytes(&name, &bytes).map_err(|e| anyhow::anyhow!("{e}"))?;
     for (index, block) in doc.body.iter().enumerate() {
         let Some(para) = block.as_para() else {
             println!("{}", json!({"index": index, "type": "table"}));

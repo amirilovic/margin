@@ -128,7 +128,10 @@ impl WordcraftEditor {
         if WRITES.contains(&ext.as_str()) {
             self.name.clone()
         } else {
-            let stem = self.name.rsplit_once('.').map_or(self.name.as_str(), |(s, _)| s);
+            let stem = self
+                .name
+                .rsplit_once('.')
+                .map_or(self.name.as_str(), |(s, _)| s);
             format!("{stem}.docx")
         }
     }
@@ -279,7 +282,8 @@ fn selection(app: &mut WordApp, ctx: &egui::Context) -> Option<Selection> {
     let sel = app.session.sel.clone();
     let address = serde_json::to_string(&sel).ok()?;
     let body = |p: &wordcraft_doc::Pos| {
-        (p.story == wordcraft_doc::StoryRef::Body).then(|| p.path.0.first().copied().unwrap_or(0) as usize)
+        (p.story == wordcraft_doc::StoryRef::Body)
+            .then(|| p.path.0.first().copied().unwrap_or(0) as usize)
     };
     let (first, last) = match (body(&sel.anchor), body(&sel.focus)) {
         (Some(a), Some(f)) => (a.min(f), a.max(f)),
@@ -302,7 +306,11 @@ fn selection(app: &mut WordApp, ctx: &egui::Context) -> Option<Selection> {
             .and_then(wordcraft_doc::Block::as_para);
         // A heading (outline levels 1 to 9) or the title goes by its own text.
         let heading = para.and_then(|p| {
-            let outline = doc.styles.resolve_para(&p.props).outline_level.is_some_and(|level| level < 9);
+            let outline = doc
+                .styles
+                .resolve_para(&p.props)
+                .outline_level
+                .is_some_and(|level| level < 9);
             let title = p.props.style.as_deref().is_some_and(|s| s == "Title");
             (outline || title).then(|| p.plain_text())
         });
@@ -318,9 +326,12 @@ fn selection(app: &mut WordApp, ctx: &egui::Context) -> Option<Selection> {
     };
     let collapsed = sel.anchor == sel.focus;
     let text = if collapsed {
-        doc.block(wordcraft_doc::StoryRef::Body, &wordcraft_doc::Path::top(first))
-            .and_then(wordcraft_doc::Block::as_para)
-            .map(wordcraft_doc::Paragraph::plain_text)
+        doc.block(
+            wordcraft_doc::StoryRef::Body,
+            &wordcraft_doc::Path::top(first),
+        )
+        .and_then(wordcraft_doc::Block::as_para)
+        .map(wordcraft_doc::Paragraph::plain_text)
     } else {
         Some(app.session.selected_text())
     };
@@ -339,10 +350,7 @@ fn selection(app: &mut WordApp, ctx: &egui::Context) -> Option<Selection> {
     let mut page_union: Option<(usize, egui::Rect)> = None;
     let mut view: Option<egui::Rect> = None;
     for (page, r) in &rects {
-        let rect = egui::Rect::from_min_max(
-            egui::pos2(r.x as f32, r.y as f32),
-            egui::pos2((r.x + r.w) as f32, (r.y + r.h) as f32),
-        );
+        let rect = egui::Rect::from_min_max(egui::pos2(r.x, r.y), egui::pos2(r.x + r.w, r.y + r.h));
         if page_union.is_none() {
             page_union = Some((*page, rect));
         } else if let Some((p, u)) = &mut page_union
