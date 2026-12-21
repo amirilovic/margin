@@ -38,7 +38,7 @@ pub struct DeckcraftEditor {
     /// The presentation as of each `save` that Margin has not answered yet, oldest first.
     sent: VecDeque<Arc<Presentation>>,
     /// The last encoding, kept while the presentation is the same, so a snapshot of an unchanged
-    /// presentation gives the same bytes.
+    /// presentation gives the same bytes. Right after `open` or `reload` it is the bytes opened.
     encoded: Option<(Arc<Presentation>, Vec<u8>)>,
 }
 
@@ -88,6 +88,13 @@ impl DeckcraftEditor {
             Ok(Some(uid)) => {
                 self.uid = Some(uid);
                 self.broken = false;
+                // Until it changes, the presentation is these bytes. DeckCraft's own encoding of
+                // an unchanged file differs from the file, so without this an undo to the opened
+                // state, or a snapshot of it, would not give the file's bytes back.
+                self.encoded = app
+                    .session
+                    .active()
+                    .map(|d| (d.doc.clone(), bytes.to_vec()));
                 Ok(())
             }
             Ok(None) => {
