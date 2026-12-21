@@ -1,0 +1,18 @@
+# Margin
+
+A macOS editor for any file type, built in Rust with GPUI. One tab is one file, and each file has its own chat with an ACP coding agent.
+
+Read before changing anything:
+
+- `designs/PLAN.md`: the current build plan and task briefs. Your task's brief is the source of truth.
+- `designs/DESIGN.md`: colours, type, spacing, components and the UI model.
+- `designs/PROTOCOL.md`: the editor protocol for extension editors.
+- `designs/*.png`: the mockups the UI must match.
+
+Conventions:
+
+- Workspace crates live in `crates/`, spikes in `spikes/`. Shared dependency versions go in `[workspace.dependencies]`.
+- GPUI is pinned to `=0.3.0` from crates.io, with `gpui_platform`'s `runtime_shaders` feature.
+- No `unwrap`, `expect` or `panic!` outside tests.
+- Gates: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
+- Prose in docs and commit messages: plain sentences, sentence-case headings, no em dashes.

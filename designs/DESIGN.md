@@ -1,0 +1,83 @@
+# Margin design system
+
+These designs are HTML mockups of the look. They are not GPUI components. The values below are what the Rust side should turn into a GPUI theme.
+
+The neutral colours come from the measured AppKit values in `~/Projects/band-extensions/extensions/macos-look/src/parts/10-tokens.css` (macOS 26.5, light and dark). Layout density follows Zed: a 13 px UI font, 28 px rows, hairline borders and no shadows inside the window.
+
+## Model
+
+The editor protocol, and what every editor must implement, is in `PROTOCOL.md`.
+
+
+One tab is one file, and one file has exactly one chat with one agent. There is no folder view, no file tree and no chat history. The tabs sit in the title bar next to the window controls. Below the tabs is the editor, with the file's chat in the right margin. Each tab has its own chat, so switching tabs switches the chat. There is no status bar. Extensions open as a dialog, because they are not a file.
+
+Agent edits apply immediately. No editor shows a diff, a proposal or Accept and Reject buttons. Each edit becomes one step in the file's history. The chat shows what changed with an Undo button, and the history popover (clock icon in the title bar, ⌘Y) lists every step by the user or the agent, with Undo per step and Restore for the opened version.
+
+Editors for most formats are the ArtCraft apps (GridCraft, WordCraft, DeckCraft, PhotoCraft, VectorCraft, PdfCraft and others from storytold), hosted inside Margin with their own toolbars and panels. Screens 02, 04, 06, 07 and 08 use cropped screenshots of the real apps from each repo's `docs/images`. Margin draws only the title bar with tabs, the chat margin, the context marker and its own dialogs. Markdown and code are Margin's built-in editors. Screen 10 is a `.blend` viewer, not a full editor. Margin draws the object list, the inspector and the viewport. You can orbit the view and select objects, and "Open in Blender" opens the file for full editing. The viewport image is cropped from the render panel of "Blender 4.3.2 screenshot.png" on Wikimedia Commons, released under CC0.
+
+## Colour
+
+Every surface and text colour exists in light and dark. Names are what the theme struct should call them.
+
+| Token | Light | Dark | Use |
+|---|---|---|---|
+| `bg-editor` | `#ffffff` | `#1e1e1e` | Editor canvas, chat transcript |
+| `bg-panel` | `#f6f6f6` | `#232325` | Chat composer, sheet headers |
+| `bg-titlebar` | `#ececec` | `#2a2a2c` | Title bar, which holds the tabs |
+| `bg-elevated` | `#fbfbfb` | `#2b2b2d` | Popovers, dialogs |
+| `fill` | `rgb(0 0 0 / .06)` | `rgb(255 255 255 / .07)` | Hover, quiet buttons, chips |
+| `fill-strong` | `rgb(0 0 0 / .10)` | `rgb(255 255 255 / .12)` | Pressed, selected row in an unfocused list |
+| `border` | `rgb(0 0 0 / .10)` | `rgb(255 255 255 / .10)` | Hairlines between panes |
+| `border-strong` | `rgb(0 0 0 / .16)` | `rgb(255 255 255 / .16)` | Inputs, popover outline |
+| `text` | `rgb(0 0 0 / .85)` | `rgb(255 255 255 / .85)` | Body |
+| `text-2` | `rgb(0 0 0 / .50)` | `rgb(255 255 255 / .55)` | Labels, metadata |
+| `text-3` | `rgb(0 0 0 / .30)` | `rgb(255 255 255 / .28)` | Placeholders, disabled, key hints |
+| `accent` | `#007aff` | `#0a84ff` | Focus ring, primary button, active tab marker |
+| `accent-text` | `#0068da` | `#419cff` | Links, accent text on a tinted fill |
+| `selection` | `rgb(0 122 255 / .18)` | `rgb(10 132 255 / .30)` | Text and cell selection in an editor |
+| `context` | `rgb(175 82 222 / .14)` | `rgb(191 90 242 / .24)` | A range the chat refers to (outline `#af52de` / `#bf5af2`) |
+| `ok` | `#1a7f37` | `#5bd17a` | Done marks on tool steps, passing tests |
+| `danger` | `#c9302c` | `#ff7b72` | Errors |
+| `warn` | `#b25e00` | `#ffb340` | Needs sign-in, needs attention |
+
+The context colour (purple) is the only colour Margin adds to the macOS palette. It marks what the agent is looking at, so it must never mean anything else. Blue stays the user's own selection and focus.
+
+## Type
+
+System fonts only. GPUI renders these through Core Text.
+
+| Token | Font | Size / line height | Weight |
+|---|---|---|---|
+| `ui` | SF Pro (`-apple-system`) | 13 / 18 | 400, 500 for active items |
+| `ui-small` | SF Pro | 12 / 16 | 400 |
+| `ui-tiny` | SF Pro | 11 / 14 | 500, used for section labels in sentence case |
+| `title` | SF Pro | 15 / 20 | 600, dialog and empty-state headings |
+| `display` | SF Pro | 22 / 28 | 600, first launch only |
+| `mono` | SF Mono (`ui-monospace`) | 12.5 / 20 | 400, code, cell values, key hints |
+| `prose` | SF Pro | 15 / 24 | 400, Markdown body in the editor |
+
+Labels are sentence case everywhere: "Open file", "Make this the default", never "Open File".
+
+## Spacing and size
+
+A 4 px grid: 2, 4, 6, 8, 12, 16, 24, 32.
+
+| Token | Value |
+|---|---|
+| Title bar and tab height | 38 |
+| Row height (lists, sheet rows) | 26 |
+| Control height | 26, small 22 |
+| Chat margin width | 400 (resizable, 320 to 560) |
+| Radius | 4 chips and cells, 6 controls, 8 cards and popovers, 12 dialogs |
+| Popover shadow | `0 12px 32px rgb(0 0 0 / .18)` light, `/ .50` dark. The only shadow in the app. |
+
+## Components
+
+- Pane borders are 1 px `border`. No gaps or cards between panes.
+- Tabs are the only navigation. They show the file icon and the name. The active tab has `bg-editor` and a 2 px `accent` line on top.
+- The chat has no header. The agent and model dropdown sits in the composer's footer and opens the agent picker. Changing the agent hands the same chat to the new agent.
+- Context chips in the composer use the `context` colour and the selection's label from the editor protocol (`Budget!F5:F14`, `Lines 14–18`, `Path · moon`).
+- A finished edit appears in the chat as one card: what was edited, its size, where it was saved, and History and Undo (⌘Z) buttons.
+- The range the chat refers to gets a 2 px `context` outline in the editor with a small "In chat" label. Margin draws it on top of any editor, including ArtCraft ones.
+- Key hints are `mono` 11 px in `text-3` with a 1 px `border-strong` outline and a radius of 4.
+- Buttons: primary is `accent` fill with white text, secondary is `fill` with `text`, both 26 px high with 10 px side padding.
