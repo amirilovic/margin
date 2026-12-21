@@ -1,0 +1,160 @@
+//! Margin: a macOS editor where each file has its own chat.
+
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::time::Instant;
+
+use gpui::{
+    App, AppContext, Bounds, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, point,
+    px, size,
+};
+use gpui_component::Root;
+
+use margin::workspace::{self, MarginWindow, NewMarkdownFile, OpenFile, Quit, Save, SaveAs};
+use margin::{ipc, session, theme};
+
+struct StderrLogger;
+
+impl log::Log for StderrLogger {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Info
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            let ms = START.get_or_init(Instant::now).elapsed().as_millis();
+            eprintln!(
+                "{ms:>6} ms {} {}: {}",
+                record.level(),
+                record.target(),
+                record.args()
+            );
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+static LOGGER: StderrLogger = StderrLogger;
+static START: OnceLock<Instant> = OnceLock::new();
+
+/// Turns a `file://` URL from an open-document event into a path.
+fn path_from_file_url(url: &str) -> Option<PathBuf> {
+    let rest = url.strip_prefix("file://")?;
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(byte) =
+                u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?, 16)
+        {
+            out.push(byte);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    Some(PathBuf::from(String::from_utf8(out).ok()?))
+}
+
+fn main() {
+    START.get_or_init(Instant::now);
+    let _ = log::set_logger(&LOGGER);
+    log::set_max_level(log::LevelFilter::Info);
+
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let paths: Vec<PathBuf> = std::env::args_os()
+        .skip(1)
+        .filter(|arg| !arg.to_string_lossy().starts_with("-psn_"))
+        .map(|arg| cwd.join(PathBuf::from(arg)))
+        .collect();
+    let support_dir = session::support_dir();
+
+    // Hand the files to a running Margin when there is one.
+    match ipc::send_to_running(&support_dir, &paths) {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(err) => log::warn!("could not reach a running Margin, starting a new one: {err:#}"),
+    }
+
+    let (open_tx, open_rx) = futures::channel::mpsc::unbounded::<Vec<PathBuf>>();
+    if let Err(err) = ipc::listen(&support_dir, open_tx.clone()) {
+        log::warn!("single-instance socket is off: {err:#}");
+    }
+
+    let app = gpui_platform::application();
+    let url_tx = open_tx;
+    app.on_open_urls(move |urls| {
+        let paths: Vec<PathBuf> = urls.iter().filter_map(|u| path_from_file_url(u)).collect();
+        if !paths.is_empty() {
+            let _ = url_tx.unbounded_send(paths);
+        }
+    });
+
+    app.run(move |cx: &mut App| {
+        gpui_component::init(cx);
+        theme::apply(theme::Appearance::from_window(cx.window_appearance()), cx);
+        workspace::bind_keys(cx);
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.set_menus(vec![
+            Menu::new("Margin").items([MenuItem::action("Quit Margin", Quit)]),
+            Menu::new("File").items([
+                MenuItem::action("New Markdown file", NewMarkdownFile),
+                MenuItem::action("Open file…", OpenFile),
+                MenuItem::separator(),
+                MenuItem::action("Save", Save),
+                MenuItem::action("Save as…", SaveAs),
+                MenuItem::action("Close tab", workspace::CloseTab),
+            ]),
+        ]);
+
+        let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Margin".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(13.), px(13.))),
+            }),
+            window_min_size: Some(size(px(720.), px(480.))),
+            ..Default::default()
+        };
+        let window = cx.open_window(options, move |window, cx| {
+            let view = cx.new(|cx| MarginWindow::new(support_dir, paths, open_rx, window, cx));
+            #[cfg(feature = "capture")]
+            if let Ok(steps) = std::env::var("MARGIN_CAPTURE") {
+                margin::capture::start(steps, view.downgrade(), window.window_handle(), cx);
+            }
+            cx.new(|cx| Root::new(view, window, cx))
+        });
+        cx.spawn(async move |_| {
+            if let Err(err) = window.await {
+                log::error!("cannot open the Margin window: {err:#}");
+            }
+        })
+        .detach();
+        cx.activate(true);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_file_urls() {
+        assert_eq!(
+            path_from_file_url("file:///Users/me/My%20Notes/a.md"),
+            Some(PathBuf::from("/Users/me/My Notes/a.md"))
+        );
+        assert_eq!(
+            path_from_file_url("file://localhost/tmp/b.rs"),
+            Some(PathBuf::from("/tmp/b.rs"))
+        );
+        assert_eq!(path_from_file_url("https://example.com"), None);
+    }
+}

@@ -1,0 +1,15 @@
+//! Margin's app shell: the window, tabs and built-in editors.
+
+// serde_json::json! for the syntax theme nests deeper than the default.
+#![recursion_limit = "256"]
+
+#[cfg(feature = "capture")]
+pub mod capture;
+pub mod chat;
+pub mod editors;
+pub mod icons;
+pub mod ipc;
+pub mod session;
+pub mod theme;
+pub mod watcher;
+pub mod workspace;

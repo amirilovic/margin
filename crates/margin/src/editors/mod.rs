@@ -1,0 +1,234 @@
+//! Built-in editors and the registry that picks one per file.
+//!
+//! The registry maps a file to an [`EditorSpec`]. Step 4 adds extension
+//! editors as another [`EditorKind`] and registers them the same way.
+
+mod text;
+
+use std::ops::Range;
+use std::path::Path;
+
+pub use text::{TextEditor, TextEditorEvent};
+
+/// The text a code editor should highlight, as a gpui-component language name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextKind {
+    Markdown,
+    Code(&'static str),
+    Plain,
+}
+
+impl TextKind {
+    /// The name shown in the breadcrumb bar.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            TextKind::Markdown => "Markdown",
+            TextKind::Plain => "Plain text",
+            TextKind::Code(language) => match language {
+                "rust" => "Rust",
+                "toml" => "TOML",
+                "json" => "JSON",
+                "javascript" => "JavaScript",
+                "typescript" => "TypeScript",
+                "tsx" => "TSX",
+                "python" => "Python",
+                "bash" => "Shell",
+                _ => "Code",
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditorKind {
+    /// A built-in GPUI text editor.
+    Text(TextKind),
+    /// No editor handles this file yet.
+    Unsupported,
+}
+
+/// What the registry picked for a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditorSpec {
+    /// Stable id of the editor, for logs and the session file.
+    pub id: &'static str,
+    pub kind: EditorKind,
+}
+
+struct Entry {
+    id: &'static str,
+    extensions: &'static [&'static str],
+    /// File names matched exactly, for files without an extension.
+    file_names: &'static [&'static str],
+    kind: EditorKind,
+}
+
+/// Maps file extensions to editors. Built-in entries come first; later
+/// registrations win, so an extension editor can take over a type.
+pub struct EditorRegistry {
+    entries: Vec<Entry>,
+}
+
+impl Default for EditorRegistry {
+    fn default() -> Self {
+        Self::builtin()
+    }
+}
+
+impl EditorRegistry {
+    pub fn builtin() -> Self {
+        let code = |id, extensions, language| Entry {
+            id,
+            extensions,
+            file_names: &[],
+            kind: EditorKind::Text(TextKind::Code(language)),
+        };
+        Self {
+            entries: vec![
+                Entry {
+                    id: "markdown",
+                    extensions: &["md", "markdown"],
+                    file_names: &[],
+                    kind: EditorKind::Text(TextKind::Markdown),
+                },
+                code("rust", &["rs"], "rust"),
+                code("toml", &["toml"], "toml"),
+                Entry {
+                    file_names: &["Cargo.lock"],
+                    ..code("toml-lock", &[], "toml")
+                },
+                code("json", &["json", "jsonc"], "json"),
+                code("javascript", &["js", "mjs", "cjs", "jsx"], "javascript"),
+                code("typescript", &["ts", "mts", "cts"], "typescript"),
+                code("tsx", &["tsx"], "tsx"),
+                code("python", &["py", "pyi"], "python"),
+                Entry {
+                    file_names: &[".bashrc", ".zshrc", ".profile", ".bash_profile"],
+                    ..code("shell", &["sh", "bash", "zsh"], "bash")
+                },
+            ],
+        }
+    }
+
+    /// Picks the editor for `path`. `bytes` is the file content when known;
+    /// a file no entry claims opens as plain text when it is valid UTF-8.
+    pub fn resolve(&self, path: &Path, bytes: Option<&[u8]>) -> EditorSpec {
+        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let extension = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase);
+        let hit = self.entries.iter().rev().find(|entry| {
+            entry.file_names.contains(&file_name)
+                || extension
+                    .as_deref()
+                    .is_some_and(|ext| entry.extensions.contains(&ext))
+        });
+        if let Some(entry) = hit {
+            // A built-in text editor cannot show binary content.
+            let is_text_editor = matches!(entry.kind, EditorKind::Text(_));
+            if !is_text_editor || bytes.is_none_or(is_text) {
+                return EditorSpec {
+                    id: entry.id,
+                    kind: entry.kind,
+                };
+            }
+        }
+        match bytes {
+            Some(bytes) if is_text(bytes) => EditorSpec {
+                id: "plain",
+                kind: EditorKind::Text(TextKind::Plain),
+            },
+            _ => EditorSpec {
+                id: "none",
+                kind: EditorKind::Unsupported,
+            },
+        }
+    }
+}
+
+/// UTF-8 without NUL bytes counts as text.
+pub fn is_text(bytes: &[u8]) -> bool {
+    !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok()
+}
+
+/// The narrow seam the agent core reads and edits a text document through.
+/// Offsets are UTF-8 byte offsets into the document text.
+pub trait TextDocument {
+    /// The whole current text, including unsaved edits.
+    fn text(&self, cx: &gpui::App) -> String;
+    /// The person's current selection. Empty when it is only a caret.
+    fn selection(&self, cx: &gpui::App) -> Range<usize>;
+    /// Replaces `range` with `text` as one undoable edit. Fails when the
+    /// range is out of bounds or splits a character.
+    fn replace_range(
+        &self,
+        range: Range<usize>,
+        text: &str,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) -> anyhow::Result<()>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kind(path: &str, bytes: Option<&[u8]>) -> EditorKind {
+        EditorRegistry::builtin()
+            .resolve(Path::new(path), bytes)
+            .kind
+    }
+
+    #[test]
+    fn markdown_and_code_by_extension() {
+        assert_eq!(kind("a.md", None), EditorKind::Text(TextKind::Markdown));
+        assert_eq!(
+            kind("A.MARKDOWN", None),
+            EditorKind::Text(TextKind::Markdown)
+        );
+        for (path, language) in [
+            ("x.rs", "rust"),
+            ("Cargo.toml", "toml"),
+            ("Cargo.lock", "toml"),
+            ("p.json", "json"),
+            ("a.js", "javascript"),
+            ("a.ts", "typescript"),
+            ("a.tsx", "tsx"),
+            ("a.py", "python"),
+            ("run.sh", "bash"),
+            (".zshrc", "bash"),
+        ] {
+            assert_eq!(
+                kind(path, None),
+                EditorKind::Text(TextKind::Code(language)),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_text_is_plain_and_binary_is_unsupported() {
+        assert_eq!(
+            kind("notes.txt", Some(b"hello")),
+            EditorKind::Text(TextKind::Plain)
+        );
+        assert_eq!(
+            kind("LICENSE", Some(b"MIT")),
+            EditorKind::Text(TextKind::Plain)
+        );
+        assert_eq!(
+            kind("budget.xlsx", Some(b"PK\x03\x04\0\0")),
+            EditorKind::Unsupported
+        );
+        assert_eq!(kind("budget.xlsx", None), EditorKind::Unsupported);
+        // A .rs file with binary content cannot open in the text editor.
+        assert_eq!(kind("x.rs", Some(&[0xff, 0x00])), EditorKind::Unsupported);
+    }
+
+    #[test]
+    fn invalid_utf8_is_not_text() {
+        assert!(!is_text(&[0xc3, 0x28]));
+        assert!(is_text("é".as_bytes()));
+    }
+}

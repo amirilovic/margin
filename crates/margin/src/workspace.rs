@@ -1,0 +1,1391 @@
+//! The Margin window: tabs in the title bar, the active tab's editor on the
+//! left and its chat panel on the right, or the first-launch screen when no
+//! tab is open.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result};
+use futures::StreamExt;
+use futures::channel::mpsc::UnboundedReceiver;
+use gpui::{
+    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, ExternalPaths, FocusHandle,
+    Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, MouseButton,
+    MouseDownEvent, MouseMoveEvent, ParentElement, PathPromptOptions, Point, PromptLevel, Render,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, actions, div,
+    prelude::FluentBuilder, px, relative,
+};
+
+use crate::chat::ChatPanel;
+use crate::editors::{
+    EditorKind, EditorRegistry, EditorSpec, TextEditor, TextEditorEvent, TextKind,
+};
+use crate::icons;
+use crate::session::Session;
+use crate::theme::{self, CHAT_MAX, CHAT_MIN, CHAT_WIDTH, CRUMB_HEIGHT, TITLEBAR_HEIGHT, Tokens};
+use crate::watcher::FileWatcher;
+
+actions!(
+    margin,
+    [
+        OpenFile,
+        NewMarkdownFile,
+        Save,
+        SaveAs,
+        CloseTab,
+        Quit,
+        ActivateTab1,
+        ActivateTab2,
+        ActivateTab3,
+        ActivateTab4,
+        ActivateTab5,
+        ActivateTab6,
+        ActivateTab7,
+        ActivateTab8,
+        ActivateTab9,
+    ]
+);
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("cmd-o", OpenFile, None),
+        KeyBinding::new("cmd-n", NewMarkdownFile, None),
+        KeyBinding::new("cmd-s", Save, None),
+        KeyBinding::new("cmd-shift-s", SaveAs, None),
+        KeyBinding::new("cmd-w", CloseTab, None),
+        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-1", ActivateTab1, None),
+        KeyBinding::new("cmd-2", ActivateTab2, None),
+        KeyBinding::new("cmd-3", ActivateTab3, None),
+        KeyBinding::new("cmd-4", ActivateTab4, None),
+        KeyBinding::new("cmd-5", ActivateTab5, None),
+        KeyBinding::new("cmd-6", ActivateTab6, None),
+        KeyBinding::new("cmd-7", ActivateTab7, None),
+        KeyBinding::new("cmd-8", ActivateTab8, None),
+        KeyBinding::new("cmd-9", ActivateTab9, None),
+    ]);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct TabId(u64);
+
+enum TabEditor {
+    Text(Entity<TextEditor>),
+    Unsupported,
+}
+
+struct Tab {
+    id: TabId,
+    /// `None` until an untitled file is saved.
+    path: Option<PathBuf>,
+    /// Name shown for an untitled file.
+    untitled_name: String,
+    spec: EditorSpec,
+    editor: TabEditor,
+    chat: Entity<ChatPanel>,
+    /// The file changed on disk while the tab had unsaved edits.
+    disk_changed: bool,
+    _subscription: Option<Subscription>,
+}
+
+impl Tab {
+    fn name(&self) -> String {
+        match &self.path {
+            Some(path) => file_name(path),
+            None => self.untitled_name.clone(),
+        }
+    }
+
+    fn is_dirty(&self, cx: &App) -> bool {
+        match &self.editor {
+            TabEditor::Text(editor) => editor.read(cx).is_dirty(),
+            TabEditor::Unsupported => false,
+        }
+    }
+
+    fn focus_handle(&self, cx: &App) -> Option<FocusHandle> {
+        match &self.editor {
+            TabEditor::Text(editor) => Some(editor.focus_handle(cx)),
+            TabEditor::Unsupported => None,
+        }
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+/// The payload while a tab is dragged in the title bar.
+#[derive(Clone)]
+struct DraggedTab {
+    id: TabId,
+    name: SharedString,
+    badge_letter: &'static str,
+    badge_color: gpui::Hsla,
+}
+
+impl Render for DraggedTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme::tokens(cx);
+        div()
+            .h(px(30.))
+            .px(px(14.))
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .bg(t.bg_editor)
+            .border_1()
+            .border_color(t.border_strong)
+            .rounded(px(6.))
+            .text_size(px(12.5))
+            .text_color(t.text)
+            .font_family(t.ui_font.clone())
+            .child(badge(self.badge_letter, self.badge_color))
+            .child(self.name.clone())
+    }
+}
+
+pub struct MarginWindow {
+    registry: EditorRegistry,
+    tabs: Vec<Tab>,
+    active: Option<usize>,
+    next_id: u64,
+    untitled_count: usize,
+    chat_width: f32,
+    resizing_chat: bool,
+    moving_window: bool,
+    focus: FocusHandle,
+    watcher: FileWatcher,
+    support_dir: PathBuf,
+    /// Set while restoring, so the half-built session is not written.
+    restoring: bool,
+    _tasks: Vec<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl MarginWindow {
+    pub fn new(
+        support_dir: PathBuf,
+        initial_paths: Vec<PathBuf>,
+        open_requests: UnboundedReceiver<Vec<PathBuf>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (watcher, mut changes) = FileWatcher::new();
+        let session = Session::load(&support_dir);
+        let mut this = Self {
+            registry: EditorRegistry::builtin(),
+            tabs: Vec::new(),
+            active: None,
+            next_id: 0,
+            untitled_count: 0,
+            chat_width: session
+                .chat_width
+                .unwrap_or(CHAT_WIDTH)
+                .clamp(CHAT_MIN, CHAT_MAX),
+            resizing_chat: false,
+            moving_window: false,
+            focus: cx.focus_handle(),
+            watcher,
+            support_dir,
+            restoring: true,
+            _tasks: Vec::new(),
+            _subscriptions: Vec::new(),
+        };
+
+        for path in &session.tabs {
+            if path.exists()
+                && let Err(err) = this.open_path(path, window, cx)
+            {
+                log::warn!("not restoring {}: {err:#}", path.display());
+            }
+        }
+        if let Some(active) = session.active
+            && active < this.tabs.len()
+        {
+            this.activate(active, window, cx);
+        }
+        this.restoring = false;
+        this.open_paths(initial_paths, window, cx);
+        if this.tabs.is_empty() {
+            this.focus.focus(window, cx);
+        }
+        this.save_session();
+
+        let watch_task = cx.spawn_in(window, async move |this, cx| {
+            while let Some(path) = changes.next().await {
+                let alive = this.update_in(cx, |this, window, cx| {
+                    this.on_disk_change(&path, window, cx);
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
+        let mut open_requests = open_requests;
+        let open_task = cx.spawn_in(window, async move |this, cx| {
+            while let Some(paths) = open_requests.next().await {
+                let alive = this.update_in(cx, |this, window, cx| {
+                    this.open_paths(paths, window, cx);
+                    window.activate_window();
+                    cx.activate(true);
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
+        this._tasks = vec![watch_task, open_task];
+        this._subscriptions
+            .push(cx.observe_window_appearance(window, |_, window, cx| {
+                theme::apply(theme::Appearance::from_window(window.appearance()), cx);
+            }));
+        let weak = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            weak.update(cx, |this, cx| this.quit(window, cx)).ok();
+            false
+        });
+        this
+    }
+
+    /// The active tab's text editor, when it has one. T3a and T3b reach the
+    /// document through this and the [`crate::editors::TextDocument`] seam.
+    pub fn active_text_editor(&self) -> Option<Entity<TextEditor>> {
+        let tab = self.tabs.get(self.active?)?;
+        match &tab.editor {
+            TabEditor::Text(editor) => Some(editor.clone()),
+            TabEditor::Unsupported => None,
+        }
+    }
+
+    // Opening
+
+    fn open_paths(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        for path in paths {
+            if let Err(err) = self.open_path(&path, window, cx) {
+                log::warn!("cannot open {}: {err:#}", path.display());
+                let message = format!("Margin can't open {}.", file_name(&path));
+                let detail = format!("{err:#}");
+                drop(window.prompt(PromptLevel::Warning, &message, Some(&detail), &["OK"], cx));
+            }
+        }
+    }
+
+    /// Opens `path` in a new tab, or focuses its tab when it is already open.
+    /// A path that does not exist yet opens as an empty file there.
+    pub fn open_path(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let path = absolute(path)?;
+        if path.is_dir() {
+            anyhow::bail!("{} is a folder; Margin opens files", path.display());
+        }
+        if let Some(ix) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.path.as_ref() == Some(&path))
+        {
+            self.activate(ix, window, cx);
+            return Ok(());
+        }
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => return Err(err).with_context(|| format!("reading {}", path.display())),
+        };
+        let spec = self.registry.resolve(&path, bytes.as_deref());
+        let text = bytes
+            .as_deref()
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .unwrap_or("")
+            .to_string();
+        self.watcher.watch(&path);
+        self.push_tab(Some(path), String::new(), spec, text, window, cx);
+        Ok(())
+    }
+
+    fn new_markdown_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.untitled_count += 1;
+        let name = if self.untitled_count == 1 {
+            "Untitled.md".to_string()
+        } else {
+            format!("Untitled {}.md", self.untitled_count)
+        };
+        let spec = EditorSpec {
+            id: "markdown",
+            kind: EditorKind::Text(TextKind::Markdown),
+        };
+        self.push_tab(None, name, spec, String::new(), window, cx);
+    }
+
+    fn push_tab(
+        &mut self,
+        path: Option<PathBuf>,
+        untitled_name: String,
+        spec: EditorSpec,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = TabId(self.next_id);
+        self.next_id += 1;
+        let (editor, subscription) = match spec.kind {
+            EditorKind::Text(kind) => {
+                let editor = cx.new(|cx| TextEditor::new(kind, text, window, cx));
+                let subscription =
+                    cx.subscribe(&editor, |this: &mut Self, _, event, cx| match event {
+                        TextEditorEvent::DirtyChanged(_) => {
+                            let _ = this;
+                            cx.notify();
+                        }
+                    });
+                (TabEditor::Text(editor), Some(subscription))
+            }
+            EditorKind::Unsupported => (TabEditor::Unsupported, None),
+        };
+        let tab = Tab {
+            id,
+            path,
+            untitled_name,
+            spec,
+            editor,
+            chat: cx.new(|_| ChatPanel::new("")),
+            disk_changed: false,
+            _subscription: subscription,
+        };
+        let name = tab.name();
+        tab.chat.update(cx, |chat, cx| chat.set_file_name(name, cx));
+        self.tabs.push(tab);
+        let ix = self.tabs.len() - 1;
+        self.activate(ix, window, cx);
+    }
+
+    fn prompt_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Open".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                this.update_in(cx, |this, window, cx| this.open_paths(paths, window, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    // Tabs
+
+    fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if ix >= self.tabs.len() {
+            return;
+        }
+        self.active = Some(ix);
+        if let Some(handle) = self.tabs[ix].focus_handle(cx) {
+            handle.focus(window, cx);
+        } else {
+            self.focus.focus(window, cx);
+        }
+        self.save_session();
+        cx.notify();
+    }
+
+    fn activate_number(&mut self, number: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // ⌘9 always means the last tab, as in browsers and Zed.
+        let ix = if number == 9 {
+            self.tabs.len().saturating_sub(1)
+        } else {
+            number - 1
+        };
+        self.activate(ix, window, cx);
+    }
+
+    fn index_of(&self, id: TabId) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.id == id)
+    }
+
+    fn move_tab(&mut self, id: TabId, to: usize, cx: &mut Context<Self>) {
+        let Some(from) = self.index_of(id) else {
+            return;
+        };
+        let active_id = self.active.map(|ix| self.tabs[ix].id);
+        let tab = self.tabs.remove(from);
+        let to = to.min(self.tabs.len());
+        self.tabs.insert(to, tab);
+        self.active = active_id.and_then(|id| self.index_of(id));
+        self.save_session();
+        cx.notify();
+    }
+
+    fn remove_tab(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.index_of(id) else { return };
+        let tab = self.tabs.remove(ix);
+        if let Some(path) = &tab.path {
+            self.watcher.unwatch(path);
+        }
+        if self.tabs.is_empty() {
+            self.active = None;
+            self.focus.focus(window, cx);
+            self.save_session();
+        } else {
+            let active = match self.active {
+                Some(a) if a > ix => a - 1,
+                Some(a) if a == ix => ix.min(self.tabs.len() - 1),
+                Some(a) => a,
+                None => 0,
+            };
+            self.activate(active, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Closes a tab, asking first when it has unsaved changes.
+    fn close_tab(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.index_of(id) else { return };
+        if !self.tabs[ix].is_dirty(cx) {
+            self.remove_tab(id, window, cx);
+            return;
+        }
+        let message = format!(
+            "Do you want to save the changes you made to {}?",
+            self.tabs[ix].name()
+        );
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &message,
+            Some("Your changes will be lost if you don't save them."),
+            &["Save", "Don't save", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(answer) = answer.await else { return };
+            match answer {
+                0 => {
+                    let Ok(save) =
+                        this.update_in(cx, |this, window, cx| this.save_tab(id, false, window, cx))
+                    else {
+                        return;
+                    };
+                    if let Ok(true) = save.await {
+                        this.update_in(cx, |this, window, cx| this.remove_tab(id, window, cx))
+                            .ok();
+                    }
+                }
+                1 => {
+                    this.update_in(cx, |this, window, cx| this.remove_tab(id, window, cx))
+                        .ok();
+                }
+                _ => {}
+            }
+        })
+        .detach();
+    }
+
+    // Saving
+
+    /// Saves a tab. Resolves to `true` when the file was written and `false`
+    /// when the person cancelled the Save As panel.
+    fn save_tab(
+        &mut self,
+        id: TabId,
+        save_as: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<bool>> {
+        let Some(ix) = self.index_of(id) else {
+            return Task::ready(Ok(false));
+        };
+        let TabEditor::Text(editor) = &self.tabs[ix].editor else {
+            return Task::ready(Ok(false));
+        };
+        let editor = editor.clone();
+        let existing = self.tabs[ix].path.clone().filter(|_| !save_as);
+        if let Some(path) = existing {
+            let result = self.write_tab(id, &editor, &path, cx).map(|_| true);
+            if let Err(err) = &result {
+                self.show_save_error(&path, err, window, cx);
+            }
+            return Task::ready(result);
+        }
+        let name = self.tabs[ix].name();
+        let directory = self.tabs[ix]
+            .path
+            .as_ref()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Documents")))
+            .unwrap_or_else(|| PathBuf::from("/"));
+        let rx = cx.prompt_for_new_path(&directory, Some(&name));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(path))) = rx.await else {
+                return Ok(false);
+            };
+            this.update_in(cx, |this, window, cx| {
+                let result = this.write_tab(id, &editor, &path, cx);
+                match result {
+                    Ok(()) => {
+                        this.set_tab_path(id, path, cx);
+                        Ok(true)
+                    }
+                    Err(err) => {
+                        this.show_save_error(&path, &err, window, cx);
+                        Err(err)
+                    }
+                }
+            })?
+        })
+    }
+
+    fn write_tab(
+        &mut self,
+        id: TabId,
+        editor: &Entity<TextEditor>,
+        path: &Path,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let text = editor.read(cx).text(cx);
+        std::fs::write(path, &text).with_context(|| format!("writing {}", path.display()))?;
+        editor.update(cx, |editor, cx| editor.mark_saved(text, cx));
+        if let Some(ix) = self.index_of(id) {
+            self.tabs[ix].disk_changed = false;
+        }
+        cx.notify();
+        Ok(())
+    }
+
+    fn set_tab_path(&mut self, id: TabId, path: PathBuf, cx: &mut Context<Self>) {
+        let Some(ix) = self.index_of(id) else { return };
+        let path = absolute(&path).unwrap_or(path);
+        if let Some(old) = self.tabs[ix].path.replace(path.clone()) {
+            self.watcher.unwatch(&old);
+        }
+        self.watcher.watch(&path);
+        let name = file_name(&path);
+        self.tabs[ix]
+            .chat
+            .update(cx, |chat, cx| chat.set_file_name(name, cx));
+        self.save_session();
+        cx.notify();
+    }
+
+    fn show_save_error(
+        &self,
+        path: &Path,
+        err: &anyhow::Error,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let message = format!("Margin couldn't save {}.", file_name(path));
+        let detail = format!("{err:#}");
+        drop(window.prompt(PromptLevel::Critical, &message, Some(&detail), &["OK"], cx));
+    }
+
+    fn save_active(&mut self, save_as: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.active else { return };
+        let id = self.tabs[ix].id;
+        self.save_tab(id, save_as, window, cx).detach();
+    }
+
+    /// Quits, asking first when any tab has unsaved changes.
+    fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dirty: Vec<TabId> = self
+            .tabs
+            .iter()
+            .filter(|t| t.is_dirty(cx))
+            .map(|t| t.id)
+            .collect();
+        if dirty.is_empty() {
+            self.save_session();
+            cx.quit();
+            return;
+        }
+        let message = if dirty.len() == 1 {
+            "You have unsaved changes in 1 file.".to_string()
+        } else {
+            format!("You have unsaved changes in {} files.", dirty.len())
+        };
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &message,
+            Some("Your changes will be lost if you don't save them."),
+            &["Save all", "Don't save", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(answer) = answer.await else { return };
+            match answer {
+                0 => {
+                    for id in dirty {
+                        let Ok(save) = this
+                            .update_in(cx, |this, window, cx| this.save_tab(id, false, window, cx))
+                        else {
+                            return;
+                        };
+                        if !matches!(save.await, Ok(true)) {
+                            return;
+                        }
+                    }
+                }
+                1 => {}
+                _ => return,
+            }
+            this.update(cx, |this, cx| {
+                this.save_session();
+                cx.quit();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    // Disk changes
+
+    fn on_disk_change(&mut self, changed: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.tabs.iter().position(|tab| {
+            tab.path
+                .as_deref()
+                .is_some_and(|path| same_file(path, changed))
+        }) else {
+            return;
+        };
+        let TabEditor::Text(editor) = &self.tabs[ix].editor else {
+            return;
+        };
+        let editor = editor.clone();
+        let Some(path) = self.tabs[ix].path.clone() else {
+            return;
+        };
+        let Ok(bytes) = std::fs::read(&path) else {
+            return;
+        };
+        let Ok(text) = String::from_utf8(bytes) else {
+            return;
+        };
+        if editor.read(cx).matches_saved(&text) {
+            // Our own save, or a touch that changed nothing.
+            return;
+        }
+        if editor.read(cx).is_dirty() {
+            self.tabs[ix].disk_changed = true;
+        } else {
+            editor.update(cx, |editor, cx| editor.reload(text, window, cx));
+            log::info!("reloaded {} after it changed on disk", path.display());
+        }
+        cx.notify();
+    }
+
+    fn reload_from_disk(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.index_of(id) else { return };
+        self.tabs[ix].disk_changed = false;
+        if let (TabEditor::Text(editor), Some(path)) = (&self.tabs[ix].editor, &self.tabs[ix].path)
+        {
+            match std::fs::read_to_string(path) {
+                Ok(text) => editor.update(cx, |editor, cx| editor.reload(text, window, cx)),
+                Err(err) => log::warn!("cannot reload {}: {err}", path.display()),
+            }
+        }
+        cx.notify();
+    }
+
+    fn keep_mine(&mut self, id: TabId, cx: &mut Context<Self>) {
+        if let Some(ix) = self.index_of(id) {
+            self.tabs[ix].disk_changed = false;
+        }
+        cx.notify();
+    }
+
+    // Session
+
+    fn save_session(&self) {
+        if self.restoring {
+            return;
+        }
+        let tabs: Vec<PathBuf> = self.tabs.iter().filter_map(|t| t.path.clone()).collect();
+        let active = self
+            .active
+            .and_then(|ix| self.tabs.get(ix))
+            .and_then(|tab| tab.path.as_ref())
+            .and_then(|path| tabs.iter().position(|p| p == path));
+        let session = Session {
+            tabs,
+            active,
+            chat_width: Some(self.chat_width),
+        };
+        if let Err(err) = session.save(&self.support_dir) {
+            log::warn!("cannot save the session: {err:#}");
+        }
+    }
+
+    // Rendering
+
+    fn render_titlebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme::tokens(cx).clone();
+        let has_tabs = !self.tabs.is_empty();
+        let bar = div()
+            .id("titlebar")
+            .h(TITLEBAR_HEIGHT)
+            .flex_none()
+            .flex()
+            .flex_row()
+            .bg(t.bg_titlebar)
+            .border_b_1()
+            .border_color(t.border);
+        // Room for the traffic lights, which also moves the window.
+        let lights = self.window_drag_area(div().id("lights").w(px(84.)).h_full().flex_none(), cx);
+        if !has_tabs {
+            let title = self.window_drag_area(
+                div()
+                    .id("title")
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.text)
+                    .child("Margin"),
+                cx,
+            );
+            return bar
+                .child(lights)
+                .child(title)
+                .child(div().w(px(84.)).flex_none())
+                .into_any_element();
+        }
+        let tabs: Vec<AnyElement> = (0..self.tabs.len())
+            .map(|ix| self.render_tab(ix, &t, cx).into_any_element())
+            .collect();
+        let filler = self
+            .window_drag_area(
+                div().id("titlebar-fill").flex_1().h_full().min_w(px(40.)),
+                cx,
+            )
+            .drag_over::<DraggedTab>(|style, _, _, _| style)
+            .on_drop(cx.listener(|this, dragged: &DraggedTab, _, cx| {
+                let end = this.tabs.len();
+                this.move_tab(dragged.id, end, cx);
+            }));
+        bar.child(lights)
+            .child(
+                div()
+                    .id("tabs")
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_row()
+                    .overflow_x_scroll()
+                    .border_l_1()
+                    .border_color(t.border)
+                    .children(tabs)
+                    .child(filler),
+            )
+            .into_any_element()
+    }
+
+    /// Lets the person drag the window by `element`, and zoom it with a
+    /// double click, as the native title bar does.
+    fn window_drag_area(
+        &self,
+        element: gpui::Stateful<Div>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        element
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, _| {
+                    if event.click_count == 2 {
+                        window.titlebar_double_click();
+                    } else {
+                        this.moving_window = true;
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.moving_window = false),
+            )
+            .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, window, _| {
+                if this.moving_window {
+                    this.moving_window = false;
+                    window.start_window_move();
+                }
+            }))
+    }
+
+    fn render_tab(&mut self, ix: usize, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {
+        let tab = &self.tabs[ix];
+        let id = tab.id;
+        let is_active = self.active == Some(ix);
+        let dirty = tab.is_dirty(cx);
+        let name: SharedString = tab.name().into();
+        let badge_path = tab
+            .path
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(&tab.untitled_name));
+        let b = icons::badge_for(&badge_path);
+        let dragged = DraggedTab {
+            id,
+            name: name.clone(),
+            badge_letter: b.letter,
+            badge_color: b.color,
+        };
+        let close_color = t.text_3;
+        let hover_text = t.text;
+        let fill = t.fill;
+        let close = div()
+            .id(("close", id.0))
+            .ml(px(4.))
+            .size(px(16.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.))
+            .text_size(px(11.))
+            .text_color(close_color)
+            .when(dirty, |this| {
+                this.child(div().size(px(7.)).rounded_full().bg(t.text_2))
+            })
+            .when(!dirty, |this| this.child("✕"))
+            .hover(move |style| style.bg(fill).text_color(hover_text))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.close_tab(id, window, cx);
+            }));
+
+        div()
+            .id(("tab", id.0))
+            .relative()
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(7.))
+            .pl(px(14.))
+            .pr(px(10.))
+            .border_r_1()
+            .border_color(t.border)
+            .text_size(px(12.5))
+            .text_color(if is_active { t.text } else { t.text_2 })
+            .when(is_active, |this| {
+                this.bg(t.bg_editor).child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(2.))
+                        .bg(t.accent),
+                )
+            })
+            .when(!is_active, |this| this.hover(move |style| style.bg(fill)))
+            .child(badge(b.letter, b.color))
+            .child(name)
+            .child(close)
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                if let Some(ix) = this.index_of(id) {
+                    this.activate(ix, window, cx);
+                }
+            }))
+            .on_drag(dragged, |dragged, _offset: Point<gpui::Pixels>, _, cx| {
+                cx.new(|_| dragged.clone())
+            })
+            .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(fill))
+            .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
+                if let Some(to) = this.index_of(id) {
+                    this.move_tab(dragged.id, to, cx);
+                }
+            }))
+    }
+
+    fn render_crumbs(&self, tab: &Tab, t: &Tokens) -> impl IntoElement {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(parent) = tab
+            .path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.file_name())
+        {
+            parts.push(parent.to_string_lossy().into_owned());
+        }
+        parts.push(tab.name());
+        let last = parts.len() - 1;
+        let kind = match tab.spec.kind {
+            EditorKind::Text(kind) => kind.display_name(),
+            EditorKind::Unsupported => "",
+        };
+        div()
+            .h(CRUMB_HEIGHT)
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(20.))
+            .border_b_1()
+            .border_color(t.border)
+            .text_size(px(12.))
+            .text_color(t.text_2)
+            .children(parts.into_iter().enumerate().flat_map(|(i, part)| {
+                let sep = (i > 0).then(|| div().text_color(t.text_3).child("›").into_any_element());
+                sep.into_iter().chain([div()
+                    .when(i == last, |this| this.text_color(t.text))
+                    .child(part)
+                    .into_any_element()])
+            }))
+            .child(div().ml_auto().child(kind))
+    }
+
+    fn render_banner(&self, tab: &Tab, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {
+        let id = tab.id;
+        div()
+            .h(px(36.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(20.))
+            .bg(t.bg_panel)
+            .border_b_1()
+            .border_color(t.border)
+            .text_size(px(12.5))
+            .text_color(t.text)
+            .child(format!("{} changed on disk.", tab.name()))
+            .child(
+                div()
+                    .text_color(t.text_2)
+                    .child("You have unsaved changes."),
+            )
+            .child(
+                div()
+                    .ml_auto()
+                    .flex()
+                    .gap(px(8.))
+                    .child(
+                        button("reload", "Reload", ButtonStyle::Secondary, t).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                this.reload_from_disk(id, window, cx)
+                            }),
+                        ),
+                    )
+                    .child(
+                        button("keep", "Keep mine", ButtonStyle::Ghost, t)
+                            .on_click(cx.listener(move |this, _, _, cx| this.keep_mine(id, cx))),
+                    ),
+            )
+    }
+
+    fn render_no_editor(&self, tab: &Tab, t: &Tokens) -> impl IntoElement {
+        let extension = tab
+            .path
+            .as_ref()
+            .and_then(|p| p.extension())
+            .map(|e| format!(".{}", e.to_string_lossy()))
+            .unwrap_or_else(|| "this type of".into());
+        div()
+            .size_full()
+            .bg(t.bg_editor)
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .line_height(px(20.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.text)
+                    .child(format!("No editor for {extension} files yet")),
+            )
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(t.text_2)
+                    .child("Margin has no editor installed for this file type yet."),
+            )
+    }
+
+    fn render_first_launch(&self, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {
+        let action_row = |id: &'static str,
+                          letter: &'static str,
+                          label: &'static str,
+                          key: &'static str,
+                          selected: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(px(6.))
+                .when(selected, |this| this.bg(t.selection))
+                .when(!selected, |this| this.hover(|s| s.bg(t.fill)))
+                .child(badge(letter, gpui::rgb(0x6e7781).into()))
+                .child(label)
+                .child(div().ml_auto().child(kbd(key, t)))
+        };
+        let card = div()
+            .w(px(372.))
+            .p(px(16.))
+            .rounded(px(10.))
+            .bg(t.bg_editor)
+            .border_1()
+            .border_color(t.accent)
+            // The 3 px focus halo around the active step.
+            .shadow(vec![gpui::BoxShadow {
+                color: t.accent.opacity(0.18),
+                offset: gpui::point(px(0.), px(0.)),
+                blur_radius: px(0.),
+                spread_radius: px(3.),
+                inset: false,
+            }])
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .mb(px(12.))
+                    .text_size(px(13.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(
+                        div()
+                            .size(px(20.))
+                            .rounded_full()
+                            .bg(t.accent)
+                            .text_color(gpui::white())
+                            .text_size(px(11.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child("1"),
+                    )
+                    .child("Open a file"),
+            )
+            .child(
+                action_row("open-file", "M", "Open file", "⌘O", true)
+                    .on_click(cx.listener(|this, _, window, cx| this.prompt_open(window, cx))),
+            )
+            .child(
+                action_row("new-md", "+", "New Markdown file", "⌘N", false).on_click(
+                    cx.listener(|this, _, window, cx| this.new_markdown_file(window, cx)),
+                ),
+            )
+            .child(
+                div()
+                    .id("drop-zone")
+                    .mt(px(10.))
+                    .h(px(150.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_dashed()
+                    .border_color(t.border_strong)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(4.))
+                    .text_color(t.text_3)
+                    .text_size(px(12.5))
+                    .child("Or drop a file here")
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .child(".md and code files open right away"),
+                    )
+                    .drag_over::<ExternalPaths>(|style, _, _, _| style),
+            );
+        div()
+            .id("first-launch")
+            .flex_1()
+            .bg(t.bg_editor)
+            .flex()
+            .justify_center()
+            .pt(px(72.))
+            .child(
+                div()
+                    .w(px(760.))
+                    .flex()
+                    .flex_col()
+                    .child(logo())
+                    .child(
+                        div()
+                            .text_size(px(22.))
+                            .line_height(px(28.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.text)
+                            .child("Welcome to Margin"),
+                    )
+                    .child(
+                        div()
+                            .mt(px(4.))
+                            .text_size(px(13.5))
+                            .text_color(t.text_2)
+                            .child("Open a file to start. Each file opens in its own tab with one chat beside it."),
+                    )
+                    .child(div().mt(px(28.)).flex().gap(px(16.)).child(card)),
+            )
+    }
+
+    fn render_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme::tokens(cx).clone();
+        let Some(ix) = self.active.filter(|ix| *ix < self.tabs.len()) else {
+            return self.render_first_launch(&t, cx).into_any_element();
+        };
+        let tab = &self.tabs[ix];
+        let editor: AnyElement = match &tab.editor {
+            TabEditor::Text(editor) => editor.clone().into_any_element(),
+            TabEditor::Unsupported => self.render_no_editor(tab, &t).into_any_element(),
+        };
+        let max_chat = (window.viewport_size().width.as_f32() - 320.).max(CHAT_MIN);
+        let chat_width = self.chat_width.min(max_chat);
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_row()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.render_crumbs(tab, &t))
+                    .when(tab.disk_changed, |this| {
+                        this.child(self.render_banner(tab, &t, cx))
+                    })
+                    .child(div().flex_1().min_h_0().child(editor)),
+            )
+            .child(
+                // The split handle: a hairline with a wider grab area.
+                div()
+                    .w(px(1.))
+                    .h_full()
+                    .flex_none()
+                    .bg(t.border)
+                    .relative()
+                    .child(
+                        div()
+                            .id("split")
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(px(-3.))
+                            .w(px(7.))
+                            .cursor_col_resize()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.resizing_chat = true;
+                                    cx.stop_propagation();
+                                }),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(chat_width))
+                    .flex_none()
+                    .h_full()
+                    .child(tab.chat.clone()),
+            )
+            .into_any_element()
+    }
+}
+
+impl Focusable for MarginWindow {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for MarginWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme::tokens(cx).clone();
+        let titlebar = self.render_titlebar(cx);
+        let body = self.render_body(window, cx);
+        div()
+            .id("margin")
+            .key_context("Margin")
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(t.bg_editor)
+            .text_color(t.text)
+            .font_family(t.ui_font.clone())
+            .text_size(px(13.))
+            .line_height(px(18.))
+            .when(self.resizing_chat, |this| this.cursor_col_resize())
+            .on_action(cx.listener(|this, _: &OpenFile, window, cx| this.prompt_open(window, cx)))
+            .on_action(cx.listener(|this, _: &NewMarkdownFile, window, cx| {
+                this.new_markdown_file(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &Save, window, cx| this.save_active(false, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SaveAs, window, cx| this.save_active(true, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                if let Some(ix) = this.active {
+                    let id = this.tabs[ix].id;
+                    this.close_tab(id, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Quit, window, cx| this.quit(window, cx)))
+            .on_action(cx.listener(|this, _: &ActivateTab1, w, cx| this.activate_number(1, w, cx)))
+            .on_action(cx.listener(|this, _: &ActivateTab2, w, cx| this.activate_number(2, w, cx)))
+            .on_action(cx.listener(|this, _: &ActivateTab3, w, cx| this.activate_number(3, w, cx)))
+            .on_action(cx.listener(|this, _: &ActivateTab4, w, cx| this.activate_number(4, w, cx)))
+            .on_action(cx.listener(|this, _: &ActivateTab5, w, cx| this.activate_number(5, w, cx)))
+            .on_action(cx.listener(|this, _: &ActivateTab6, w, cx| this.activate_number(6, w, cx)))
+            .on_action(cx.listener(|this, _: &ActivateTab7, w, cx| this.activate_number(7, w, cx)))
+            .on_action(cx.listener(|this, _: &ActivateTab8, w, cx| this.activate_number(8, w, cx)))
+            .on_action(cx.listener(|this, _: &ActivateTab9, w, cx| this.activate_number(9, w, cx)))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                if this.resizing_chat {
+                    let width = window.viewport_size().width.as_f32() - event.position.x.as_f32();
+                    this.chat_width = width.clamp(CHAT_MIN, CHAT_MAX);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.moving_window = false;
+                    if this.resizing_chat {
+                        this.resizing_chat = false;
+                        this.save_session();
+                    }
+                }),
+            )
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(t.selection))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.open_paths(paths.paths().to_vec(), window, cx);
+            }))
+            .child(titlebar)
+            .child(body)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ButtonStyle {
+    Secondary,
+    Ghost,
+}
+
+fn button(
+    id: &'static str,
+    label: &'static str,
+    style: ButtonStyle,
+    t: &Tokens,
+) -> gpui::Stateful<Div> {
+    let (bg, fg, hover) = match style {
+        ButtonStyle::Secondary => (t.fill_strong, t.text, t.fill_strong.opacity(1.5)),
+        ButtonStyle::Ghost => (gpui::transparent_black(), t.text_2, t.fill),
+    };
+    div()
+        .id(id)
+        .h(px(22.))
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .rounded(px(6.))
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .bg(bg)
+        .text_color(fg)
+        .hover(move |s| s.bg(hover))
+        .child(label)
+}
+
+fn kbd(label: &'static str, t: &Tokens) -> impl IntoElement {
+    div()
+        .px(px(4.))
+        .py(px(1.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(t.border_strong)
+        .font_family(t.mono_font.clone())
+        .text_size(px(10.5))
+        .line_height(relative(1.2))
+        .text_color(t.text_2)
+        .child(label)
+}
+
+fn badge(letter: &'static str, color: gpui::Hsla) -> impl IntoElement {
+    div()
+        .size(px(14.))
+        .flex_none()
+        .rounded(px(3.))
+        .bg(color)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(7.5))
+        .font_weight(FontWeight::BOLD)
+        .text_color(gpui::white())
+        .child(letter)
+}
+
+/// The Margin mark: a page with a purple margin bar, as in screen 05.
+fn logo() -> impl IntoElement {
+    div()
+        .size(px(44.))
+        .mb(px(16.))
+        .rounded(px(11.))
+        .bg(gpui::rgb(0x1c1c1e))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .relative()
+                .w(px(22.))
+                .h(px(26.))
+                .rounded(px(3.))
+                .bg(gpui::white())
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(24.))
+                        .top(px(4.))
+                        .w(px(6.))
+                        .h(px(18.))
+                        .rounded(px(2.))
+                        .bg(gpui::rgb(0xbf5af2)),
+                ),
+        )
+}
+
+/// Makes `path` absolute against the working directory, without resolving
+/// symlinks, so the tab shows the name the person used.
+fn absolute(path: &Path) -> Result<PathBuf> {
+    if path.is_absolute() {
+        Ok(path.to_path_buf())
+    } else {
+        Ok(std::env::current_dir()?.join(path))
+    }
+}
+
+/// Whether two paths name the same file. File events may report the
+/// canonical path (`/private/var/...`) for a file opened as `/var/...`.
+fn same_file(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
