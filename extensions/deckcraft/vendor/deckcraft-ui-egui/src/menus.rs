@@ -127,7 +127,10 @@ pub fn palette(app: &mut SlideApp, ctx: &egui::Context) {
             let r = ui.add(egui::TextEdit::singleline(&mut query).hint_text("Search commands…").desired_width(f32::INFINITY).font(theme::font(15.0)));
             r.request_focus();
             let q = query.to_lowercase();
-            let items = palette_items(&app.session, &q);
+            let mut items = palette_items(&app.session, &q);
+            if app.is_embedded() {
+                items.retain(|(id, ..)| crate::embedded::refused(id).is_none());
+            }
             let (down, up, enter) =
                 ui.input(|i| (i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::Enter)));
             let esc = crate::framework::escape_pressed(ui.ctx());

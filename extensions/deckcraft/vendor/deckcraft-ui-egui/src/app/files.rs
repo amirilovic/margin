@@ -455,6 +455,10 @@ impl SlideApp {
     }
 
     pub fn save_as_dialog(&mut self, format: &str) {
+        if self.embedded {
+            self.set_status("Save As is not available here: the app this presentation is open in handles files");
+            return;
+        }
         let name = self.session.active().map(|d| d.title()).unwrap_or_else(|| "Presentation".into());
         let ext = if format == "pptx" { "pptx" } else { "deckcraft" };
         let suggested = format!("{name}.{ext}");
@@ -496,6 +500,11 @@ impl SlideApp {
     }
 
     pub fn save(&mut self) {
+        // An embedded editor's host saves the file (crate::embedded).
+        if self.embedded {
+            self.embedded_save = true;
+            return;
+        }
         if self.services.host_save.is_some() {
             let _ = self.save_to_host(None);
             return;

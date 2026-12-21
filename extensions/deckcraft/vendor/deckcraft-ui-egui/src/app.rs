@@ -84,6 +84,8 @@ impl SlideApp {
             canvas_region: None,
             palette: None,
             integrated_titlebar: false,
+            embedded: false,
+            embedded_save: false,
             backstage: None,
             pending_urls: vec![],
             print_previews: files::PrintPreviews::default(),
@@ -186,6 +188,10 @@ impl SlideApp {
 
     /// Opens the File tab's view on `page` (keeping its state when it is already open).
     pub fn open_backstage(&mut self, page: backstage::Page) {
+        // An embedded editor has no File tab or start screen (crate::embedded).
+        if self.embedded {
+            return;
+        }
         let key = self.docs_key();
         match &mut self.backstage {
             Some(b) => b.go(page),
@@ -203,6 +209,10 @@ impl SlideApp {
     /// Keeps the File tab's view in step with the open presentations: it closes when one is
     /// opened, created or closed (the result shows), and it is the start screen when none is open.
     fn sync_backstage(&mut self) {
+        if self.embedded {
+            self.backstage = None;
+            return;
+        }
         let key = self.docs_key();
         let has_doc = self.session.active().is_some();
         let stale = self.backstage.as_ref().is_some_and(|b| b.docs != key);
@@ -315,7 +325,10 @@ impl SlideApp {
         self.sync_backstage();
         self.keyboard(&ctx);
         self.sync_backstage();
-        ribbon::title_bar(self, ui);
+        // An embedded editor's host draws the window's title and controls (crate::embedded).
+        if !self.embedded {
+            ribbon::title_bar(self, ui);
+        }
         if self.backstage.is_none() && self.session.active().is_some() {
             ribbon::show(self, ui);
             status::status_bar(self, ui);

@@ -18,6 +18,17 @@ impl SlideApp {
     /// Run a command by id (UI commands here, everything else in the engine). Errors show in the
     /// status bar and are returned.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        if self.embedded {
+            // The host handles files and windows (crate::embedded).
+            if let Some(why) = crate::embedded::refused(id) {
+                self.set_status(why.clone());
+                return Err(why);
+            }
+            if id == "file.save" && params.get("path").is_none_or(Value::is_null) {
+                self.embedded_save = true;
+                return Ok(json!({}));
+            }
+        }
         let r = if UI_COMMANDS.iter().any(|c| c.0 == id) {
             self.run_ui(id, &params)
         } else if id == "file.save" && self.services.host_save.is_some() && params.get("path").is_none() {
