@@ -15,6 +15,9 @@
 //! - `recall`: lists the earlier prompts of this session.
 //! - `echo`: replies with every text block of the prompt, joined by ` | `.
 //! - `slow`: waits up to 10 s, or until the turn is cancelled.
+//! - `search`: makes three web searches, 300 ms each, then answers. With `failing`, the second
+//!   search fails.
+//! - `tools`: reads a file, edits one and runs a command, 300 ms each, then answers.
 //! - `board`: calls the board tool `mermaid_to_board` with three connected steps, then waits
 //!   2 s before it answers, so a capture can see the edit while the turn runs.
 //!
@@ -400,6 +403,67 @@ async fn run_turn(
         std::fs::write(&path, text)?;
         tool_done(cx, session, "sh-1");
         "Appended a line through the shell.".into()
+    } else if lower.contains("search") {
+        let queries = [
+            "margin editor ACP agents",
+            "agent client protocol tool kinds",
+            "gpui animation frames idle cpu",
+        ];
+        for (n, query) in queries.iter().enumerate() {
+            let id = format!("search-{n}");
+            tool_call_with(
+                cx,
+                session,
+                &id,
+                &format!("\"{query}\""),
+                ToolKind::Search,
+                json!({ "query": query }),
+            );
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            if lower.contains("failing") && n == 1 {
+                tool_result(
+                    cx,
+                    session,
+                    &id,
+                    ToolCallStatus::Failed,
+                    "The search timed out.",
+                );
+            } else {
+                let found = format!("1. {query}: overview\n2. {query}: discussion");
+                tool_result(cx, session, &id, ToolCallStatus::Completed, &found);
+            }
+        }
+        "Here is what the three searches found.".into()
+    } else if lower.contains("tools") {
+        let calls = [
+            (
+                "read-1",
+                "Read notes.md",
+                ToolKind::Read,
+                json!({ "file_path": "notes.md" }),
+                "# Notes\nA first line.",
+            ),
+            (
+                "edit-1",
+                "Edit notes.md",
+                ToolKind::Edit,
+                json!({ "file_path": "notes.md", "old_string": "first", "new_string": "second" }),
+                "Edited notes.md.",
+            ),
+            (
+                "run-1",
+                "ls -la",
+                ToolKind::Execute,
+                json!({ "command": "ls -la" }),
+                "total 8\n-rw-r--r--  1 me  staff  24 notes.md",
+            ),
+        ];
+        for (id, title, kind, input, output) in calls {
+            tool_call_with(cx, session, id, title, kind, input);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            tool_result(cx, session, id, ToolCallStatus::Completed, output);
+        }
+        "Read, edited and listed the folder.".into()
     } else if lower.contains("board") {
         tool_call(
             cx,
@@ -528,6 +592,47 @@ fn tool_call(
                 .kind(kind)
                 .status(ToolCallStatus::InProgress),
         ),
+    );
+}
+
+/// Starts a tool call with its raw input.
+fn tool_call_with(
+    cx: &ConnectionTo<Client>,
+    session: &SessionId,
+    id: &str,
+    title: &str,
+    kind: ToolKind,
+    input: Value,
+) {
+    say(
+        cx,
+        session,
+        SessionUpdate::ToolCall(
+            ToolCall::new(id.to_string(), title.to_string())
+                .kind(kind)
+                .status(ToolCallStatus::InProgress)
+                .raw_input(input),
+        ),
+    );
+}
+
+/// Ends a tool call with `status` and a text output.
+fn tool_result(
+    cx: &ConnectionTo<Client>,
+    session: &SessionId,
+    id: &str,
+    status: ToolCallStatus,
+    output: &str,
+) {
+    say(
+        cx,
+        session,
+        SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+            id.to_string(),
+            ToolCallUpdateFields::new()
+                .status(status)
+                .content(vec![ContentBlock::Text(TextContent::new(output)).into()]),
+        )),
     );
 }
 

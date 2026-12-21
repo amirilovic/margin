@@ -32,6 +32,12 @@ pub enum TranscriptItem {
         title: String,
         kind: String,
         status: ToolStatus,
+        /// The call's input as text. Older transcripts have none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input: Option<String>,
+        /// The call's output as text. Older transcripts have none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
     },
     Plan {
         entries: Vec<PlanItem>,
@@ -104,19 +110,32 @@ impl ChatRecord {
                 title,
                 kind,
                 status,
+                input,
+                output,
             } => self.items.push(TranscriptItem::ToolCall {
                 id: id.clone(),
                 title: title.clone(),
                 kind: kind.clone(),
                 status: *status,
+                input: input.clone(),
+                output: output.clone(),
             }),
-            SessionEvent::ToolCallUpdate { id, title, status } => {
+            SessionEvent::ToolCallUpdate {
+                id,
+                title,
+                status,
+                kind,
+                input,
+                output,
+            } => {
                 for item in self.items.iter_mut().rev() {
                     if let TranscriptItem::ToolCall {
                         id: item_id,
                         title: item_title,
                         status: item_status,
-                        ..
+                        kind: item_kind,
+                        input: item_input,
+                        output: item_output,
                     } = item
                         && item_id == id
                     {
@@ -125,6 +144,15 @@ impl ChatRecord {
                         }
                         if let Some(s) = status {
                             *item_status = *s;
+                        }
+                        if let Some(k) = kind {
+                            *item_kind = k.clone();
+                        }
+                        if input.is_some() {
+                            *item_input = input.clone();
+                        }
+                        if output.is_some() {
+                            *item_output = output.clone();
                         }
                         break;
                     }
@@ -231,11 +259,16 @@ mod tests {
             title: "Edit".into(),
             kind: "edit".into(),
             status: ToolStatus::Pending,
+            input: Some("{\"line\": 2}".into()),
+            output: None,
         });
         rec.apply(&SessionEvent::ToolCallUpdate {
             id: "t1".into(),
             title: None,
             status: Some(ToolStatus::Completed),
+            kind: None,
+            input: None,
+            output: Some("Inserted.".into()),
         });
         rec.session_id = Some("s1".into());
         store.save(&rec).unwrap();
@@ -251,6 +284,24 @@ mod tests {
             back.items[2],
             TranscriptItem::ToolCall {
                 status: ToolStatus::Completed,
+                input: Some(_),
+                output: Some(_),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn tool_calls_saved_without_input_and_output_still_load() {
+        let item: TranscriptItem = serde_json::from_str(
+            r#"{"type":"tool_call","id":"t1","title":"Edit","kind":"edit","status":"completed"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            item,
+            TranscriptItem::ToolCall {
+                input: None,
+                output: None,
                 ..
             }
         ));

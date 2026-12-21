@@ -6,9 +6,9 @@ use gpui::{
 };
 use gpui_component::input::Textarea;
 use gpui_component::text::TextView;
-use margin_agent::events::ToolStatus;
 
 use super::history::{agent_tile, kbd, small_button};
+use super::tools::{group_end, working_dots};
 use super::{ChatItem, ChatPanel, PermissionState};
 use crate::agents::{AgentHub, badge_for};
 use crate::icons;
@@ -101,42 +101,8 @@ impl ChatPanel {
                     })
                     .into_any_element()
             }
-            ChatItem::Tool { title, status, .. } => {
-                let (mark, color) = match status {
-                    ToolStatus::Completed => ("✓", t.ok),
-                    ToolStatus::Failed => ("✕", t.danger),
-                    ToolStatus::Pending | ToolStatus::InProgress => ("◌", t.text_3),
-                };
-                let state = match status {
-                    ToolStatus::Pending => "Waiting",
-                    ToolStatus::InProgress => "Running",
-                    ToolStatus::Completed => "",
-                    ToolStatus::Failed => "Failed",
-                };
-                div()
-                    .h(px(32.))
-                    .px(px(10.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(t.border)
-                    .bg(t.bg_panel)
-                    .text_size(px(12.5))
-                    .child(div().w(px(12.)).text_color(color).child(mark))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(tool_title(title)),
-                    )
-                    .child(div().text_size(px(12.)).text_color(t.text_2).child(state))
-                    .into_any_element()
-            }
+            // The render loop draws runs of calls as groups; a lone call is a group of one.
+            ChatItem::Tool { .. } => self.render_tool_group(ix, ix + 1, t, cx),
             ChatItem::Plan { entries } => div()
                 .flex()
                 .flex_col()
@@ -462,13 +428,10 @@ impl ChatPanel {
                 .child("↑")
                 .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
         };
-        let status = if self.connecting {
-            Some(format!("Starting {}…", self.agent_display_name(cx)))
-        } else if self.running {
-            Some("Working…".to_string())
-        } else {
-            None
-        };
+        // While a turn runs, the working dots in the transcript say so.
+        let status = self
+            .connecting
+            .then(|| format!("Starting {}…", self.agent_display_name(cx)));
         div()
             .relative()
             .flex_none()
@@ -546,12 +509,28 @@ impl ChatPanel {
 impl Render for ChatPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::tokens(cx).clone();
-        let rows: Vec<AnyElement> = self
-            .items
-            .iter()
-            .enumerate()
-            .map(|(ix, item)| self.render_item(ix, item, &t, cx))
-            .collect();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut ix = 0;
+        while ix < self.items.len() {
+            if matches!(self.items[ix], ChatItem::Tool { .. }) {
+                let end = group_end(&self.items, ix);
+                rows.push(self.render_tool_group(ix, end, &t, cx));
+                ix = end;
+            } else {
+                rows.push(self.render_item(ix, &self.items[ix], &t, cx));
+                ix += 1;
+            }
+        }
+        if self.working_dots_visible() {
+            rows.push(
+                div()
+                    .h(px(19.))
+                    .flex()
+                    .items_center()
+                    .child(working_dots("working", t.text_3))
+                    .into_any_element(),
+            );
+        }
         let transcript = if rows.is_empty() {
             self.render_empty(&t, cx)
         } else {

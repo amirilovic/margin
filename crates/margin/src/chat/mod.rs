@@ -8,12 +8,14 @@ pub mod actor;
 pub mod buffer;
 mod history;
 mod picker;
+mod tools;
 mod view;
 
+use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
@@ -98,7 +100,13 @@ pub enum ChatItem {
     Tool {
         id: String,
         title: String,
+        /// The ACP tool kind: `search`, `read`, `edit`, `execute`, `fetch`, `think`, `other`.
+        kind: String,
         status: ToolStatus,
+        input: Option<String>,
+        output: Option<String>,
+        /// Whether the call's input and output show, inside an expanded group.
+        open: bool,
     },
     Plan {
         entries: Vec<PlanItem>,
@@ -187,9 +195,18 @@ pub struct ChatPanel {
     stop_flag: Arc<std::sync::atomic::AtomicBool>,
     /// The sender the policy routes this chat's permission requests to.
     updates_tx: Option<futures::channel::mpsc::UnboundedSender<Update>>,
+    /// Expanded tool groups, by the index of their first call.
+    open_groups: HashSet<usize>,
+    /// When the agent's text last grew, so the working dots wait while it streams.
+    last_text_at: Option<Instant>,
+    /// Redraws once the agent's text has gone quiet, to bring the dots back.
+    quiet_timer: Option<Task<()>>,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
+
+/// How long the agent's text has to stay unchanged before the working dots show again.
+const TEXT_QUIET: Duration = Duration::from_millis(600);
 
 impl EventEmitter<ChatPanelEvent> for ChatPanel {}
 
@@ -269,6 +286,9 @@ impl ChatPanel {
             actor: None,
             stop_flag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             updates_tx: None,
+            open_groups: HashSet::new(),
+            last_text_at: None,
+            quiet_timer: None,
             _tasks: Vec::new(),
             _subscriptions: subscriptions,
         };
@@ -326,6 +346,9 @@ impl ChatPanel {
         self.connecting = false;
         self.undo_turn = None;
         self.items.clear();
+        self.open_groups.clear();
+        self.last_text_at = None;
+        self.quiet_timer = None;
         self._tasks.clear();
         // After Save As, "the version when opened" is the one just saved.
         self.opened = self
@@ -610,23 +633,50 @@ impl ChatPanel {
     /// `ChatRecord::apply` folds it into the saved one.
     fn apply_event(&mut self, event: SessionEvent, cx: &mut Context<Self>) {
         match event {
-            SessionEvent::AgentMessage { text } => match self.items.last_mut() {
-                Some(ChatItem::Agent { text: last }) => last.push_str(&text),
-                _ => self.items.push(ChatItem::Agent { text }),
-            },
+            SessionEvent::AgentMessage { text } => {
+                match self.items.last_mut() {
+                    Some(ChatItem::Agent { text: last }) => last.push_str(&text),
+                    _ => self.items.push(ChatItem::Agent { text }),
+                }
+                self.text_grew(cx);
+            }
             SessionEvent::AgentThought { text } => match self.items.last_mut() {
                 Some(ChatItem::Thought { text: last, .. }) => last.push_str(&text),
                 _ => self.items.push(ChatItem::Thought { text, open: false }),
             },
             SessionEvent::ToolCall {
-                id, title, status, ..
-            } => self.items.push(ChatItem::Tool { id, title, status }),
-            SessionEvent::ToolCallUpdate { id, title, status } => {
+                id,
+                title,
+                kind,
+                status,
+                input,
+                output,
+            } => self.items.push(ChatItem::Tool {
+                id,
+                title,
+                kind,
+                status,
+                input,
+                output,
+                open: false,
+            }),
+            SessionEvent::ToolCallUpdate {
+                id,
+                title,
+                status,
+                kind,
+                input,
+                output,
+            } => {
                 for item in self.items.iter_mut().rev() {
                     if let ChatItem::Tool {
                         id: item_id,
                         title: item_title,
                         status: item_status,
+                        kind: item_kind,
+                        input: item_input,
+                        output: item_output,
+                        ..
                     } = item
                         && *item_id == id
                     {
@@ -635,6 +685,15 @@ impl ChatPanel {
                         }
                         if let Some(s) = status {
                             *item_status = s;
+                        }
+                        if let Some(k) = kind {
+                            *item_kind = k;
+                        }
+                        if input.is_some() {
+                            *item_input = input;
+                        }
+                        if output.is_some() {
+                            *item_output = output;
                         }
                         break;
                     }
@@ -1052,6 +1111,32 @@ impl ChatPanel {
             .unwrap_or_default()
     }
 
+    /// Notes that the agent's text grew, and redraws once it has been quiet for
+    /// [`TEXT_QUIET`], so the working dots come back if the turn goes on without text.
+    fn text_grew(&mut self, cx: &mut Context<Self>) {
+        self.last_text_at = Some(Instant::now());
+        self.quiet_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TEXT_QUIET).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        }));
+    }
+
+    /// Expands or collapses the tool group that starts at `start`.
+    pub fn toggle_tool_group(&mut self, start: usize, cx: &mut Context<Self>) {
+        if !self.open_groups.remove(&start) {
+            self.open_groups.insert(start);
+        }
+        cx.notify();
+    }
+
+    /// Shows or hides one tool call's input and output.
+    pub fn toggle_tool_call(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(ChatItem::Tool { open, .. }) = self.items.get_mut(ix) {
+            *open = !*open;
+        }
+        cx.notify();
+    }
+
     pub fn toggle_thought(&mut self, ix: usize, cx: &mut Context<Self>) {
         if let Some(ChatItem::Thought { open, .. }) = self.items.get_mut(ix) {
             *open = !*open;
@@ -1147,11 +1232,20 @@ fn items_from_transcript(
                 open: false,
             },
             TranscriptItem::ToolCall {
-                id, title, status, ..
+                id,
+                title,
+                kind,
+                status,
+                input,
+                output,
             } => ChatItem::Tool {
                 id: id.clone(),
                 title: title.clone(),
+                kind: kind.clone(),
                 status: *status,
+                input: input.clone(),
+                output: output.clone(),
+                open: false,
             },
             TranscriptItem::Plan { entries } => ChatItem::Plan {
                 entries: entries.clone(),
