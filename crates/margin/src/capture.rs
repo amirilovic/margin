@@ -85,7 +85,10 @@ async fn run(
                 let text = arg.replace("\\n", "\n");
                 let view = view.clone();
                 cx.update_window(window, move |_, window, cx| {
-                    let chat = view.read_with(cx, |this, _| this.active_chat()).ok().flatten();
+                    let chat = view
+                        .read_with(cx, |this, _| this.active_chat())
+                        .ok()
+                        .flatten();
                     if let Some(chat) = chat {
                         chat.update(cx, |chat, cx| {
                             chat.set_draft(&text, window, cx);
@@ -113,7 +116,9 @@ async fn run(
                 }
             }
             "select" => {
-                let (start, end) = arg.split_once("..").context("select needs <start>..<end>")?;
+                let (start, end) = arg
+                    .split_once("..")
+                    .context("select needs <start>..<end>")?;
                 let range: std::ops::Range<usize> = start.parse()?..end.parse()?;
                 let view = view.clone();
                 cx.update_window(window, move |_, window, cx| {
@@ -132,7 +137,10 @@ async fn run(
                 let verb = verb.to_string();
                 let view = view.clone();
                 cx.update_window(window, move |_, window, cx| {
-                    let chat = view.read_with(cx, |this, _| this.active_chat()).ok().flatten();
+                    let chat = view
+                        .read_with(cx, |this, _| this.active_chat())
+                        .ok()
+                        .flatten();
                     if let Some(chat) = chat {
                         chat.update(cx, |chat, cx| match verb.as_str() {
                             "picker" => chat.toggle_picker(window, cx),
