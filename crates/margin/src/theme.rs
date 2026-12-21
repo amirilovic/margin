@@ -9,8 +9,6 @@ use gpui_component::{Theme, ThemeMode};
 
 /// Title bar and tab height.
 pub const TITLEBAR_HEIGHT: Pixels = px(38.);
-/// Breadcrumb bar under the title bar.
-pub const CRUMB_HEIGHT: Pixels = px(28.);
 /// Default, minimum and maximum chat margin width.
 pub const CHAT_WIDTH: f32 = 400.;
 pub const CHAT_MIN: f32 = 320.;

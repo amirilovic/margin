@@ -291,6 +291,8 @@ Scope, for each editor:
 6. Formats the app opens but cannot write go to a sibling file on first save, as `.jam` does (for example `.rtf` or `.odt` to `.docx` if WordCraft can't write them; `.csv` stays `.csv` if GridCraft writes it).
 7. Selection: report it with `address`, `label` and `viewRect`, so the chip and the "In chat" outline work.
 
+8. T8 only: presentation mode. Starting a slideshow in DeckCraft (its ribbon's "From beginning" and "From current slide", F5 and ⇧F5, or ⌘↩) plays the slides full screen. DeckCraft has no window of its own inside Margin, so this needs a small generic host capability, `present`: the editor sends `present {on: true}` (and `false` when the show ends), and Margin puts the window into macOS full screen with only that tab's surface filling the display (no tabs, title bar, chat or cursor while idle), forwards input as usual, and restores the window exactly on exit. Esc, the end of the show, and DeckCraft's own "End show" leave it; Margin's own exit (Esc twice, or the window leaving full screen) tells the editor with `present {on: false}`. Slides advance with click, Space, arrows, Page Up and Down and the presenter remote's keys; transitions and animations play; slides render at the display's full resolution and scale. Presenter view on a second display is out of scope; if DeckCraft has one, it may show the presenter view in the tab while the slides play full screen only if that needs no second window, otherwise leave it out and say so. Document `present` in `PROTOCOL.md` so FigCraft's prototype mode can use it later. Keep the host change small and in its own commit; T5 is also changing `crates/margin/src/extensions/view.rs`.
+
 Acceptance scenarios, for each editor (use small real files: `/tmp/memtest/{doc.docx,sheet.xlsx,deck.pptx}`, Band's fixtures, or the app's samples):
 
 - Given a file of the type, when it opens, then the tab shows the document with the app's ribbon and panels and none of its app chrome or AI agent, in light and dark; first frame within 300 ms of a warm start.
@@ -302,6 +304,7 @@ Acceptance scenarios, for each editor (use small real files: `/tmp/memtest/{doc.
 - Given the process is killed, then the tab shows the stopped state and Restart reopens the file.
 - Given the "+" menu (after T5 is merged), then the entry creates an empty file of the type through the Save panel and opens it.
 - Given nothing changes for 10 s, then the process uses 0% CPU; record its footprint with one and with two files.
+- T8 only: given a deck with three slides, one transition and one animation, when the person starts the slideshow from the beginning, then the slides fill the screen at full resolution, Space and the arrows move through slides and the animation, the transition plays, and Esc returns to the same tab, window size and position, with the chat as it was. Starting from the current slide starts there. The agent cannot start a slideshow (the start commands are refused for the agent). Record frame times during a transition.
 
 ---
 
