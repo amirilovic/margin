@@ -20,6 +20,8 @@ The change could go upstream as is: with `embedded` off the app behaves exactly 
 
 ## Diff
 
+`vendor/gen-patches.sh` regenerates it.
+
 ```diff
 diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
 index 498beb9..db31c2a 100644
