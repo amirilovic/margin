@@ -69,7 +69,14 @@ fn main() {
     let cwd = std::env::current_dir().unwrap_or_default();
     let paths: Vec<PathBuf> = std::env::args_os()
         .skip(1)
-        .filter(|arg| !arg.to_string_lossy().starts_with("-psn_"))
+        .filter(|arg| {
+            // Margin takes no options yet; never open one as a new file.
+            let is_option = arg.to_string_lossy().starts_with('-');
+            if is_option {
+                log::warn!("ignoring option {}", arg.to_string_lossy());
+            }
+            !is_option
+        })
         .map(|arg| cwd.join(PathBuf::from(arg)))
         .collect();
     let support_dir = session::support_dir();
@@ -78,7 +85,9 @@ fn main() {
     match ipc::send_to_running(&support_dir, &paths) {
         Ok(true) => return,
         Ok(false) => {}
-        Err(err) => log::warn!("could not reach a running Margin, starting a new one: {err:#}"),
+        Err(err) => {
+            log::warn!("a running Margin did not answer, starting a new one: {err:#}")
+        }
     }
 
     let (open_tx, open_rx) = futures::channel::mpsc::unbounded::<Vec<PathBuf>>();
@@ -99,7 +108,7 @@ fn main() {
         gpui_component::init(cx);
         theme::apply(theme::Appearance::from_window(cx.window_appearance()), cx);
         workspace::bind_keys(cx);
-        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(|_: &Quit, cx| workspace::quit_app(cx));
         cx.set_menus(vec![
             Menu::new("Margin").items([MenuItem::action("Quit Margin", Quit)]),
             Menu::new("File").items([

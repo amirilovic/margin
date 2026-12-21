@@ -147,9 +147,14 @@ impl EditorRegistry {
     }
 }
 
-/// UTF-8 without NUL bytes counts as text.
+/// UTF-8 without NUL bytes counts as text. A character cut off at the very
+/// end is accepted, so the first few KiB of a file can be checked alone.
 pub fn is_text(bytes: &[u8]) -> bool {
-    !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok()
+    !bytes.contains(&0)
+        && match std::str::from_utf8(bytes) {
+            Ok(_) => true,
+            Err(err) => err.error_len().is_none(),
+        }
 }
 
 /// The narrow seam the agent core reads and edits a text document through.
@@ -230,5 +235,7 @@ mod tests {
     fn invalid_utf8_is_not_text() {
         assert!(!is_text(&[0xc3, 0x28]));
         assert!(is_text("é".as_bytes()));
+        // The first byte of "é" alone, as at the end of a file's first 8 KiB.
+        assert!(is_text(&[b'a', 0xc3]));
     }
 }

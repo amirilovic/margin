@@ -101,10 +101,12 @@ impl TextEditor {
     pub fn reload(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let value = text.clone();
         let cursor = self.state.read(cx).selected_range().start;
+        let scroll = self.state.read(cx).scroll_offset();
         self.state.update(cx, |state, cx| {
             state.set_value(value, window, cx);
             let offset = clamp_to_char_boundary(&text, cursor);
             state.set_selected_range(offset..offset, cx);
+            state.set_scroll_offset(scroll, cx);
         });
         self.saved = text;
         self.refresh_dirty(cx);
@@ -127,6 +129,21 @@ impl TextEditor {
     pub fn state(&self) -> &Entity<EditorState> {
         &self.state
     }
+}
+
+/// Where `selection` ends up after `edited` was replaced by `new_len` bytes.
+/// Offsets inside the edited range move to the end of the new text.
+fn shift_range(selection: Range<usize>, edited: &Range<usize>, new_len: usize) -> Range<usize> {
+    let shift = |offset: usize| {
+        if offset <= edited.start {
+            offset
+        } else if offset >= edited.end {
+            offset - (edited.end - edited.start) + new_len
+        } else {
+            edited.start + new_len
+        }
+    };
+    shift(selection.start)..shift(selection.end)
 }
 
 fn clamp_to_char_boundary(text: &str, offset: usize) -> usize {
@@ -208,10 +225,17 @@ impl TextDocument for Entity<TextEditor> {
         if !current.is_char_boundary(range.start) || !current.is_char_boundary(range.end) {
             bail!("range {}..{} splits a character", range.start, range.end);
         }
+        let new_len = text.len();
         let text = text.to_string();
         state.update(cx, |state, cx| {
-            state.set_selected_range(range, cx);
+            // Keep the person's caret and selection where they were, shifted
+            // by the edit, instead of jumping to the replaced range.
+            let before = state.selected_range();
+            let reversed = state.is_selection_reversed();
+            state.set_selected_range(range.clone(), cx);
             state.replace(text, window, cx);
+            let after = shift_range(before, &range, new_len);
+            state.set_selected_range_with_direction(after, reversed, cx);
         });
         Ok(())
     }
@@ -220,6 +244,15 @@ impl TextDocument for Entity<TextEditor> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selection_shifts_around_an_edit() {
+        // Edit 10..14 replaced by 2 bytes.
+        assert_eq!(shift_range(2..5, &(10..14), 2), 2..5);
+        assert_eq!(shift_range(20..22, &(10..14), 2), 18..20);
+        assert_eq!(shift_range(12..20, &(10..14), 2), 12..18);
+        assert_eq!(shift_range(14..14, &(10..14), 6), 16..16);
+    }
 
     #[test]
     fn clamps_inside_multibyte_chars() {

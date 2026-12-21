@@ -160,6 +160,8 @@ pub struct MarginWindow {
     support_dir: PathBuf,
     /// Set while restoring, so the half-built session is not written.
     restoring: bool,
+    /// The person chose how to handle unsaved tabs before quitting.
+    quit_confirmed: bool,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -190,20 +192,25 @@ impl MarginWindow {
             watcher,
             support_dir,
             restoring: true,
+            quit_confirmed: false,
             _tasks: Vec::new(),
             _subscriptions: Vec::new(),
         };
 
-        for path in &session.tabs {
-            if path.exists()
-                && let Err(err) = this.open_path(path, window, cx)
-            {
-                log::warn!("not restoring {}: {err:#}", path.display());
+        // Missing files are skipped, so the saved active index is mapped to
+        // the tab its path ended up in.
+        let mut restored_active = None;
+        for (saved_ix, path) in session.tabs.iter().enumerate() {
+            if !path.exists() {
+                continue;
+            }
+            match this.open_path(path, window, cx) {
+                Ok(()) if session.active == Some(saved_ix) => restored_active = this.active,
+                Ok(()) => {}
+                Err(err) => log::warn!("not restoring {}: {err:#}", path.display()),
             }
         }
-        if let Some(active) = session.active
-            && active < this.tabs.len()
-        {
+        if let Some(active) = restored_active {
             this.activate(active, window, cx);
         }
         this.restoring = false;
@@ -241,6 +248,16 @@ impl MarginWindow {
             .push(cx.observe_window_appearance(window, |_, window, cx| {
                 theme::apply(theme::Appearance::from_window(window.appearance()), cx);
             }));
+        let view = cx.entity().downgrade();
+        cx.set_global(QuitTarget {
+            view,
+            window: window.window_handle(),
+        });
+        this._subscriptions
+            .push(cx.on_app_quit(|this: &mut Self, cx| {
+                this.write_recovery_copies(cx);
+                async {}
+            }));
         let weak = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             weak.update(cx, |this, cx| this.quit(window, cx)).ok();
@@ -257,6 +274,23 @@ impl MarginWindow {
             TabEditor::Text(editor) => Some(editor.clone()),
             TabEditor::Unsupported => None,
         }
+    }
+
+    /// The text editor of the tab showing `path`, active or not.
+    pub fn text_editor_for_path(&self, path: &Path) -> Option<Entity<TextEditor>> {
+        let ix = self.tab_for_path(path)?;
+        match &self.tabs[ix].editor {
+            TabEditor::Text(editor) => Some(editor.clone()),
+            TabEditor::Unsupported => None,
+        }
+    }
+
+    fn tab_for_path(&self, path: &Path) -> Option<usize> {
+        self.tabs.iter().position(|tab| {
+            tab.path
+                .as_deref()
+                .is_some_and(|open| same_file(open, path))
+        })
     }
 
     // Opening
@@ -284,25 +318,26 @@ impl MarginWindow {
         if path.is_dir() {
             anyhow::bail!("{} is a folder; Margin opens files", path.display());
         }
-        if let Some(ix) = self
-            .tabs
-            .iter()
-            .position(|tab| tab.path.as_ref() == Some(&path))
-        {
+        if let Some(ix) = self.tab_for_path(&path) {
             self.activate(ix, window, cx);
             return Ok(());
         }
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => Some(bytes),
+        let head = match read_head(&path) {
+            Ok(head) => Some(head),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
             Err(err) => return Err(err).with_context(|| format!("reading {}", path.display())),
         };
-        let spec = self.registry.resolve(&path, bytes.as_deref());
-        let text = bytes
-            .as_deref()
-            .and_then(|b| std::str::from_utf8(b).ok())
-            .unwrap_or("")
-            .to_string();
+        let mut spec = self.registry.resolve(&path, head.as_deref());
+        // Only text editors need the whole file; a large binary is never read.
+        let mut text = String::new();
+        if head.is_some() && matches!(spec.kind, EditorKind::Text(_)) {
+            let bytes =
+                std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+            match String::from_utf8(bytes) {
+                Ok(full) => text = full,
+                Err(_) => spec = self.registry.resolve(&path, Some(&[0])),
+            }
+        }
         self.watcher.watch(&path);
         self.push_tab(Some(path), String::new(), spec, text, window, cx);
         Ok(())
@@ -526,6 +561,20 @@ impl MarginWindow {
                 return Ok(false);
             };
             this.update_in(cx, |this, window, cx| {
+                let path = absolute(&path).unwrap_or(path);
+                if let Some(other) = this.tab_for_path(&path)
+                    && this.tabs[other].id != id
+                {
+                    let message = format!("{} is open in another tab.", file_name(&path));
+                    drop(window.prompt(
+                        PromptLevel::Warning,
+                        &message,
+                        Some("Close that tab first, or save under another name."),
+                        &["OK"],
+                        cx,
+                    ));
+                    return Ok(false);
+                }
                 let result = this.write_tab(id, &editor, &path, cx);
                 match result {
                     Ok(()) => {
@@ -549,7 +598,8 @@ impl MarginWindow {
         cx: &mut Context<Self>,
     ) -> Result<()> {
         let text = editor.read(cx).text(cx);
-        std::fs::write(path, &text).with_context(|| format!("writing {}", path.display()))?;
+        write_atomically(path, text.as_bytes())
+            .with_context(|| format!("writing {}", path.display()))?;
         editor.update(cx, |editor, cx| editor.mark_saved(text, cx));
         if let Some(ix) = self.index_of(id) {
             self.tabs[ix].disk_changed = false;
@@ -601,6 +651,7 @@ impl MarginWindow {
             .collect();
         if dirty.is_empty() {
             self.save_session();
+            self.quit_confirmed = true;
             cx.quit();
             return;
         }
@@ -636,11 +687,37 @@ impl MarginWindow {
             }
             this.update(cx, |this, cx| {
                 this.save_session();
+                this.quit_confirmed = true;
                 cx.quit();
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Copies unsaved tabs to `<support>/recovery` when the app quits
+    /// without asking, for example from the Dock or at logout.
+    fn write_recovery_copies(&self, cx: &App) {
+        if self.quit_confirmed {
+            return;
+        }
+        let dir = self.support_dir.join("recovery");
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        for tab in self.tabs.iter().filter(|tab| tab.is_dirty(cx)) {
+            let TabEditor::Text(editor) = &tab.editor else {
+                continue;
+            };
+            let target = dir.join(format!("{stamp}-{}", tab.name()));
+            let result = std::fs::create_dir_all(&dir)
+                .and_then(|()| std::fs::write(&target, editor.read(cx).text(cx)));
+            match result {
+                Ok(()) => log::warn!("unsaved {} kept at {}", tab.name(), target.display()),
+                Err(err) => log::error!("could not keep unsaved {}: {err}", tab.name()),
+            }
+        }
     }
 
     // Disk changes
@@ -1372,14 +1449,89 @@ fn logo(t: &Tokens) -> impl IntoElement {
         )
 }
 
-/// Makes `path` absolute against the working directory, without resolving
-/// symlinks, so the tab shows the name the person used.
-fn absolute(path: &Path) -> Result<PathBuf> {
-    if path.is_absolute() {
-        Ok(path.to_path_buf())
-    } else {
-        Ok(std::env::current_dir()?.join(path))
+/// The window that handles the app-level Quit command, so quitting from the
+/// menu with the window minimised still asks about unsaved changes.
+pub struct QuitTarget {
+    view: gpui::WeakEntity<MarginWindow>,
+    window: gpui::AnyWindowHandle,
+}
+
+impl gpui::Global for QuitTarget {}
+
+/// Quits through the Margin window when there is one.
+pub fn quit_app(cx: &mut App) {
+    let target = cx
+        .try_global::<QuitTarget>()
+        .map(|t| (t.view.clone(), t.window));
+    let handled = target.is_some_and(|(view, window)| {
+        window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |this, cx| this.quit(window, cx)).is_ok()
+            })
+            .unwrap_or(false)
+    });
+    if !handled {
+        cx.quit();
     }
+}
+
+/// Makes `path` absolute against the working directory and removes `.` and
+/// `..` parts, without resolving symlinks, so the tab shows the name the
+/// person used.
+fn absolute(path: &Path) -> Result<PathBuf> {
+    use std::path::Component;
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let mut out = PathBuf::new();
+    for part in joined.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    Ok(out)
+}
+
+/// Reads up to the first 8 KiB, enough to tell text from binary.
+fn read_head(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut head = Vec::with_capacity(8192);
+    std::fs::File::open(path)?
+        .take(8192)
+        .read_to_end(&mut head)?;
+    Ok(head)
+}
+
+/// Writes through a temporary file in the same folder and renames it over
+/// `path`, so a crash or a full disk never leaves a half-written file. The
+/// original's permissions are kept.
+fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = dir.join(format!(".{name}.margin-save"));
+    let result = (|| {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        if let Ok(meta) = std::fs::metadata(path) {
+            std::fs::set_permissions(&tmp, meta.permissions())?;
+        }
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
 /// Whether two paths name the same file. File events may report the
@@ -1680,6 +1832,52 @@ mod tests {
         assert_eq!(tab_names(&view, cx), ["draft.md"]);
         assert!(!active_dirty(&view, cx));
         assert_eq!(Session::load(&f.home).tabs, vec![target]);
+    }
+
+    #[gpui::test]
+    fn same_file_through_dot_dot_or_symlink_opens_once(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        let notes = f.file("notes.md", b"n");
+        std::fs::create_dir_all(f.dir.path().join("sub")).unwrap();
+        let link = f.dir.path().join("link.md");
+        std::os::unix::fs::symlink(&notes, &link).unwrap();
+        let dotted = f.dir.path().join("sub/../notes.md");
+        let (view, cx, _tx) = open(cx, &f.home, vec![notes, dotted, link]);
+        assert_eq!(tab_names(&view, cx), ["notes.md"]);
+    }
+
+    #[gpui::test]
+    fn restore_maps_active_tab_past_missing_files(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        let b = f.file("b.md", b"b");
+        let c = f.file("c.md", b"c");
+        Session {
+            tabs: vec![f.dir.path().join("gone.md"), b, c],
+            active: Some(1),
+            chat_width: None,
+        }
+        .save(&f.home)
+        .unwrap();
+        let (view, cx, _tx) = open(cx, &f.home, vec![]);
+        assert_eq!(tab_names(&view, cx), ["b.md", "c.md"]);
+        view.read_with(cx, |this, _| assert_eq!(this.active, Some(0)));
+    }
+
+    #[test]
+    fn atomic_write_replaces_content_and_keeps_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("run.sh");
+        std::fs::write(&path, "old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_atomically(&path, b"new").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755);
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(leftovers.len(), 1);
     }
 
     #[gpui::test]

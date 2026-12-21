@@ -20,7 +20,9 @@ pub fn send_to_running(dir: &Path, paths: &[PathBuf]) -> Result<bool> {
         return Ok(false);
     };
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    // Longer than the server's per-client timeout, so one stuck client
+    // ahead of us does not make this launch give up.
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut line = serde_json::to_string(paths)?;
     line.push('\n');
     stream.write_all(line.as_bytes())?;
@@ -36,14 +38,29 @@ pub fn send_to_running(dir: &Path, paths: &[PathBuf]) -> Result<bool> {
 pub fn listen(dir: &Path, tx: UnboundedSender<Vec<PathBuf>>) -> Result<()> {
     std::fs::create_dir_all(dir)?;
     let path = socket_path(dir);
-    // Nobody answered on it, so any socket file left here is stale.
-    let _ = std::fs::remove_file(&path);
+    // Remove the socket file only when nothing listens on it any more.
+    match UnixStream::connect(&path) {
+        Ok(_) => anyhow::bail!("another Margin is listening on {}", path.display()),
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+            ) =>
+        {
+            let _ = std::fs::remove_file(&path);
+        }
+        Err(err) => return Err(err.into()),
+    }
     let listener = UnixListener::bind(&path)?;
     std::thread::Builder::new()
         .name("margin-ipc".into())
         .spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
+                // A client that connects and sends nothing must not block
+                // later launches.
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
                 let mut reader = BufReader::new(stream);
                 let mut line = String::new();
                 if reader.read_line(&mut line).is_err() {
@@ -78,6 +95,16 @@ mod tests {
         assert!(send_to_running(dir.path(), &paths)?);
         let got = futures::executor::block_on(rx.next());
         assert_eq!(got, Some(paths));
+
+        // A second listener refuses to steal the live socket.
+        let (tx2, _rx2) = futures::channel::mpsc::unbounded();
+        assert!(listen(dir.path(), tx2).is_err());
+
+        // A silent client does not block the next launch.
+        let _silent = UnixStream::connect(socket_path(dir.path()))?;
+        let more = vec![PathBuf::from("/tmp/b.md")];
+        assert!(send_to_running(dir.path(), &more)?);
+        assert_eq!(futures::executor::block_on(rx.next()), Some(more));
         Ok(())
     }
 }
