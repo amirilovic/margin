@@ -67,6 +67,8 @@ pub struct FigcraftEditor {
     /// The last encoding, kept while the document is the same, so a snapshot of an unchanged
     /// document gives the same bytes.
     encoded: Option<(Arc<Document>, Vec<u8>)>,
+    /// The board was just opened: fit it in view with nothing selected once the canvas has a size.
+    fit_pending: bool,
 }
 
 impl FigcraftEditor {
@@ -83,7 +85,10 @@ impl FigcraftEditor {
         // Light or dark follows Margin, which arrives as egui's system theme.
         session.prefs.theme = "system".into();
         let services = MarginServices::new(want_save.clone(), dark.clone());
-        let app = Rc::new(RefCell::new(FigApp::new(session, Box::new(services))));
+        let mut app = FigApp::new(session, Box::new(services));
+        // One file, no FigCraft tabs, panels, Share or built-in agent: Margin has those.
+        app.set_embedded(true);
+        let app = Rc::new(RefCell::new(app));
         let mcp = McpHost::new(app.clone(), ctx.clone());
         Self {
             app,
@@ -96,7 +101,30 @@ impl FigcraftEditor {
             failed: false,
             sent: VecDeque::new(),
             encoded: None,
+            fit_pending: false,
         }
+    }
+
+    /// Fits the whole board in view with nothing selected, the start state of a board tab. The
+    /// fit needs the canvas's size, which the first frame sets, so it waits for that.
+    fn fit_when_sized(&mut self, app: &mut FigApp) {
+        if !self.fit_pending {
+            return;
+        }
+        let sized = app
+            .session
+            .ds()
+            .is_ok_and(|ds| ds.view.vw > 0.0 && ds.view.vh > 0.0);
+        if !sized {
+            return;
+        }
+        self.fit_pending = false;
+        for (command, params) in [("select.none", json!({})), ("view.zoomFit", json!({}))] {
+            if let Err(why) = app.session.execute(command, &params) {
+                log::warn!("{command} on open: {why}");
+            }
+        }
+        self.ctx.request_repaint();
     }
 
     /// Close every FigCraft tab and open `bytes` as the only one.
@@ -174,6 +202,7 @@ impl Editor for FigcraftEditor {
         } else {
             file.name.clone()
         };
+        self.fit_pending = true;
         self.replace_with(&bytes)
     }
 
@@ -301,8 +330,10 @@ impl Editor for FigcraftEditor {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
-        if let Ok(mut app) = self.app.try_borrow_mut() {
+        let app = self.app.clone();
+        if let Ok(mut app) = app.try_borrow_mut() {
             app.ui(ui);
+            self.fit_when_sized(&mut app);
         }
     }
 }
@@ -364,6 +395,7 @@ fn shorten(text: &str, max: usize) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -371,6 +403,50 @@ mod tests {
     fn type_names_read_as_words() {
         assert_eq!(title_case("FRAME"), "Frame");
         assert_eq!(title_case("BOOLEAN_OPERATION"), "Boolean operation");
+    }
+
+    /// A board's bytes, as `--new-board empty` writes them.
+    fn empty_board() -> Vec<u8> {
+        let mut session = figcraft_engine::Session::empty();
+        session
+            .execute("file.newBoard", &json!({"name": "Board"}))
+            .unwrap();
+        FileSnapshot::of(session.ds().unwrap()).encode().unwrap()
+    }
+
+    #[test]
+    fn an_open_board_is_the_only_file_and_no_command_opens_another() {
+        let ctx = egui::Context::default();
+        let mut editor = FigcraftEditor::new(&ctx);
+        let file = FileInfo {
+            name: "plan.figcraft".into(),
+            ..FileInfo::default()
+        };
+        editor.open(&file, empty_board()).unwrap();
+        let mut app = editor.app.borrow_mut();
+        assert!(app.embedded);
+        for command in [
+            "file.new",
+            "file.newBoard",
+            "file.open",
+            "file.close",
+            "file.reopenClosed",
+            "doc.nextTab",
+            "doc.home",
+            "window.new",
+            "app.preferences",
+            "agent.renameLayers",
+        ] {
+            assert!(app.run(command, json!({})).is_none(), "{command} ran");
+            assert_eq!(
+                app.session.docs.len(),
+                1,
+                "{command} changed the open files"
+            );
+        }
+        // The rest still runs.
+        assert!(app.run("view.zoomFit", json!({})).is_some());
+        assert!(figcraft_ui_egui::embedded::refuses("file.new"));
     }
 
     #[test]

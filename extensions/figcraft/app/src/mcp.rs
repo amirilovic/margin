@@ -141,6 +141,11 @@ fn file_command(message: &Value) -> Option<(Value, String)> {
     };
     steps.into_iter().find_map(|step| {
         let command = step.get("command").and_then(Value::as_str)?;
+        // What the embedded editor refuses from the person (other files, tabs, windows, the
+        // built-in agent, sharing), the agent can't do either.
+        if figcraft_ui_egui::embedded::refuses(command) {
+            return Some((id.clone(), command.to_string()));
+        }
         let verb = command.strip_prefix("file.")?;
         let writes_path = step
             .get("params")
@@ -189,6 +194,16 @@ mod tests {
             json!({"command": "node.create", "params": {"path": "M0 0"}}),
         );
         assert_eq!(file_command(&edit), None);
+        // Whatever the embedded editor refuses, the agent can't run either.
+        for command in [
+            "file.duplicate",
+            "doc.switch",
+            "window.new",
+            "agent.renameLayers",
+        ] {
+            let step = call("run_command", json!({"command": command}));
+            assert_eq!(file_command(&step).map(|(_, c)| c), Some(command.into()));
+        }
     }
 
     #[test]

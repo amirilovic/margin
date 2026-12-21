@@ -17,6 +17,8 @@ pub fn badge_for(path: &Path) -> FileBadge {
         .unwrap_or_default();
     let (letter, color) = match extension.as_str() {
         "md" | "markdown" => ("M", 0x6e7781),
+        "txt" | "text" => ("T", 0x6e7781),
+        "figcraft" | "fig" | "jam" => ("F", 0x7b5cd6),
         "rs" => ("R", 0xb7410e),
         "toml" => ("T", 0x8a7a12),
         "json" | "jsonc" => ("J", 0x8a7a12),

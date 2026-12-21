@@ -1,0 +1,52 @@
+# Vendored from FigCraft v0.21.0 (rev 8484515ecdaa), crates/ui-egui, with the embedded editor
+# option Margin needs. See ../PATCHES.md. The workspace dependencies of FigCraft's root Cargo.toml
+# are written out here, at the same revisions, so the rest of FigCraft resolves as before.
+[package]
+name = "figcraft-ui-egui"
+version = "0.21.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "FigCraft egui frontend (the Figma-style UI: canvas, toolbar, layers, design and prototype panels, menus); swappable: nothing below depends on it"
+
+[dependencies]
+craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "6086036ba1adcaca4dc460da2810a870b02a837a" }
+craft-host = { git = "https://github.com/storytold/craft-libs", rev = "6086036ba1adcaca4dc460da2810a870b02a837a" }
+craft-i18n = { git = "https://github.com/storytold/craft-libs", rev = "6086036ba1adcaca4dc460da2810a870b02a837a" }
+craft-keymap = { git = "https://github.com/storytold/craft-libs", rev = "6086036ba1adcaca4dc460da2810a870b02a837a" }
+craft-theme = { git = "https://github.com/storytold/craft-libs", rev = "6086036ba1adcaca4dc460da2810a870b02a837a" }
+craft-window = { git = "https://github.com/storytold/craft-libs", rev = "6086036ba1adcaca4dc460da2810a870b02a837a" }
+figcraft-geom = { git = "https://github.com/storytold/figcraft.git", rev = "8484515ecdaaeb1da86e4a452cad52b4d9bd5857" }
+figcraft-color = { git = "https://github.com/storytold/figcraft.git", rev = "8484515ecdaaeb1da86e4a452cad52b4d9bd5857" }
+figcraft-doc = { git = "https://github.com/storytold/figcraft.git", rev = "8484515ecdaaeb1da86e4a452cad52b4d9bd5857" }
+figcraft-text = { git = "https://github.com/storytold/figcraft.git", rev = "8484515ecdaaeb1da86e4a452cad52b4d9bd5857" }
+figcraft-layout = { git = "https://github.com/storytold/figcraft.git", rev = "8484515ecdaaeb1da86e4a452cad52b4d9bd5857" }
+figcraft-render = { git = "https://github.com/storytold/figcraft.git", rev = "8484515ecdaaeb1da86e4a452cad52b4d9bd5857" }
+figcraft-pathops = { git = "https://github.com/storytold/figcraft.git", rev = "8484515ecdaaeb1da86e4a452cad52b4d9bd5857" }
+figcraft-engine = { git = "https://github.com/storytold/figcraft.git", rev = "8484515ecdaaeb1da86e4a452cad52b4d9bd5857" }
+figcraft-format = { git = "https://github.com/storytold/figcraft.git", rev = "8484515ecdaaeb1da86e4a452cad52b4d9bd5857" }
+egui = { version = "0.37", features = ["default_fonts", "monochrome_emoji_fonts"] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+log = "0.4"
+brotli-decompressor = { version = "6", default-features = false, features = ["std"] }
+chrono = { version = "0.4.45", default-features = false, features = ["std"] }
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff"] }
+egui_extras = { version = "0.37", default-features = false }
+web-time = "1.1.0"
+
+[build-dependencies]
+serde_json = { version = "1", features = ["float_roundtrip"] }
+brotli = { version = "9", default-features = false, features = ["std"] }
+toml = "1"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+cpal = "0.18"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+craft-update = { git = "https://github.com/storytold/craft-libs", rev = "6086036ba1adcaca4dc460da2810a870b02a837a", version = "=0.1.0", features = ["ui"] }
+figcraft-agent = { git = "https://github.com/storytold/figcraft.git", rev = "8484515ecdaaeb1da86e4a452cad52b4d9bd5857" }
+craft-automation = { git = "https://github.com/storytold/craft-libs", rev = "6086036ba1adcaca4dc460da2810a870b02a837a", features = ["agents", "ui"] }
+craft-control = { git = "https://github.com/storytold/craft-libs", rev = "6086036ba1adcaca4dc460da2810a870b02a837a", features = ["agents"] }
+craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "6086036ba1adcaca4dc460da2810a870b02a837a", features = ["color_fonts"] }

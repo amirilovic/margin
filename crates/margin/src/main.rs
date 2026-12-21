@@ -11,7 +11,7 @@ use gpui::{
 use gpui_component::Root;
 
 use margin::agents::{AgentHub, SHIM_ARG};
-use margin::workspace::{self, MarginWindow, NewMarkdownFile, OpenFile, Quit, Save, SaveAs};
+use margin::workspace::{self, MarginWindow, NewFile, OpenFile, Quit, Save, SaveAs};
 use margin::{ipc, session, theme};
 
 struct StderrLogger;
@@ -151,7 +151,7 @@ fn main() -> std::process::ExitCode {
         cx.set_menus(vec![
             Menu::new("Margin").items([MenuItem::action("Quit Margin", Quit)]),
             Menu::new("File").items([
-                MenuItem::action("New Markdown file", NewMarkdownFile),
+                MenuItem::action("New File…", NewFile),
                 MenuItem::action("Open file…", OpenFile),
                 MenuItem::separator(),
                 MenuItem::action("Save", Save),
