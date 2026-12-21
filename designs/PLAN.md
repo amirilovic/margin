@@ -230,6 +230,12 @@ Scope:
 5. Keep the board's own collaboration features that work offline (timer, voting) only if they need no panel; otherwise leave them out and say which.
 6. The start state of a board tab: the whole board fitted in view, nothing selected.
 
+7. Margin's shortcuts win in board tabs. Keys bound to Margin actions (⌘S, ⇧⌘S, ⌘N, ⌘O, ⌘W, ⌘Q, ⌘Y, ⌘1 to ⌘9) and the File menu are handled by Margin and never forwarded to the extension. Aleksandar could not save or create a file while a board tab had focus; reproduce that first and record what happened.
+8. New file button. A "+" button sits right after the last tab in the title bar. It opens a menu of every file type Margin can create, each with its icon and extension:
+   - Built in: Markdown (`.md`), Plain text (`.txt`), and a "Code file" submenu with the languages the code editor highlights (Rust, TOML, JSON, JavaScript, TypeScript, Python, Shell).
+   - From extensions: each extension declares what it creates in `margin-extension.json` (a `create` list with a label, an extension and how to make an empty file: a template file shipped with the extension, or an empty `init` the editor fills in). FigCraft declares Board (`.figcraft`).
+   Choosing a type shows the macOS Save panel (name and folder, with "Untitled" and the extension filled in), creates the file on disk, and opens it in a new tab with its own chat. A tab is always a file on disk, so auto-save and history work from the first agent turn. ⌘N opens the same menu. Document the `create` field in `PROTOCOL.md`.
+
 Acceptance scenarios:
 
 - Given `retro.figcraft` opens in Margin, then the tab shows only the canvas and the bottom board toolbar: no FigCraft tabs, home button, "+", left rail, panels, Share or avatars. Capture it in light and dark.
@@ -237,4 +243,7 @@ Acceptance scenarios:
 - Given the board has focus, when the person presses ⌘N, ⌘T, ⌘O or ⌘1, then FigCraft opens or switches nothing, and Margin's own action for that key happens (for example ⌘N opens a new Markdown tab in Margin).
 - Given a file is dropped onto the board, then it opens as a Margin tab (or is refused), never as a FigCraft tab.
 - Given the board, then there is no way to reach FigCraft's own AI agent, and Margin's chat can still add and connect stickies as in T4.
+- Given a board tab has focus, when the person presses ⌘S, then Margin saves the board (the dirty mark clears and the file on disk changes) and FigCraft opens no dialog or tab. The same keys still work in Markdown and code tabs and from the File menu.
+- Given the "+" button after the last tab, when the person clicks it or presses ⌘N, then a menu lists Markdown, Plain text, the code languages and Board, each with its icon. Choosing Board and a name in the Save panel creates `<name>.figcraft` on disk, which opens as an empty board in a new tab, and FigCraft opens it again.
+- Given the Save panel is cancelled, then no file and no tab are created.
 - Given everything T4 covered (drag, type, save, the agent turn, undo, the selection chip, two board tabs, `.jam`, restart), then it still passes. Rerun T4's `board-scenarios.sh`.
