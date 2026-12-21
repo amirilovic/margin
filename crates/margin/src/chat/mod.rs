@@ -201,11 +201,17 @@ impl ChatPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let placeholder = match &editor {
+            Some(PanelEditor::Extension(_)) => {
+                "Ask about this file, or select something in it to add it"
+            }
+            _ => "Ask about this file, or select lines to add them",
+        };
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 8)
                 .submit_on_enter(true)
-                .placeholder("Ask about this file, or select lines to add them")
+                .placeholder(placeholder)
         });
         let mut subscriptions = vec![cx.subscribe_in(
             &composer,

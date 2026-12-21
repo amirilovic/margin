@@ -6,6 +6,9 @@
 //!
 //! `figcraft-margin --new-board <template> <out.figcraft>` writes a board made from one of
 //! FigCraft's board templates (`retrospective`, `brainstorm`, ...), for test fixtures.
+//! `figcraft-margin --export-fig <board.figcraft> <out.fig>` writes FigCraft's `.fig` export of
+//! a file, from which a test makes a synthetic FigJam `.jam` (the same archive with a `fig-jam.`
+//! canvas header, as FigCraft's own tests do).
 //! `figcraft-margin --inspect <file>` opens a file as FigCraft would and prints its nodes as
 //! JSON lines (id, type, name, text, bounds), for checking what a save wrote.
 
@@ -35,6 +38,12 @@ fn main() -> ExitCode {
         Some("--inspect") => match args.get(1) {
             Some(file) => inspect(file),
             None => Err(anyhow::anyhow!("usage: figcraft-margin --inspect <file>")),
+        },
+        Some("--export-fig") => match (args.get(1), args.get(2)) {
+            (Some(board), Some(out)) => export_fig(board, out),
+            _ => Err(anyhow::anyhow!(
+                "usage: figcraft-margin --export-fig <board.figcraft> <out.fig>"
+            )),
         },
         Some("--new-board") => match (args.get(1), args.get(2)) {
             (Some(template), Some(out)) => new_board(template, out),
@@ -109,5 +118,31 @@ fn inspect(file: &str) -> anyhow::Result<()> {
             json!({"id": node.id.to_string(), "type": node.kind.type_name(), "name": node.name, "text": text, "bounds": bounds})
         );
     }
+    Ok(())
+}
+
+/// Writes FigCraft's `.fig` export of `board` to `out`.
+fn export_fig(board: &str, out: &str) -> anyhow::Result<()> {
+    use base64::Engine as _;
+    figcraft_text::scan_system_fonts_on_demand();
+    let bytes = std::fs::read(board)?;
+    let mut session = Session::empty();
+    let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    session
+        .execute(
+            "file.open",
+            &json!({"name": "board.figcraft", "data": data}),
+        )
+        .map_err(|e| anyhow::anyhow!("file.open: {e}"))?;
+    let exported = session
+        .execute("file.export", &json!({"format": "fig"}))
+        .map_err(|e| anyhow::anyhow!("file.export: {e}"))?;
+    let data = exported
+        .get("data")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("the export has no data: {exported}"))?;
+    let fig = base64::engine::general_purpose::STANDARD.decode(data)?;
+    std::fs::write(out, &fig)?;
+    log::info!("wrote {out} ({} bytes)", fig.len());
     Ok(())
 }

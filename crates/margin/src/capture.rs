@@ -17,7 +17,8 @@
 //! Board (extension editor) steps act on the active tab's extension view and go through the
 //! same GPUI handlers real input takes (`Window::dispatch_event` and the input handler):
 //!
-//! - `bwait` waits for the editor's first frame (at most 30 s).
+//! - `bwait` draws the window until the active tab's editor showed its first frame (at most
+//!   30 s).
 //! - `click:<x>,<y>`, `dclick:<x>,<y>` and `drag:<x1>,<y1>,<x2>,<y2>` in view points.
 //! - `key:<keystroke>` presses and releases a key, for example `escape` or `cmd-a`.
 //! - `mark:<text>` and `commit:<text>` are AppKit's `setMarkedText:` and `insertText:`.
@@ -198,7 +199,11 @@ async fn run(
                 let started = std::time::Instant::now();
                 loop {
                     let view = view.clone();
-                    let frame = cx.update_window(window, move |_, _, cx| {
+                    // An offscreen window gets no display-link frames: lay it out here, so a
+                    // tab that was never shown starts its editor.
+                    let frame = cx.update_window(window, move |_, window, cx| {
+                        window.refresh();
+                        window.draw(cx).clear(cx);
                         view.read_with(cx, |this, cx| {
                             this.active_extension_view()
                                 .and_then(|v| v.read(cx).first_frame())
@@ -214,7 +219,7 @@ async fn run(
                         return Err(anyhow!("no board frame within 30 s"));
                     }
                     cx.background_executor()
-                        .timer(Duration::from_millis(20))
+                        .timer(Duration::from_millis(50))
                         .await;
                 }
             }
@@ -328,9 +333,8 @@ async fn run(
             "state" => {
                 let path = arg.to_string();
                 let view = view.clone();
-                let state = cx.update_window(window, move |_, _, cx| {
-                    view.read_with(cx, |this, cx| state_json(this, cx))
-                })??;
+                let state =
+                    cx.update_window(window, move |_, _, cx| view.read_with(cx, state_json))??;
                 std::fs::write(&path, serde_json::to_vec_pretty(&state)?)?;
                 log::info!("wrote state to {path}");
             }

@@ -23,26 +23,29 @@ const TOOL_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long encoding the document may take.
 const ENCODE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// A running process and the id of a document it serves.
+type Running = (Arc<ExtensionProcess>, String);
+
 /// The process and document id a tab's editor runs as, or `None` while it is not running.
 #[derive(Clone, Default)]
-pub struct DocLink(Arc<Mutex<Option<(Arc<ExtensionProcess>, String)>>>);
+pub struct DocLink(Arc<Mutex<Option<Running>>>);
 
 impl DocLink {
-    pub fn set(&self, link: Option<(Arc<ExtensionProcess>, String)>) {
+    pub fn set(&self, link: Option<Running>) {
         *self.lock() = link;
     }
 
-    pub fn get(&self) -> Option<(Arc<ExtensionProcess>, String)> {
+    pub fn get(&self) -> Option<Running> {
         self.lock().clone()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<(Arc<ExtensionProcess>, String)>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Running>> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn running(&self) -> Result<(Arc<ExtensionProcess>, String)> {
+    fn running(&self) -> Result<Running> {
         self.get()
             .filter(|(process, _)| process.is_alive())
             .ok_or_else(|| anyhow!("the editor is not running; restart it from the tab"))

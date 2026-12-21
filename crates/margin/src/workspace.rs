@@ -2351,7 +2351,7 @@ mod tests {
         view.update_in(cx, |this, window, cx| this.on_disk_change(&a, window, cx));
         let text = view.read_with(cx, |this, cx| match &this.tabs[0].editor {
             TabEditor::Text(editor) => editor.read(cx).text(cx),
-            TabEditor::Unsupported => String::new(),
+            TabEditor::Extension(_) | TabEditor::Unsupported => String::new(),
         });
         assert_eq!(text, "one, changed\n");
         view.read_with(cx, |this, _| assert!(!this.tabs[0].disk_changed));
@@ -2385,7 +2385,7 @@ mod tests {
         let text_of = |ix: usize, view: &Entity<MarginWindow>, cx: &mut VisualTestContext| {
             view.read_with(cx, |this, cx| match &this.tabs[ix].editor {
                 TabEditor::Text(editor) => editor.read(cx).text(cx),
-                TabEditor::Unsupported => String::new(),
+                TabEditor::Extension(_) | TabEditor::Unsupported => String::new(),
             })
         };
 
