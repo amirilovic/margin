@@ -1,0 +1,351 @@
+//! The child side of Margin's editor protocol (`designs/PROTOCOL.md`).
+//!
+//! An extension editor implements [`Editor`] for one open document and calls [`run`] from its
+//! `main`. This crate does the rest:
+//!
+//! - the control channel on fd 3 and the Mach surface channel, through `margin-editor-protocol`;
+//! - offscreen egui on wgpu (Metal), drawn into the IOSurfaces Margin sent, one egui context and
+//!   one renderer per document;
+//! - input and IME into egui, and the cursor and caret back to Margin;
+//! - the file lifecycle: `init`, `ready`, `dirty`, `requestSave`, `save`, `saved`, `saveFailed`,
+//!   `reload` and `encode`;
+//! - the selection, sent once it stayed the same for 250 ms, and MCP messages passed to the
+//!   editor's own MCP server.
+//!
+//! A document draws only when something changed: input, a host message, or a repaint egui or the
+//! editor asked for. With nothing to do, the process sleeps in a blocking read.
+//!
+//! This crate is outside Margin's root workspace. Each extension builds it against its own egui,
+//! through its own `Cargo.lock` and `[patch]` section.
+
+#![cfg(target_os = "macos")]
+
+mod doc;
+mod gpu;
+mod input;
+pub mod tools_json;
+
+use std::collections::HashMap;
+use std::os::fd::FromRawFd as _;
+use std::os::unix::net::UnixStream;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context as _, Result, bail};
+pub use margin_editor_protocol::protocol::{
+    DocRect, EDITOR_ARG, FileInfo, Rect, Selection, ThemeMode,
+};
+use margin_editor_protocol::{
+    mach::{RENDEZVOUS_ENV, SurfaceInbox},
+    protocol::{API, CONTROL_FD, EditorMessage, HostMessage},
+    transport::{Received, read_message, write_message_with_bytes},
+};
+use serde_json::Value;
+
+use doc::Doc;
+use gpu::Gpu;
+
+/// One open document, as the extension implements it. Every call runs on the process's main
+/// thread, between frames, except [`Editor::ui`], which runs inside the document's egui pass.
+pub trait Editor {
+    /// Open `bytes` as `file`. An error is shown to the person by the host; the editor should
+    /// also refuse to save, so the file on disk is never replaced by something that did not open.
+    fn open(&mut self, file: &FileInfo, bytes: Vec<u8>) -> std::result::Result<(), String>;
+
+    /// Replace the document with `bytes`: an undo, or a change on disk.
+    fn reload(&mut self, bytes: Vec<u8>);
+
+    fn is_dirty(&self) -> bool;
+
+    /// The person asked to save inside the editor, for example through its own File menu.
+    fn take_save_request(&mut self) -> bool {
+        false
+    }
+
+    /// Encode the document for Margin to write. Each `Ok` is answered later by
+    /// [`Editor::save_answered`], in order.
+    fn save(&mut self) -> std::result::Result<Vec<u8>, String>;
+
+    /// Margin wrote (`true`) or failed to write the oldest unanswered save.
+    fn save_answered(&mut self, saved: bool);
+
+    /// Encode the document without saving it. Margin keeps these bytes as history snapshots, so
+    /// the same document should encode to the same bytes.
+    fn encode(&mut self) -> std::result::Result<Vec<u8>, String>;
+
+    /// The current selection. `view_rect` is in view points.
+    fn selection(&mut self, ctx: &egui::Context) -> Option<Selection>;
+
+    /// One MCP JSON-RPC message. Returns the reply, if there is one.
+    fn mcp(&mut self, message: Value) -> Option<Value>;
+
+    fn set_theme(&mut self, _mode: ThemeMode) {}
+
+    /// Runs before each frame with the input about to go in.
+    fn before_input(&mut self, _ctx: &egui::Context, _raw: &mut egui::RawInput) {}
+
+    /// Draw the document's whole view.
+    fn ui(&mut self, ui: &mut egui::Ui);
+}
+
+/// What wakes the main loop.
+pub(crate) enum Wake {
+    Host(Received<HostMessage>),
+    /// egui or the editor asked for a frame of this document after `delay`.
+    Repaint {
+        doc: String,
+        delay: Duration,
+    },
+    Closed,
+}
+
+/// How long to wait for surfaces that the host announced.
+const SURFACE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Settings for [`run`].
+pub struct Options {
+    /// Capabilities sent in `hello`.
+    pub capabilities: Vec<String>,
+}
+
+/// Serves documents until Margin closes the control channel. `new_editor` makes the editor for
+/// each document Margin opens, with that document's egui context.
+pub fn run(
+    options: Options,
+    mut new_editor: impl FnMut(&egui::Context) -> Box<dyn Editor>,
+) -> Result<()> {
+    let start = Instant::now();
+    // SAFETY: Margin passes the control socket as fd 3, and nothing else in this process owns it.
+    let stream = unsafe { UnixStream::from_raw_fd(CONTROL_FD) };
+    let service = std::env::var(RENDEZVOUS_ENV)
+        .with_context(|| format!("{RENDEZVOUS_ENV} is not set; Margin starts this editor"))?;
+    let inbox = SurfaceInbox::check_in(&service).context("Mach rendezvous")?;
+    log::debug!("checked in after {:?}", start.elapsed());
+
+    let (wake_tx, wake_rx) = mpsc::channel::<Wake>();
+    let mut reader = stream.try_clone()?;
+    let reader_tx = wake_tx.clone();
+    std::thread::Builder::new()
+        .name("control-reader".into())
+        .spawn(move || {
+            loop {
+                match read_message::<HostMessage>(&mut reader) {
+                    Ok(Some(received)) => {
+                        if reader_tx.send(Wake::Host(received)).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        log::error!("control channel: {error:#}");
+                        break;
+                    }
+                }
+            }
+            let _ = reader_tx.send(Wake::Closed);
+        })?;
+
+    let gpu = Gpu::new()?;
+    log::debug!("gpu ready after {:?}", start.elapsed());
+    let mut host = Host {
+        gpu,
+        inbox,
+        writer: stream,
+        start,
+        wake: wake_tx,
+        docs: HashMap::new(),
+        capabilities: options.capabilities,
+    };
+
+    loop {
+        let wake = match host.next_deadline() {
+            Some(at) if at <= Instant::now() => wake_rx.try_recv().ok(),
+            Some(at) => match wake_rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                Ok(wake) => Some(wake),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            },
+            None => match wake_rx.recv() {
+                Ok(wake) => Some(wake),
+                Err(_) => break,
+            },
+        };
+        let mut closed = false;
+        if let Some(wake) = wake {
+            closed |= host.handle_wake(wake, &mut new_editor)?;
+            // Take everything already queued, so a burst of input becomes one frame.
+            while let Ok(wake) = wake_rx.try_recv() {
+                closed |= host.handle_wake(wake, &mut new_editor)?;
+            }
+        }
+        if closed {
+            break;
+        }
+        host.tick()?;
+    }
+    log::info!(
+        "Margin closed the control channel after {:?}",
+        start.elapsed()
+    );
+    Ok(())
+}
+
+pub(crate) struct Host {
+    gpu: Gpu,
+    inbox: SurfaceInbox,
+    writer: UnixStream,
+    start: Instant,
+    wake: mpsc::Sender<Wake>,
+    docs: HashMap<String, Doc>,
+    capabilities: Vec<String>,
+}
+
+impl Host {
+    pub(crate) fn send(&mut self, message: &EditorMessage) -> Result<()> {
+        write_message_with_bytes(&mut self.writer, message, None)
+    }
+
+    pub(crate) fn send_bytes(&mut self, message: &EditorMessage, bytes: &[u8]) -> Result<()> {
+        write_message_with_bytes(&mut self.writer, message, Some(bytes))
+    }
+
+    /// The earliest time a document wants to draw or report its selection.
+    fn next_deadline(&self) -> Option<Instant> {
+        self.docs.values().filter_map(Doc::deadline).min()
+    }
+
+    /// Returns true when the host closed the channel.
+    fn handle_wake(
+        &mut self,
+        wake: Wake,
+        new_editor: &mut impl FnMut(&egui::Context) -> Box<dyn Editor>,
+    ) -> Result<bool> {
+        match wake {
+            Wake::Closed => return Ok(true),
+            Wake::Repaint { doc, delay } => {
+                if let Some(doc) = self.docs.get_mut(&doc) {
+                    doc.schedule(delay);
+                }
+            }
+            Wake::Host(received) => self.handle(received, new_editor)?,
+        }
+        Ok(false)
+    }
+
+    fn handle(
+        &mut self,
+        received: Received<HostMessage>,
+        new_editor: &mut impl FnMut(&egui::Context) -> Box<dyn Editor>,
+    ) -> Result<()> {
+        let Received { message, bytes } = received;
+        match message {
+            HostMessage::Hello { api } => {
+                if api != API {
+                    bail!("Margin speaks {api}, not {API}");
+                }
+                let capabilities = self.capabilities.clone();
+                self.send(&EditorMessage::Hello {
+                    api: API.into(),
+                    capabilities,
+                })?;
+            }
+            HostMessage::Init {
+                doc,
+                file,
+                theme,
+                view,
+                surfaces,
+            } => {
+                let received = self.inbox.take(surfaces, SURFACE_TIMEOUT)?;
+                let ctx = egui::Context::default();
+                let editor = new_editor(&ctx);
+                let mut opened = Doc::new(
+                    doc.clone(),
+                    ctx,
+                    editor,
+                    &self.gpu,
+                    view,
+                    theme,
+                    self.wake.clone(),
+                );
+                opened.set_surfaces(&self.gpu, received)?;
+                let error = opened.open(&file, bytes.unwrap_or_default()).err();
+                if let Some(error) = &error {
+                    log::warn!("{} did not open: {error}", file.name);
+                }
+                self.docs.insert(doc.clone(), opened);
+                self.send(&EditorMessage::Ready { doc, error })?;
+            }
+            HostMessage::Close { doc } => {
+                self.docs.remove(&doc);
+            }
+            other => self.handle_doc_message(other, bytes)?,
+        }
+        Ok(())
+    }
+
+    /// A message for an open document.
+    fn handle_doc_message(&mut self, message: HostMessage, bytes: Option<Vec<u8>>) -> Result<()> {
+        let Some(id) = message.doc().map(str::to_string) else {
+            return Ok(());
+        };
+        let Some(mut doc) = self.docs.remove(&id) else {
+            log::warn!("message for a document that is not open: {id}");
+            return self.answer_unknown(&id, message);
+        };
+        let result = doc.handle(self, message, bytes);
+        self.docs.insert(id, doc);
+        result
+    }
+
+    /// Requests that wait for an answer get one even when the document is gone.
+    fn answer_unknown(&mut self, doc: &str, message: HostMessage) -> Result<()> {
+        let error = format!("document {doc} is not open");
+        match message {
+            HostMessage::RequestSave { id, .. } => self.send(&EditorMessage::Save {
+                doc: doc.into(),
+                id,
+                error: Some(error),
+            }),
+            HostMessage::Encode { id, .. } => self.send(&EditorMessage::Encoded {
+                doc: doc.into(),
+                id,
+                error: Some(error),
+            }),
+            HostMessage::Mcp { message, .. } => match mcp_error(&message, &error) {
+                Some(reply) => self.send(&EditorMessage::Mcp {
+                    doc: doc.into(),
+                    message: reply,
+                }),
+                None => Ok(()),
+            },
+            _ => Ok(()),
+        }
+    }
+
+    /// Draws every document that needs a frame and reports what changed.
+    fn tick(&mut self) -> Result<()> {
+        let ids: Vec<String> = self.docs.keys().cloned().collect();
+        for id in ids {
+            let Some(mut doc) = self.docs.remove(&id) else {
+                continue;
+            };
+            let result = doc.tick(self);
+            self.docs.insert(id, doc);
+            result?;
+        }
+        Ok(())
+    }
+}
+
+/// A JSON-RPC error reply to `request`, or `None` for a notification.
+pub(crate) fn mcp_error(request: &Value, message: &str) -> Option<Value> {
+    let id = request
+        .get("id")
+        .filter(|id| id.is_string() || id.is_number())?;
+    Some(serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {"code": -32603, "message": message},
+    }))
+}

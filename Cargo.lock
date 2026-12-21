@@ -3823,6 +3823,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "margin-editor-protocol"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "log",
+ "mach2",
+ "objc2-core-foundation",
+ "objc2-io-surface",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "markdown"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6272,6 +6285,7 @@ dependencies = [
  "libc",
  "log",
  "mach2",
+ "margin-editor-protocol",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-core-video",

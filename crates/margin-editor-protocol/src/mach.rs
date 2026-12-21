@@ -36,7 +36,7 @@ use std::{
     ffi::CString,
     mem::size_of,
     ptr,
-    sync::{Arc, Condvar, Mutex},
+    sync::{Arc, Condvar, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -48,7 +48,7 @@ const SURFACES_ID: i32 = 0x4d47_0002;
 
 /// The bootstrap service name the host with this pid checks in.
 pub fn rendezvous_name(host_pid: u32) -> String {
-    format!("dev.margin.surface.rendezvous.{host_pid}")
+    format!("dev.margin.editor.rendezvous.{host_pid}")
 }
 
 /// An owned send right. Dropping it releases the right.
@@ -213,8 +213,19 @@ pub struct RendezvousServer {
 }
 
 impl RendezvousServer {
+    /// The process's one server, started on first use. A bootstrap name can be checked in only
+    /// once per process, so every editor process the host starts shares it.
+    pub fn shared() -> Result<Arc<Self>> {
+        static SHARED: OnceLock<std::result::Result<Arc<RendezvousServer>, String>> =
+            OnceLock::new();
+        SHARED
+            .get_or_init(|| Self::start().map(Arc::new).map_err(|e| format!("{e:#}")))
+            .clone()
+            .map_err(anyhow::Error::msg)
+    }
+
     /// Checks in the service name and starts the thread that accepts check-ins.
-    pub fn start() -> Result<Self> {
+    fn start() -> Result<Self> {
         let name = rendezvous_name(std::process::id());
         let c_name = CString::new(name.clone())?;
         let mut port: mach_port_t = MACH_PORT_NULL;
@@ -398,20 +409,67 @@ pub struct ReceivedSurfaces {
     pub surfaces: [CFRetained<IOSurfaceRef>; 2],
 }
 
-/// Waits for the pair of surfaces whose first id is `first_id`. Older pairs still queued, from
-/// resizes that were superseded, are released.
-pub fn receive_surfaces(
-    inbox: &ReceiveRight,
-    first_id: u32,
-    timeout: Duration,
-) -> Result<ReceivedSurfaces> {
+/// How many pairs that arrived ahead of their control message are kept.
+const MAX_PENDING: usize = 32;
+
+/// The editor's end of the surface channel. Pairs for several documents arrive on one port, so
+/// a pair that arrives while another is awaited is kept until its own `init` or `resize` asks.
+pub struct SurfaceInbox {
+    port: ReceiveRight,
+    pending: HashMap<u32, ReceivedSurfaces>,
+}
+
+impl SurfaceInbox {
+    pub fn new(port: ReceiveRight) -> Self {
+        Self {
+            port,
+            pending: HashMap::new(),
+        }
+    }
+
+    /// Checks in with the host's rendezvous service and returns the inbox for its surfaces.
+    pub fn check_in(service_name: &str) -> Result<Self> {
+        Ok(Self::new(check_in(service_name)?))
+    }
+
+    /// Waits for the pair with these ids.
+    pub fn take(&mut self, ids: [u32; 2], timeout: Duration) -> Result<ReceivedSurfaces> {
+        if let Some(pair) = self.pending.remove(&ids[0]) {
+            return check_ids(pair, ids);
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let pair = receive_pair(&self.port, left.max(Duration::from_millis(1)))
+                .with_context(|| format!("waiting for surfaces {ids:?}"))?;
+            if pair.ids[0] == ids[0] {
+                return check_ids(pair, ids);
+            }
+            if self.pending.len() >= MAX_PENDING {
+                // Pairs nobody asked for: the oldest ids go first.
+                if let Some(oldest) = self.pending.keys().min().copied() {
+                    self.pending.remove(&oldest);
+                }
+            }
+            self.pending.insert(pair.ids[0], pair);
+        }
+    }
+}
+
+fn check_ids(pair: ReceivedSurfaces, ids: [u32; 2]) -> Result<ReceivedSurfaces> {
+    if pair.ids != ids {
+        bail!("expected surfaces {ids:?}, got {:?}", pair.ids);
+    }
+    Ok(pair)
+}
+
+/// Receives the next valid pair of surfaces on `port`.
+fn receive_pair(port: &ReceiveRight, timeout: Duration) -> Result<ReceivedSurfaces> {
     let deadline = Instant::now() + timeout;
     let mut buffer = ReceiveBuffer::new();
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        buffer
-            .receive(inbox.name(), Some(left.max(Duration::from_millis(1))))
-            .with_context(|| format!("waiting for surfaces {first_id}"))?;
+        buffer.receive(port.name(), Some(left.max(Duration::from_millis(1))))?;
         let header = buffer.header();
         let Some(message) = buffer.read::<SurfacesMessage>() else {
             buffer.destroy();
@@ -429,18 +487,13 @@ pub fn receive_surfaces(
             continue;
         }
         let rights = message.ports.map(|port| SendRight(port.name));
-        let ids = message.ids;
-        if ids[0] != first_id {
-            log::debug!("dropping superseded surfaces {ids:?}");
-            continue;
-        }
         let [a, b] = &rights;
         let surfaces = [
             IOSurfaceRef::lookup_from_mach_port(a.name()).context("IOSurfaceLookupFromMachPort")?,
             IOSurfaceRef::lookup_from_mach_port(b.name()).context("IOSurfaceLookupFromMachPort")?,
         ];
         return Ok(ReceivedSurfaces {
-            ids,
+            ids: message.ids,
             width: message.width,
             height: message.height,
             surfaces,
@@ -451,28 +504,30 @@ pub fn receive_surfaces(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host::surfaces::SharedSurface;
+    use crate::surface::bgra_surface;
 
-    /// The whole surface channel inside one process: check in by name, then send a pair of
-    /// IOSurfaces and look them up on the other side.
+    /// The whole surface channel inside one process: check in by name, then send pairs of
+    /// IOSurfaces for two documents and look them up on the other side in either order.
     #[test]
     fn surfaces_travel_over_the_rendezvous() -> Result<()> {
-        let server = RendezvousServer::start()?;
-        let inbox = check_in(server.name())?;
+        let server = RendezvousServer::shared()?;
+        let mut inbox = SurfaceInbox::check_in(server.name())?;
         let port = server.wait_for(std::process::id() as i32, Duration::from_secs(2))?;
 
-        let a = SharedSurface::new(5, 32, 16, 1.0)?;
-        let b = SharedSurface::new(6, 32, 16, 1.0)?;
-        send_surfaces(&port, [3, 4], [&a.surface, &b.surface], 32, 16)?;
-        send_surfaces(&port, [5, 6], [&a.surface, &b.surface], 32, 16)?;
+        let a = bgra_surface(32, 16)?;
+        let b = bgra_surface(32, 16)?;
+        send_surfaces(&port, [3, 4], [&a, &b], 32, 16)?;
+        send_surfaces(&port, [5, 6], [&a, &b], 32, 16)?;
 
-        // The superseded pair 3, 4 is skipped.
-        let received = receive_surfaces(&inbox, 5, Duration::from_secs(2))?;
+        // The pair 3, 4 arrives first and waits for its own request.
+        let received = inbox.take([5, 6], Duration::from_secs(2))?;
         assert_eq!(received.ids, [5, 6]);
         assert_eq!((received.width, received.height), (32, 16));
-        assert_eq!(received.surfaces[0].id(), a.surface.id());
-        assert_eq!(received.surfaces[1].id(), b.surface.id());
-        assert!(receive_surfaces(&inbox, 7, Duration::from_millis(50)).is_err());
+        assert_eq!(received.surfaces[0].id(), a.id());
+        assert_eq!(received.surfaces[1].id(), b.id());
+        let earlier = inbox.take([3, 4], Duration::from_millis(50))?;
+        assert_eq!(earlier.ids, [3, 4]);
+        assert!(inbox.take([7, 8], Duration::from_millis(50)).is_err());
         Ok(())
     }
 }

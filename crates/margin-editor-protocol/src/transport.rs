@@ -17,11 +17,33 @@ pub struct Received<T> {
 
 /// Writes one JSON message.
 pub fn write_message(writer: &mut impl Write, message: &impl Serialize) -> Result<()> {
-    let json = serde_json::to_vec(message).context("encoding message")?;
+    write_message_with_bytes(writer, message, None)
+}
+
+/// Writes one JSON message followed by raw bytes. The JSON gets `"bytesLen": n`.
+pub fn write_message_with_bytes(
+    writer: &mut impl Write,
+    message: &impl Serialize,
+    bytes: Option<&[u8]>,
+) -> Result<()> {
+    let mut value = serde_json::to_value(message).context("encoding message")?;
+    if let Some(bytes) = bytes {
+        if bytes.len() > MAX_MESSAGE {
+            bail!("binary content of {} bytes is over the limit", bytes.len());
+        }
+        let object = value
+            .as_object_mut()
+            .context("a message with bytes must be a JSON object")?;
+        object.insert("bytesLen".into(), serde_json::Value::from(bytes.len()));
+    }
+    let json = serde_json::to_vec(&value).context("encoding message")?;
     let len = u32::try_from(json.len()).context("message too large")?;
-    let mut frame = Vec::with_capacity(4 + json.len());
+    let mut frame = Vec::with_capacity(4 + json.len() + bytes.map_or(0, <[u8]>::len));
     frame.extend_from_slice(&len.to_le_bytes());
     frame.extend_from_slice(&json);
+    if let Some(bytes) = bytes {
+        frame.extend_from_slice(bytes);
+    }
     writer.write_all(&frame).context("writing message")?;
     writer.flush().context("flushing message")?;
     Ok(())
@@ -91,6 +113,26 @@ mod tests {
         let second = read_message::<HostMessage>(&mut reader)?.context("second")?;
         assert_eq!(second.message, HostMessage::Suspend { doc: "d1".into() });
         assert!(read_message::<HostMessage>(&mut reader)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn bytes_round_trip() -> Result<()> {
+        let mut buffer = Vec::new();
+        let message = EditorMessage::Save {
+            doc: "d".into(),
+            id: Some(3),
+            error: None,
+        };
+        write_message_with_bytes(&mut buffer, &message, Some(b"\x00\x01board"))?;
+        write_message(&mut buffer, &HostMessage::Saved { doc: "d".into() })?;
+        let mut reader = Cursor::new(buffer);
+        let first = read_message::<EditorMessage>(&mut reader)?.context("first")?;
+        assert_eq!(first.message, message);
+        assert_eq!(first.bytes.as_deref(), Some(&b"\x00\x01board"[..]));
+        let second = read_message::<HostMessage>(&mut reader)?.context("second")?;
+        assert_eq!(second.message, HostMessage::Saved { doc: "d".into() });
+        assert!(second.bytes.is_none());
         Ok(())
     }
 

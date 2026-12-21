@@ -1,0 +1,70 @@
+//! `figcraft-margin`: FigCraft's board editor as a Margin extension process.
+//!
+//! Margin starts it as `figcraft-margin --margin-editor` with the control channel on fd 3. One
+//! process serves every board tab; `margin-editor` runs the protocol and draws each document's
+//! FigCraft app into the IOSurfaces Margin sends.
+//!
+//! `figcraft-margin --new-board <template> <out.figcraft>` writes a board made from one of
+//! FigCraft's board templates (`retrospective`, `brainstorm`, ...), for test fixtures.
+
+mod editor;
+mod mcp;
+mod services;
+
+use std::process::ExitCode;
+
+use figcraft_engine::Session;
+use figcraft_engine::cmd::file::FileSnapshot;
+use serde_json::json;
+
+fn main() -> ExitCode {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args.first().map(String::as_str) {
+        Some(margin_editor::EDITOR_ARG) => margin_editor::run(
+            margin_editor::Options {
+                capabilities: Vec::new(),
+            },
+            |ctx| Box::new(editor::FigcraftEditor::new(ctx)),
+        ),
+        Some("--new-board") => match (args.get(1), args.get(2)) {
+            (Some(template), Some(out)) => new_board(template, out),
+            _ => Err(anyhow::anyhow!(
+                "usage: figcraft-margin --new-board <template> <out.figcraft>"
+            )),
+        },
+        _ => Err(anyhow::anyhow!(
+            "figcraft-margin runs inside Margin (`{}`), or makes a test board with --new-board",
+            margin_editor::EDITOR_ARG
+        )),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            log::error!("{error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Writes a new board made from the board template `template` to `out`.
+fn new_board(template: &str, out: &str) -> anyhow::Result<()> {
+    let name = std::path::Path::new(out)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| template.to_string());
+    let mut session = Session::empty();
+    session
+        .execute("file.newBoard", &json!({"name": name}))
+        .map_err(|e| anyhow::anyhow!("file.newBoard: {e}"))?;
+    session
+        .execute("board.template", &json!({"name": template, "x": 0, "y": 0}))
+        .map_err(|e| anyhow::anyhow!("board.template {template}: {e}"))?;
+    let ds = session.ds().map_err(|e| anyhow::anyhow!("{e}"))?;
+    let bytes = FileSnapshot::of(ds)
+        .encode()
+        .map_err(|e| anyhow::anyhow!("encoding: {e}"))?;
+    std::fs::write(out, &bytes)?;
+    log::info!("wrote {out} ({} bytes)", bytes.len());
+    Ok(())
+}

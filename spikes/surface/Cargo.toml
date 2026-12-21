@@ -15,6 +15,7 @@ name = "surface-child"
 path = "src/bin/surface-child.rs"
 
 [dependencies]
+margin-editor-protocol = { path = "../../crates/margin-editor-protocol" }
 anyhow.workspace = true
 log.workspace = true
 serde.workspace = true
