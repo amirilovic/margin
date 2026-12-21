@@ -133,6 +133,40 @@ Acceptance scenarios:
 
 ---
 
-## T3b Chat UI per tab (step 3, after T2 and T3a)
+## T3b Chat UI per tab (step 3)
 
-Goal: the chat panel of each tab, built on T3a. The brief is written when T2 and T3a are merged. Expected scope: messages and tool-call rows, the Edited card with History and Undo ⌘Z, the composer with the agent and model dropdown (agent icon and model name only) and its picker popover (screen 03) with "Make this the default for files I open next", the History popover from the title-bar clock (⌘Y, screen 06), the "In chat" context outline for the person's selection, and the default-agent control on the first-launch screen.
+Goal: each tab's chat panel works end to end on top of T3a. A person opens a Markdown or code file, picks an agent, asks for a change, sees the edit land in the editor and saved, and can undo it from the chat or from the history popover.
+
+Where: `crates/margin` (the app). Change `crates/margin-agent` only where the app needs a small hook, and keep its tests green.
+
+What exists:
+
+- T2's app: `ChatPanel` entity per tab with a placeholder, the `editors::TextDocument` seam (`text`, `selection`, `replace_range` on `Entity<TextEditor>`), `MarginWindow::active_text_editor` and `text_editor_for_path` for background tabs, the first-launch screen without its agent card.
+- T3a's library: `AgentPool`, `registry`, `FileChat` with turns, the write guard, auto-save, history and undo, `chat_store` for transcripts and session ids, `policy`, the per-file MCP server reached through a stdio shim (`ShimCommand`), and the `TextBuffer` trait the app must implement for the open document.
+
+Scope:
+
+1. Bridge the async core to GPUI. margin-agent runs on tokio; run one tokio runtime on a background thread and pass events into GPUI entities. Implement T3a's `TextBuffer` for the open editor through T2's `TextDocument`, so agent edits go into the live editor (with the person's caret kept, as T2 already does) and not straight to disk.
+2. The MCP shim. The `margin` binary gets a hidden `mcp-shim` mode (or ships the shim next to it) and passes it as the `ShimCommand`, so the app needs no other binary at run time.
+3. Chat panel per tab, per `DESIGN.md` and screens 01, 02, 06 and 09: no header; the person's messages; the agent's streamed text with Markdown rendering; collapsed thoughts; tool-call rows with status; the Edited card (what changed, where it was saved, History and Undo); errors from the agent in plain words; Stop while a turn runs.
+4. Composer: multi-line input, Return sends and Shift+Return makes a new line, context chips, and the agent and model dropdown in the composer footer showing only the agent icon and the model name.
+5. Agent picker popover (screen 03): installed agents from the registry with their models, "Add an ACP agent" opening the agents config file, and "Make this the default for files I open next". Changing the agent of a tab hands over the same chat: the transcript stays and a new session starts. The default agent persists.
+6. Context: the person's current selection in the Markdown or code editor shows as a chip (`Lines 14–18`) and goes with the prompt. While a turn runs and after it, the range the chat refers to gets the 2 px `context` outline with the "In chat" label, if gpui-component's editor allows drawing it; if not, report the gap and show only the chip.
+7. History popover from a clock icon in the title bar and ⌘Y (screen 06): every step by the person or the agent for the active tab, with Undo per agent step and Restore for the version the file had when opened. Undo refusals from T3a (later changes would be lost) show as a short message, not a silent failure.
+8. Undo. The Edited card's Undo and ⌘Z right after an agent turn (while the editor has had no edit since) revert that turn through T3a. Otherwise ⌘Z stays the editor's own undo.
+9. Permission requests the policy does not settle show inline in the chat with Allow and Deny. Writes to the open file outside the editor tools stay denied as T3a does.
+10. First launch: add the agent card from screen 05 (default agent selection) and restore the lead line "then choose the agent for its chat".
+11. Restore: reopening a file shows its saved transcript and resumes the session when the agent supports it.
+
+Acceptance scenarios:
+
+- Given a Markdown file is open and the fake agent is selected, when the person asks for a change, then the agent's text streams into that tab's chat, the edit appears in the editor without moving the person's caret, the file is saved after the turn, and an Edited card appears.
+- Given that card, when the person clicks Undo, then the editor and the file return to the bytes before the turn, and the history popover lists both steps.
+- Given two tabs, when the person sends a prompt in one, then the other tab's chat is unchanged, and switching tabs mid-turn keeps the turn running and shows it on return.
+- Given lines are selected in the editor, then the composer shows a `Lines a–b` chip and the prompt carries that range.
+- Given the picker, when the person chooses another agent and ticks the default box, then the tab's next turn uses it and a newly opened file starts with it.
+- Given Claude Code's ACP adapter, when the person asks it to edit a Markdown file in the app, then the edit lands, is saved, and can be undone. Record the screen states as offscreen captures.
+- Given Margin is quit and reopened, then each restored tab shows its chat transcript.
+- Given ⌘Y, then the history popover opens for the active tab, matching screen 06's popover.
+
+Evidence: offscreen captures (T2's `capture` feature) in light and dark of the chat mid-turn, the Edited card, the picker, the history popover and first launch with the agent card.
