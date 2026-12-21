@@ -353,6 +353,7 @@ Scope:
 4. States: while a call in the group runs, the group row shows the three dots after its summary. A failed call shows a `danger` mark on its row and on the group row ("Searched the web · 1 failed ›"). Permission requests stay as their own cards, outside groups.
 5. Collapsed is the default, also for transcripts restored from disk. Expanded state is per group and need not survive a restart.
 6. The Edited card, thoughts and the person's messages stay as they are.
+7. No agent name in the transcript. Remove the agent's name and icon row above its replies ("Claude Code", "Fake agent"). The agent shows only in the composer's dropdown. When the person switches agents mid-chat, one quiet line in `text-3` ("Switched to Codex") marks it.
 
 Acceptance scenarios:
 
@@ -362,5 +363,6 @@ Acceptance scenarios:
 - Given one call in a group fails, then the group row and that call's row show the failure.
 - Given the real Claude Code agent searches the web for an answer, then its searches collapse as in `ref-18.png`.
 - Given a restored transcript, then its tool groups show collapsed.
+- Given any agent reply, then no agent name or icon shows above it; after switching agents, one "Switched to <agent>" line shows at the switch.
 
 Evidence: offscreen captures in light and dark of the dots, a collapsed group, an expanded group and an expanded call.
