@@ -2567,6 +2567,7 @@ dependencies = [
  "figcraft-doc",
  "figcraft-engine",
  "figcraft-mcp",
+ "figcraft-text",
  "figcraft-ui-egui",
  "log",
  "margin-editor",

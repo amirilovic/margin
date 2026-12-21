@@ -12,6 +12,9 @@
 //!   which returns the bytes in the reply.
 //! - `screenshot` with `window` set captures a window, and there is none: the wrapper says to
 //!   leave `window` out, which renders the page.
+//! - `run_command` and `batch` steps that save, open, close, create or revert files, or that pass
+//!   a `path` to a `file.*` command, are refused: Margin owns the file, and the agent must not
+//!   write anywhere else through the editor.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -74,6 +77,15 @@ impl McpHost {
                 true,
             ));
         }
+        if let Some((id, command)) = file_command(&message) {
+            return Some(tool_reply(
+                &id,
+                &format!(
+                    "{command}: Margin owns the file and saves it after your turn, so file commands that save, open, close, create or write to a path are not available. To get an export, call `export` without `path`."
+                ),
+                true,
+            ));
+        }
         if let Some(id) = tool_call(&message, "export", Some("path")) {
             return Some(tool_reply(
                 &id,
@@ -113,6 +125,32 @@ fn tool_call(message: &Value, name: &str, arg: Option<&str>) -> Option<Value> {
     }
 }
 
+/// Commands that change which file is open or write one.
+const FILE_VERBS: &[&str] = &["save", "open", "close", "new", "revert", "import"];
+
+/// The request id and the refused command when `message` is a `run_command` or `batch` call
+/// with a step that saves, opens, closes, creates or reverts a file, or gives a `file.*` command
+/// a `path`.
+fn file_command(message: &Value) -> Option<(Value, String)> {
+    let id =
+        tool_call(message, "run_command", None).or_else(|| tool_call(message, "batch", None))?;
+    let args = message.pointer("/params/arguments")?;
+    let steps: Vec<&Value> = match args.get("commands").and_then(Value::as_array) {
+        Some(commands) => commands.iter().collect(),
+        None => vec![args],
+    };
+    steps.into_iter().find_map(|step| {
+        let command = step.get("command").and_then(Value::as_str)?;
+        let verb = command.strip_prefix("file.")?;
+        let writes_path = step
+            .get("params")
+            .and_then(|p| p.get("path"))
+            .is_some_and(|p| !p.is_null());
+        let lifecycle = FILE_VERBS.iter().any(|v| verb.starts_with(v));
+        (writes_path || lifecycle).then(|| (id.clone(), command.to_string()))
+    })
+}
+
 /// The `tools/call` response for `id`: one text block.
 fn tool_reply(id: &Value, text: &str, is_error: bool) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": text}], "isError": is_error}})
@@ -121,6 +159,37 @@ fn tool_reply(id: &Value, text: &str, is_error: bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refuses_file_commands_that_save_or_write_paths() {
+        let call = |name: &str, args: Value| json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": name, "arguments": args}});
+        let export_to_disk = call(
+            "run_command",
+            json!({"command": "file.export", "params": {"format": "png", "path": "/tmp/x.png"}}),
+        );
+        assert_eq!(
+            file_command(&export_to_disk),
+            Some((json!(3), "file.export".to_string()))
+        );
+        let save = call(
+            "batch",
+            json!({"commands": [{"command": "node.create"}, {"command": "file.saveAs", "params": {}}]}),
+        );
+        assert_eq!(
+            file_command(&save).map(|(_, c)| c),
+            Some("file.saveAs".into())
+        );
+        let export_bytes = call(
+            "run_command",
+            json!({"command": "file.export", "params": {"format": "png"}}),
+        );
+        assert_eq!(file_command(&export_bytes), None);
+        let edit = call(
+            "run_command",
+            json!({"command": "node.create", "params": {"path": "M0 0"}}),
+        );
+        assert_eq!(file_command(&edit), None);
+    }
 
     #[test]
     fn finds_tool_calls_by_name_and_argument() {

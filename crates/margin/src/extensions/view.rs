@@ -831,7 +831,6 @@ impl ExtensionView {
                 .rounded(px(4.))
                 .border_2()
                 .border_color(t.context_line)
-                .bg(t.context)
                 .child(label),
         )
     }

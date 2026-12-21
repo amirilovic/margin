@@ -6,6 +6,7 @@
 //! - `type:<text>` types into the active editor at the caret (`\n` is a newline).
 //! - `action:<save|close|new|tab1|tab2|tab3>` runs a command.
 //! - `write:<path>=<text>` writes a file on disk, as another program would.
+//! - `copy:<from>=<to>` copies a file, to keep what was on disk at that step.
 //! - `prompt:<text>` sends a prompt in the active tab's chat.
 //! - `idle` waits until the active chat's turn ends (at most 3 minutes).
 //! - `select:<start>..<end>` selects a byte range in the active editor.
@@ -169,6 +170,10 @@ async fn run(
                         });
                     }
                 })?;
+            }
+            "copy" => {
+                let (from, to) = arg.split_once('=').context("copy needs <from>=<to>")?;
+                std::fs::copy(from, to).with_context(|| format!("copying {from}"))?;
             }
             "write" => {
                 let (path, text) = arg.split_once('=').context("write needs <path>=<text>")?;

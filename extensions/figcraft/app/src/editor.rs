@@ -22,6 +22,30 @@ use serde_json::{Value, json};
 use crate::mcp::McpHost;
 use crate::services::MarginServices;
 
+/// The documents' egui contexts, woken when the system fonts are indexed.
+static CONTEXTS: std::sync::Mutex<Vec<egui::Context>> = std::sync::Mutex::new(Vec::new());
+
+/// Indexes the system fonts on a background thread, as FigCraft's desktop app does, then redraws
+/// every open document with them.
+pub fn scan_fonts_in_background() {
+    let spawned = std::thread::Builder::new()
+        .name("font-scan".into())
+        .spawn(|| {
+            let started = std::time::Instant::now();
+            figcraft_text::scan_system_fonts();
+            log::info!("system fonts indexed in {:?}", started.elapsed());
+            let contexts = CONTEXTS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for ctx in contexts.iter() {
+                ctx.request_repaint();
+            }
+        });
+    if let Err(error) = spawned {
+        log::error!("couldn't start the font scan: {error}");
+    }
+}
+
 /// The longest node text shown in a selection label.
 const LABEL_TEXT: usize = 40;
 
@@ -49,6 +73,10 @@ impl FigcraftEditor {
     pub fn new(ctx: &egui::Context) -> Self {
         // The UI runtime FigCraft's egui UI is hosted by. Margin owns the window, so there is none.
         figcraft_ui_egui::framework::install_headless(ctx);
+        CONTEXTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(ctx.clone());
         let want_save = Rc::new(Cell::new(false));
         let dark = Rc::new(Cell::new(false));
         let mut session = Session::empty();
@@ -209,29 +237,16 @@ impl Editor for FigcraftEditor {
         let ds = app.session.ds().ok()?;
         let id = *ds.selection.first()?;
         let node = ds.doc.node(id)?;
-        let kind_name = node.kind.type_name();
-        let text = node.kind.text().map(|t| t.characters.clone());
-        let named = if node.name.is_empty() {
-            None
-        } else {
-            Some(node.name.clone())
-        };
-        let detail = text
-            .as_deref()
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .map(str::to_string)
-            .or(named);
-        let mut label = match detail {
-            Some(detail) if detail != kind_name => {
-                format!("{kind_name} · {}", shorten(&detail, LABEL_TEXT))
-            }
-            _ => kind_name.to_string(),
-        };
+        let text = node_text(&ds.doc, node);
+        let mut label = selection_label(&ds.doc, node, text.as_deref());
         if ds.selection.len() > 1 {
             label.push_str(&format!(" and {} more", ds.selection.len() - 1));
         }
-        let kind = if text.is_some() { "text" } else { "node" };
+        let kind = if node.kind.text().is_some() {
+            "text"
+        } else {
+            "node"
+        };
         let bounds = ds.doc.world_bounds(id);
         let rect = bounds.map(|b| DocRect {
             x: b.x0,
@@ -292,6 +307,52 @@ impl Editor for FigcraftEditor {
     }
 }
 
+/// A node's own text, or for a sticky or shape the text inside it.
+fn node_text(doc: &Document, node: &figcraft_doc::Node) -> Option<String> {
+    if let Some(text) = node.kind.text() {
+        return Some(text.characters.clone());
+    }
+    node.children
+        .iter()
+        .filter_map(|child| doc.node(*child))
+        .find_map(|child| child.kind.text().map(|t| t.characters.clone()))
+}
+
+/// What the chat chip says: the node's name and where it is, for example `Sticky · Went well`
+/// for a sticky in the "Went well" section, or `Text · Retrospective` for a loose text.
+fn selection_label(doc: &Document, node: &figcraft_doc::Node, text: Option<&str>) -> String {
+    let type_name = title_case(node.kind.type_name());
+    let name = if node.name.is_empty() || node.kind.text().is_some() {
+        type_name
+    } else {
+        node.name.clone()
+    };
+    let section = node
+        .parent
+        .and_then(|parent| doc.node(parent))
+        .filter(|parent| parent.kind.type_name() == "SECTION" && !parent.name.is_empty())
+        .map(|parent| parent.name.clone());
+    let detail = section.or_else(|| {
+        text.map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+    });
+    match detail {
+        Some(detail) if detail != name => format!("{name} · {}", shorten(&detail, LABEL_TEXT)),
+        _ => name,
+    }
+}
+
+/// `FRAME` as `Frame`.
+fn title_case(name: &str) -> String {
+    let lower = name.to_lowercase().replace('_', " ");
+    let mut chars = lower.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
 /// `text` on one line, cut to `max` characters with an ellipsis.
 fn shorten(text: &str, max: usize) -> String {
     let line = text.lines().next().unwrap_or_default().trim();
@@ -305,6 +366,12 @@ fn shorten(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn type_names_read_as_words() {
+        assert_eq!(title_case("FRAME"), "Frame");
+        assert_eq!(title_case("BOOLEAN_OPERATION"), "Boolean operation");
+    }
 
     #[test]
     fn labels_are_one_short_line() {

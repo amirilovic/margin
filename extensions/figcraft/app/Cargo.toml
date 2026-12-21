@@ -20,6 +20,7 @@ figcraft-doc.workspace = true
 figcraft-engine.workspace = true
 figcraft-mcp.workspace = true
 figcraft-ui-egui.workspace = true
+figcraft-text.workspace = true
 egui.workspace = true
 anyhow.workspace = true
 log.workspace = true

@@ -15,6 +15,8 @@
 //! - `recall`: lists the earlier prompts of this session.
 //! - `echo`: replies with every text block of the prompt, joined by ` | `.
 //! - `slow`: waits up to 10 s, or until the turn is cancelled.
+//! - `board`: calls the board tool `mermaid_to_board` with three connected steps, then waits
+//!   2 s before it answers, so a capture can see the edit while the turn runs.
 //!
 //! The open document's path comes from the prompt's resource link.
 
@@ -398,6 +400,37 @@ async fn run_turn(
         std::fs::write(&path, text)?;
         tool_done(cx, session, "sh-1");
         "Appended a line through the shell.".into()
+    } else if lower.contains("board") {
+        tool_call(
+            cx,
+            session,
+            "board-1",
+            "mcp__margin__mermaid_to_board",
+            ToolKind::Edit,
+        );
+        let placed = with_mcp(&live.mcp, async |client| {
+            let mut args = serde_json::Map::new();
+            args.insert(
+                "source".into(),
+                json!("flowchart LR\n  A[Ship it] --> B[Measure] --> C[Share results]"),
+            );
+            args.insert("x".into(), json!(900));
+            args.insert("y".into(), json!(640));
+            let result = client
+                .call_tool(CallToolRequestParams::new("mermaid_to_board").with_arguments(args))
+                .await?;
+            if result.is_error == Some(true) {
+                anyhow::bail!("mermaid_to_board failed: {}", result_text(&result.content));
+            }
+            Ok(result_text(&result.content))
+        })
+        .await?;
+        tool_done(cx, session, "board-1");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        format!(
+            "Added three connected steps. {}",
+            placed.lines().next().unwrap_or("")
+        )
     } else if lower.contains("probe") {
         let (tools, first_line) = with_mcp(&live.mcp, async |client| {
             let tools = client.list_all_tools().await?;

@@ -17,6 +17,7 @@ margin-editor = { path = "../../editors/margin-editor" }
 figcraft-doc = { git = "https://github.com/storytold/figcraft.git", rev = "8484515ecdaaeb1da86e4a452cad52b4d9bd5857", package = "figcraft-doc" }
 figcraft-engine = { git = "https://github.com/storytold/figcraft.git", rev = "8484515ecdaaeb1da86e4a452cad52b4d9bd5857", package = "figcraft-engine" }
 figcraft-mcp = { git = "https://github.com/storytold/figcraft.git", rev = "8484515ecdaaeb1da86e4a452cad52b4d9bd5857", package = "figcraft-mcp" }
+figcraft-text = { git = "https://github.com/storytold/figcraft.git", rev = "8484515ecdaaeb1da86e4a452cad52b4d9bd5857", package = "figcraft-text" }
 figcraft-ui-egui = { git = "https://github.com/storytold/figcraft.git", rev = "8484515ecdaaeb1da86e4a452cad52b4d9bd5857", package = "figcraft-ui-egui" }
 # These resolve to the versions in FigCraft's own Cargo.lock at that rev.
 egui = "0.37"
