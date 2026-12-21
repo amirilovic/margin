@@ -41,6 +41,9 @@ pub(crate) struct Doc {
     repaint_at: Option<Instant>,
     cursor: CursorShape,
     caret: Option<Rect>,
+    /// The editor asked for presentation mode (egui's `ViewportCommand::Fullscreen(true)`) and
+    /// has not left it.
+    presenting: bool,
     dirty_sent: Option<bool>,
     /// The selection Margin was last told about.
     selection_sent: Option<Selection>,
@@ -84,6 +87,7 @@ impl Doc {
             repaint_at: None,
             cursor: CursorShape::Default,
             caret: None,
+            presenting: false,
             dirty_sent: None,
             selection_sent: None,
             selection_pending: None,
@@ -209,6 +213,14 @@ impl Doc {
             HostMessage::Resume { .. } => {
                 self.suspended = false;
                 self.needs_frame = true;
+            }
+            HostMessage::Present { on, .. } => {
+                // Margin left presentation mode on its own.
+                if !on && self.presenting {
+                    self.presenting = false;
+                    self.editor.present_ended();
+                    self.needs_frame = true;
+                }
             }
             HostMessage::Theme { mode, .. } => {
                 self.theme = mode;
@@ -368,6 +380,7 @@ impl Doc {
             viewport.native_pixels_per_point = Some(view.scale);
             viewport.focused = Some(self.input.focused);
             viewport.inner_rect = raw.screen_rect;
+            viewport.fullscreen = Some(self.presenting);
         }
         self.editor.before_input(&self.ctx, &mut raw);
         let editor = &mut self.editor;
@@ -472,6 +485,27 @@ impl Doc {
             host.send(&EditorMessage::Caret { doc, rect: caret })?;
         }
 
+        // A full-screen window is how an egui app presents (a slide show): Margin shows only this
+        // document, full screen, until the editor leaves it.
+        let fullscreen = output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .and_then(|viewport| {
+                viewport.commands.iter().rev().find_map(|command| match command {
+                    egui::ViewportCommand::Fullscreen(on) => Some(*on),
+                    _ => None,
+                })
+            });
+        if let Some(on) = fullscreen
+            && on != self.presenting
+        {
+            self.presenting = on;
+            host.send(&EditorMessage::Present {
+                doc: self.id.clone(),
+                on,
+            })?;
+        }
+
         let delay = output
             .viewport_output
             .get(&egui::ViewportId::ROOT)
@@ -518,6 +552,7 @@ fn cursor_shape(icon: egui::CursorIcon) -> CursorShape {
         }
         I::ResizeVertical | I::ResizeRow | I::ResizeNorth | I::ResizeSouth => CursorShape::ResizeV,
         I::NotAllowed | I::NoDrop => CursorShape::NotAllowed,
+        I::None => CursorShape::Hidden,
         _ => CursorShape::Default,
     }
 }

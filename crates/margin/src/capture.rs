@@ -333,8 +333,18 @@ async fn run(
             "state" => {
                 let path = arg.to_string();
                 let view = view.clone();
-                let state =
-                    cx.update_window(window, move |_, _, cx| view.read_with(cx, state_json))??;
+                let state = cx.update_window(window, move |_, window, cx| {
+                    let mut state = view.read_with(cx, state_json)?;
+                    let bounds = window.bounds();
+                    state["window"] = serde_json::json!({
+                        "fullscreen": window.is_fullscreen(),
+                        "x": bounds.origin.x.as_f32(),
+                        "y": bounds.origin.y.as_f32(),
+                        "width": bounds.size.width.as_f32(),
+                        "height": bounds.size.height.as_f32(),
+                    });
+                    anyhow::Ok(state)
+                })??;
                 std::fs::write(&path, serde_json::to_vec_pretty(&state)?)?;
                 log::info!("wrote state to {path}");
             }
@@ -444,6 +454,7 @@ fn state_json(this: &MarginWindow, cx: &App) -> serde_json::Value {
                 "frames": b.frames(),
                 "firstFrameMs": b.first_frame().map(|d| d.as_secs_f64() * 1000.0),
                 "selection": b.selection(),
+                "presenting": b.presenting(),
             })
         });
         tabs.push(serde_json::json!({

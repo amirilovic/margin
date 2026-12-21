@@ -176,6 +176,10 @@ pub struct MarginWindow {
     chat_width: f32,
     resizing_chat: bool,
     moving_window: bool,
+    /// Presentation mode: the tab whose editor presents, whether Margin put the window into full
+    /// screen for it (and so takes it out again), and whether the window has been seen full
+    /// screen since.
+    presenting: Option<Presenting>,
     focus: FocusHandle,
     watcher: FileWatcher,
     support_dir: PathBuf,
@@ -209,6 +213,7 @@ impl MarginWindow {
                 .clamp(CHAT_MIN, CHAT_MAX),
             resizing_chat: false,
             moving_window: false,
+            presenting: None,
             focus: cx.focus_handle(),
             watcher,
             support_dir,
@@ -273,6 +278,10 @@ impl MarginWindow {
                     let all: Vec<TabId> = this.tabs.iter().map(|t| t.id).collect();
                     this.check_disk_stamps(&all, window, cx);
                 }
+            }));
+        this._subscriptions
+            .push(cx.observe_window_bounds(window, |this, window, cx| {
+                this.check_presenting_fullscreen(window, cx);
             }));
         this._subscriptions
             .push(cx.observe_window_appearance(window, |_, window, cx| {
@@ -1066,7 +1075,61 @@ impl MarginWindow {
             ExtensionViewEvent::DirtyChanged(_) | ExtensionViewEvent::SelectionChanged => {
                 cx.notify()
             }
+            ExtensionViewEvent::PresentChanged(on) => self.set_presenting(id, *on, window, cx),
         }
+    }
+
+    /// An extension editor entered or left presentation mode. Entering puts the window into
+    /// macOS full screen (unless it is already) with only that tab's editor in it; leaving
+    /// restores the window as it was.
+    fn set_presenting(&mut self, id: TabId, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if on {
+            let Some(ix) = self.index_of(id) else { return };
+            if self.active != Some(ix) {
+                self.activate(ix, window, cx);
+            }
+            let entered = !window.is_fullscreen();
+            if entered {
+                window.toggle_fullscreen();
+            }
+            self.presenting = Some(Presenting {
+                tab: id,
+                entered,
+                seen_fullscreen: !entered,
+            });
+            if let TabEditor::Extension(view) = &self.tabs[ix].editor {
+                window.focus(&view.focus_handle(cx), cx);
+            }
+        } else if let Some(presenting) = self.presenting.take_if(|p| p.tab == id)
+            && presenting.entered
+            && window.is_fullscreen()
+        {
+            window.toggle_fullscreen();
+        }
+        cx.notify();
+    }
+
+    /// The window left full screen while presenting (the green button, or Ctrl+Cmd+F): end the
+    /// presentation, as Esc would.
+    fn check_presenting_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(presenting) = self.presenting.as_mut() else {
+            return;
+        };
+        if window.is_fullscreen() {
+            presenting.seen_fullscreen = true;
+            return;
+        }
+        if !presenting.seen_fullscreen {
+            return;
+        }
+        let id = presenting.tab;
+        self.presenting = None;
+        if let Some(ix) = self.index_of(id)
+            && let TabEditor::Extension(view) = &self.tabs[ix].editor
+        {
+            view.update(cx, |view, cx| view.end_presenting(cx));
+        }
+        cx.notify();
     }
 
     /// Writes the bytes an extension editor encoded for the person's save. A format the editor
@@ -1910,8 +1973,28 @@ impl Focusable for MarginWindow {
 impl Render for MarginWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::tokens(cx).clone();
-        let titlebar = self.render_titlebar(cx);
-        let body = self.render_body(window, cx);
+        // Presentation mode shows only the presenting editor, filling the window.
+        let presenting = self
+            .presenting
+            .as_ref()
+            .and_then(|p| self.index_of(p.tab))
+            .and_then(|ix| match &self.tabs[ix].editor {
+                TabEditor::Extension(view) => Some(view.clone()),
+                _ => None,
+            });
+        let content: Vec<AnyElement> = match presenting {
+            Some(view) => vec![
+                div()
+                    .size_full()
+                    .bg(gpui::black())
+                    .child(view)
+                    .into_any_element(),
+            ],
+            None => vec![
+                self.render_titlebar(cx).into_any_element(),
+                self.render_body(window, cx),
+            ],
+        };
         div()
             .id("margin")
             .key_context("Margin")
@@ -1973,9 +2056,17 @@ impl Render for MarginWindow {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.open_paths(paths.paths().to_vec(), window, cx);
             }))
-            .child(titlebar)
-            .child(body)
+            .children(content)
     }
+}
+
+/// An extension editor's presentation mode ([`Workspace::set_presenting`]).
+struct Presenting {
+    tab: TabId,
+    /// Margin put the window into full screen for it.
+    entered: bool,
+    /// The window has been full screen since; leaving full screen then ends the presentation.
+    seen_fullscreen: bool,
 }
 
 #[derive(Clone, Copy)]

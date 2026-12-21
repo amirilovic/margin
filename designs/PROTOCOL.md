@@ -16,6 +16,9 @@ The messages are the Rust types in `crates/margin-editor-protocol/src/protocol.r
 - Open question 1 is answered by the bootstrap-name rendezvous (T1). Open question 2 by the vendored BGRA patch of GPUI (T1).
 - Every message carries `doc`. One process serves every tab of its editor type, and the Mach surface channel keeps pairs that arrive for another document until their `init` or `resize` asks for them.
 
+- New: `present { doc, on }`, presentation mode, for a slide show or a prototype. The editor sends `present { on: true }` when it starts one and `present { on: false }` when it ends. Margin puts the window into macOS full screen (unless it already is) and shows only that document's surface, filling the display: no tabs, title bar or chat. Input goes to the editor as usual, and the surface is resized to the display at its full backing scale. When the editor leaves, Margin restores the window as it was. Margin also leaves on its own, on a second Esc within 600 ms or when the window leaves full screen (the green button, Ctrl+Cmd+F), and then sends the editor `present { on: false }`. An egui editor gets this from `margin-editor`: `ViewportCommand::Fullscreen(true)` and `(false)` become `present`, and Margin's own exit calls `Editor::present_ended`.
+- `cursor` has the shape `hidden`: Margin hides the pointer until the mouse moves (a slide show hides it while the pointer is still).
+
 Margin's development extensions folder is `MARGIN_EXTENSIONS_DIR`. Each folder in it with a `margin-extension.json` is an extension; there is no install step yet.
 
 Margin hosts each file-type editor as a native child process. The protocol is Band's editor protocol (extension API 1, `band-extensions/crates/band-editor`) with Margin's additions. An editor built for Band keeps its `Editor` trait implementation and its MCP server. What changes is the transport, plus a few messages for drawing, input, history and highlighting.

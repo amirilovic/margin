@@ -50,6 +50,9 @@ pub enum ExtensionViewEvent {
     Save(Result<Vec<u8>, String>),
     /// The editor started, failed to open the file, or stopped.
     StatusChanged,
+    /// The editor entered (`true`) or left presentation mode (`present` in the protocol). The
+    /// window shows only this view, full screen, while it lasts.
+    PresentChanged(bool),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -138,8 +141,16 @@ pub struct ExtensionView {
     /// The chat refers to the selection, so the context outline shows.
     show_context: bool,
     theme_sent: Option<ThemeMode>,
+    /// The editor is presenting (a slide show).
+    presenting: bool,
+    /// When Esc was last pressed while presenting: a second one within [`ESCAPE_TWICE`] leaves
+    /// presentation mode even if the editor does not.
+    escape_at: Option<Instant>,
     _task: Option<Task<()>>,
 }
+
+/// How close two Esc presses must be for Margin to leave presentation mode itself.
+const ESCAPE_TWICE: Duration = Duration::from_millis(600);
 
 impl EventEmitter<ExtensionViewEvent> for ExtensionView {}
 
@@ -180,6 +191,8 @@ impl ExtensionView {
             selection: None,
             show_context: false,
             theme_sent: None,
+            presenting: false,
+            escape_at: None,
             _task: None,
         };
         cx.on_focus(&view.focus_handle, window, |this, _, _| {
@@ -422,6 +435,27 @@ impl ExtensionView {
         }
     }
 
+    /// Whether the editor is presenting (a slide show).
+    pub fn presenting(&self) -> bool {
+        self.presenting
+    }
+
+    /// Margin leaves presentation mode on its own (Esc twice, or the window left full screen)
+    /// and tells the editor.
+    pub fn end_presenting(&mut self, cx: &mut Context<Self>) {
+        if !self.presenting {
+            return;
+        }
+        self.presenting = false;
+        self.escape_at = None;
+        self.send(HostMessage::Present {
+            doc: self.doc.clone(),
+            on: false,
+        });
+        cx.emit(ExtensionViewEvent::PresentChanged(false));
+        cx.notify();
+    }
+
     fn send_input(&self, event: InputEvent) {
         if self.accepts_input() {
             self.send(HostMessage::Input {
@@ -453,6 +487,9 @@ impl ExtensionView {
                 self.cursor = CursorShape::Default;
                 self.caret = None;
                 self.marked_text = None;
+                if std::mem::take(&mut self.presenting) {
+                    cx.emit(ExtensionViewEvent::PresentChanged(false));
+                }
                 cx.emit(ExtensionViewEvent::StatusChanged);
                 cx.emit(ExtensionViewEvent::DirtyChanged(false));
             }
@@ -488,7 +525,19 @@ impl ExtensionView {
                 self.caret = rect;
                 self.caret_moved = true;
             }
-            EditorMessage::Cursor { shape, .. } => self.cursor = shape,
+            EditorMessage::Cursor { shape, .. } => {
+                if shape == CursorShape::Hidden && self.cursor != CursorShape::Hidden {
+                    hide_cursor_until_mouse_moves();
+                }
+                self.cursor = shape;
+            }
+            EditorMessage::Present { on, .. } => {
+                if self.presenting != on {
+                    self.presenting = on;
+                    self.escape_at = None;
+                    cx.emit(ExtensionViewEvent::PresentChanged(on));
+                }
+            }
             EditorMessage::Dirty { dirty, .. } => {
                 if self.dirty != dirty {
                     self.dirty = dirty;
@@ -782,7 +831,14 @@ fn cursor_style(shape: CursorShape) -> CursorStyle {
         CursorShape::ResizeH => CursorStyle::ResizeLeftRight,
         CursorShape::ResizeV => CursorStyle::ResizeUpDown,
         CursorShape::NotAllowed => CursorStyle::OperationNotAllowed,
+        // GPUI has no hidden cursor style; `hide_cursor_until_mouse_moves` hides it.
+        CursorShape::Hidden => CursorStyle::Arrow,
     }
+}
+
+/// Hides the pointer until the mouse moves, as AppKit does while typing.
+fn hide_cursor_until_mouse_moves() {
+    objc2_app_kit::NSCursor::setHiddenUntilMouseMoves(true);
 }
 
 impl Focusable for ExtensionView {
@@ -1027,7 +1083,18 @@ impl ExtensionView {
         });
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.presenting && event.keystroke.key == "escape" && !event.is_held {
+            if self
+                .escape_at
+                .is_some_and(|at| at.elapsed() <= ESCAPE_TWICE)
+            {
+                // The editor did not leave on the first Esc: Margin leaves on the second.
+                self.end_presenting(cx);
+                return;
+            }
+            self.escape_at = Some(Instant::now());
+        }
         // Text arrives through the input handler; this forwards the key itself, for editing keys
         // and shortcuts. Propagation continues so the IME still sees the key.
         self.send_input(InputEvent::KeyDown {

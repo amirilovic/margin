@@ -174,6 +174,12 @@ pub enum HostMessage {
     Close {
         doc: String,
     },
+    /// Margin left presentation mode on its own (Esc twice, or the window left full screen).
+    /// Sent with `on: false` only, after the editor's own `present { on: true }`.
+    Present {
+        doc: String,
+        on: bool,
+    },
 }
 
 /// Messages an editor process sends to Margin.
@@ -211,6 +217,13 @@ pub enum EditorMessage {
     Cursor {
         doc: String,
         shape: CursorShape,
+    },
+    /// Presentation mode (a slide show): with `on`, Margin shows only this document's surface,
+    /// filling the display in full screen, until the editor sends `on: false` or Margin leaves it
+    /// itself and says so with its own `present { on: false }`.
+    Present {
+        doc: String,
+        on: bool,
     },
     /// The unsaved-changes flag changed.
     Dirty {
@@ -263,7 +276,8 @@ impl HostMessage {
             | Self::Reload { doc }
             | Self::Encode { doc, .. }
             | Self::Mcp { doc, .. }
-            | Self::Close { doc } => Some(doc),
+            | Self::Close { doc }
+            | Self::Present { doc, .. } => Some(doc),
         }
     }
 }
@@ -277,6 +291,7 @@ impl EditorMessage {
             | Self::Frame { doc, .. }
             | Self::Caret { doc, .. }
             | Self::Cursor { doc, .. }
+            | Self::Present { doc, .. }
             | Self::Dirty { doc, .. }
             | Self::Save { doc, .. }
             | Self::Encoded { doc, .. }
@@ -299,6 +314,8 @@ pub enum CursorShape {
     ResizeH,
     ResizeV,
     NotAllowed,
+    /// No cursor, for example during a slide show while the pointer is still.
+    Hidden,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
