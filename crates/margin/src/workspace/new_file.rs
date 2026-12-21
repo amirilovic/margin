@@ -173,11 +173,24 @@ impl MarginWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        let mut path = absolute(path)?;
-        // A name typed without the extension gets the type's.
-        if path.extension().is_none() {
-            path.set_extension(&kind.extension);
-        }
+        let chosen = absolute(path)?;
+        // A name typed without the type's extension gets it ("plan" or "plan.v2" becomes
+        // "plan.figcraft" or "plan.v2.figcraft"). The Save panel asked about replacing only the
+        // name as typed, so a file at the new name is never replaced.
+        let has_extension = chosen
+            .extension()
+            .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case(&kind.extension));
+        let path = if has_extension {
+            chosen
+        } else {
+            let mut name = chosen.file_name().unwrap_or_default().to_os_string();
+            name.push(format!(".{}", kind.extension));
+            let path = chosen.with_file_name(name);
+            if path.exists() {
+                anyhow::bail!("{} already exists. Choose another name.", file_name(&path));
+            }
+            path
+        };
         if self.tab_for_path(&path).is_some() {
             anyhow::bail!(
                 "{} is open in a tab. Close it first, or choose another name.",
@@ -198,10 +211,8 @@ impl MarginWindow {
     ) -> AnyElement {
         let fill_strong = t.fill_strong;
         let open = self.new_file_menu.is_some();
-        let menu = self
-            .new_file_menu
-            .as_ref()
-            .map(|menu| self.render_new_file_menu(menu.code_open, t, window, cx));
+        let _ = window;
+        let menu = self.new_file_menu_at(TITLEBAR_HEIGHT, t, cx);
         div()
             .id("new-file")
             .relative()
@@ -227,13 +238,7 @@ impl MarginWindow {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                            cx.stop_propagation();
-                            // The press that just closed the menu from outside does not open it
-                            // again.
-                            if this.new_file_closed_at.take() == Some(event.position) {
-                                return;
-                            }
-                            this.toggle_new_file_menu(window, cx);
+                            this.press_new_file(event, window, cx)
                         }),
                     ),
             )
@@ -241,11 +246,37 @@ impl MarginWindow {
             .into_any_element()
     }
 
+    /// A press on "+" or the first-launch screen's New file entry.
+    pub(super) fn press_new_file(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        // The press that just closed the menu from outside does not open it again.
+        if self.new_file_closed_at.take() == Some(event.position) {
+            return;
+        }
+        self.toggle_new_file_menu(window, cx);
+    }
+
+    /// The open menu, `top` below the top of the element it is a child of.
+    pub(super) fn new_file_menu_at(
+        &self,
+        top: gpui::Pixels,
+        t: &Tokens,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let code_open = self.new_file_menu.as_ref()?.code_open;
+        Some(self.render_new_file_menu(code_open, top, t, cx))
+    }
+
     fn render_new_file_menu(
         &self,
         code_open: bool,
+        top: gpui::Pixels,
         t: &Tokens,
-        _: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let types = new_file_types(cx);
@@ -283,7 +314,7 @@ impl MarginWindow {
             .children(rows);
         deferred(
             anchored()
-                .position(Point::new(px(0.), TITLEBAR_HEIGHT))
+                .position(Point::new(px(0.), top))
                 .position_mode(gpui::AnchoredPositionMode::Local)
                 .child(panel),
         )
@@ -299,11 +330,16 @@ impl MarginWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let chosen = kind.clone();
+        // Chosen on the press: the Code file submenu sits outside the panel, so a press there
+        // also closes the menu from outside, and a click would never finish on its row.
         menu_row(("new-file-type", ix), kind, t)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.choose_new_file_type(chosen.clone(), window, cx)
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.choose_new_file_type(chosen.clone(), window, cx)
+                }),
+            )
             .into_any_element()
     }
 

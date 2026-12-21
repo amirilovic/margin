@@ -102,6 +102,12 @@ pub fn invoke(app: &mut FigApp, id: &str) {
     if dev_mode_refuses(app, id) {
         return;
     }
+    // Some menu items (Open, Save as, Open recent) are handled here before any command runs: an
+    // embedded editor refuses them here too (crate::embedded).
+    if let Some(refused) = app.embedded_refusal(id) {
+        log::info!("{refused}");
+        return;
+    }
     match id {
         // Edit ▸ Delete (and the Delete binding) with an interaction open in the Prototype tab
         // removes that interaction, not the layer (#767).

@@ -149,8 +149,6 @@ pub struct ExtensionView {
     frames: u64,
     dirty: bool,
     selection: Option<Selection>,
-    /// The chat refers to the selection, so the context outline shows.
-    show_context: bool,
     theme_sent: Option<ThemeMode>,
     /// Every key event sent to the editor, for tests.
     #[cfg(test)]
@@ -195,7 +193,6 @@ impl ExtensionView {
             frames: 0,
             dirty: false,
             selection: None,
-            show_context: false,
             theme_sent: None,
             #[cfg(test)]
             forwarded_keys: Vec::new(),
@@ -342,14 +339,6 @@ impl ExtensionView {
     /// The file moved, for example after a `.jam` was first saved as `.figcraft`.
     pub fn set_path(&mut self, path: PathBuf) {
         self.path = path;
-    }
-
-    /// Whether the chat refers to the selection, which shows the context outline.
-    pub fn set_show_context(&mut self, show: bool, cx: &mut Context<Self>) {
-        if self.show_context != show {
-            self.show_context = show;
-            cx.notify();
-        }
     }
 
     /// Asks the editor to encode the file for the person's save. The bytes come back as
@@ -811,46 +800,6 @@ impl Focusable for ExtensionView {
 }
 
 impl ExtensionView {
-    /// The `context` outline and "In chat" label over the selection the chat refers to.
-    fn render_context(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        if !self.show_context || !matches!(self.status, Status::Running) {
-            return None;
-        }
-        let rect = self.selection.as_ref()?.view_rect?;
-        let t = theme::tokens(cx);
-        let pad = 3.0;
-        let label = div()
-            .absolute()
-            .bottom_full()
-            .right(px(0.))
-            .mb(px(3.))
-            .px(px(5.))
-            .py(px(1.))
-            .rounded(px(4.))
-            .bg(t.bg_editor)
-            .border_1()
-            .border_color(t.context_line)
-            .text_size(px(11.))
-            .line_height(px(14.))
-            .font_family(t.ui_font.clone())
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(t.context_line)
-            .whitespace_nowrap()
-            .child("In chat");
-        Some(
-            div()
-                .absolute()
-                .left(px(rect.x - pad))
-                .top(px(rect.y - pad))
-                .w(px(rect.width + 2. * pad))
-                .h(px(rect.height + 2. * pad))
-                .rounded(px(4.))
-                .border_2()
-                .border_color(t.context_line)
-                .child(label),
-        )
-    }
-
     fn render_overlay(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let t = theme::tokens(cx).clone();
         let (title, detail, restart) = match &self.status {
@@ -984,7 +933,6 @@ impl Render for ExtensionView {
             .absolute()
             .size_full(),
         );
-        content = content.children(self.render_context(cx));
         content = content.children(self.render_overlay(cx));
         content
     }

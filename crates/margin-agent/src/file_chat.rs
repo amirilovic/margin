@@ -589,7 +589,7 @@ impl FileChat {
                 let kept = self.history.record(
                     Author::Person,
                     EntryKind::Change,
-                    "Unsaved edits, saved with the agent's turn",
+                    "Saved with the agent's turn",
                     &disk,
                     mark,
                 )?;

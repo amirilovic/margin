@@ -1267,10 +1267,9 @@ impl MarginWindow {
                     .child("Margin"),
                 cx,
             );
-            let new_file = self.render_new_file_button(&t, window, cx);
+            // No "+" without tabs: the first-launch screen's New file entry opens the menu.
             return bar
                 .child(lights)
-                .child(new_file)
                 .child(title)
                 .child(div().w(px(84.)).flex_none())
                 .into_any_element();
@@ -1532,7 +1531,7 @@ impl MarginWindow {
             )
     }
 
-    fn render_first_launch(&self, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_first_launch(&mut self, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {
         let action_row = |id: &'static str,
                           letter: &'static str,
                           label: &'static str,
@@ -1594,9 +1593,17 @@ impl MarginWindow {
                     .on_click(cx.listener(|this, _, window, cx| this.prompt_open(window, cx))),
             )
             .child(
-                action_row("new-file", "+", "New file", "⌘N", false).on_click(
-                    cx.listener(|this, _, window, cx| this.toggle_new_file_menu(window, cx)),
-                ),
+                div()
+                    .relative()
+                    .child(
+                        action_row("new-file", "+", "New file", "⌘N", false).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                this.press_new_file(event, window, cx)
+                            }),
+                        ),
+                    )
+                    .children(self.new_file_menu_at(px(40.), t, cx)),
             )
             .child(
                 div()

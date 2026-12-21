@@ -275,7 +275,20 @@ The host still opens its file through the control channel (`engine.execute` with
      pub services: Box<dyn Services>,
 --- a/crates/ui-egui/src/menus.rs
 +++ b/crates/ui-egui/src/menus.rs
-@@ -245,7 +245,11 @@
+@@ -102,6 +102,12 @@
+     if dev_mode_refuses(app, id) {
+         return;
+     }
++    // Some menu items (Open, Save as, Open recent) are handled here before any command runs: an
++    // embedded editor refuses them here too (crate::embedded).
++    if let Some(refused) = app.embedded_refusal(id) {
++        log::info!("{refused}");
++        return;
++    }
+     match id {
+         // Edit ▸ Delete (and the Delete binding) with an interaction open in the Prototype tab
+         // removes that interaction, not the layer (#767).
+@@ -245,7 +251,11 @@
          "motion.fromStates" => app.ui.menu_input = Some(crate::dialogs::MenuInput::MotionFromStates),
          // The description is typed in the Agent tab's composer.
          #[cfg(not(target_arch = "wasm32"))]
@@ -288,7 +301,7 @@ The host still opens its file through the control channel (`engine.execute` with
          "object.batchRename" => {
              let ids = app.session.selection();
              if !ids.is_empty() {
-@@ -777,7 +781,7 @@
+@@ -777,7 +787,7 @@
                  let has_sel = !ids.is_empty();
                  // The agent, first for a selection: ask about it, or one of the quick requests.
                  #[cfg(not(target_arch = "wasm32"))]
