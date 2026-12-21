@@ -48,19 +48,6 @@ impl ChatPanel {
                         .child(div().line_height(px(19.)).child(text.clone())),
                 )
                 .into_any_element(),
-            ChatItem::AgentLabel { agent } => {
-                let badge = badge_for(agent);
-                let name = AgentHub::global(cx).map_or(agent.clone(), |h| h.agent_name(agent));
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .text_size(px(12.))
-                    .text_color(t.text_2)
-                    .child(agent_tile(badge.glyph, badge.color, 13.))
-                    .child(name)
-                    .into_any_element()
-            }
             ChatItem::Agent { text } => div()
                 .line_height(px(19.))
                 .child(TextView::markdown(("agent-text", ix), text.clone()).selectable(true))
@@ -139,6 +126,12 @@ impl ChatPanel {
                 .line_height(px(17.))
                 .text_color(t.text_2)
                 .child(format!("↺ {text}"))
+                .into_any_element(),
+            ChatItem::Switched { text } => div()
+                .text_size(px(12.))
+                .line_height(px(17.))
+                .text_color(t.text_3)
+                .child(text.clone())
                 .into_any_element(),
             ChatItem::Notice { text } => div()
                 .text_size(px(12.))

@@ -86,10 +86,6 @@ pub enum ChatItem {
         text: String,
         context: Option<String>,
     },
-    /// The agent's name above its part of a turn.
-    AgentLabel {
-        agent: String,
-    },
     Agent {
         text: String,
     },
@@ -124,6 +120,10 @@ pub enum ChatItem {
         text: String,
     },
     Notice {
+        text: String,
+    },
+    /// "Switched to Codex": the person gave the chat to another agent.
+    Switched {
         text: String,
     },
     Error {
@@ -383,8 +383,7 @@ impl ChatPanel {
             .as_deref()
             .and_then(|a| AgentHub::global(cx).and_then(|h| h.models_for(a)).cloned());
         if let Some(record) = &record {
-            self.items =
-                items_from_transcript(&record.items, record.agent.as_deref(), history.as_ref());
+            self.items = items_from_transcript(&record.items, history.as_ref());
         }
         self.scroll.scroll_to_bottom();
 
@@ -593,7 +592,9 @@ impl ChatPanel {
                     self.items.push(ChatItem::Notice { text });
                 }
             },
-            Update::Switched { notice } => self.items.push(ChatItem::Notice { text: notice }),
+            // The panel showed the line when the person switched, so it sits before
+            // any message sent right after; the tokio side only saved it.
+            Update::Switched => {}
             Update::Permission(request) => self.push_permission(request),
             Update::Moved(path) => {
                 if let (Some(policy), Some(old), Some(tx)) =
@@ -940,9 +941,6 @@ impl ChatPanel {
             text: text.clone(),
             context: context.as_ref().map(|c| c.label.clone()),
         });
-        self.items.push(ChatItem::AgentLabel {
-            agent: agent.clone(),
-        });
         self.stop_flag
             .store(false, std::sync::atomic::Ordering::SeqCst);
         if commands
@@ -1191,22 +1189,9 @@ fn apply_edit(
 }
 
 /// The transcript rows for a saved chat.
-fn items_from_transcript(
-    items: &[TranscriptItem],
-    agent: Option<&str>,
-    history: Option<&History>,
-) -> Vec<ChatItem> {
+fn items_from_transcript(items: &[TranscriptItem], history: Option<&History>) -> Vec<ChatItem> {
     let mut out = Vec::new();
     for item in items {
-        let after_user = matches!(out.last(), Some(ChatItem::User { .. }));
-        if after_user
-            && !matches!(item, TranscriptItem::User { .. })
-            && let Some(agent) = agent
-        {
-            out.push(ChatItem::AgentLabel {
-                agent: agent.to_string(),
-            });
-        }
         out.push(match item {
             TranscriptItem::User { text, context } => ChatItem::User {
                 text: text.clone(),
@@ -1253,10 +1238,21 @@ fn items_from_transcript(
                     change: None,
                 },
             },
+            TranscriptItem::Notice { text } if text.starts_with(SWITCHED_PREFIX) => {
+                ChatItem::Switched { text: text.clone() }
+            }
             TranscriptItem::Notice { text } => ChatItem::Notice { text: text.clone() },
         });
     }
     out
+}
+
+/// How the line that marks an agent switch starts. Saved transcripts keep it as a notice.
+const SWITCHED_PREFIX: &str = "Switched to ";
+
+/// The line that marks an agent switch: "Switched to Codex".
+pub(crate) fn switched_text(agent_name: &str) -> String {
+    format!("{SWITCHED_PREFIX}{agent_name}")
 }
 
 /// One line for a step that is not an agent change.

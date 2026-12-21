@@ -379,6 +379,25 @@ fn picker_switches_the_agent_and_sets_the_default(cx: &mut TestAppContext) {
         .filter(|i| matches!(i, margin_agent::chat_store::TranscriptItem::User { .. }))
         .count();
     assert_eq!(users, 2);
+    // No agent name above the replies; one quiet line marks the switch, at the switch.
+    let rows = chat.read_with(cx, |chat, _| {
+        chat.items()
+            .iter()
+            .map(|i| match i {
+                ChatItem::User { .. } => "user".to_string(),
+                ChatItem::Agent { .. } => "agent".to_string(),
+                ChatItem::Switched { text } => text.clone(),
+                _ => String::new(),
+            })
+            .filter(|r| !r.is_empty())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        rows,
+        ["user", "agent", "Switched to Second fake", "user", "agent"]
+    );
+    let saved = format!("{:?}", record.items);
+    assert!(saved.contains("Switched to Second fake"), "{saved}");
 
     // A file opened next starts with the new default.
     let other = f.file("other.md", "x\n");

@@ -69,7 +69,7 @@ pub enum Update {
     /// A restore finished or was refused.
     Restored(Result<HistoryEntry, String>),
     /// The agent changed and the notice was saved to the transcript.
-    Switched { notice: String },
+    Switched,
     /// A permission request the policy left to the person.
     Permission(PermissionRequest),
     /// The first save went to another file, and the chat moved there with it.
@@ -180,12 +180,11 @@ pub async fn run(
             Command::SwitchAgent { agent, name } => {
                 chat = None;
                 wanted_model = None;
-                let notice =
-                    format!("{name} has this chat now. Its next message starts a new session.");
+                let notice = super::switched_text(&name);
                 if let Err(err) = save_agent_choice(&options, &path, &agent, &notice) {
                     log::warn!("cannot save the agent choice: {err:#}");
                 }
-                send(Update::Switched { notice });
+                send(Update::Switched);
             }
             Command::Undo(id) => {
                 let result = match chat.as_mut() {

@@ -106,6 +106,9 @@ impl ChatPanel {
                     name: chosen.spec.name.clone(),
                 });
             }
+            self.items.push(super::ChatItem::Switched {
+                text: super::switched_text(&chosen.spec.name),
+            });
             self.agent = Some(agent.clone());
             self.canceller = None;
             self.models = AgentHub::global(cx).and_then(|h| h.models_for(&agent).cloned());

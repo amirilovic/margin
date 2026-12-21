@@ -29,6 +29,9 @@ pub enum CallClass {
     Execute,
     Fetch,
     Other,
+    /// Claude Code's `ToolSearch`, which loads a tool's definition before the
+    /// agent calls it. The summary leaves it out, so a web search reads as one.
+    Setup,
 }
 
 /// Sorts a call by its ACP kind. Agents disagree on `search` and `fetch`:
@@ -40,6 +43,9 @@ pub fn classify(kind: &str, title: &str, input: Option<&str>) -> CallClass {
     let input: Option<Value> = input.and_then(|i| serde_json::from_str(i).ok());
     let has = |key: &str| input.as_ref().is_some_and(|v| v.get(key).is_some());
     let quoted = title.starts_with('"');
+    if title == "ToolSearch" {
+        return CallClass::Setup;
+    }
     match kind {
         "search" if has("query") || quoted => CallClass::WebSearch,
         "search" => CallClass::FileSearch,
@@ -71,7 +77,7 @@ fn row_label(class: CallClass) -> Option<&'static str> {
         CallClass::Edit => Some("Edited"),
         CallClass::Execute => Some("Ran"),
         CallClass::Fetch => Some("Fetched"),
-        CallClass::Other => None,
+        CallClass::Other | CallClass::Setup => None,
     }
 }
 
@@ -102,6 +108,12 @@ pub fn row_title(class: CallClass, title: &str) -> String {
 /// The group's summary: "Searched the web", "Read 3 files", "Used 4 tools".
 /// `noun` names what the editor holds, for "Edited the board".
 pub fn summary(classes: &[CallClass], noun: &str) -> String {
+    let work: Vec<CallClass> = classes
+        .iter()
+        .copied()
+        .filter(|c| *c != CallClass::Setup)
+        .collect();
+    let classes: &[CallClass] = if work.is_empty() { classes } else { &work };
     let n = classes.len();
     let Some(&first) = classes.first() else {
         return String::new();
@@ -123,7 +135,7 @@ pub fn summary(classes: &[CallClass], noun: &str) -> String {
         CallClass::Edit => format!("Edited the {noun}"),
         CallClass::Execute => counted("Ran a command", "Ran"),
         CallClass::Fetch => counted("Fetched a page", "Fetched"),
-        CallClass::Other => counted("Used a tool", "Used"),
+        CallClass::Other | CallClass::Setup => counted("Used a tool", "Used"),
     }
 }
 
@@ -152,7 +164,7 @@ fn clip_lines(text: &str) -> String {
 }
 
 /// Three dots that pulse in turn, in `color`. They animate only while they are
-/// on screen, at most 30 frames a second, and stand still with reduced motion.
+/// on screen, at most 20 frames a second, and stand still with reduced motion.
 pub fn working_dots(id: &str, color: Hsla) -> AnyElement {
     div()
         .flex()
@@ -163,7 +175,7 @@ pub fn working_dots(id: &str, color: Hsla) -> AnyElement {
                 SharedString::from(format!("{id}-dot-{n}")),
                 Animation::new(Duration::from_millis(1200))
                     .repeat_synced()
-                    .with_max_fps(30.),
+                    .with_max_fps(20.),
                 move |dot, t| {
                     let wave = 0.5 + 0.5 * (TAU * (t - n as f32 / 3.)).cos();
                     dot.opacity(0.25 + 0.75 * wave)
@@ -542,6 +554,14 @@ mod tests {
         assert_eq!(classify("other", "mcp__margin__read_document", None), Read);
         assert_eq!(classify("other", "mcp__margin__replace_text", None), Edit);
         assert_eq!(classify("other", "mcp__web__lookup", None), Other);
+        assert_eq!(
+            classify(
+                "other",
+                "ToolSearch",
+                Some(r#"{"query":"select:WebSearch"}"#)
+            ),
+            Setup
+        );
     }
 
     #[test]
@@ -562,6 +582,12 @@ mod tests {
             summary(&[Read, Edit, Execute, Other], "file"),
             "Used 4 tools"
         );
+        // Claude Code loads WebSearch with ToolSearch first; the group still reads as a search.
+        assert_eq!(
+            summary(&[Setup, WebSearch, WebSearch], "file"),
+            "Searched the web"
+        );
+        assert_eq!(summary(&[Setup], "file"), "Used a tool");
         assert_eq!(failed_suffix(0), None);
         assert_eq!(failed_suffix(1).as_deref(), Some(" · 1 failed"));
     }
