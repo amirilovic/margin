@@ -7,9 +7,13 @@
     "fileEditors": [
       {
         "id": "board",
-        "label": "Boards",
-        "selector": ["*.figcraft", "*.jam"],
+        "label": "FigCraft",
+        "selector": ["*.figcraft", "*.jam", "*.fig"],
         "writes": ["*.figcraft"],
+        "create": [
+          { "label": "Board", "extension": "figcraft", "template": "templates/board.figcraft" },
+          { "label": "Design file", "extension": "figcraft", "template": "templates/design.figcraft" }
+        ],
         "default": true,
         "binary": true,
         "tools": "tools.json",
