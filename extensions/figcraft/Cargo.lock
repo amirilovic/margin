@@ -2697,7 +2697,6 @@ dependencies = [
 [[package]]
 name = "figcraft-ui-egui"
 version = "0.21.0"
-source = "git+https://github.com/storytold/figcraft.git?rev=8484515ecdaaeb1da86e4a452cad52b4d9bd5857#8484515ecdaaeb1da86e4a452cad52b4d9bd5857"
 dependencies = [
  "base64 0.22.1",
  "brotli",

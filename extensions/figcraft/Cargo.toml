@@ -4,6 +4,8 @@
 [workspace]
 resolver = "3"
 members = ["app"]
+# The vendored FigCraft crate is a [patch], not a member: its own lints and style are FigCraft's.
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.21.0"
@@ -64,3 +66,8 @@ egui = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43
 egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
 egui_extras = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
 krilla = { git = "https://github.com/storytold/craft-libs", rev = "6086036ba1adcaca4dc460da2810a870b02a837a" }
+
+# FigCraft's egui UI with the embedded editor option (one file, no FigCraft chrome or agent). Only
+# this crate is vendored; vendor/PATCHES.md has the diff against the pinned rev.
+[patch."https://github.com/storytold/figcraft.git"]
+figcraft-ui-egui = { path = "vendor/figcraft-ui-egui" }
