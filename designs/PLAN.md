@@ -242,6 +242,8 @@ Scope:
 
 9. FigCraft design files too, not only boards. A `.figcraft` file of the design kind, and a Figma `.fig` file, open in the same extension. A design tab keeps what design work needs: the canvas, the toolbar, the Layers panel on the left and the Design panel on the right (with FigCraft's own Prototype and Inspect tabs inside it). It drops the same app chrome as boards: FigCraft's file tabs, home, "+", the rail entries that open other files or libraries outside this file, FigCraft's AI agent, Share and avatars. `.fig` works like `.jam`: FigCraft opens it, and the first save writes `<name>.figcraft` next to it. The "+" menu offers both Board and Design file.
 
+10. No breadcrumb bar. Remove the bar above the editor (folder › file name, and the language or editor name on its right) from every editor: Markdown, code, plain text, the no-editor placeholder, the install card and extension editors. The editor starts right under the title bar. The tab's tooltip shows the full path instead.
+
 Acceptance scenarios:
 
 - Given `retro.figcraft` opens in Margin, then the tab shows only the canvas and the bottom board toolbar: no FigCraft tabs, home button, "+", left rail, panels, Share or avatars. Capture it in light and dark.
@@ -252,6 +254,7 @@ Acceptance scenarios:
 - Given a board tab has focus, when the person presses ⌘S, then Margin saves the board (the dirty mark clears and the file on disk changes) and FigCraft opens no dialog or tab. The same keys still work in Markdown and code tabs and from the File menu.
 - Given the "+" button after the last tab, when the person clicks it or presses ⌘N, then a menu lists Markdown, Plain text, the code languages and Board, each with its icon. Choosing Board and a name in the Save panel creates `<name>.figcraft` on disk, which opens as an empty board in a new tab, and FigCraft opens it again.
 - Given the Save panel is cancelled, then no file and no tab are created.
+- Given any tab (Markdown, code, board, design, placeholder), then no breadcrumb bar shows above the editor, and hovering the tab shows the file's full path.
 - Given a design-kind `.figcraft` (for example FigCraft's mobile-app template), when it opens, then the tab shows the canvas, toolbar, Layers and Design panels, and none of FigCraft's tabs, home, AI agent, Share or avatars; the agent can change a layer through Margin's chat, and undo works.
 - Given a `.fig` file, then it opens as a design, and the first save writes `<name>.figcraft` next to it and leaves the `.fig` unchanged.
 - Given everything T4 covered (drag, type, save, the agent turn, undo, the selection chip, two board tabs, `.jam`, restart), then it still passes. Rerun T4's `board-scenarios.sh`.
