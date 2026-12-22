@@ -79,6 +79,8 @@ A 4 px grid: 2, 4, 6, 8, 12, 16, 24, 32.
 - Tabs are the only navigation. They show the file icon and the name. The active tab has `bg-editor` and a 2 px `accent` line on top.
 - The chat has no header, and the transcript does not name the agent above its replies. The agent and model dropdown sits in the composer's footer and opens the agent picker. Changing the agent hands the same chat to the new agent.
 - The composer shows one context chip: the person's current selection, in the `context` colour with the selection's label from the editor protocol (`Budget!F5:F14`, `Lines 14–18`, `Path · moon`). There is no chip for the file: the chat always refers to the file open in the tab.
+- The person's messages are right-aligned bubbles in `accent` with white text, radius 8 except the lower-right corner, which is square. A context chip inside a bubble is drawn in white so it stays visible on the accent.
+- Links in the agent's replies open by kind. A file opens in a tab, a folder opens in Finder, and any other URL opens with the system. Relative paths resolve against the file's folder, which is the agent's working directory, and a `:line` or `#L12` suffix is dropped. A code span that names an existing file or folder, such as `src/main.rs:12`, is drawn as a link too.
 - A finished edit appears in the chat as one card: what was edited, its size, where it was saved, and History and Undo (⌘Z) buttons.
 - Margin draws nothing on top of the editor. The selection the chat refers to shows only as the chip in the composer; the editor keeps its own selection look.
 - Key hints are `mono` 11 px in `text-3` with a 1 px `border-strong` outline and a radius of 4.
