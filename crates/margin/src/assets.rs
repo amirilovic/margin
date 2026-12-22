@@ -21,7 +21,15 @@ pub const RENDERED: &str = "icons/text.svg";
 /// Lucide `code-xml`, for the Markdown source.
 pub const SOURCE: &str = "icons/code-xml.svg";
 
-const FILES: [(&str, &str); 6] = [
+/// Lucide `check`, at the path gpui-component's `IconName::Check` loads, for the check
+/// marks in menus.
+pub const CHECK: &str = "icons/check.svg";
+
+const FILES: [(&str, &str); 7] = [
+    (
+        CHECK,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>"#,
+    ),
     (
         RENDERED,
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 6.1H3"/><path d="M21 12.1H3"/><path d="M15.1 18H3"/></svg>"#,

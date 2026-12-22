@@ -53,6 +53,7 @@
 //! - `state:<json>` writes the window's tabs, dirty marks, selections and chat chips.
 //! - `preview:<json>` writes the active tab's media preview: kind, player and zoom.
 //! - `seek:<seconds>` seeks the active preview's player; `vframe:<png>` writes its video frame.
+//! - `rclick:<x>,<y>` right-clicks at window point x, y.
 //! - `scroll:<x>,<y>,<dx>,<dy>[,cmd]` and `pinch:<x>,<y>,<delta>` at window point x, y. `click`
 //!   and `drag` also take window points when the active tab has no extension editor.
 //! - `quit` quits.
@@ -709,6 +710,36 @@ async fn run(
                             position,
                             pressed_button: None,
                             modifiers: gpui::Modifiers::default(),
+                        }),
+                        cx,
+                    );
+                })?;
+            }
+            "rclick" => {
+                // `x,y`: a right click at window point x, y, for context menus.
+                let (x, y) = arg
+                    .split_once(',')
+                    .ok_or_else(|| anyhow!("rclick needs x,y"))?;
+                let position = gpui::point(gpui::px(x.parse()?), gpui::px(y.parse()?));
+                cx.update_window(window, move |_, window, cx| {
+                    let button = gpui::MouseButton::Right;
+                    let modifiers = gpui::Modifiers::default();
+                    window.dispatch_event(
+                        gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                            button,
+                            position,
+                            modifiers,
+                            click_count: 1,
+                            first_mouse: false,
+                        }),
+                        cx,
+                    );
+                    window.dispatch_event(
+                        gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                            button,
+                            position,
+                            modifiers,
+                            click_count: 1,
                         }),
                         cx,
                     );

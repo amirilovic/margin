@@ -1225,7 +1225,13 @@ impl<'a> Builder<'a> {
                 let text = &self.src[range.clone()];
                 let lead = text.len() - text.trim_start_matches(['|', ' ', '\t']).len();
                 let trimmed = text.trim_end_matches(['|', ' ', '\t']);
-                let at = (range.start + lead).min(range.start + trimmed.len().max(lead));
+                let mut at = (range.start + lead).min(range.start + trimmed.len().max(lead));
+                // An empty cell, `|  |`, takes typing after its first space, so the text gets
+                // a space on either side.
+                if !text.is_empty() && trimmed.trim_start_matches(['|', ' ', '\t']).is_empty() {
+                    let first = range.start + usize::from(text.starts_with('|'));
+                    at = first + usize::from(self.src[first..].starts_with(' '));
+                }
                 if let Some(table) = &mut self.table {
                     table.cell = Some(Field::empty(at));
                 }
