@@ -278,6 +278,18 @@ impl HtmlView {
         })
     }
 
+    /// Handles a message as if the page's inspector sent it, for tests without a web view.
+    #[cfg(test)]
+    pub(crate) fn receive(&mut self, json: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.on_event(WebEvent::Message(json.to_string()), window, cx);
+    }
+
+    /// The page's own ⌘Z and ⇧⌘Z, for tests.
+    #[cfg(test)]
+    pub(crate) fn undo_redo(&mut self, undo: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.step(undo, window, cx)
+    }
+
     fn on_event(&mut self, event: WebEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             WebEvent::Loaded => {
@@ -312,17 +324,10 @@ impl HtmlView {
     }
 
     fn navigate(&mut self, url: &str, cx: &mut Context<Self>) {
-        if let Some(path) = path_from_url(url) {
-            let is_html = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "html" | "htm"));
-            if is_html && path.is_file() {
-                cx.emit(HtmlEvent::OpenPath(path));
-                return;
-            }
+        match link_target(url) {
+            LinkTarget::Tab(path) => cx.emit(HtmlEvent::OpenPath(path)),
+            LinkTarget::System(url) => cx.open_url(&url),
         }
-        cx.open_url(url);
     }
 
     fn on_message(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
@@ -479,6 +484,28 @@ impl HtmlView {
     }
 }
 
+/// Where a link the person clicked in the page opens.
+#[derive(Debug, PartialEq, Eq)]
+enum LinkTarget {
+    /// Another local HTML file, in a Margin tab.
+    Tab(PathBuf),
+    /// Anything else, with the system: a web address in the default browser.
+    System(String),
+}
+
+fn link_target(url: &str) -> LinkTarget {
+    if let Some(path) = path_from_url(url) {
+        let is_html = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "html" | "htm"));
+        if is_html && path.is_file() {
+            return LinkTarget::Tab(path);
+        }
+    }
+    LinkTarget::System(url.to_string())
+}
+
 /// Margin's window-wide shortcuts reach Margin before the page, so a page cannot take ⌘S, ⌘W,
 /// ⌘Y or ⌘1 to ⌘9.
 fn reserve_margin_keys(web: &WebView) {
@@ -585,5 +612,29 @@ impl Render for HtmlView {
                     .child(error)
             }))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_pages_open_in_tabs_and_the_rest_with_the_system() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("other page.html");
+        std::fs::write(&other, "<p>x</p>").unwrap();
+        let url = crate::webview::file_url(&other);
+        assert_eq!(link_target(&url), LinkTarget::Tab(other.clone()));
+        assert_eq!(link_target(&format!("{url}#top")), LinkTarget::Tab(other));
+        assert_eq!(
+            link_target("https://example.com/brewing"),
+            LinkTarget::System("https://example.com/brewing".into())
+        );
+        // A missing page and a local file of another type go to the system.
+        let missing = crate::webview::file_url(&dir.path().join("gone.html"));
+        assert_eq!(link_target(&missing), LinkTarget::System(missing.clone()));
+        let pdf = crate::webview::file_url(&dir.path().join("menu.pdf"));
+        assert_eq!(link_target(&pdf), LinkTarget::System(pdf.clone()));
     }
 }

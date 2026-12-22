@@ -560,6 +560,50 @@ mod tests {
         );
     }
 
+    /// A document whose editor shows a rendered page, as the HTML editor does.
+    struct Page(MemoryDocument);
+
+    impl TextBuffer for Page {
+        fn text(&self) -> String {
+            self.0.text()
+        }
+        fn replace(&self, range: std::ops::Range<usize>, text: &str) -> anyhow::Result<()> {
+            self.0.replace(range, text)
+        }
+        fn selection(&self) -> Option<crate::Selection> {
+            None
+        }
+        fn renders_page(&self) -> bool {
+            true
+        }
+        fn render_page(&self) -> anyhow::Result<Vec<u8>> {
+            Ok(b"\x89PNG fake".to_vec())
+        }
+    }
+
+    #[test]
+    fn render_page_is_offered_only_for_a_rendered_page_and_returns_an_image() {
+        let (_, plain) = tools("<p>x</p>");
+        assert!(plain.tools().iter().all(|t| t["name"] != RENDER_PAGE));
+        assert!(plain.call(RENDER_PAGE, json!({})).is_err());
+
+        let page = TextDocumentTools::new(Arc::new(Page(MemoryDocument::new("<p>x</p>"))), "index.html");
+        let tool = page
+            .tools()
+            .into_iter()
+            .find(|t| t["name"] == RENDER_PAGE)
+            .unwrap();
+        assert!(is_read_only(&tool));
+        let result = page.call(RENDER_PAGE, json!({})).unwrap();
+        let image = &result[IMAGE_RESULT];
+        assert_eq!(image["mimeType"], "image/png");
+        use base64::Engine as _;
+        let data = base64::engine::general_purpose::STANDARD
+            .decode(image["data"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(data, b"\x89PNG fake");
+    }
+
     #[test]
     fn every_tool_sets_read_only_hint() {
         let (_, t) = tools("");
