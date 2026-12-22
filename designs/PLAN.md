@@ -37,6 +37,7 @@ This file is the source of truth for the first implementation round. Read it wit
 | T9 App bundle, icon and extensions installed on demand | `app/install` | 5 | after T5 is merged; final checks after T6 to T8 |
 | T10 Chat polish: working dots and collapsed tool calls | `app/chat-polish` | 3 | now |
 | T11 Markdown block editor, rendered and editable | `app/markdown-blocks` | 2 | now |
+| T12 Settings dialog, and a simpler agent picker | `app/settings` | 5 | now |
 
 Each task works in its own git worktree on its branch, commits there and reports to the coordinator. The coordinator reviews and merges into `main`. There is no remote.
 
@@ -429,3 +430,40 @@ Acceptance scenarios:
 - Given a 5,000-line file, then the first frame comes within 300 ms warm, and idle CPU over 10 s is 0.
 
 Evidence: offscreen captures in light and dark of the rendered document, the slash menu, a nested list, a code block and Source mode, byte diffs for the round-trip scenarios, and the agent scenario with the real Claude Code agent.
+
+---
+
+## T12 Settings dialog, and a simpler agent picker (step 5)
+
+Goal: Margin has a Settings dialog for its look and for the chat's agents, and the agent picker in the composer becomes a quick switch because defaults and new agents live in Settings.
+
+What exists: `settings.json` in Margin's data folder holds `default_agent` and `catalog_url` (`crates/margin/src/agents.rs`, `Settings`). The theme follows the system appearance (`theme::apply`, `Appearance::from_window`) with fixed tokens in `crates/margin/src/theme.rs`. Margin › Settings… (⌘,) exists in the menu bar but is disabled (T9). The agent picker (`crates/margin/src/chat/picker.rs`, screen 03 and `ref-41.png`) lists installed ACP agents, a Model column, "Add an ACP agent" and "Make this the default for files I open next".
+
+Scope:
+
+1. Mockup first. Draw the Settings dialog (both sections) and the simplified picker as HTML in `designs/12-settings-light.html` and `-dark.html` with PNGs at 1440×900, following `DESIGN.md` (dialogs have a 12 radius, controls 26 high, sentence-case labels). Send the PNG paths to the coordinator and wait for approval.
+2. The dialog. Margin › Settings… (⌘,) opens one dialog over the window, with a sidebar of two sections, Appearance and Chat. Changes apply at once and are saved to `settings.json`; there is no Save button. Esc or the close button closes it.
+3. Appearance:
+   - Theme: System, Light or Dark. System follows macOS and switches live when macOS does. Every open editor follows, including extension editors (they already get light and dark from Margin).
+   - Chat side: Left or Right. The chat margin moves to that side of the editor in every tab; its width and resize handle move with it.
+   - Text size: one setting for Margin's reading text, with steps from 12 to 20 pt and a Default button. It scales the chat messages and input (14 pt today), the Markdown and code editors (15 pt prose, 12.5 pt mono today, keeping their ratios), and leaves the UI chrome (tabs, menus, buttons) at 13 pt. Extension editors keep their own sizes.
+   - Accent colour: the macOS accent colours as swatches (Multicolour/System, blue, purple, pink, red, orange, yellow, green, graphite). System follows the macOS accent colour. The accent drives the focus ring, caret, selection, the send button, the active tab mark, the selection chip and links, in light and dark.
+4. Chat:
+   - Default agent and model for files opened next: a dropdown of installed agents, and next to it the model dropdown for that agent (the agent's own models, listed once it has started; until then "Agent's default").
+   - Agents: the list of ACP agents Margin knows, each with its icon, name, command and whether it is installed. "Add agent…" adds a custom agent with a name, the command and its arguments, and optional environment variables; Margin checks that it starts and answers ACP `initialize` before saving it. Custom agents can be edited and removed; built-in registry agents can be hidden.
+5. The simpler picker. The composer's agent dropdown becomes a compact menu: the installed agents (with a check on the current one) and, for the current agent, its models (with a check on the current model). Choosing one switches this file's chat as today. At the bottom, "Agent settings…" opens Settings at the Chat section. The Model column, "Add an ACP agent" and "Make this the default for files I open next" go, since Settings covers them. Keyboard use stays: arrows, Return, Esc.
+6. Settings are read at start and when `settings.json` changes on disk, and unknown keys in the file are kept when Margin writes it.
+
+Coordinate with T11 (branch `app/markdown-blocks`), which is building the Markdown block editor at the same time: the text size setting has to reach its rendered view. Put the size in the theme tokens (a `prose` and `mono` size that both editors read) rather than in either editor, and tell the coordinator the token names early so T11 can read them.
+
+Acceptance scenarios:
+
+- Given Settings, when the person picks Dark, then the window and every open tab, including a GridCraft tab, switch to dark at once, and the choice is in `settings.json` after a restart; with System, toggling macOS appearance switches Margin live.
+- Given Chat side Left, then the chat margin shows left of the editor in every tab, resizes from its right edge, and stays left after a restart.
+- Given Text size 18, then chat messages, the chat input, a Markdown tab and a code tab grow in proportion, and tabs and menus stay at 13 pt.
+- Given the purple accent, then the focus ring, caret, send button, active tab mark and selection chip are purple, in light and dark.
+- Given default agent Codex with a model chosen, when the person opens a new file, then its chat starts with Codex and that model.
+- Given "Add agent…" with a command that is not an ACP agent, then Settings says it did not answer `initialize` and saves nothing; with a working one, it appears in the agents list and in the composer's menu.
+- Given the composer's agent menu, then it lists the installed agents and the current agent's models with checks, has "Agent settings…", and has no Model column, add row or default checkbox; choosing another agent switches the chat as before.
+
+Evidence: offscreen captures in light and dark of both Settings sections, the simplified menu, a dark GridCraft tab after the switch, the chat on the left, text size 18, and the purple accent.
