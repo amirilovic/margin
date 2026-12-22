@@ -36,6 +36,7 @@ This file is the source of truth for the first implementation round. Read it wit
 | T8 DeckCraft presentations | `ext/deckcraft` | 4 | with T5; final checks after T5 is merged |
 | T9 App bundle, icon and extensions installed on demand | `app/install` | 5 | after T5 is merged; final checks after T6 to T8 |
 | T10 Chat polish: working dots and collapsed tool calls | `app/chat-polish` | 3 | now |
+| T11 Markdown block editor, rendered and editable | `app/markdown-blocks` | 2 | now |
 
 Each task works in its own git worktree on its branch, commits there and reports to the coordinator. The coordinator reviews and merges into `main`. There is no remote.
 
@@ -390,3 +391,41 @@ Acceptance scenarios:
 - Given any agent reply, then no agent name or icon shows above it; after switching agents, one "Switched to <agent>" line shows at the switch.
 
 Evidence: offscreen captures in light and dark of the dots, a collapsed group, an expanded group and an expanded call.
+
+---
+
+## T11 Markdown block editor, rendered and editable (step 2)
+
+Goal: a Markdown tab looks like the rendered document, as in Notion, and every part of it can be edited in place. Blocks are added with `/` or by typing Markdown signs such as `### `. A switch shows the plain Markdown source in today's code editor. The file on disk stays plain Markdown.
+
+What exists: Markdown opens in gpui-component's code editor (`crates/margin/src/editors/text.rs`, `TextKind::Markdown`) as highlighted source with soft wrap. The agent edits text files through Margin's text tools with line addresses (`Lines 14–18`), the selection chip reports line ranges, and history, undo, save and auto-save after a turn work on the file's bytes. gpui-component has a read-only Markdown renderer (`TextView::markdown`, used in the chat).
+
+Scope:
+
+1. Mockup first. Before building, draw the rendered mode and the slash menu as HTML in `designs/11-markdown-blocks-light.html` and `-dark.html` with PNGs at 1440×900, following `DESIGN.md` (the `prose` token, 15/24, for body text; headings, lists, quotes and code blocks in Margin's colours, not GitHub's). Send the PNG paths to the coordinator and wait for approval.
+2. Rendered mode is the default for `.md` and `.markdown` files. Each Markdown block shows formatted: headings 1 to 6, paragraphs with bold, italic, strikethrough, inline code and links, bulleted, numbered and task lists (nested), block quotes, fenced code blocks with syntax colours (the tree-sitter grammars Margin already has), tables, horizontal rules, and images from relative or absolute local paths. Front matter and raw HTML blocks show as a quiet source block that edits as text.
+3. Editing in place. Click anywhere and type. A caret moves across blocks with the arrow keys; Return splits a block (a new list item inside a list, a new paragraph after a heading); Backspace at the start of a block merges it into the one before or turns a list item or heading back into a paragraph; Tab and Shift+Tab nest and unnest list items. Selection can span blocks; Copy gives Markdown, Paste of Markdown gives blocks, Paste of rich text from other apps converts to Markdown. Undo and redo cover every edit. ⌘B, ⌘I, ⌘E (inline code), ⇧⌘X (strikethrough) and ⌘K (link) format the selection.
+4. Markdown signs as you type. At the start of a paragraph, `# ` to `###### ` make headings, `- `, `* ` and `+ ` a bulleted list, `1. ` a numbered list, `[ ] ` and `[x] ` a task, `> ` a quote, ```` ``` ```` (optionally with a language) a code block, and `---` a divider. Inline, closing `**bold**`, `*italic*`, `` `code` ``, `~~strike~~` and `[text](url)` turns them into formatting. ⌘Z right after a conversion puts back the typed signs.
+5. Slash menu. `/` at the start of a block, or after a space, opens a menu at the caret: Text, Heading 1, Heading 2, Heading 3, Bulleted list, Numbered list, To-do, Quote, Code, Divider, Table, Image. Typing filters it, arrows and Return choose, Esc closes it and leaves the `/`. Image opens the Open panel and inserts a relative path.
+6. Block handles. Hovering a block shows a `+` (opens the slash menu for a new block below) and a drag handle in the left gutter; dragging reorders blocks. Task checkboxes toggle on click.
+7. Source mode. A switch in the title bar, left of the history clock, toggles Rendered and Source, as two small icon buttons with tooltips; View › Show Markdown Source with ⌥⌘U does the same, and the menu item's check shows the mode. Source mode is today's code editor. The caret and scroll position carry over to the same block. The mode is remembered per file in the session.
+8. The file stays the source of truth, byte for byte. Opening and saving a file without edits writes the same bytes. Editing one block rewrites only that block's source; every other byte, including the person's own list markers, emphasis style, spacing and line ends, is kept. The editor never reformats the document.
+9. The agent and Margin's features keep working unchanged in rendered mode: the agent's edits through the text tools show live in the rendered view, the selection chip still reports `Lines a–b` of the selected blocks, history, undo, save, auto-save after a turn, find (⌘F) and the Edit menu items all work, and an outside change to the file reloads the view.
+10. Performance: a 5,000-line Markdown file opens in under 300 ms to first frame warm, scrolls without dropped frames, and an idle tab uses 0% CPU.
+
+Out of scope: real-time collaboration, comments, databases and other Notion block types beyond item 5, embeds of web content, and a Markdown dialect beyond CommonMark plus GitHub tables, task lists and strikethrough.
+
+Acceptance scenarios:
+
+- Given `edit-contract.md`, when it opens, then it shows rendered in light and dark as the approved mockup, and saving without edits leaves the file's bytes unchanged.
+- Given an empty paragraph, when the person types `### Plan`, then it becomes a third-level heading reading "Plan", and the file has `### Plan`.
+- Given an empty paragraph, when the person types `/to` and presses Return, then a to-do item is created; clicking its box writes `[x]` in the file.
+- Given a bulleted list, when the person presses Return in the last item and then Tab, then a nested item is created, and Backspace on the empty item ends the list.
+- Given a paragraph in a file that uses `*` for bullets and `__bold__`, when the person edits a different paragraph and saves, then only that paragraph's lines differ in the file.
+- Given the rendered view, when the agent replaces Lines 3–7 through the text tools, then the change shows in the view during the turn, the Edited card appears, and Undo restores the exact bytes.
+- Given a selection over two paragraphs, then the chip reads the right `Lines a–b`, and the prompt carries those lines.
+- Given ⌥⌘U, then the tab shows the Markdown source with the caret in the same block, and ⌥⌘U again returns to rendered mode; reopening the file keeps the last mode.
+- Given a fenced Rust block, then it shows with syntax colours, and typing inside it edits the code as plain text.
+- Given a 5,000-line file, then the first frame comes within 300 ms warm, and idle CPU over 10 s is 0.
+
+Evidence: offscreen captures in light and dark of the rendered document, the slash menu, a nested list, a code block and Source mode, byte diffs for the round-trip scenarios, and the agent scenario with the real Claude Code agent.
