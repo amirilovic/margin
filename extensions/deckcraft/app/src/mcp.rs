@@ -14,7 +14,8 @@
 //!   `file.render`, which only read: the rest open, save, close, create, export or recover files.
 //! - `call_app`, which reaches the whole control channel, including the window-driving methods.
 //! - `run_command` and `batch` steps that start a slide show (`show.start`, `show.fromStart`,
-//!   `show.presenter`, `view.reading`). A show takes over the screen, which is the person's call.
+//!   `show.fromCurrent`, `show.presenter`, `view.reading`). A show takes over the screen, which is
+//!   the person's call. The editor also ends any show an agent call leaves running.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -37,6 +38,7 @@ pub const REFUSED_TOOLS: &[&str] = &[
 const SHOW_COMMANDS: &[&str] = &[
     "show.start",
     "show.fromStart",
+    "show.fromCurrent",
     "show.presenter",
     "view.reading",
 ];

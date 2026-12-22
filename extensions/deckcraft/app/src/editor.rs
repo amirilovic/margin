@@ -231,6 +231,10 @@ impl Editor for DeckcraftEditor {
         }
         let shape = doc.selected_shapes().into_iter().next()?;
         let slide = doc.selection.slide;
+        // A shape inside a group has its `xfrm` in the group's space, so only a shape placed on
+        // the slide itself reports where it is.
+        let top_level = doc.shapes().iter().any(|s| s.id == shape.id);
+        let xfrm = shape.xfrm.as_ref().filter(|_| top_level);
         let all_text = shape.text.as_ref().map(|t| t.text()).unwrap_or_default();
         let mut label = format!("Slide {} · {}", slide + 1, shape_label(shape, &all_text));
         if doc.selection.shapes.len() > 1 {
@@ -248,7 +252,7 @@ impl Editor for DeckcraftEditor {
             ),
             _ => ("shape", all_text),
         };
-        let rect = shape.xfrm.as_ref().map(|x| DocRect {
+        let rect = xfrm.map(|x| DocRect {
             x: x.x,
             y: x.y,
             width: x.w,
@@ -256,7 +260,9 @@ impl Editor for DeckcraftEditor {
         });
         // egui's points are the view's points divided by DeckCraft's interface zoom.
         let zoom = ctx.zoom_factor();
-        let view_rect = match (&shape.xfrm, app.slide_rect) {
+        // The canvas shows the slide only in Normal view; the others keep a stale canvas rect.
+        let on_canvas = app.ui.view == deckcraft_ui_egui::ViewMode::Normal;
+        let view_rect = match (xfrm.filter(|_| on_canvas), app.slide_rect) {
             (Some(x), Some(slide_rect)) => {
                 let scale = app.canvas_scale;
                 let shown = egui::Rect::from_min_size(
@@ -284,7 +290,19 @@ impl Editor for DeckcraftEditor {
     }
 
     fn mcp(&mut self, message: Value) -> Option<Value> {
+        let showing = self.app.try_borrow().is_ok_and(|app| app.show.is_some());
         let reply = self.mcp.handle(message);
+        // A show takes over the screen, which is the person's call: `mcp.rs` refuses the
+        // commands that start one, and a show any other call started ends here.
+        if !showing
+            && let Ok(mut app) = self.app.try_borrow_mut()
+            && app.show.is_some()
+        {
+            log::warn!("an agent call started a slide show; ending it");
+            if let Err(why) = app.run("show.end", json!({})) {
+                log::error!("couldn't end the slide show: {why}");
+            }
+        }
         self.ctx.request_repaint();
         reply
     }
@@ -327,8 +345,14 @@ impl Editor for DeckcraftEditor {
         if let Ok(mut app) = self.app.try_borrow_mut() {
             // The desktop app's `App::logic`, then its `App::ui`.
             let ctx = ui.ctx().clone();
+            let showing = app.show.is_some();
             app.logic(&ctx);
             app.ui(ui);
+            // A show that ends on its own path (`show.end`, the end of an automatic show) does
+            // not leave full screen itself; Margin learns from this that the presentation is over.
+            if showing && app.show.is_none() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            }
         }
     }
 }
