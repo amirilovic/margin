@@ -13,6 +13,10 @@
 //! - `picker` and `history` open the agent picker and the history popover.
 //! - `undo` undoes the active chat's last agent turn, like the Edited card.
 //! - `shot:<png>` renders the window offscreen to a PNG.
+//! - `changed` waits until the active text editor's text changes (at most 3 minutes).
+//! - `mdtype:<text>` types into the rendered Markdown view as the keyboard does (`\n` is
+//!   Return); `mdcaret:<offset>` and `mdselect:<anchor>..<head>` place its caret by source
+//!   byte offset. `action:source` toggles Markdown source.
 //! - `settings:<appearance|chat>` opens Settings at that section; `closesettings` closes it.
 //! - `set:<key>=<value>` changes a setting as the dialog does: `theme`, `chat_side`,
 //!   `text_size`, `accent`, `default_agent` or `default_model`.
@@ -121,6 +125,7 @@ async fn run(
                     "selectall" => Box::new(gpui_component::input::SelectAll),
                     "end" => Box::new(gpui_component::input::MoveToEnd),
                     "hidechat" => Box::new(crate::menus::ToggleChat),
+                    "source" => Box::new(crate::workspace::ToggleMarkdownSource),
                     other => return Err(anyhow!("unknown action {other}")),
                 };
                 cx.update_window(window, move |_, window, cx| {
@@ -461,6 +466,52 @@ async fn run(
                         gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }),
                         cx,
                     );
+                })?;
+            }
+            "changed" => {
+                // Waits until the active text editor's text changes, at most 3 minutes.
+                let read = |cx: &mut AsyncApp| {
+                    let view = view.clone();
+                    cx.update_window(window, move |_, _, cx| {
+                        view.read_with(cx, |this, cx| {
+                            this.active_text_editor().map(|e| e.read(cx).text(cx))
+                        })
+                        .ok()
+                        .flatten()
+                    })
+                };
+                let start = read(cx)?;
+                for _ in 0..1800 {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(100))
+                        .await;
+                    if read(cx)? != start {
+                        break;
+                    }
+                }
+            }
+            "mdtype" | "mdcaret" | "mdselect" => {
+                let arg = arg.to_string();
+                let verb = verb.to_string();
+                let view = view.clone();
+                cx.update_window(window, move |_, window, cx| {
+                    let markdown = view
+                        .read_with(cx, |this, cx| {
+                            this.active_text_editor()
+                                .and_then(|e| e.read(cx).markdown_view().cloned())
+                        })
+                        .ok()
+                        .flatten();
+                    let Some(markdown) = markdown else { return };
+                    markdown.update(cx, |md, cx| match verb.as_str() {
+                        "mdtype" => md.type_for_capture(&arg.replace("\\n", "\n"), window, cx),
+                        _ => {
+                            let (a, b) = arg.split_once("..").unwrap_or((&arg, &arg));
+                            let a = a.trim().parse().unwrap_or(0);
+                            let b = b.trim().parse().unwrap_or(a);
+                            md.select_source(a, b, window, cx);
+                        }
+                    });
                 })?;
             }
             "mark" | "commit" => {

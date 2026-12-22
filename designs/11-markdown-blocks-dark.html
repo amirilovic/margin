@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en" class="dark"><head><meta charset="utf-8"><title>Margin, Markdown block editor</title>
+<!-- Mockup of the look only. Margin is a GPUI app; these are not real components. Tokens: designs/DESIGN.md.
+     Two screens in one file: the default shows edit-contract.md rendered with the slash menu open;
+     #blocks shows every block type, and #blocks-end is the same document scrolled to its end. The dark file is the same with class="dark" on <html>. -->
+<style>
+:root{
+--bg-editor:#ffffff;--bg-panel:#f6f6f6;--bg-titlebar:#ececec;--bg-elevated:#fbfbfb;
+--fill:rgb(0 0 0/.06);--fill-strong:rgb(0 0 0/.10);--border:rgb(0 0 0/.10);--border-strong:rgb(0 0 0/.16);
+--text:rgb(0 0 0/.85);--text-2:rgb(0 0 0/.50);--text-3:rgb(0 0 0/.30);
+--accent:#007aff;--accent-text:#0068da;--selection:rgb(0 122 255/.18);
+--context:rgb(0 122 255/.14);--context-line:#007aff;
+--shadow:0 12px 32px rgb(0 0 0/.18);
+/* syntax: the code editor's colours, crates/margin/src/theme.rs */
+--kw:#9b2393;--str:#c41a16;--com:#5d6c79;--num:#1c00cf;--fn:#326d74;--ty:#0b4f79;--prop:#6c36a9;
+--ui:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",sans-serif;
+--mono:ui-monospace,"SF Mono",Menlo,monospace;
+}
+:root.dark{
+--bg-editor:#1e1e1e;--bg-panel:#232325;--bg-titlebar:#2a2a2c;--bg-elevated:#2b2b2d;
+--fill:rgb(255 255 255/.07);--fill-strong:rgb(255 255 255/.12);--border:rgb(255 255 255/.10);--border-strong:rgb(255 255 255/.16);
+--text:rgb(255 255 255/.85);--text-2:rgb(255 255 255/.55);--text-3:rgb(255 255 255/.28);
+--accent:#0a84ff;--accent-text:#419cff;--selection:rgb(10 132 255/.30);
+--context:rgb(10 132 255/.24);--context-line:#0a84ff;
+--shadow:0 12px 32px rgb(0 0 0/.5);
+--kw:#fc5fa3;--str:#fc6a5d;--com:#7f8c98;--num:#d0bf69;--fn:#67b7a4;--ty:#5dd8ff;--prop:#a167e6;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1440px;height:900px;overflow:hidden}
+body{font:13px/18px var(--ui);color:var(--text);-webkit-font-smoothing:antialiased;background:var(--bg-editor)}
+.win{position:absolute;inset:0;display:flex;flex-direction:column;background:var(--bg-editor);overflow:hidden}
+
+/* title bar, as the app draws it today */
+.titlebar{height:38px;flex:none;display:flex;align-items:stretch;background:var(--bg-titlebar);border-bottom:1px solid var(--border)}
+.lights{display:flex;gap:8px;align-items:center;width:84px;padding-left:14px;flex:none}
+.lights i{width:12px;height:12px;border-radius:50%;display:block}
+.lights i:nth-child(1){background:#ff5f57}.lights i:nth-child(2){background:#febc2e}.lights i:nth-child(3){background:#28c840}
+.tabs{flex:1;display:flex;border-left:1px solid var(--border)}
+.tab{white-space:nowrap;display:flex;align-items:center;gap:7px;padding:0 14px;border-right:1px solid var(--border);color:var(--text-2);font-size:13px;position:relative;width:200px}
+.tab.on{background:var(--bg-editor);color:var(--text);margin-bottom:-1px}
+.tab.on:before{content:"";position:absolute;left:0;right:0;top:0;height:2px;background:var(--accent)}
+.tab .x{color:var(--text-3);font-size:11px;margin-left:auto}
+.plus{width:38px;display:grid;place-items:center;color:var(--text-2);font-size:16px}
+.fi{width:14px;height:14px;border-radius:3px;flex:none;display:grid;place-items:center;font:700 8px/1 var(--ui);color:#fff;background:#6e7781}
+.fi.xl{background:#1d7f45}.fi.rs{background:#b7410e}
+.tb-r{display:flex;align-items:center;gap:8px;padding:0 10px;flex:none}
+.ib{width:26px;height:26px;border-radius:6px;display:grid;place-items:center;color:var(--text-2)}
+.ib svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.3;stroke-linecap:round;stroke-linejoin:round}
+/* the Rendered / Source switch: two small icon buttons, the active one filled */
+.seg{display:flex;gap:2px}
+.seg .ib{width:24px;height:22px;border-radius:5px}
+.seg .ib.on{background:var(--fill-strong);color:var(--text)}
+.tip{position:absolute;top:34px;padding:3px 8px;border-radius:6px;background:var(--bg-elevated);border:1px solid var(--border-strong);box-shadow:var(--shadow);font-size:12px;color:var(--text);white-space:nowrap;z-index:9}
+.tip .k{font:11px var(--mono);color:var(--text-3);margin-left:8px}
+
+.body{flex:1;display:flex;min-height:0}
+.ed{flex:1;position:relative;overflow:hidden}
+
+/* rendered Markdown */
+.doc{position:absolute;left:170px;width:700px;top:0;padding-top:28px;font:15px/24px var(--ui)}
+.blk{position:relative;padding:3px 0}
+.doc>.blk+.blk{margin-top:0}
+.doc .gap{height:12px}
+h1,h2,h3,h4,h5,h6{font-weight:600;color:var(--text)}
+h1{font-size:28px;line-height:36px;letter-spacing:-.01em}
+h2{font-size:21px;line-height:28px;letter-spacing:-.005em}
+h3{font-size:17px;line-height:24px}
+h4{font-size:15px;line-height:24px}
+h5{font-size:14px;line-height:20px}
+h6{font-size:13px;line-height:20px;color:var(--text-2)}
+.blk.h1{padding:6px 0 4px}.blk.h2{padding:14px 0 2px}.blk.h3{padding:10px 0 0}.blk.h4,.blk.h5,.blk.h6{padding:8px 0 0}
+code{font:13px/1 var(--mono);background:var(--fill);padding:2px 5px;border-radius:4px}
+a{color:var(--accent-text);text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--accent-text) 40%,transparent);text-underline-offset:3px}
+s{color:var(--text-2)}
+/* lists: markers in text-2, 24 px per level */
+.li{position:relative;padding-left:24px}
+.li .m{position:absolute;left:0;width:24px;text-align:left;color:var(--text-2);font-variant-numeric:tabular-nums}
+.li .m.b{left:6px;font-size:15px}
+.li.l2{margin-left:24px}.li.l3{margin-left:48px}
+.li.task .m{left:1px;top:7px;width:14px;height:14px;border:1.5px solid var(--border-strong);border-radius:4px;background:var(--bg-editor)}
+:root .li.task .m{border-color:color-mix(in srgb,var(--text) 35%,transparent)}
+.li.task.done .m{background:var(--accent);border-color:var(--accent)}
+.li.task.done .m:after{content:"";position:absolute;left:3.5px;top:0.5px;width:4px;height:8px;border:solid #fff;border-width:0 1.8px 1.8px 0;transform:rotate(45deg)}
+.li.task.done .t{color:var(--text-2)}
+/* quote: a bar, body text stays text colour */
+.quote{border-left:3px solid var(--border-strong);padding:0 0 0 14px;margin:2px 0}
+/* code block: panel fill, language label, the editor's syntax colours */
+.code{background:var(--bg-panel);border:1px solid var(--border);border-radius:8px;padding:12px 16px;font:12.5px/20px var(--mono);white-space:pre;position:relative;margin:4px 0}
+:root.dark .code{background:#252527}
+.code .lang{position:absolute;right:10px;top:8px;font:11px/14px var(--ui);color:var(--text-3)}
+.kw{color:var(--kw)}.str{color:var(--str)}.com{color:var(--com);font-style:italic}.num{color:var(--num)}.fn{color:var(--fn)}.ty{color:var(--ty)}.prop{color:var(--prop)}
+/* table: hairlines, header on the panel fill */
+table{border-collapse:collapse;font-size:14px;line-height:20px;margin:4px 0}
+th,td{border:1px solid var(--border);padding:6px 12px;text-align:left;vertical-align:top}
+th{background:var(--bg-panel);font-weight:600}
+td.n{text-align:right;font-variant-numeric:tabular-nums}
+hr{border:0;border-top:1px solid var(--border-strong);margin:14px 0}
+.img{display:block;border-radius:6px;border:1px solid var(--border);width:420px}
+.cap{font-size:12px;line-height:16px;color:var(--text-3);margin-top:6px}
+/* front matter and raw HTML: a quiet source block */
+.raw{font:12.5px/20px var(--mono);color:var(--text-2);background:var(--fill);border-radius:6px;padding:8px 12px;white-space:pre;position:relative}
+.raw .lang{position:absolute;right:10px;top:8px;font:11px/14px var(--ui);color:var(--text-3)}
+
+/* hover handles in the left gutter */
+.hand{position:absolute;left:-52px;top:3px;display:flex;gap:2px;color:var(--text-3)}
+.hand span{width:22px;height:24px;border-radius:5px;display:grid;place-items:center}
+.hand span.hov{background:var(--fill);color:var(--text-2)}
+.hand svg{width:14px;height:14px;fill:currentColor}
+.cur{display:inline-block;width:1.5px;height:19px;background:var(--accent);vertical-align:-4px;margin-left:1px}
+.sel{background:var(--selection)}
+.ph{color:var(--text-3)}
+
+/* slash menu */
+.pop{position:absolute;background:var(--bg-elevated);border:1px solid var(--border-strong);border-radius:8px;box-shadow:var(--shadow);overflow:hidden;z-index:5}
+.menu{width:280px;padding:4px}
+.menu .sec{font:500 11px/14px var(--ui);color:var(--text-2);padding:6px 8px 4px}
+.menu .it{height:28px;display:flex;align-items:center;gap:10px;padding:0 8px;border-radius:5px;font-size:13px}
+.menu .it.on{background:var(--selection)}
+.menu .ic{width:20px;height:20px;border-radius:4px;border:1px solid var(--border-strong);display:grid;place-items:center;font:600 10px/1 var(--ui);color:var(--text-2);flex:none;background:var(--bg-editor)}
+.menu .ic svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round}
+.menu .k{margin-left:auto;font:11px/1 var(--mono);color:var(--text-3)}
+.menu .foot{border-top:1px solid var(--border);margin:4px -4px -4px;padding:6px 12px;font-size:11px;color:var(--text-3);display:flex;gap:12px}
+
+/* chat margin, as the app draws it today */
+.chat{width:400px;flex:none;border-left:1px solid var(--border);display:flex;flex-direction:column;background:var(--bg-editor)}
+.msgs{flex:1;padding:14px 16px;display:flex;flex-direction:column;gap:14px;font:14px/21px var(--ui)}
+.msg-u{align-self:flex-end;max-width:88%;background:var(--fill);border-radius:10px;padding:8px 11px}
+.chip{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 7px;border-radius:4px;font-size:11.5px;background:var(--context);color:var(--accent-text);border:1px solid color-mix(in srgb,var(--context-line) 45%,transparent)}
+.chip .x{color:var(--text-3)}
+.composer{flex:none;padding:12px}
+.box{background:var(--bg-editor);border:1px solid var(--border-strong);border-radius:8px;padding:10px 12px}
+.box .tx{min-height:44px;color:var(--text-3);font-size:12px}
+.box .chips{margin-bottom:8px}
+.box-f{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text)}
+.agent{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 8px;border-radius:6px;border:1px solid var(--border)}
+.alogo{width:14px;height:14px;border-radius:4px;display:grid;place-items:center;font:700 8px/1 var(--ui);color:#fff;background:#d97757}
+.send{margin-left:auto;width:26px;height:26px;border-radius:6px;background:var(--accent);display:grid;place-items:center;color:#fff;font-size:13px}
+
+.screen{display:none}
+.screen.show{display:block}
+</style></head><body>
+<div class="win"><div class="titlebar"><div class="lights"><i></i><i></i><i></i></div>
+<div class="tabs"><div class="tab on"><span class="fi">M</span><span id="tabname">edit-contract.md</span><span class="x">✕</span></div><div class="tab"><span class="fi xl">X</span>household-budget.xlsx<span class="x">✕</span></div><div class="tab"><span class="fi rs">R</span>history.rs<span class="x">✕</span></div><div class="plus">+</div></div>
+<div class="tb-r">
+ <div class="seg">
+  <div class="ib on" title="Rendered"><svg viewBox="0 0 16 16"><path d="M3 3.5h10"/><path d="M3 6.5h7" stroke-width="2.2"/><path d="M3 9.5h10"/><path d="M3 12.5h8"/></svg></div>
+  <div class="ib" title="Markdown source"><svg viewBox="0 0 16 16"><path d="M5.5 4.5 2 8l3.5 3.5"/><path d="M10.5 4.5 14 8l-3.5 3.5"/><path d="M9 3 7 13"/></svg></div>
+ </div>
+ <div class="ib"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1.5"/></svg></div>
+</div></div>
+<div class="body"><div class="ed">
+
+<!-- Screen 1: edit-contract.md, rendered, with the slash menu -->
+<div class="screen" id="contract"><div class="doc">
+ <div class="blk h1"><h1>Edit contract</h1></div>
+ <div class="gap"></div>
+ <div class="blk"><p>Every editor in Margin implements one contract. The agent never writes bytes to disk. It asks the editor to change its own document, and the editor decides how that maps to the file format.</p></div>
+ <div class="gap"></div>
+ <div class="blk h2"><h2>Operations</h2></div>
+ <div class="gap"></div>
+ <div class="blk li"><span class="m b">•</span><code>read(address)</code> returns the content at an address, as text the agent can quote.</div>
+ <div class="blk li"><span class="m b">•</span><code>select(address)</code> moves the user's selection, so the agent can point at things.</div>
+ <div class="blk li"><span class="m b">•</span><code>edit(changes)</code> applies a change set right away, as one step in the file's history.</div>
+ <div class="blk li"><span class="m b">•</span><code>undo(id)</code> reverts one change set, from the chat or from the history.</div>
+ <div class="gap"></div>
+ <div class="blk" id="slashblk"><div class="hand"><span class="hov"><svg viewBox="0 0 14 14"><path d="M6.3 2.5h1.4v3.8h3.8v1.4H7.7v3.8H6.3V7.7H2.5V6.3h3.8z"/></svg></span><span><svg viewBox="0 0 14 14"><circle cx="5" cy="3" r="1.15"/><circle cx="9" cy="3" r="1.15"/><circle cx="5" cy="7" r="1.15"/><circle cx="9" cy="7" r="1.15"/><circle cx="5" cy="11" r="1.15"/><circle cx="9" cy="11" r="1.15"/></svg></span></div><p>/<span class="cur"></span></p></div>
+ <div class="gap"></div>
+ <div class="blk h2"><h2>Addresses</h2></div>
+ <div class="gap"></div>
+ <div class="blk"><p>An address is whatever the format already uses: <code>Lines 14–18</code> in text, <code>Sheet1!B2:C4</code> in a sheet, <code>slide2!title</code> in a deck. The editor reports the selection in the same form.</p></div>
+ <div class="gap"></div>
+ <div class="blk h2"><h2>Conflicts</h2></div>
+ <div class="gap"></div>
+ <div class="blk"><p>If the document changes after the agent read it, the editor rebases the edit onto the new version. If the rebase fails, the editor returns <b>stale</b>, and the agent must read the range again before editing.</p></div>
+ <div class="gap"></div>
+ <div class="blk"><p>Every edit carries the document version it was made against.</p></div>
+ <div class="gap"></div>
+</div>
+<div class="pop menu" style="left:170px;top:372px">
+ <div class="it on"><span class="ic">T</span>Text</div>
+ <div class="it"><span class="ic">H1</span>Heading 1<span class="k">#</span></div>
+ <div class="it"><span class="ic">H2</span>Heading 2<span class="k">##</span></div>
+ <div class="it"><span class="ic">H3</span>Heading 3<span class="k">###</span></div>
+ <div class="it"><span class="ic"><svg viewBox="0 0 12 12"><circle cx="2.5" cy="3.5" r=".6"/><circle cx="2.5" cy="8.5" r=".6"/><path d="M5 3.5h5M5 8.5h5"/></svg></span>Bulleted list<span class="k">-</span></div>
+ <div class="it"><span class="ic" style="font-size:9px">1.</span>Numbered list<span class="k">1.</span></div>
+ <div class="it"><span class="ic"><svg viewBox="0 0 12 12"><rect x="1.5" y="1.5" width="9" height="9" rx="2"/><path d="m3.8 6.2 1.6 1.6 3-3.2"/></svg></span>To-do<span class="k">[ ]</span></div>
+ <div class="it"><span class="ic" style="font-size:13px;padding-top:4px">“</span>Quote<span class="k">&gt;</span></div>
+ <div class="it"><span class="ic"><svg viewBox="0 0 12 12"><path d="M4 3 1.5 6 4 9M8 3l2.5 3L8 9"/></svg></span>Code<span class="k">```</span></div>
+ <div class="it"><span class="ic"><svg viewBox="0 0 12 12"><path d="M1.5 6h9"/></svg></span>Divider<span class="k">---</span></div>
+ <div class="it"><span class="ic"><svg viewBox="0 0 12 12"><rect x="1.5" y="2" width="9" height="8" rx="1"/><path d="M1.5 5h9M6 5v5"/></svg></span>Table</div>
+ <div class="it"><span class="ic"><svg viewBox="0 0 12 12"><rect x="1.5" y="2" width="9" height="8" rx="1"/><path d="m2 9 3-3 2 2 1.5-1.5L10 8"/><circle cx="8" cy="4.3" r=".7"/></svg></span>Image</div>
+ <div class="foot"><span>↑↓ to choose</span><span>↩ to insert</span><span>esc to close</span></div>
+</div>
+</div>
+
+<!-- Screen 2: every block type -->
+<div class="screen" id="blocks"><div class="doc">
+ <div class="blk"><div class="raw"><span class="lang">Front matter</span>---
+title: Release 0.4
+owner: aleksandar
+---</div></div>
+ <div class="gap"></div>
+ <div class="blk h1"><h1>Release 0.4</h1></div>
+ <div class="gap"></div>
+ <div class="blk"><p>This release adds <b>block editing</b> for Markdown, <i>keeps the file byte for byte</i>, drops the <s>old preview pane</s>, and moves settings to <code>settings.json</code>. See the <a>editor protocol</a> for details.</p></div>
+ <div class="gap"></div>
+ <div class="blk h2"><h2>What changed</h2></div>
+ <div class="gap"></div>
+ <div class="blk li"><span class="m b">•</span>Rendered mode is the default for <code>.md</code> files</div>
+ <div class="blk li l2"><span class="m b" style="font-size:13px;left:5px">◦</span>Source mode is one click away, or <span class="sel">⌥⌘U</span></div>
+ <div class="blk li l3"><span class="m b" style="font-size:9px;left:7px;top:4px">■</span>The caret stays in the same block</div>
+ <div class="blk li"><span class="m b">•</span>Blocks come from <code>/</code> or from Markdown signs</div>
+ <div class="gap"></div>
+ <div class="blk li"><span class="m">1.</span>Open a Markdown file</div>
+ <div class="blk li"><span class="m">2.</span>Type <code>### </code> at the start of a line</div>
+ <div class="gap"></div>
+ <div class="blk li task done"><span class="m"></span><span class="t">Write the mockup</span></div>
+ <div class="blk li task"><span class="m"></span><span class="t">Build the block editor</span></div>
+ <div class="gap"></div>
+ <div class="blk"><div class="quote">The file on disk stays plain Markdown. The editor never reformats the document.</div></div>
+ <div class="gap"></div>
+ <div class="blk"><div class="code"><span class="lang">rust</span><span class="com">// One block, one byte range in the file.</span>
+<span class="kw">pub struct</span> <span class="ty">Block</span> {
+    <span class="kw">pub</span> <span class="prop">range</span>: <span class="ty">Range</span>&lt;<span class="ty">usize</span>&gt;,
+    <span class="kw">pub</span> <span class="prop">kind</span>: <span class="ty">BlockKind</span>,
+}</div></div>
+ <div class="gap"></div>
+ <div class="blk"><table><tr><th>Block</th><th>Sign</th><th>Lines</th></tr>
+ <tr><td>Heading</td><td><code>#</code> to <code>######</code></td><td class="n">1</td></tr>
+ <tr><td>Code</td><td><code>```rust</code></td><td class="n">12</td></tr></table></div>
+ <div class="gap"></div>
+ <div class="blk"><hr></div>
+ <div class="blk"><img class="img" src="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='420' height='120'%3E%3Crect width='420' height='120' fill='%23dfe9f5'/%3E%3Cpath d='M0 95 C80 55 140 85 210 62 S340 30 420 55 V120 H0z' fill='%237aa7e0'/%3E%3Cpath d='M0 108 C100 85 180 104 260 90 S380 80 420 88 V120 H0z' fill='%234f7fbf'/%3E%3Ccircle cx='330' cy='34' r='16' fill='%23f5c451'/%3E%3C/svg%3E"><div class="cap">images/harbour.png</div></div>
+</div></div>
+
+</div>
+<div class="chat">
+ <div class="msgs"></div>
+ <div class="composer"><div class="box">
+  <div class="chips" id="chips" style="display:none"><span class="chip">¶ Line 13<span class="x">✕</span></span></div>
+  <div class="tx">Ask about this file, or select lines to add them</div>
+  <div class="box-f"><span class="agent"><span class="alogo">✻</span>Claude Code</span><span class="send">↑</span></div>
+ </div></div>
+</div></div></div>
+<script>
+const s = location.hash.startsWith('#blocks') ? 'blocks' : 'contract';
+if (location.hash === '#blocks-end') document.querySelector('#blocks .doc').style.top = '-560px';
+document.getElementById(s).classList.add('show');
+if (s === 'blocks') {
+  document.getElementById('tabname').textContent = 'release-0.4.md';
+  document.getElementById('chips').style.display = 'block';
+}
+</script>
+</body></html>

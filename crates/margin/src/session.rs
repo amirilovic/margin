@@ -28,6 +28,9 @@ pub struct Session {
     /// Files opened lately, most recent first, for File › Open Recent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent: Vec<PathBuf>,
+    /// Markdown files last shown as source rather than rendered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markdown_source: Vec<PathBuf>,
 }
 
 impl Session {
@@ -70,6 +73,7 @@ mod tests {
             active: Some(1),
             chat_width: Some(420.),
             recent: vec![PathBuf::from("/tmp/b.rs")],
+            markdown_source: vec![PathBuf::from("/tmp/a.md")],
         };
         session.save(dir.path())?;
         assert_eq!(Session::load(dir.path()), session);

@@ -3,6 +3,7 @@
 //! The registry maps a file to an [`EditorSpec`]. Extension editors are
 //! another [`EditorKind`], registered from the extensions Margin found.
 
+pub mod markdown;
 mod media;
 mod text;
 
@@ -15,7 +16,7 @@ use gpui::SharedString;
 use crate::extensions::manifest::FileEditor;
 
 pub use media::{MediaKind, is_unplayable_media, media_kind};
-pub use text::{TextEditor, TextEditorEvent};
+pub use text::{MarkdownMode, TextEditor, TextEditorEvent};
 
 /// The text a code editor should highlight, as a gpui-component language name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
