@@ -252,10 +252,13 @@ impl TextEditor {
         self.mode = mode;
         if mode == MarkdownMode::Source {
             self.state.update(cx, |state, cx| {
+                // Moving the cursor scrolls it into view but collapses the selection, so the
+                // element's range is set again after it.
                 let range = state.selected_range();
-                state.set_selected_range(range, cx);
+                let reversed = state.is_selection_reversed();
                 let position = state.cursor_position();
                 state.set_cursor_position(position, window, cx);
+                state.set_selected_range_with_direction(range, reversed, cx);
             });
         }
         if had_focus {
