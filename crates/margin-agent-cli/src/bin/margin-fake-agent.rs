@@ -13,8 +13,14 @@
 //! - `probe`: lists the MCP tools it was given and reads the document.
 //! - `permission`: asks permission to run a shell command.
 //! - `recall`: lists the earlier prompts of this session.
-//! - `echo`: replies with every text block of the prompt, joined by ` | `.
+//! - `echo`: replies with every text block of the prompt, joined by ` | `, then names the
+//!   attachments: `[image image/png, 1234 bytes]`, `[embedded notes.txt]`, `[link a.pdf]`.
+//!
+//! It takes images and embedded resources, unless `MARGIN_FAKE_AGENT_NO_IMAGES` is set.
 //! - `slow`: waits up to 10 s, or until the turn is cancelled.
+//! - `search`: makes three web searches, 600 ms each, then answers. With `failing`, the second
+//!   search fails.
+//! - `tools`: reads a file, edits one and runs a command, 300 ms each, then answers.
 //! - `board`: calls the board tool `mermaid_to_board` with three connected steps, then waits
 //!   2 s before it answers, so a capture can see the edit while the turn runs.
 //!
@@ -27,14 +33,15 @@ use std::time::Duration;
 
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    AgentCapabilities, CancelNotification, ContentBlock, ContentChunk, InitializeRequest,
-    InitializeResponse, LoadSessionRequest, LoadSessionResponse, McpServer, NewSessionRequest,
-    NewSessionResponse, PermissionOption, PermissionOptionKind, Plan, PlanEntry, PlanEntryPriority,
-    PlanEntryStatus, PromptRequest, PromptResponse, ReadTextFileRequest, RequestPermissionOutcome,
-    RequestPermissionRequest, SessionConfigOption, SessionConfigOptionCategory,
-    SessionConfigSelectOption, SessionId, SessionNotification, SessionUpdate,
-    SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason, TextContent,
-    ToolCall, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind, WriteTextFileRequest,
+    AgentCapabilities, CancelNotification, ContentBlock, ContentChunk, EmbeddedResourceResource,
+    InitializeRequest, InitializeResponse, LoadSessionRequest, LoadSessionResponse, McpServer,
+    NewSessionRequest, NewSessionResponse, PermissionOption, PermissionOptionKind, Plan, PlanEntry,
+    PlanEntryPriority, PlanEntryStatus, PromptCapabilities, PromptRequest, PromptResponse,
+    ReadTextFileRequest, RequestPermissionOutcome, RequestPermissionRequest, SessionConfigOption,
+    SessionConfigOptionCategory, SessionConfigSelectOption, SessionId, SessionNotification,
+    SessionUpdate, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason,
+    TextContent, ToolCall, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+    WriteTextFileRequest,
 };
 use agent_client_protocol::{Agent, Client, Stdio};
 use rmcp::ServiceExt;
@@ -123,8 +130,17 @@ async fn main() -> agent_client_protocol::Result<()> {
         .on_receive_request(
             async move |req: InitializeRequest, responder, _cx| {
                 responder.respond(
-                    InitializeResponse::new(req.protocol_version)
-                        .agent_capabilities(AgentCapabilities::new().load_session(true)),
+                    InitializeResponse::new(req.protocol_version).agent_capabilities(
+                        AgentCapabilities::new()
+                            .load_session(true)
+                            .prompt_capabilities(
+                                PromptCapabilities::new()
+                                    .image(
+                                        std::env::var_os("MARGIN_FAKE_AGENT_NO_IMAGES").is_none(),
+                                    )
+                                    .embedded_context(true),
+                            ),
+                    ),
                 )
             },
             agent_client_protocol::on_receive_request!(),
@@ -261,8 +277,26 @@ async fn run_turn(
     let mut prompt = String::new();
     let mut texts: Vec<String> = Vec::new();
     let mut document: Option<PathBuf> = None;
+    // Every attachment, with the document's own link last; that one is dropped below.
+    let mut attached: Vec<String> = Vec::new();
     for block in &req.prompt {
         match block {
+            ContentBlock::Image(image) => {
+                use base64::Engine as _;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(&image.data)
+                    .map_or(0, |b| b.len());
+                attached.push(format!("[image {}, {bytes} bytes]", image.mime_type));
+            }
+            ContentBlock::Resource(resource) => {
+                let uri = match &resource.resource {
+                    EmbeddedResourceResource::TextResourceContents(t) => t.uri.clone(),
+                    EmbeddedResourceResource::BlobResourceContents(b) => b.uri.clone(),
+                    _ => String::new(),
+                };
+                let name = uri.rsplit('/').next().unwrap_or_default().to_string();
+                attached.push(format!("[embedded {}]", decode(&name)));
+            }
             ContentBlock::Text(t) => {
                 if texts.is_empty() {
                     prompt.push_str(&t.text);
@@ -270,6 +304,7 @@ async fn run_turn(
                 texts.push(t.text.clone());
             }
             ContentBlock::ResourceLink(link) => {
+                attached.push(format!("[link {}]", link.name));
                 document = link
                     .uri
                     .strip_prefix("file://")
@@ -277,6 +312,10 @@ async fn run_turn(
             }
             _ => {}
         }
+    }
+    // The last link is the open document, not an attachment.
+    if let Some(n) = attached.iter().rposition(|a| a.starts_with("[link ")) {
+        attached.remove(n);
     }
     let lower = prompt.to_lowercase();
     let session = &req.session_id;
@@ -288,7 +327,11 @@ async fn run_turn(
 
     let mut stop = StopReason::EndTurn;
     let reply: String = if lower.contains("echo") {
-        format!("You sent: {}", texts.join(" | "))
+        let mut reply = format!("You sent: {}", texts.join(" | "));
+        if !attached.is_empty() {
+            reply.push_str(&format!(" Attachments: {}", attached.join(" ")));
+        }
+        reply
     } else if lower.contains("recall") {
         let earlier: Vec<String> = live.saved.turns.iter().map(|(u, _)| u.clone()).collect();
         format!(
@@ -400,6 +443,67 @@ async fn run_turn(
         std::fs::write(&path, text)?;
         tool_done(cx, session, "sh-1");
         "Appended a line through the shell.".into()
+    } else if lower.contains("search") {
+        let queries = [
+            "margin editor ACP agents",
+            "agent client protocol tool kinds",
+            "gpui animation frames idle cpu",
+        ];
+        for (n, query) in queries.iter().enumerate() {
+            let id = format!("search-{n}");
+            tool_call_with(
+                cx,
+                session,
+                &id,
+                &format!("\"{query}\""),
+                ToolKind::Search,
+                json!({ "query": query }),
+            );
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            if lower.contains("failing") && n == 1 {
+                tool_result(
+                    cx,
+                    session,
+                    &id,
+                    ToolCallStatus::Failed,
+                    "The search timed out.",
+                );
+            } else {
+                let found = format!("1. {query}: overview\n2. {query}: discussion");
+                tool_result(cx, session, &id, ToolCallStatus::Completed, &found);
+            }
+        }
+        "Here is what the three searches found.".into()
+    } else if lower.contains("tools") {
+        let calls = [
+            (
+                "read-1",
+                "Read notes.md",
+                ToolKind::Read,
+                json!({ "file_path": "notes.md" }),
+                "# Notes\nA first line.",
+            ),
+            (
+                "edit-1",
+                "Edit notes.md",
+                ToolKind::Edit,
+                json!({ "file_path": "notes.md", "old_string": "first", "new_string": "second" }),
+                "Edited notes.md.",
+            ),
+            (
+                "run-1",
+                "ls -la",
+                ToolKind::Execute,
+                json!({ "command": "ls -la" }),
+                "total 8\n-rw-r--r--  1 me  staff  24 notes.md",
+            ),
+        ];
+        for (id, title, kind, input, output) in calls {
+            tool_call_with(cx, session, id, title, kind, input);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            tool_result(cx, session, id, ToolCallStatus::Completed, output);
+        }
+        "Read, edited and listed the folder.".into()
     } else if lower.contains("board") {
         tool_call(
             cx,
@@ -528,6 +632,47 @@ fn tool_call(
                 .kind(kind)
                 .status(ToolCallStatus::InProgress),
         ),
+    );
+}
+
+/// Starts a tool call with its raw input.
+fn tool_call_with(
+    cx: &ConnectionTo<Client>,
+    session: &SessionId,
+    id: &str,
+    title: &str,
+    kind: ToolKind,
+    input: Value,
+) {
+    say(
+        cx,
+        session,
+        SessionUpdate::ToolCall(
+            ToolCall::new(id.to_string(), title.to_string())
+                .kind(kind)
+                .status(ToolCallStatus::InProgress)
+                .raw_input(input),
+        ),
+    );
+}
+
+/// Ends a tool call with `status` and a text output.
+fn tool_result(
+    cx: &ConnectionTo<Client>,
+    session: &SessionId,
+    id: &str,
+    status: ToolCallStatus,
+    output: &str,
+) {
+    say(
+        cx,
+        session,
+        SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+            id.to_string(),
+            ToolCallUpdateFields::new()
+                .status(status)
+                .content(vec![ContentBlock::Text(TextContent::new(output)).into()]),
+        )),
     );
 }
 
