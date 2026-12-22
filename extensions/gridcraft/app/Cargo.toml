@@ -1,0 +1,29 @@
+[package]
+name = "gridcraft-margin"
+description = "GridCraft spreadsheets as a Margin extension editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "gridcraft-margin"
+path = "src/main.rs"
+
+[[bin]]
+name = "tools-json"
+path = "src/tools_json.rs"
+
+[dependencies]
+margin-editor.workspace = true
+gridcraft-engine.workspace = true
+gridcraft-mcp.workspace = true
+gridcraft-ui-egui.workspace = true
+egui.workspace = true
+anyhow.workspace = true
+log.workspace = true
+serde_json.workspace = true
+env_logger.workspace = true
+
+[lints]
+workspace = true

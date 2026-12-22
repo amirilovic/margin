@@ -1084,14 +1084,26 @@ impl ChatPanel {
                 Some(extension_context(
                     &self.file_name,
                     &view.editor().label,
-                    selection,
+                    Some(selection),
                 ))
             }
         });
         let attachments = std::mem::take(&mut self.attachments);
+        // An extension tab always tells the agent how to change the file, selection or not.
+        let context = match (context, self.editor.as_ref()) {
+            (None, Some(PanelEditor::Extension(view))) => Some(extension_context(
+                &self.file_name,
+                &view.read(cx).editor().label,
+                None,
+            )),
+            (context, _) => context,
+        };
         self.items.push(ChatItem::User {
             text: text.clone(),
-            context: context.as_ref().map(|c| c.label.clone()),
+            context: context
+                .as_ref()
+                .map(|c| c.label.clone())
+                .filter(|l| !l.is_empty()),
             attachments: attachments.clone(),
         });
         self.stop_flag
@@ -1304,22 +1316,75 @@ impl Drop for ChatPanel {
     }
 }
 
-/// What the agent gets with a prompt about an extension editor's selection.
+/// What the agent gets with every prompt in an extension editor's tab: how to change the file,
+/// and the person's selection if there is one. Without a selection the label is empty, so the
+/// prompt shows no chip.
 fn extension_context(
     file_name: &str,
     editor_label: &str,
-    selection: &margin_editor_protocol::protocol::Selection,
+    selection: Option<&margin_editor_protocol::protocol::Selection>,
 ) -> PromptContext {
     let mut text = format!(
-        "The person selected {} in {file_name}, open in the {editor_label} editor. Its address is `{}`, which the editor's tools take as an id.",
-        selection.label, selection.address
+        "{file_name} is open in the {editor_label} editor in Margin. Change it only through the \
+         mcp__margin tools: their edits show in the editor at once and land in the file's history. \
+         Do not edit the file on disk with shell commands, scripts or other skills."
     );
+    let Some(selection) = selection else {
+        return PromptContext {
+            label: String::new(),
+            text,
+        };
+    };
+    text.push_str(&format!(
+        "\nThe person selected {} in it. Its address is `{}`, which the editor's tools take as an id.",
+        selection.label, selection.address
+    ));
     if let Some(selected) = selection.text.as_deref().filter(|t| !t.is_empty()) {
         text.push_str(&format!("\nIts text:\n```\n{selected}\n```"));
     }
     PromptContext {
         label: selection.label.clone(),
         text,
+    }
+}
+
+#[cfg(test)]
+mod extension_context_tests {
+    use super::extension_context;
+    use margin_editor_protocol::protocol::Selection;
+
+    #[test]
+    fn a_prompt_without_a_selection_says_how_to_change_the_file() {
+        let context = extension_context("handbook.docx", "WordCraft", None);
+        assert_eq!(context.label, "", "no chip without a selection");
+        assert!(
+            context
+                .text
+                .contains("handbook.docx is open in the WordCraft editor")
+        );
+        assert!(context.text.contains("mcp__margin tools"));
+        assert!(context.text.contains("Do not edit the file on disk"));
+    }
+
+    #[test]
+    fn a_selection_adds_its_address_and_text() {
+        let selection = Selection {
+            address: "4".into(),
+            kind: "text".into(),
+            label: "Paragraph 5".into(),
+            text: Some("ceramicist".into()),
+            rect: None,
+            view_rect: None,
+        };
+        let context = extension_context("handbook.docx", "WordCraft", Some(&selection));
+        assert_eq!(context.label, "Paragraph 5");
+        assert!(context.text.contains("mcp__margin tools"));
+        assert!(
+            context
+                .text
+                .contains("The person selected Paragraph 5 in it. Its address is `4`")
+        );
+        assert!(context.text.contains("ceramicist"));
     }
 }
 
@@ -1353,7 +1418,7 @@ fn items_from_transcript(items: &[TranscriptItem], history: Option<&History>) ->
                 attachments,
             } => ChatItem::User {
                 text: text.clone(),
-                context: context.clone(),
+                context: context.clone().filter(|l| !l.is_empty()),
                 attachments: attachments.clone(),
             },
             TranscriptItem::Agent { text } => ChatItem::Agent { text: text.clone() },
