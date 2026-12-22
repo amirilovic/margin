@@ -7,6 +7,7 @@
 pub mod actor;
 pub mod buffer;
 mod history;
+mod links;
 mod picker;
 pub use picker::PickerItem;
 mod tools;
@@ -225,6 +226,8 @@ pub struct ChatPanel {
     attachments: Vec<Attachment>,
     /// Expanded tool groups, by the index of their first call.
     open_groups: HashSet<usize>,
+    /// Whether each code span in the agent's text names a file, so a redraw does not stat it again.
+    link_cache: std::cell::RefCell<std::collections::HashMap<String, bool>>,
     /// When the agent's text last grew, so the working dots wait while it streams.
     last_text_at: Option<Instant>,
     /// Redraws once the agent's text has gone quiet, to bring the dots back.
@@ -321,6 +324,7 @@ impl ChatPanel {
             updates_tx: None,
             attachments: Vec::new(),
             open_groups: HashSet::new(),
+            link_cache: Default::default(),
             last_text_at: None,
             quiet_timer: None,
             _tasks: Vec::new(),
@@ -610,6 +614,8 @@ impl ChatPanel {
                 }
             }
             Update::TurnDone(result) => {
+                // The turn may have created or moved files that code spans name.
+                self.link_cache.borrow_mut().clear();
                 self.running = false;
                 self.connecting = false;
                 self.cancel_pending_permissions();
