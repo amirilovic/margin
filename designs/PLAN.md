@@ -45,6 +45,7 @@ This file is the source of truth for the first implementation round. Read it wit
 | T15 PdfCraft: PDFs in a tab | `ext/pdfcraft` | 4 | now |
 | T16 HTML editor: rendered page with an inspector, and source | `app/html` | 2 | now |
 | T17 Mermaid diagrams in Markdown | `app/mermaid` | 2 | now |
+| T18 File panels and file drops for extensions, from the host | `ext/file-picker` | 4 | now |
 | T19 Add and remove rows and columns in Markdown tables | `app/md-tables` | 2 | now, alongside T17 |
 | T20 Start screen with recent files, and a chat that points to agent settings | `app/start-screen` | 5 | now |
 | T21 Settings › Extensions: install, update and remove extensions | `app/settings-extensions` | 5 | now |
@@ -804,3 +805,34 @@ Acceptance scenarios:
 - Given the Save panel is cancelled, then the tab stays untitled and dirty, and its draft is untouched.
 
 Evidence: offscreen captures of the new untitled tabs for a text type and an extension type, the close prompt, and the saved tab; gpui tests for the draft lifecycle (create, first save moves the file and the chat, Don't Save deletes, clean close leaves nothing), and a unit test for the name with or without the extension.
+
+---
+
+## T18 File panels and file drops for extensions, from the host (step 4)
+
+Goal: when an extension asks for a file panel (PdfCraft's Choose photo, Insert image, stamps; WordCraft, DeckCraft and FigCraft's Insert picture; Export or Save As in any of them), Margin shows the macOS Open or Save panel as a sheet on its own window and hands the chosen paths back. Files dropped on an extension tab reach the extension the same way. This is a generic host capability: no format code goes into the core.
+
+What exists: every adapter starts its app with a files service that cancels every pick (`Services::default()` in `extensions/wordcraft/app/src/editor.rs`, and the same in the other adapters), so these buttons do nothing. The ArtCraft apps ask for panels through the craft host trait `craft::host::Files` (`craft-libs` `crates/host/src/files.rs`: `pick(PickRequest) -> PickId`, answers as `Picked`, with `PickKind` open, open many, folder and save, filters, a title, a directory and a suggested name). The child-side library `editors/margin-editor` and the protocol crate `crates/margin-editor-protocol` carry Margin's messages; `designs/PROTOCOL.md` documents them. Margin forwards mouse and keys to an extension but not file drops.
+
+Scope:
+
+1. Protocol: a child-to-host request `files/pick` with the kind (open, open many, folder, save), title, filters (name and extensions), starting directory and suggested file name, and its answer: the chosen paths, or cancelled. One pick at a time per tab; a second request while one is open is answered cancelled. Add it to `designs/PROTOCOL.md` as capability `files`, declared in the manifest like the others.
+2. Host: Margin shows the panel with GPUI's `prompt_for_paths` / `prompt_for_new_path`, starting in the requested directory, else the tab's file's folder. Filters apply where macOS allows. The panel belongs to Margin's window, so it cannot open behind it or steal focus. A tab closed while its panel is open drops the answer.
+3. Child library: `margin-editor` gets a `MarginFiles` type that implements `craft::host::Files` over `files/pick`, including reading and writing the chosen files with the access the extension process already has. If the craft trait's version differs between extensions, keep it behind a small adapter per extension rather than forking the trait.
+4. Every adapter (FigCraft, WordCraft, GridCraft, DeckCraft, PdfCraft) uses `MarginFiles` instead of the cancelling default. Check each app's pick sites: one-file tools (PdfCraft Choose photo, Insert image, stamps) must work; anything that would open or create another document stays refused, as `designs/PROTOCOL.md` "One file per tab" requires (those picks answer cancelled, quietly).
+5. File drops: dropping files on an extension tab sends their paths to the extension as the drop event its UI already understands (egui's dropped files, at the drop position). Margin's own drop handling (opening dropped files as new tabs) applies only outside an extension's area, or when the extension says it does not take drops.
+6. Rebuild the five extensions with the new adapter and bump each one's patch version, then repackage the catalog with `scripts/package-extensions.sh`. Do not install them into anyone's Margin home; say in the report which versions the catalog now has.
+
+Out of scope: sandboxing or file access grants beyond what the process has today, and panels for core editors.
+
+Acceptance scenarios:
+
+- Given a PDF in PdfCraft and Fill & Sign › Create signature › Scan, when the person clicks Choose photo, then the Open panel shows as a sheet on Margin's window filtered to images; choosing a photo loads it into the dialog.
+- Given WordCraft, when the person inserts a picture, then the panel shows and the chosen image lands in the document.
+- Given the panel is cancelled, then nothing changes and the extension keeps working.
+- Given PdfCraft's Export as PNG (or any extension's export), then the Save panel shows with the suggested name, and the file is written where chosen.
+- Given an extension action that would open another document (an Open file command), then no panel shows and nothing opens.
+- Given a photo dragged from Finder onto the Scan dialog, then it loads as if chosen.
+- Given a file dragged onto the editor area of a tab whose extension takes no drops, then Margin opens it in a new tab as today.
+
+Evidence: real window captures of the panel as a sheet for PdfCraft and WordCraft (offscreen captures cannot show system panels; use `screencapture -l` with the window id of a Margin you started, and say how), protocol unit tests for the request and answer, a test that a second pick is cancelled, and a fake-extension test in the host for both kinds of panel answered by a test stub.
