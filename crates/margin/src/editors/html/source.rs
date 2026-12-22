@@ -29,6 +29,11 @@ pub struct SourceElement {
     /// Whether the content is only text and character references: no child element, comment
     /// or raw text. Only such an element can be edited in place.
     pub text_only: bool,
+    /// The content split at child elements and comments: gap `k` is the source between the
+    /// `k`-th and the next of them (gap 0 starts at the content's start), where the page has
+    /// at most one text node. A run of text there can be edited in place even when the element
+    /// is not `text_only`.
+    pub gaps: Vec<Range<usize>>,
     /// The tag name, in lowercase.
     pub tag: String,
     /// The `id` attribute's value, if any.
@@ -174,22 +179,35 @@ impl<'a> HtmlSource<'a> {
         let mut start = None;
         let mut end = None;
         let mut text_only = true;
+        // Where each child element or comment starts and ends, to split the content into gaps.
+        let mut splits: Vec<Range<usize>> = Vec::new();
         for child in node.named_children(&mut cursor) {
             match child.kind() {
                 "start_tag" | "self_closing_tag" => start = Some(child.end_byte()),
                 "end_tag" => end = Some(child.start_byte()),
                 "text" | "entity" => {}
-                _ => text_only = false,
+                _ => {
+                    text_only = false;
+                    splits.push(child.byte_range());
+                }
             }
         }
         let content_start = start.unwrap_or(node.start_byte());
         // An element closed implicitly (a `<p>` before the next `<p>`) ends with its last child.
         let content_end = end.unwrap_or(node.end_byte()).max(content_start);
+        let mut gaps = Vec::with_capacity(splits.len() + 1);
+        let mut at = content_start;
+        for split in &splits {
+            gaps.push(at..split.start.max(at));
+            at = split.end.max(at);
+        }
+        gaps.push(at..content_end.max(at));
         let (id, classes) = self.attributes(node);
         SourceElement {
             range: node.byte_range(),
             content: content_start..content_end,
             text_only,
+            gaps,
             tag: self.tag_name(node).unwrap_or("").to_ascii_lowercase(),
             id,
             classes,
@@ -292,8 +310,35 @@ pub fn text_edit(
     if !element.text_only {
         return Err("only an element that holds just text can be edited in place");
     }
+    text_edit_in(source, element.content.clone(), old, new)
+}
+
+/// The source edit for a run of text in gap `gap` of `element` (see [`SourceElement::gaps`]):
+/// text beside the element's child elements, such as a paragraph's words around a link.
+pub fn gap_edit(
+    source: &str,
+    element: &SourceElement,
+    gap: usize,
+    old: &str,
+    new: &str,
+) -> Result<Option<(Range<usize>, String)>, &'static str> {
+    let range = element
+        .gaps
+        .get(gap)
+        .cloned()
+        .ok_or("the page has text where the source has none, perhaps from a script")?;
+    text_edit_in(source, range, old, new)
+}
+
+/// [`text_edit`] for any run of source text that holds only text and character references.
+fn text_edit_in(
+    source: &str,
+    range: Range<usize>,
+    old: &str,
+    new: &str,
+) -> Result<Option<(Range<usize>, String)>, &'static str> {
     let content = source
-        .get(element.content.clone())
+        .get(range.clone())
         .ok_or("the element is outside the document")?;
     let visible = visible_chars(content);
     let shown: Vec<char> = visible.iter().map(|(c, _)| *c).collect();
@@ -315,7 +360,7 @@ pub fn text_edit(
         return Ok(None);
     }
     // Source offset where visible character `i` starts; `len` maps to the end of the last.
-    let base = element.content.start;
+    let base = range.start;
     let start_of = |i: usize| -> usize {
         match visible.get(i) {
             Some((_, range)) => base + range.start,
@@ -542,6 +587,57 @@ mod tests {
             src.find(&path(&[("html", 1), ("body", 1), ("nav", 1)]))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn text_beside_child_elements_is_edited_in_its_gap() {
+        // A paragraph with a link: the words after the link are gap 1.
+        let page = "<p>Read the <a href=\"x.html\">guide</a> first &amp; then ask.</p>";
+        let src = HtmlSource::parse(page).unwrap();
+        let p = src
+            .find(&path(&[("html", 1), ("body", 1), ("p", 1)]))
+            .unwrap();
+        assert!(!p.text_only);
+        assert_eq!(p.gaps.len(), 2);
+        let (range, with) = gap_edit(page, &p, 1, " first & then ask.", " first & then reply.")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            apply(page, range, &with),
+            "<p>Read the <a href=\"x.html\">guide</a> first &amp; then reply.</p>"
+        );
+        // Gap 0, before the link, leaves the link and the rest alone.
+        let (range, with) = gap_edit(page, &p, 0, "Read the ", "See the ")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            apply(page, range, &with),
+            "<p>See the <a href=\"x.html\">guide</a> first &amp; then ask.</p>"
+        );
+
+        // Text after a heading in a div, as a saved summary page has it, keeps the line breaks.
+        let page = "<div>\r\n  <h3>Summary</h3>\r\n  This was a call.\r\n  <h3>Decisions</h3>\r\n  None.\r\n</div>";
+        let src = HtmlSource::parse(page).unwrap();
+        let div = src
+            .find(&path(&[("html", 1), ("body", 1), ("div", 1)]))
+            .unwrap();
+        assert_eq!(div.gaps.len(), 3);
+        let (range, with) = gap_edit(
+            page,
+            &div,
+            1,
+            "\n  This was a call.\n  ",
+            "This was a short call.",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            apply(page, range, &with),
+            "<div>\r\n  <h3>Summary</h3>\r\n  This was a short call.\r\n  <h3>Decisions</h3>\r\n  None.\r\n</div>"
+        );
+        // A gap the source does not have, or text it does not show, is refused.
+        assert!(gap_edit(page, &div, 9, "x", "y").is_err());
+        assert!(gap_edit(page, &div, 2, "Other.", "y").is_err());
     }
 
     #[test]

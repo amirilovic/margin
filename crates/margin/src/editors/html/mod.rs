@@ -93,6 +93,17 @@ enum Message {
         #[serde(default, rename = "gen")]
         load: u64,
     },
+    /// A run of text beside child elements, edited in place (see `SourceElement::gaps`).
+    Editgap {
+        path: Vec<PathStep>,
+        #[serde(default)]
+        sig: Signature,
+        gap: usize,
+        old: String,
+        new: String,
+        #[serde(default, rename = "gen")]
+        load: u64,
+    },
     Delete {
         path: Vec<PathStep>,
         #[serde(default)]
@@ -448,6 +459,29 @@ impl HtmlView {
                     .find(&text, &path, &sig)
                     .ok_or("this element is not in the source; a script made it")
                     .and_then(|el| source::text_edit(&text, &el, &old, &new));
+                match edit {
+                    Ok(Some((range, with))) => self.edit(range, with, window, cx),
+                    Ok(None) => {}
+                    Err(reason) => self.fail(reason, cx),
+                }
+            }
+            Message::Editgap {
+                path,
+                sig,
+                gap,
+                old,
+                new,
+                load,
+            } => {
+                if !self.is_current(load) {
+                    self.fail(STALE, cx);
+                    return;
+                }
+                let text = self.state.read(cx).text().to_string();
+                let edit = self
+                    .find(&text, &path, &sig)
+                    .ok_or("this element is not in the source; a script made it")
+                    .and_then(|el| source::gap_edit(&text, &el, gap, &old, &new));
                 match edit {
                     Ok(Some((range, with))) => self.edit(range, with, window, cx),
                     Ok(None) => {}

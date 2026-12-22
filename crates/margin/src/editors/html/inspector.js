@@ -12,6 +12,9 @@
   var accent = "#007aff";
   var host = null, root = null, hoverBox = null, hoverTag = null, selBox = null, selTag = null;
   var hovered = null, selected = null, editing = null, editingOld = "";
+  // While a run of text inside mixed content is edited: its element and which gap between the
+  // element's child elements and comments it is (0 is before the first).
+  var editingGap = null;
   var scrollTimer = 0, pendingSelect = null, pendingPath = null;
   // The load Margin gave this page. Messages carry it, so Margin ignores those about a page it
   // has since replaced.
@@ -140,7 +143,7 @@
     place(hoverBox, hoverTag, hovered && hovered !== selected ? hovered : null,
       hovered ? esc(labelOf(hovered)) : null, false);
     if (editing) {
-      place(selBox, selTag, editing, "Editing " + esc(cssStep(editing, true)) + "<i>Return to save · Esc to cancel</i>", true);
+      place(selBox, selTag, editing, "Editing " + esc(cssStep(editingGap ? editingGap.parent : editing, true)) + "<i>Return to save · Esc to cancel</i>", true);
     } else if (selected) {
       var r = selected.getBoundingClientRect();
       place(selBox, selTag, selected, esc(labelOf(selected)) + "<i>" + Math.round(r.width) + " × " + Math.round(r.height) + "</i>", false);
@@ -174,12 +177,51 @@
     post({ t: "editing", on: true });
   }
 
+  // The gap a direct text child sits in: how many element and comment siblings come before it.
+  function gapOf(node) {
+    var k = 0;
+    for (var s = node.previousSibling; s; s = s.previousSibling) {
+      if (s.nodeType === 1 || s.nodeType === 8) k++;
+    }
+    return k;
+  }
+
+  // A run of text in an element that also holds elements, such as a paragraph with a link or
+  // text after a heading: the run is wrapped in an editable span of ours for the edit, so the
+  // element's other children stay as they are.
+  function startGapEdit(parent, node) {
+    var gap = gapOf(node);
+    var span = document.createElement("span");
+    span.setAttribute("data-margin-edit", "");
+    parent.insertBefore(span, node);
+    span.appendChild(node);
+    editingGap = { parent: parent, gap: gap };
+    editing = span;
+    editingOld = node.data;
+    span.setAttribute("contenteditable", "plaintext-only");
+    span.focus();
+    select(parent, true);
+    post({ t: "editing", on: true });
+  }
+
   function finishEdit(commit) {
     var el = editing;
     if (!el) return;
     editing = null;
     el.removeAttribute("contenteditable");
     var text = el.textContent;
+    var gap = editingGap;
+    editingGap = null;
+    if (gap) {
+      // Put the run back as one text node, typed or not.
+      el.replaceWith(document.createTextNode(commit ? text : editingOld));
+      redraw();
+      if (commit && text !== editingOld) {
+        post({ t: "editgap", path: pathOf(gap.parent), sig: sigOf(gap.parent), gap: gap.gap, old: editingOld, new: text });
+      }
+      post({ t: "editing", on: false });
+      return;
+    }
     if (!commit) el.textContent = editingOld;
     redraw();
     if (commit && text !== editingOld) {
@@ -231,7 +273,14 @@
     if (!real(e)) return;
     var el = e.target;
     if (el.nodeType !== 1 || isOurs(el) || editing) return;
-    if (editable(el)) startEdit(el);
+    if (editable(el)) { startEdit(el); return; }
+    // Text beside child elements: edit the run of text under the pointer.
+    var at = document.caretRangeFromPoint ? document.caretRangeFromPoint(e.clientX, e.clientY) : null;
+    var node = at && at.startContainer;
+    if (node && node.nodeType === 3 && node.parentElement === el && node.data.trim() !== "" && editable(el.cloneNode(false))) {
+      e.preventDefault();
+      startGapEdit(el, node);
+    }
   }, true);
 
   document.addEventListener("keydown", function (e) {
@@ -332,6 +381,19 @@
         // Evidence runs: a click or double-click on the element `command.click` selects.
         var el = document.querySelector(command.click);
         if (el) el.dispatchEvent(new MouseEvent(command.double ? "dblclick" : "click", { bubbles: true, cancelable: true, view: window }));
+      }
+      if (command.dbltext) {
+        // A double-click on the first run of text directly in `command.dbltext`, at its position.
+        var box = document.querySelector(command.dbltext), run = null;
+        for (var c = box && box.firstChild; c; c = c.nextSibling) {
+          if (c.nodeType === 3 && c.data.trim() !== "") { run = c; break; }
+        }
+        if (run) {
+          var range = document.createRange();
+          range.selectNodeContents(run);
+          var b = range.getClientRects()[0];
+          box.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true, view: window, clientX: b.left + 4, clientY: b.top + b.height / 2 }));
+        }
       }
       if (command.type !== undefined && editing) {
         editing.textContent = command.type;
