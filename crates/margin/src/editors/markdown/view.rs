@@ -25,10 +25,12 @@ use gpui_component::highlighter::SyntaxHighlighter;
 use gpui_component::input::{self, EditorState, InputEvent, InputState};
 use gpui_component::{Rope, Sizable as _};
 
-use super::doc::{Align, Block, Doc, Field, Kind, Spot, Style, WrapKind};
+use super::doc::{Block, Doc, Field, Kind, Spot, Style, WrapKind};
 use super::edit::{self, Action, Caret, Edit, NewBlock};
 use super::field_text::{FieldColors, FieldText, Painted};
 use crate::theme::{self, PROSE_WIDTH, Tokens};
+
+mod table_ui;
 
 pub const KEY_CONTEXT: &str = "MarkdownBlocks";
 
@@ -248,6 +250,8 @@ pub struct MarkdownView {
     caret_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     slash: Option<Slash>,
     hovered: Option<usize>,
+    /// The pointer is on a table's `+` bar, which covers the view's own hover area.
+    on_table_bar: bool,
     selecting: bool,
     marked: Option<Range<usize>>,
     typing: bool,
@@ -304,6 +308,7 @@ impl MarkdownView {
             caret_bounds: Rc::default(),
             slash: None,
             hovered: None,
+            on_table_bar: false,
             selecting: false,
             marked: None,
             typing: false,
@@ -913,6 +918,9 @@ impl MarkdownView {
             self.type_text("\n", window, cx);
             return;
         };
+        if self.table_enter(caret, window, cx) {
+            return;
+        }
         let action = edit::enter(&self.doc, caret, self.selection());
         self.act(action, window, cx);
     }
@@ -990,24 +998,7 @@ impl MarkdownView {
                     self.type_text("    ", window, cx);
                 }
             }
-            Kind::Table { .. } => {
-                let target = if outdent {
-                    caret.spot.field.checked_sub(1)
-                } else {
-                    Some(caret.spot.field + 1).filter(|f| *f < block.fields.len())
-                };
-                if let Some(field) = target
-                    && let Some(f) = block.fields.get(field)
-                {
-                    let spot = Spot {
-                        block: caret.spot.block,
-                        field,
-                    };
-                    let (start, end) = (f.start(), f.end());
-                    self.anchor = start;
-                    self.set_head(end, Some(spot), true, cx);
-                }
-            }
+            Kind::Table { .. } => self.table_tab(caret, outdent, window, cx),
             _ => {}
         }
     }
@@ -1648,7 +1639,7 @@ impl MarkdownView {
                 self.render_code(ix, &block, *fenced, lang, focused, &t, cx)
             }
             Kind::Table { aligns, rows } => {
-                self.render_table(ix, &block, aligns, rows, focused, &t)
+                self.render_table(ix, &block, aligns, rows, focused, &t, cx)
             }
             Kind::Rule => div()
                 .w_full()
@@ -1731,7 +1722,7 @@ impl MarkdownView {
             .justify_center()
             .pt(gap)
             .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
-                if this.hovered != Some(ix) {
+                if this.hovered != Some(ix) && !this.on_table_bar {
                     this.hovered = Some(ix);
                     cx.notify();
                 }
@@ -1939,85 +1930,6 @@ impl MarkdownView {
             .line_height(t.code_line_height * (20. / 21.))
             .child(code_el)
             .children(info)
-            .into_any_element()
-    }
-
-    fn render_table(
-        &self,
-        ix: usize,
-        block: &Block,
-        aligns: &[Align],
-        rows: &[usize],
-        focused: bool,
-        t: &Tokens,
-    ) -> AnyElement {
-        let cols = aligns
-            .len()
-            .max(rows.iter().copied().max().unwrap_or(1))
-            .max(1);
-        // Column widths from the longest cell text.
-        let char_w = t.prose_size.as_f32() * 0.55;
-        let mut widths = vec![60f32; cols];
-        let mut field_ix = 0;
-        for &count in rows {
-            for col in 0..count {
-                if let Some(f) = block.fields.get(field_ix + col) {
-                    let w = (f.text.chars().count() as f32 * char_w + 24.).clamp(60., 320.);
-                    if let Some(slot) = widths.get_mut(col) {
-                        *slot = slot.max(w);
-                    }
-                }
-            }
-            field_ix += count;
-        }
-        let base = font(t.ui_font.clone());
-        let mut bold = base.clone();
-        bold.weight = FontWeight::SEMIBOLD;
-        let mut table = div()
-            .flex()
-            .flex_col()
-            .border_l_1()
-            .border_t_1()
-            .border_color(t.border);
-        let mut field_ix = 0;
-        for (row_ix, &count) in rows.iter().enumerate() {
-            let mut row = div().flex().flex_row();
-            for col in 0..cols {
-                let width = widths.get(col).copied().unwrap_or(60.);
-                let mut cell = div()
-                    .w(px(width))
-                    .px(px(12.))
-                    .py(px(6.))
-                    .border_r_1()
-                    .border_b_1()
-                    .border_color(t.border)
-                    .when(row_ix == 0, |this| this.bg(t.bg_panel));
-                if col < count
-                    && let Some(f) = block.fields.get(field_ix + col)
-                {
-                    let spot = Spot {
-                        block: ix,
-                        field: field_ix + col,
-                    };
-                    let runs = Self::runs(f, if row_ix == 0 { &bold } else { &base }, t.text, t);
-                    let align = aligns.get(col).copied().unwrap_or(Align::Left);
-                    cell = cell
-                        .flex()
-                        .when(align == Align::Right, |this| this.justify_end())
-                        .when(align == Align::Center, |this| this.justify_center())
-                        .child(self.field_element(spot, f, runs, focused, t));
-                }
-                row = row.child(cell);
-            }
-            field_ix += count;
-            table = table.child(row);
-        }
-        div()
-            .flex()
-            .text_size(t.prose_size * (14. / 15.))
-            .line_height(px(20.))
-            .py(px(4.))
-            .child(table)
             .into_any_element()
     }
 
@@ -2543,7 +2455,7 @@ impl Render for MarkdownView {
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                if !hovered && this.hovered.take().is_some() {
+                if !hovered && !this.on_table_bar && this.hovered.take().is_some() {
                     cx.notify();
                 }
             }))
