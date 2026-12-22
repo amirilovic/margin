@@ -20,6 +20,9 @@ pub enum TranscriptItem {
         /// `Lines 14–18`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context: Option<String>,
+        /// Files and images the person attached. Older transcripts have none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Attachment>,
     },
     Agent {
         text: String,
@@ -32,6 +35,12 @@ pub enum TranscriptItem {
         title: String,
         kind: String,
         status: ToolStatus,
+        /// The call's input as text. Older transcripts have none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input: Option<String>,
+        /// The call's output as text. Older transcripts have none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
     },
     Plan {
         entries: Vec<PlanItem>,
@@ -73,9 +82,20 @@ impl ChatRecord {
 
     /// Add the person's prompt and the label of the context sent with it.
     pub fn push_user_with_context(&mut self, text: &str, context: Option<&str>) {
+        self.push_user_with_attachments(text, context, &[]);
+    }
+
+    /// Add the person's prompt, its context label and its attachments.
+    pub fn push_user_with_attachments(
+        &mut self,
+        text: &str,
+        context: Option<&str>,
+        attachments: &[Attachment],
+    ) {
         self.items.push(TranscriptItem::User {
             text: text.into(),
             context: context.map(str::to_string),
+            attachments: attachments.to_vec(),
         });
     }
 
@@ -104,19 +124,32 @@ impl ChatRecord {
                 title,
                 kind,
                 status,
+                input,
+                output,
             } => self.items.push(TranscriptItem::ToolCall {
                 id: id.clone(),
                 title: title.clone(),
                 kind: kind.clone(),
                 status: *status,
+                input: input.clone(),
+                output: output.clone(),
             }),
-            SessionEvent::ToolCallUpdate { id, title, status } => {
+            SessionEvent::ToolCallUpdate {
+                id,
+                title,
+                status,
+                kind,
+                input,
+                output,
+            } => {
                 for item in self.items.iter_mut().rev() {
                     if let TranscriptItem::ToolCall {
                         id: item_id,
                         title: item_title,
                         status: item_status,
-                        ..
+                        kind: item_kind,
+                        input: item_input,
+                        output: item_output,
                     } = item
                         && item_id == id
                     {
@@ -125,6 +158,15 @@ impl ChatRecord {
                         }
                         if let Some(s) = status {
                             *item_status = *s;
+                        }
+                        if let Some(k) = kind {
+                            *item_kind = k.clone();
+                        }
+                        if input.is_some() {
+                            *item_input = input.clone();
+                        }
+                        if output.is_some() {
+                            *item_output = output.clone();
                         }
                         break;
                     }
@@ -154,6 +196,50 @@ impl ChatRecord {
             _ => {}
         }
     }
+}
+
+/// A file or image the person attached to a prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    /// What the chip and the message show: the file name, or "Screenshot".
+    pub name: String,
+    /// The file. A pasted image lives in Margin's data folder, under the chat's
+    /// attachments folder, so a restored transcript still finds it.
+    pub path: PathBuf,
+    /// The image's MIME type, such as `image/png`; `None` for other files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+}
+
+impl Attachment {
+    /// An attachment for a file on disk; images are recognised by extension.
+    pub fn file(path: &Path) -> Self {
+        Self {
+            name: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string()),
+            path: path.to_path_buf(),
+            image: image_mime(path).map(str::to_string),
+        }
+    }
+}
+
+/// The MIME type of an image file, from its extension.
+pub fn image_mime(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        _ => return None,
+    })
+}
+
+/// The folder for a chat's pasted images, under Margin's data folder.
+pub fn attachments_dir(data: &DataDir, path: &Path) -> PathBuf {
+    data.root().join("attachments").join(path_key(path))
 }
 
 /// Reads and writes saved chats.
@@ -231,11 +317,16 @@ mod tests {
             title: "Edit".into(),
             kind: "edit".into(),
             status: ToolStatus::Pending,
+            input: Some("{\"line\": 2}".into()),
+            output: None,
         });
         rec.apply(&SessionEvent::ToolCallUpdate {
             id: "t1".into(),
             title: None,
             status: Some(ToolStatus::Completed),
+            kind: None,
+            input: None,
+            output: Some("Inserted.".into()),
         });
         rec.session_id = Some("s1".into());
         store.save(&rec).unwrap();
@@ -251,6 +342,24 @@ mod tests {
             back.items[2],
             TranscriptItem::ToolCall {
                 status: ToolStatus::Completed,
+                input: Some(_),
+                output: Some(_),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn tool_calls_saved_without_input_and_output_still_load() {
+        let item: TranscriptItem = serde_json::from_str(
+            r#"{"type":"tool_call","id":"t1","title":"Edit","kind":"edit","status":"completed"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            item,
+            TranscriptItem::ToolCall {
+                input: None,
+                output: None,
                 ..
             }
         ));

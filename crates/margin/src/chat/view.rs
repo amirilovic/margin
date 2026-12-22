@@ -1,14 +1,16 @@
 //! Drawing the chat: the transcript rows, the composer and its footer.
 
+use gpui::StyledImage as _;
 use gpui::{
     AnyElement, Context, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Render, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, relative,
 };
 use gpui_component::input::Textarea;
 use gpui_component::text::TextView;
-use margin_agent::events::ToolStatus;
+use margin_agent::chat_store::Attachment;
 
 use super::history::{agent_tile, kbd, small_button};
+use super::tools::{group_end, working_dots};
 use super::{ChatItem, ChatPanel, PermissionState};
 use crate::agents::{AgentHub, badge_for};
 use crate::theme::{self, Tokens};
@@ -29,7 +31,11 @@ impl ChatPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match item {
-            ChatItem::User { text, context } => div()
+            ChatItem::User {
+                text,
+                context,
+                attachments,
+            } => div()
                 .flex()
                 .justify_end()
                 .child(
@@ -45,22 +51,14 @@ impl ChatPanel {
                         .when_some(context.clone(), |this, label| {
                             this.child(div().flex().child(context_chip(label, t)))
                         })
-                        .child(div().line_height(px(19.)).child(text.clone())),
+                        .when(!attachments.is_empty(), |this| {
+                            this.child(sent_attachments(ix, attachments, t))
+                        })
+                        .when(!text.is_empty(), |this| {
+                            this.child(div().line_height(px(19.)).child(text.clone()))
+                        }),
                 )
                 .into_any_element(),
-            ChatItem::AgentLabel { agent } => {
-                let badge = badge_for(agent);
-                let name = AgentHub::global(cx).map_or(agent.clone(), |h| h.agent_name(agent));
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .text_size(px(12.))
-                    .text_color(t.text_2)
-                    .child(agent_tile(badge.glyph, badge.color, 13.))
-                    .child(name)
-                    .into_any_element()
-            }
             ChatItem::Agent { text } => div()
                 .line_height(px(19.))
                 .child(TextView::markdown(("agent-text", ix), text.clone()).selectable(true))
@@ -100,42 +98,8 @@ impl ChatPanel {
                     })
                     .into_any_element()
             }
-            ChatItem::Tool { title, status, .. } => {
-                let (mark, color) = match status {
-                    ToolStatus::Completed => ("✓", t.ok),
-                    ToolStatus::Failed => ("✕", t.danger),
-                    ToolStatus::Pending | ToolStatus::InProgress => ("◌", t.text_3),
-                };
-                let state = match status {
-                    ToolStatus::Pending => "Waiting",
-                    ToolStatus::InProgress => "Running",
-                    ToolStatus::Completed => "",
-                    ToolStatus::Failed => "Failed",
-                };
-                div()
-                    .h(px(32.))
-                    .px(px(10.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(t.border)
-                    .bg(t.bg_panel)
-                    .text_size(px(12.5))
-                    .child(div().w(px(12.)).text_color(color).child(mark))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(tool_title(title)),
-                    )
-                    .child(div().text_size(px(12.)).text_color(t.text_2).child(state))
-                    .into_any_element()
-            }
+            // The render loop draws runs of calls as groups; a lone call is a group of one.
+            ChatItem::Tool { .. } => self.render_tool_group(ix, ix + 1, t, cx),
             ChatItem::Plan { entries } => div()
                 .flex()
                 .flex_col()
@@ -173,6 +137,12 @@ impl ChatPanel {
                 .line_height(px(17.))
                 .text_color(t.text_2)
                 .child(format!("↺ {text}"))
+                .into_any_element(),
+            ChatItem::Switched { text } => div()
+                .text_size(px(12.))
+                .line_height(px(17.))
+                .text_color(t.text_3)
+                .child(text.clone())
                 .into_any_element(),
             ChatItem::Notice { text } => div()
                 .text_size(px(12.))
@@ -406,54 +376,104 @@ impl ChatPanel {
             .child(model_label)
             .child(div().text_size(px(9.)).text_color(t.text_3).child("▾"))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_picker(window, cx)));
+        // Send and Stop share one spot, size and shape; both are icons only.
         let action = if self.running {
             div()
                 .id("stop")
-                .h(px(26.))
-                .px(px(9.))
+                .debug_selector(|| "stop-button".into())
+                .size(px(26.))
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .justify_center()
                 .rounded(px(6.))
                 .bg(t.fill_strong)
-                .text_size(px(12.))
-                .font_weight(FontWeight::MEDIUM)
                 .cursor_pointer()
-                .child(div().size(px(8.)).rounded(px(1.5)).bg(t.text))
-                .child("Stop")
+                .aria_label("Stop")
+                .tooltip(|window, cx| {
+                    gpui_component::tooltip::Tooltip::new("Stop").build(window, cx)
+                })
+                .child(div().size(px(9.)).rounded(px(1.5)).bg(t.text))
                 .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
         } else {
             div()
                 .id("send")
+                .debug_selector(|| "send-button".into())
                 .size(px(26.))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(px(6.))
                 .bg(t.accent)
-                .text_color(gpui::white())
-                .text_size(px(14.))
-                .font_weight(FontWeight::BOLD)
                 .cursor_pointer()
-                .child("↑")
+                .aria_label("Send")
+                .child(
+                    gpui::svg()
+                        .path(crate::assets::SEND)
+                        .size(px(14.))
+                        .text_color(gpui::white()),
+                )
                 .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
         };
-        let status = if self.connecting {
-            Some(format!("Starting {}…", self.agent_display_name(cx)))
-        } else if self.running {
-            Some("Working…".to_string())
-        } else {
-            None
-        };
+        let attach_button = div()
+            .id("attach")
+            .debug_selector(|| "attach-button".into())
+            .size(px(24.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .cursor_pointer()
+            .hover(|s| s.bg(t.fill))
+            .aria_label("Attach files")
+            .tooltip(|window, cx| {
+                gpui_component::tooltip::Tooltip::new("Attach files").build(window, cx)
+            })
+            .child(
+                gpui::svg()
+                    .path(crate::assets::PAPERCLIP)
+                    .size(px(15.))
+                    .text_color(t.text_2),
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)));
+        let no_images = (self.agent_takes_images(cx) == Some(false))
+            .then(|| format!("{} can't take images", self.agent_display_name(cx)));
+        let chips: Vec<AnyElement> = self
+            .attachments
+            .iter()
+            .enumerate()
+            .map(|(ix, attachment)| {
+                let warning = attachment.image.as_ref().and(no_images.clone());
+                attachment_chip(attachment, warning, t)
+                    .child(
+                        div()
+                            .id(("remove-attachment", ix))
+                            .cursor_pointer()
+                            .text_size(px(10.))
+                            .aria_label("Remove")
+                            .child("✕")
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.remove_attachment(ix, cx)),
+                            ),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let panel = cx.entity().downgrade();
+        // While a turn runs, the working dots in the transcript say so.
+        let status = self
+            .connecting
+            .then(|| format!("Starting {}…", self.agent_display_name(cx)));
         div()
             .relative()
             .flex_none()
-            .p(px(12.))
-            .bg(t.bg_panel)
-            .border_t_1()
-            .border_color(t.border)
+            // One surface with the transcript: no line, no fill of its own and no
+            // space above the box, only the side and bottom inset.
+            .px(px(12.))
+            .pb(px(12.))
             .child(
                 div()
+                    .debug_selector(|| "composer-box".into())
                     .rounded(px(8.))
                     .border_1()
                     .border_color(if focused { t.accent } else { t.border_strong })
@@ -476,14 +496,27 @@ impl ChatPanel {
                     .flex_col()
                     .gap(px(4.))
                     // The chat always refers to the tab's file, so only a selection gets a chip.
-                    .when_some(selection, |this, chip| {
-                        this.child(div().min_w_0().flex().flex_wrap().child(chip))
+                    .when(selection.is_some() || !chips.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .min_w_0()
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(6.))
+                                .when_some(selection, |this, chip| this.child(chip))
+                                .children(chips),
+                        )
                     })
                     .child(
                         div().text_size(px(13.)).child(
                             Textarea::new(&self.composer)
                                 .appearance(false)
-                                .bordered(false),
+                                .bordered(false)
+                                .on_paste(move |item, _, cx| {
+                                    panel
+                                        .update(cx, |panel, cx| panel.paste(item, cx))
+                                        .unwrap_or(false)
+                                }),
                         ),
                     )
                     .child(
@@ -491,6 +524,7 @@ impl ChatPanel {
                             .flex()
                             .items_center()
                             .gap(px(8.))
+                            .child(attach_button)
                             .child(agent_button)
                             .when_some(status, |this, status| {
                                 this.child(
@@ -517,17 +551,40 @@ impl ChatPanel {
 impl Render for ChatPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::tokens(cx).clone();
-        let rows: Vec<AnyElement> = self
-            .items
-            .iter()
-            .enumerate()
-            .map(|(ix, item)| self.render_item(ix, item, &t, cx))
-            .collect();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut ix = 0;
+        while ix < self.items.len() {
+            if matches!(self.items[ix], ChatItem::Tool { .. }) {
+                let end = group_end(&self.items, ix);
+                rows.push(self.render_tool_group(ix, end, &t, cx));
+                // Thoughts and plan updates between the calls show after the group.
+                for (n, item) in self.items[ix..end].iter().enumerate() {
+                    if !matches!(item, ChatItem::Tool { .. }) {
+                        rows.push(self.render_item(ix + n, item, &t, cx));
+                    }
+                }
+                ix = end;
+            } else {
+                rows.push(self.render_item(ix, &self.items[ix], &t, cx));
+                ix += 1;
+            }
+        }
+        if self.working_dots_visible() {
+            rows.push(
+                div()
+                    .h(px(19.))
+                    .flex()
+                    .items_center()
+                    .child(working_dots("working", t.text_3))
+                    .into_any_element(),
+            );
+        }
         let transcript = if rows.is_empty() {
             self.render_empty(&t, cx)
         } else {
             div()
                 .id("transcript")
+                .debug_selector(|| "chat-transcript".into())
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
@@ -544,7 +601,26 @@ impl Render for ChatPanel {
                 .into_any_element()
         };
         let composer = self.render_composer(window, &t, cx);
+        let drop_tint = t.selection;
         div()
+            .key_context("ChatPanel")
+            .on_action(cx.listener(|this, _: &super::StopTurn, window, cx| {
+                // Esc closes the open picker first; it reaches this action before
+                // the picker's own key handler.
+                if this.picker.is_some() {
+                    this.close_picker(window, cx);
+                } else if this.running {
+                    this.stop(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            // Files dropped on the chat become attachments; the window's own drop
+            // target, which opens files in tabs, does not see them.
+            .drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.bg(drop_tint))
+            .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
+                this.attach_paths(paths.paths().to_vec(), cx);
+            }))
             .size_full()
             .min_w_0()
             .overflow_hidden()
@@ -593,6 +669,88 @@ fn context_chip(label: String, t: &Tokens) -> gpui::Div {
         .text_color(t.context_line)
         .child("¶")
         .child(label)
+}
+
+/// A composer chip for an attachment: a thumbnail for an image, then its
+/// name; with `warning`, the chip says why the image cannot go as one.
+fn attachment_chip(attachment: &Attachment, warning: Option<String>, t: &Tokens) -> gpui::Div {
+    let color = if warning.is_some() { t.warn } else { t.text_2 };
+    div()
+        .h(px(22.))
+        .px(px(6.))
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .rounded(px(4.))
+        .bg(t.fill)
+        .when(warning.is_some(), |this| {
+            this.border_1().border_color(t.warn.opacity(0.6))
+        })
+        .text_size(px(12.))
+        .text_color(color)
+        .max_w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .when(attachment.image.is_some(), |this| {
+            this.child(
+                gpui::img(attachment.path.clone())
+                    .size(px(16.))
+                    .flex_none()
+                    .rounded(px(2.))
+                    .object_fit(gpui::ObjectFit::Cover),
+            )
+        })
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(attachment.name.clone()),
+        )
+        .when_some(warning, |this, warning| {
+            this.child(div().flex_none().child(format!("· {warning}")))
+        })
+}
+
+/// The attachments in a sent message: images as thumbnails, other files as chips.
+fn sent_attachments(ix: usize, attachments: &[Attachment], t: &Tokens) -> AnyElement {
+    div()
+        .id(("sent-attachments", ix))
+        .flex()
+        .flex_wrap()
+        .gap(px(6.))
+        .children(attachments.iter().map(|a| {
+            match &a.image {
+                Some(_) => gpui::img(a.path.clone())
+                    .with_fallback({
+                        // The image is gone from disk: show its name instead.
+                        let (name, color, bg) = (a.name.clone(), t.text_2, t.bg_editor);
+                        move || {
+                            div()
+                                .h(px(22.))
+                                .px(px(6.))
+                                .flex()
+                                .items_center()
+                                .rounded(px(4.))
+                                .bg(bg)
+                                .text_size(px(12.))
+                                .text_color(color)
+                                .child(name.clone())
+                                .into_any_element()
+                        }
+                    })
+                    .max_w(px(180.))
+                    .max_h(px(120.))
+                    .rounded(px(6.))
+                    .object_fit(gpui::ObjectFit::Contain)
+                    .into_any_element(),
+                None => attachment_chip(a, None, t)
+                    .bg(t.bg_editor)
+                    .into_any_element(),
+            }
+        }))
+        .into_any_element()
 }
 
 fn status_text(text: &'static str, color: gpui::Hsla) -> AnyElement {

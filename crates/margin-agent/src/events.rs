@@ -3,8 +3,8 @@
 
 use agent_client_protocol::v1::schema::{
     ContentBlock, PlanEntryPriority, PlanEntryStatus, SessionConfigKind, SessionConfigOption,
-    SessionConfigOptionCategory, SessionConfigSelectOptions, SessionUpdate, ToolCallStatus,
-    ToolKind,
+    SessionConfigOptionCategory, SessionConfigSelectOptions, SessionUpdate, ToolCallContent,
+    ToolCallStatus, ToolKind,
 };
 use serde::{Deserialize, Serialize};
 
@@ -118,12 +118,24 @@ pub enum SessionEvent {
         title: String,
         kind: String,
         status: ToolStatus,
+        /// The call's input as text, for example its JSON arguments.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input: Option<String>,
+        /// What the call returned so far, as text.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
     },
-    /// A tool call changed.
+    /// A tool call changed. Fields that are `None` stay as they were.
     ToolCallUpdate {
         id: String,
         title: Option<String>,
         status: Option<ToolStatus>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
     },
     /// The agent's plan, replacing any earlier one.
     Plan { entries: Vec<PlanItem> },
@@ -162,15 +174,33 @@ impl SessionEvent {
             },
             SessionUpdate::ToolCall(call) => Self::ToolCall {
                 id: call.tool_call_id.to_string(),
-                title: call.title,
                 kind: kind_name(&call.kind).to_string(),
                 status: tool_status(&call.status),
+                // An agent that sends no raw input often describes the call in its content
+                // instead, as Claude Code does with a task's prompt.
+                input: call
+                    .raw_input
+                    .as_ref()
+                    .map(json_text)
+                    .or_else(|| tool_content_text(&call.content)),
+                output: call.raw_output.as_ref().map(json_text),
+                title: call.title,
             },
-            SessionUpdate::ToolCallUpdate(update) => Self::ToolCallUpdate {
-                id: update.tool_call_id.to_string(),
-                title: update.fields.title,
-                status: update.fields.status.as_ref().map(tool_status),
-            },
+            SessionUpdate::ToolCallUpdate(update) => {
+                let fields = update.fields;
+                Self::ToolCallUpdate {
+                    id: update.tool_call_id.to_string(),
+                    status: fields.status.as_ref().map(tool_status),
+                    kind: fields.kind.as_ref().map(|k| kind_name(k).to_string()),
+                    input: fields.raw_input.as_ref().map(json_text),
+                    output: fields
+                        .content
+                        .as_deref()
+                        .and_then(tool_content_text)
+                        .or_else(|| fields.raw_output.as_ref().map(json_text)),
+                    title: fields.title,
+                }
+            }
             SessionUpdate::Plan(plan) => Self::Plan {
                 entries: plan
                     .entries
@@ -220,6 +250,46 @@ pub fn content_text(block: &ContentBlock) -> String {
         ContentBlock::ResourceLink(link) => format!("[{}]", link.uri),
         _ => "[resource]".into(),
     }
+}
+
+/// The most of a tool call's input or output the chat keeps, in bytes.
+const TOOL_TEXT_LIMIT: usize = 8 * 1024;
+
+/// Cuts `text` to [`TOOL_TEXT_LIMIT`] at a character boundary, marking the cut.
+fn limit_text(mut text: String) -> String {
+    if text.len() > TOOL_TEXT_LIMIT {
+        let mut end = TOOL_TEXT_LIMIT;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text.push('…');
+    }
+    text
+}
+
+/// A tool call's raw input or output as text: a string as it is, anything
+/// else as pretty JSON.
+fn json_text(value: &serde_json::Value) -> String {
+    limit_text(match value {
+        serde_json::Value::String(s) => s.clone(),
+        other => serde_json::to_string_pretty(other).unwrap_or_else(|_| other.to_string()),
+    })
+}
+
+/// The text of a tool call's content, or `None` when it has none.
+fn tool_content_text(content: &[ToolCallContent]) -> Option<String> {
+    let parts: Vec<String> = content
+        .iter()
+        .filter_map(|c| match c {
+            ToolCallContent::Content(c) => Some(content_text(&c.content)),
+            ToolCallContent::Diff(d) => Some(format!("Changed {}", d.path.display())),
+            ToolCallContent::Terminal(_) => Some("[terminal]".into()),
+            _ => None,
+        })
+        .filter(|t| !t.trim().is_empty())
+        .collect();
+    (!parts.is_empty()).then(|| limit_text(parts.join("\n")))
 }
 
 fn tool_status(status: &ToolCallStatus) -> ToolStatus {

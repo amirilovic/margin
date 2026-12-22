@@ -133,7 +133,7 @@ fn main() -> std::process::ExitCode {
         log::warn!("single-instance socket is off: {err:#}");
     }
 
-    let app = gpui_platform::application();
+    let app = gpui_platform::application().with_assets(margin::assets::Assets);
     let url_tx = open_tx;
     app.on_open_urls(move |urls| {
         let paths: Vec<PathBuf> = urls.iter().filter_map(|u| path_from_file_url(u)).collect();

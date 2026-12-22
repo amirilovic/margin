@@ -152,6 +152,8 @@ pub struct AgentHub {
     detected: Vec<DetectedAgent>,
     /// Models each agent offered in its last session, for the picker.
     models: HashMap<String, margin_agent::events::ModelSelector>,
+    /// Whether each agent takes images, from its last session in this run.
+    images: HashMap<String, bool>,
 }
 
 impl Global for AgentHub {}
@@ -179,6 +181,7 @@ impl AgentHub {
             settings: Settings::load(support_dir),
             detected: registry.detect(),
             models: HashMap::new(),
+            images: HashMap::new(),
         })
     }
 
@@ -284,6 +287,16 @@ impl AgentHub {
 
     pub fn remember_models(&mut self, agent: &str, models: margin_agent::events::ModelSelector) {
         self.models.insert(agent.to_string(), models);
+    }
+
+    /// Whether `agent` takes images, as its last session in this run said;
+    /// `None` before it had one.
+    pub fn takes_images(&self, agent: &str) -> Option<bool> {
+        self.images.get(agent).copied()
+    }
+
+    pub fn remember_images(&mut self, agent: &str, images: bool) {
+        self.images.insert(agent.to_string(), images);
     }
 }
 

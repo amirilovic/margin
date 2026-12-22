@@ -8,12 +8,16 @@ pub mod actor;
 pub mod buffer;
 mod history;
 mod picker;
+mod tools;
 mod view;
 
+pub use tools::CallClass;
+
+use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
@@ -23,7 +27,7 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, RopeExt, TextareaState};
 use margin_agent::PromptContext;
-use margin_agent::chat_store::{ChatStore, TranscriptItem};
+use margin_agent::chat_store::{Attachment, ChatStore, TranscriptItem, attachments_dir};
 use margin_agent::events::{ModelSelector, PlanItem, SessionEvent, ToolStatus};
 use margin_agent::file_chat::Canceller;
 use margin_agent::history::{EntryKind, History, HistoryEntry};
@@ -38,6 +42,14 @@ use actor::{ActorSetup, Command, Update};
 use buffer::{BufferOp, EditorBuffer, narrow_edit};
 
 pub use history::{agent_tile, clock_icon, describe_change};
+
+gpui::actions!(
+    chat,
+    [
+        /// Stops the running turn: ⌘. or Esc in the chat.
+        StopTurn
+    ]
+);
 
 /// What the panel tells the window.
 pub enum ChatPanelEvent {
@@ -83,10 +95,7 @@ pub enum ChatItem {
     User {
         text: String,
         context: Option<String>,
-    },
-    /// The agent's name above its part of a turn.
-    AgentLabel {
-        agent: String,
+        attachments: Vec<Attachment>,
     },
     Agent {
         text: String,
@@ -98,7 +107,15 @@ pub enum ChatItem {
     Tool {
         id: String,
         title: String,
+        /// The ACP tool kind: `search`, `read`, `edit`, `execute`, `fetch`, `think`, `other`.
+        kind: String,
+        /// What the call did, from its kind, title and input; kept up to date with them.
+        class: CallClass,
         status: ToolStatus,
+        input: Option<String>,
+        output: Option<String>,
+        /// Whether the call's input and output show, inside an expanded group.
+        open: bool,
     },
     Plan {
         entries: Vec<PlanItem>,
@@ -116,6 +133,10 @@ pub enum ChatItem {
         text: String,
     },
     Notice {
+        text: String,
+    },
+    /// "Switched to Codex": the person gave the chat to another agent.
+    Switched {
         text: String,
     },
     Error {
@@ -198,9 +219,20 @@ pub struct ChatPanel {
     stop_flag: Arc<std::sync::atomic::AtomicBool>,
     /// The sender the policy routes this chat's permission requests to.
     updates_tx: Option<futures::channel::mpsc::UnboundedSender<Update>>,
+    /// Files and images attached in the composer, sent with the next message.
+    attachments: Vec<Attachment>,
+    /// Expanded tool groups, by the index of their first call.
+    open_groups: HashSet<usize>,
+    /// When the agent's text last grew, so the working dots wait while it streams.
+    last_text_at: Option<Instant>,
+    /// Redraws once the agent's text has gone quiet, to bring the dots back.
+    quiet_timer: Option<Task<()>>,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
+
+/// How long the agent's text has to stay unchanged before the working dots show again.
+const TEXT_QUIET: Duration = Duration::from_millis(600);
 
 impl EventEmitter<ChatPanelEvent> for ChatPanel {}
 
@@ -282,6 +314,10 @@ impl ChatPanel {
             actor: None,
             stop_flag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             updates_tx: None,
+            attachments: Vec::new(),
+            open_groups: HashSet::new(),
+            last_text_at: None,
+            quiet_timer: None,
             _tasks: Vec::new(),
             _subscriptions: subscriptions,
         };
@@ -340,6 +376,10 @@ impl ChatPanel {
         self.undo_turn = None;
         self.redo_turn = None;
         self.items.clear();
+        self.attachments.clear();
+        self.open_groups.clear();
+        self.last_text_at = None;
+        self.quiet_timer = None;
         self._tasks.clear();
         // After Save As, "the version when opened" is the one just saved.
         self.opened = self
@@ -374,8 +414,7 @@ impl ChatPanel {
             .as_deref()
             .and_then(|a| AgentHub::global(cx).and_then(|h| h.models_for(a)).cloned());
         if let Some(record) = &record {
-            self.items =
-                items_from_transcript(&record.items, record.agent.as_deref(), history.as_ref());
+            self.items = items_from_transcript(&record.items, history.as_ref());
         }
         self.scroll.scroll_to_bottom();
 
@@ -519,8 +558,18 @@ impl ChatPanel {
                 models,
                 canceller,
                 start,
+                images,
             } => {
                 self.connecting = false;
+                if cx.has_global::<AgentHub>() {
+                    cx.global_mut::<AgentHub>().remember_images(&agent, images);
+                }
+                // A warm start can finish after the person switched agents; its session
+                // is dropped then, so it must not take over the panel.
+                if self.agent.as_deref() != Some(agent.as_str()) {
+                    cx.notify();
+                    return;
+                }
                 self.canceller = Some(canceller);
                 self.set_models(&agent, models, cx);
                 if let margin_agent::file_chat::SessionStart::LoadFailed { reason } = start {
@@ -528,6 +577,12 @@ impl ChatPanel {
                         text: format!("Started a new session: {reason}"),
                     });
                 }
+            }
+            Update::ConnectFailed(err) => {
+                self.connecting = false;
+                self.items.push(ChatItem::Error {
+                    text: self.plain_error(&err, cx),
+                });
             }
             Update::Event(event) => self.apply_event(event, cx),
             Update::Models(models) => {
@@ -603,7 +658,9 @@ impl ChatPanel {
                     self.items.push(ChatItem::Notice { text });
                 }
             },
-            Update::Switched { notice } => self.items.push(ChatItem::Notice { text: notice }),
+            // The panel showed the line when the person switched, so it sits before
+            // any message sent right after; the tokio side only saved it.
+            Update::Switched => {}
             Update::Permission(request) => self.push_permission(request),
             Update::Moved(path) => {
                 if let (Some(policy), Some(old), Some(tx)) =
@@ -643,23 +700,52 @@ impl ChatPanel {
     /// `ChatRecord::apply` folds it into the saved one.
     fn apply_event(&mut self, event: SessionEvent, cx: &mut Context<Self>) {
         match event {
-            SessionEvent::AgentMessage { text } => match self.items.last_mut() {
-                Some(ChatItem::Agent { text: last }) => last.push_str(&text),
-                _ => self.items.push(ChatItem::Agent { text }),
-            },
+            SessionEvent::AgentMessage { text } => {
+                match self.items.last_mut() {
+                    Some(ChatItem::Agent { text: last }) => last.push_str(&text),
+                    _ => self.items.push(ChatItem::Agent { text }),
+                }
+                self.text_grew(cx);
+            }
             SessionEvent::AgentThought { text } => match self.items.last_mut() {
                 Some(ChatItem::Thought { text: last, .. }) => last.push_str(&text),
                 _ => self.items.push(ChatItem::Thought { text, open: false }),
             },
             SessionEvent::ToolCall {
-                id, title, status, ..
-            } => self.items.push(ChatItem::Tool { id, title, status }),
-            SessionEvent::ToolCallUpdate { id, title, status } => {
+                id,
+                title,
+                kind,
+                status,
+                input,
+                output,
+            } => self.items.push(ChatItem::Tool {
+                class: tools::classify(&kind, &title, input.as_deref()),
+                id,
+                title,
+                kind,
+                status,
+                input,
+                output,
+                open: false,
+            }),
+            SessionEvent::ToolCallUpdate {
+                id,
+                title,
+                status,
+                kind,
+                input,
+                output,
+            } => {
                 for item in self.items.iter_mut().rev() {
                     if let ChatItem::Tool {
                         id: item_id,
                         title: item_title,
                         status: item_status,
+                        kind: item_kind,
+                        input: item_input,
+                        output: item_output,
+                        class: item_class,
+                        ..
                     } = item
                         && *item_id == id
                     {
@@ -669,6 +755,17 @@ impl ChatPanel {
                         if let Some(s) = status {
                             *item_status = s;
                         }
+                        if let Some(k) = kind {
+                            *item_kind = k;
+                        }
+                        if input.is_some() {
+                            *item_input = input;
+                        }
+                        if output.is_some() {
+                            *item_output = output;
+                        }
+                        *item_class =
+                            tools::classify(item_kind, item_title, item_input.as_deref());
                         break;
                     }
                 }
@@ -868,6 +965,141 @@ impl ChatPanel {
         &self.composer
     }
 
+    /// The attachments waiting in the composer.
+    pub fn attachments(&self) -> &[Attachment] {
+        &self.attachments
+    }
+
+    /// Whether the chat's agent takes images: `None` until one of its sessions said.
+    pub fn agent_takes_images(&self, cx: &App) -> Option<bool> {
+        let agent = self.agent.as_deref()?;
+        AgentHub::global(cx)?.takes_images(agent)
+    }
+
+    /// Adds files as attachments: from the paperclip, a drop or a paste.
+    /// Folders are skipped. Attaching never changes the chat's own file.
+    pub fn attach_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        for path in paths.into_iter().filter(|p| p.is_file()) {
+            if !self.attachments.iter().any(|a| a.path == path) {
+                self.attachments.push(Attachment::file(&path));
+            }
+        }
+        self.learn_image_support(cx);
+        cx.notify();
+    }
+
+    /// Keeps a pasted image with the chat, under Margin's data folder, and
+    /// attaches it as a Screenshot.
+    pub fn attach_image(&mut self, image: &gpui::Image, cx: &mut Context<Self>) {
+        let (Some(path), Some(hub)) = (self.path.as_ref(), AgentHub::global(cx)) else {
+            self.items.push(ChatItem::Error {
+                text: "Save the file first. Pasted images are kept with its chat.".into(),
+            });
+            cx.notify();
+            return;
+        };
+        let ext = match image.format {
+            gpui::ImageFormat::Png => "png",
+            gpui::ImageFormat::Jpeg => "jpg",
+            gpui::ImageFormat::Gif => "gif",
+            gpui::ImageFormat::Webp => "webp",
+            _ => {
+                self.items.push(ChatItem::Error {
+                    text: "Margin can attach PNG, JPEG, GIF and WebP images.".into(),
+                });
+                cx.notify();
+                return;
+            }
+        };
+        let dir = attachments_dir(hub.data(), &canonical(path));
+        let stamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let file = dir.join(format!("screenshot-{stamp:x}.{ext}"));
+        // A Retina screenshot is several MB: write it off the GPUI thread.
+        let bytes = image.bytes.clone();
+        let write = cx.background_executor().spawn({
+            let file = file.clone();
+            async move { std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, bytes)) }
+        });
+        cx.spawn(async move |this, cx| {
+            let saved = write.await;
+            this.update(cx, |this, cx| {
+                match saved {
+                    Ok(()) => {
+                        let mut attachment = Attachment::file(&file);
+                        attachment.name = "Screenshot".into();
+                        this.attachments.push(attachment);
+                        this.learn_image_support(cx);
+                    }
+                    Err(err) => this.items.push(ChatItem::Error {
+                        text: format!("Margin could not keep the pasted image: {err}."),
+                    }),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Takes a paste the composer would otherwise insert as text: images become
+    /// Screenshot attachments, copied files become file attachments.
+    pub fn paste(&mut self, item: &gpui::ClipboardItem, cx: &mut Context<Self>) -> bool {
+        let mut taken = false;
+        for entry in item.entries() {
+            match entry {
+                gpui::ClipboardEntry::Image(image) => {
+                    self.attach_image(image, cx);
+                    taken = true;
+                }
+                gpui::ClipboardEntry::ExternalPaths(paths) => {
+                    self.attach_paths(paths.paths().to_vec(), cx);
+                    taken = true;
+                }
+                _ => {}
+            }
+        }
+        taken
+    }
+
+    pub fn remove_attachment(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix < self.attachments.len() {
+            self.attachments.remove(ix);
+        }
+        cx.notify();
+    }
+
+    /// The paperclip: the macOS Open panel, for one or more files.
+    pub fn pick_files(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = picked.await {
+                this.update(cx, |this, cx| this.attach_paths(paths, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// With an image attached and the agent's image support not known yet,
+    /// starts the agent, so the chip can warn before the person sends.
+    pub(crate) fn learn_image_support(&mut self, cx: &mut Context<Self>) {
+        let has_image = self.attachments.iter().any(|a| a.image.is_some());
+        if !has_image || self.running || self.connecting || self.agent_takes_images(cx).is_some() {
+            return;
+        }
+        if let (Some(commands), Some(agent)) = (&self.commands, self.agent.clone()) {
+            let _ = commands.send(Command::Connect { agent });
+        }
+    }
+
     /// Puts `text` in the composer, as if the person typed it.
     pub fn set_draft(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let text = text.to_string();
@@ -878,7 +1110,7 @@ impl ChatPanel {
     /// Sends the composer's text as a prompt.
     pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_string();
-        if text.is_empty() || self.running {
+        if (text.is_empty() && self.attachments.is_empty()) || self.running {
             return;
         }
         let Some(commands) = self.commands.clone() else {
@@ -915,6 +1147,8 @@ impl ChatPanel {
                 ))
             }
         });
+        // Kept in the composer until the prompt is on its way.
+        let attachments = self.attachments.clone();
         // An extension tab always tells the agent how to change the file, selection or not.
         let context = match (context, self.editor.as_ref()) {
             (None, Some(PanelEditor::Extension(view))) => Some(extension_context(
@@ -930,9 +1164,7 @@ impl ChatPanel {
                 .as_ref()
                 .map(|c| c.label.clone())
                 .filter(|l| !l.is_empty()),
-        });
-        self.items.push(ChatItem::AgentLabel {
-            agent: agent.clone(),
+            attachments: attachments.clone(),
         });
         self.stop_flag
             .store(false, std::sync::atomic::Ordering::SeqCst);
@@ -940,6 +1172,7 @@ impl ChatPanel {
             .send(Command::Prompt {
                 text,
                 context,
+                attachments,
                 agent,
             })
             .is_err()
@@ -954,6 +1187,7 @@ impl ChatPanel {
         self.running = true;
         self.undo_turn = None;
         self.redo_turn = None;
+        self.attachments.clear();
         self.composer
             .update(cx, |composer, cx| composer.clean(window, cx));
         self.scroll.scroll_to_bottom();
@@ -1125,6 +1359,32 @@ impl ChatPanel {
             .unwrap_or_default()
     }
 
+    /// Notes that the agent's text grew, and redraws once it has been quiet for
+    /// [`TEXT_QUIET`], so the working dots come back if the turn goes on without text.
+    fn text_grew(&mut self, cx: &mut Context<Self>) {
+        self.last_text_at = Some(Instant::now());
+        self.quiet_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TEXT_QUIET).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        }));
+    }
+
+    /// Expands or collapses the tool group that starts at `start`.
+    pub fn toggle_tool_group(&mut self, start: usize, cx: &mut Context<Self>) {
+        if !self.open_groups.remove(&start) {
+            self.open_groups.insert(start);
+        }
+        cx.notify();
+    }
+
+    /// Shows or hides one tool call's input and output.
+    pub fn toggle_tool_call(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(ChatItem::Tool { open, .. }) = self.items.get_mut(ix) {
+            *open = !*open;
+        }
+        cx.notify();
+    }
+
     pub fn toggle_thought(&mut self, ix: usize, cx: &mut Context<Self>) {
         if let Some(ChatItem::Thought { open, .. }) = self.items.get_mut(ix) {
             *open = !*open;
@@ -1246,26 +1506,18 @@ fn apply_edit(
 }
 
 /// The transcript rows for a saved chat.
-fn items_from_transcript(
-    items: &[TranscriptItem],
-    agent: Option<&str>,
-    history: Option<&History>,
-) -> Vec<ChatItem> {
+fn items_from_transcript(items: &[TranscriptItem], history: Option<&History>) -> Vec<ChatItem> {
     let mut out = Vec::new();
     for item in items {
-        let after_user = matches!(out.last(), Some(ChatItem::User { .. }));
-        if after_user
-            && !matches!(item, TranscriptItem::User { .. })
-            && let Some(agent) = agent
-        {
-            out.push(ChatItem::AgentLabel {
-                agent: agent.to_string(),
-            });
-        }
         out.push(match item {
-            TranscriptItem::User { text, context } => ChatItem::User {
+            TranscriptItem::User {
+                text,
+                context,
+                attachments,
+            } => ChatItem::User {
                 text: text.clone(),
                 context: context.clone().filter(|l| !l.is_empty()),
+                attachments: attachments.clone(),
             },
             TranscriptItem::Agent { text } => ChatItem::Agent { text: text.clone() },
             TranscriptItem::Thought { text } => ChatItem::Thought {
@@ -1273,11 +1525,21 @@ fn items_from_transcript(
                 open: false,
             },
             TranscriptItem::ToolCall {
-                id, title, status, ..
+                id,
+                title,
+                kind,
+                status,
+                input,
+                output,
             } => ChatItem::Tool {
+                class: tools::classify(kind, title, input.as_deref()),
                 id: id.clone(),
                 title: title.clone(),
+                kind: kind.clone(),
                 status: *status,
+                input: input.clone(),
+                output: output.clone(),
+                open: false,
             },
             TranscriptItem::Plan { entries } => ChatItem::Plan {
                 entries: entries.clone(),
@@ -1299,10 +1561,21 @@ fn items_from_transcript(
                     change: None,
                 },
             },
+            TranscriptItem::Notice { text } if text.starts_with(SWITCHED_PREFIX) => {
+                ChatItem::Switched { text: text.clone() }
+            }
             TranscriptItem::Notice { text } => ChatItem::Notice { text: text.clone() },
         });
     }
     out
+}
+
+/// How the line that marks an agent switch starts. Saved transcripts keep it as a notice.
+const SWITCHED_PREFIX: &str = "Switched to ";
+
+/// The line that marks an agent switch: "Switched to Codex".
+pub(crate) fn switched_text(agent_name: &str) -> String {
+    format!("{SWITCHED_PREFIX}{agent_name}")
 }
 
 /// One line for a step that is not an agent change.

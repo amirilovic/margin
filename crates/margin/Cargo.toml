@@ -51,6 +51,7 @@ image = { version = "0.25", default-features = false, features = ["png"], option
 capture = ["dep:image", "gpui/test-support", "gpui_platform/test-support"]
 
 [dev-dependencies]
+base64.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 gpui-component = { workspace = true, features = ["test-support"] }
 
