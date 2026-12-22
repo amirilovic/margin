@@ -56,6 +56,8 @@ struct Shared {
     docs: Mutex<HashMap<String, UnboundedSender<DocEvent>>>,
     pending: Mutex<HashMap<u64, mpsc::Sender<Reply>>>,
     alive: AtomicBool,
+    /// What the editor declared in its `hello`.
+    capabilities: Mutex<Vec<String>>,
     /// Set once the waiter thread reaped the process, so its pid is never signalled again.
     reaped: AtomicBool,
     exit: Mutex<Option<String>>,
@@ -130,6 +132,7 @@ impl ExtensionProcess {
             docs: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
             alive: AtomicBool::new(true),
+            capabilities: Mutex::new(Vec::new()),
             reaped: AtomicBool::new(false),
             exit: Mutex::new(None),
         });
@@ -243,6 +246,14 @@ impl ExtensionProcess {
     pub fn surface_ids(&self) -> [u32; 2] {
         let first = self.next_surface.fetch_add(2, Ordering::SeqCst);
         [first, first + 1]
+    }
+
+    /// Whether the editor declared `capability` in its `hello`. False until the `hello` came,
+    /// which is before any document's `ready`.
+    pub fn has_capability(&self, capability: &str) -> bool {
+        lock(&self.shared.capabilities)
+            .iter()
+            .any(|c| c == capability)
     }
 
     pub fn is_alive(&self) -> bool {
@@ -416,6 +427,7 @@ fn route(shared: &Shared, message: EditorMessage, bytes: Option<Vec<u8>>) {
         }
         EditorMessage::Hello { api, capabilities } => {
             log::debug!("the editor speaks {api} with {capabilities:?}");
+            *lock(&shared.capabilities) = capabilities;
         }
         other => {
             let Some(doc) = other.doc().map(str::to_string) else {

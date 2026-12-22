@@ -17,6 +17,13 @@ pub const EDITOR_ARG: &str = "--margin-editor";
 /// The control channel is always this file descriptor in the editor process.
 pub const CONTROL_FD: i32 = 3;
 
+/// The capability an editor declares in `hello` to ask for file panels (`files/pick`).
+pub const CAP_FILES: &str = "files";
+
+/// The capability an editor declares in `hello` to take files dropped on its view
+/// (`filesHovered` and `filesDropped` input). Without it Margin opens dropped files as tabs.
+pub const CAP_FILES_DROP: &str = "files.drop";
+
 /// A view size in points plus the backing scale.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct View {
@@ -81,6 +88,46 @@ pub struct Selection {
     /// The selection's bounds in view points, where Margin draws the context outline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view_rect: Option<Rect>,
+}
+
+/// What a file panel asks for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PickKind {
+    /// One existing file.
+    #[default]
+    Open,
+    /// One or more existing files.
+    OpenMany,
+    /// A folder.
+    Folder,
+    /// A new or existing file to write.
+    Save,
+}
+
+/// One entry of a panel's type list: a name and its extensions, lowercase, without the dot.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileFilter {
+    pub name: String,
+    pub extensions: Vec<String>,
+}
+
+/// A file panel the editor asks Margin to show (`files/pick`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickRequest {
+    pub kind: PickKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<FileFilter>,
+    /// The folder the panel starts in. Without it, the panel starts in the folder of the tab's
+    /// file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<String>,
+    /// The suggested file name of a save panel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_name: Option<String>,
 }
 
 /// Messages Margin (the host) sends to an editor process.
@@ -180,6 +227,15 @@ pub enum HostMessage {
         doc: String,
         on: bool,
     },
+    /// The answer to `files/pick` `id`: the chosen paths, or `None` when the panel was cancelled
+    /// or could not show.
+    #[serde(rename = "files/picked")]
+    FilesPicked {
+        doc: String,
+        id: u64,
+        #[serde(default)]
+        paths: Option<Vec<String>>,
+    },
 }
 
 /// Messages an editor process sends to Margin.
@@ -255,6 +311,21 @@ pub enum EditorMessage {
         doc: String,
         message: Value,
     },
+    /// Show a file panel. Answered by `files/picked` with the same `id`. One panel at a time per
+    /// document: a second request while one is open is answered cancelled. Needs the `files`
+    /// capability.
+    #[serde(rename = "files/pick")]
+    FilesPick {
+        doc: String,
+        id: u64,
+        request: PickRequest,
+    },
+    /// Files dropped on the view (`filesDropped` input) that the editor does not take. Margin
+    /// opens them as it opens files dropped anywhere else: as new tabs.
+    DropRefused {
+        doc: String,
+        paths: Vec<String>,
+    },
 }
 
 impl HostMessage {
@@ -277,7 +348,8 @@ impl HostMessage {
             | Self::Encode { doc, .. }
             | Self::Mcp { doc, .. }
             | Self::Close { doc }
-            | Self::Present { doc, .. } => Some(doc),
+            | Self::Present { doc, .. }
+            | Self::FilesPicked { doc, .. } => Some(doc),
         }
     }
 }
@@ -296,7 +368,9 @@ impl EditorMessage {
             | Self::Save { doc, .. }
             | Self::Encoded { doc, .. }
             | Self::Selection { doc, .. }
-            | Self::Mcp { doc, .. } => Some(doc),
+            | Self::Mcp { doc, .. }
+            | Self::FilesPick { doc, .. }
+            | Self::DropRefused { doc, .. } => Some(doc),
         }
     }
 }
@@ -408,6 +482,18 @@ pub enum InputEvent {
     },
     Focus {
         focused: bool,
+    },
+    /// Files from another app are held over the view, at the pointer's last position. An empty
+    /// list means they left. Sent only to an editor with the `files.drop` capability.
+    FilesHovered {
+        paths: Vec<String>,
+    },
+    /// Files let go over the view at `x`, `y`. The editor answers `dropRefused` with those it
+    /// does not take. Sent only to an editor with the `files.drop` capability.
+    FilesDropped {
+        x: f32,
+        y: f32,
+        paths: Vec<String>,
     },
 }
 
@@ -538,6 +624,100 @@ mod tests {
             }
         );
         assert_eq!(save.doc(), Some("d1"));
+        Ok(())
+    }
+
+    #[test]
+    fn files_pick_and_its_answer_round_trip() -> anyhow::Result<()> {
+        let pick = EditorMessage::FilesPick {
+            doc: "d1".into(),
+            id: 7,
+            request: PickRequest {
+                kind: PickKind::Open,
+                title: Some("Choose a photo".into()),
+                filters: vec![FileFilter {
+                    name: "Image".into(),
+                    extensions: vec!["png".into(), "jpg".into()],
+                }],
+                directory: None,
+                file_name: None,
+            },
+        };
+        let json = serde_json::to_string(&pick)?;
+        assert_eq!(
+            json,
+            r#"{"type":"files/pick","doc":"d1","id":7,"request":{"kind":"open","title":"Choose a photo","filters":[{"name":"Image","extensions":["png","jpg"]}]}}"#
+        );
+        assert_eq!(serde_json::from_str::<EditorMessage>(&json)?, pick);
+        assert_eq!(pick.doc(), Some("d1"));
+
+        let save = serde_json::from_str::<EditorMessage>(
+            r#"{"type":"files/pick","doc":"d1","id":8,"request":{"kind":"save","directory":"/tmp","fileName":"page 1.png"}}"#,
+        )?;
+        let EditorMessage::FilesPick { request, .. } = save else {
+            anyhow::bail!("not a pick: {save:?}");
+        };
+        assert_eq!(request.kind, PickKind::Save);
+        assert_eq!(request.directory.as_deref(), Some("/tmp"));
+        assert_eq!(request.file_name.as_deref(), Some("page 1.png"));
+        assert!(request.filters.is_empty());
+
+        let chosen = HostMessage::FilesPicked {
+            doc: "d1".into(),
+            id: 7,
+            paths: Some(vec!["/Users/a/photo.jpg".into()]),
+        };
+        let json = serde_json::to_string(&chosen)?;
+        assert_eq!(
+            json,
+            r#"{"type":"files/picked","doc":"d1","id":7,"paths":["/Users/a/photo.jpg"]}"#
+        );
+        assert_eq!(serde_json::from_str::<HostMessage>(&json)?, chosen);
+        // Cancelled: no paths, whether `null` or left out.
+        let cancelled = HostMessage::FilesPicked {
+            doc: "d1".into(),
+            id: 7,
+            paths: None,
+        };
+        assert_eq!(
+            serde_json::from_str::<HostMessage>(r#"{"type":"files/picked","doc":"d1","id":7}"#)?,
+            cancelled
+        );
+        assert_eq!(
+            serde_json::from_str::<HostMessage>(
+                &serde_json::to_string(&cancelled)?
+            )?,
+            cancelled
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn file_drops_round_trip() -> anyhow::Result<()> {
+        let message = HostMessage::Input {
+            doc: "d1".into(),
+            events: vec![
+                InputEvent::FilesHovered {
+                    paths: vec!["/a.png".into()],
+                },
+                InputEvent::FilesDropped {
+                    x: 10.0,
+                    y: 20.0,
+                    paths: vec!["/a.png".into()],
+                },
+            ],
+        };
+        let json = serde_json::to_string(&message)?;
+        assert!(json.contains(r#"{"kind":"filesHovered","paths":["/a.png"]}"#));
+        assert!(json.contains(r#"{"kind":"filesDropped","x":10.0,"y":20.0,"paths":["/a.png"]}"#));
+        assert_eq!(serde_json::from_str::<HostMessage>(&json)?, message);
+        let refused = EditorMessage::DropRefused {
+            doc: "d1".into(),
+            paths: vec!["/b.pdf".into()],
+        };
+        let json = serde_json::to_string(&refused)?;
+        assert_eq!(json, r#"{"type":"dropRefused","doc":"d1","paths":["/b.pdf"]}"#);
+        assert_eq!(serde_json::from_str::<EditorMessage>(&json)?, refused);
         Ok(())
     }
 }

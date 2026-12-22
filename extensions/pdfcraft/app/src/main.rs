@@ -13,6 +13,7 @@
 //! to open, for the password test fixture.
 
 mod editor;
+mod files;
 mod mcp;
 
 use std::process::ExitCode;
@@ -26,9 +27,12 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some(margin_editor::EDITOR_ARG) => margin_editor::run(
             margin_editor::Options {
-                capabilities: Vec::new(),
+                capabilities: vec![
+                    margin_editor::CAP_FILES.into(),
+                    margin_editor::CAP_FILES_DROP.into(),
+                ],
             },
-            |ctx| Box::new(editor::PdfcraftEditor::new(ctx)),
+            |ctx, files| Box::new(editor::PdfcraftEditor::new(ctx, files)),
         ),
         Some("--inspect") => match args.get(1) {
             Some(file) => inspect(

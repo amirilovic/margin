@@ -115,6 +115,14 @@ impl PdfCraftApp {
     /// kept in memory, and none of the app chrome.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn embedded(ctx: &egui::Context) -> Self {
+        Self::embedded_with_files(ctx, None)
+    }
+
+    /// [`Self::embedded`] with the host's file service: the file pickers the tools ask for (a
+    /// signature photo, an image, a stamp, where an exported image goes) are the host's panels.
+    /// The host decides which picks it shows; the app still opens no other document.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn embedded_with_files(ctx: &egui::Context, files: Option<Arc<dyn craft::host::Files>>) -> Self {
         EMBEDDED.store(true, Ordering::Relaxed);
         let lang = crate::i18n::Lang::from_pref(crate::i18n::AUTO);
         let spec = craft::ui::InstallSpec::new(craft::host::target::ShellInfo::current(), Arc::new(craft::window::system::NoWindows)).app_id("pdfcraft");
@@ -128,7 +136,11 @@ impl PdfCraftApp {
         // Nothing is watched: the host owns the file and sends its changes.
         let watch = craft::platform::watch::FileWatch::new(wake.clone()).inline();
         let services = crate::AppServices::new(wake, clipboard, None, None, intake, watch);
-        let host = craft::host::Host::builder(crate::APP_INFO).i18n(crate::i18n::host_catalogs()).build();
+        let mut host = craft::host::Host::builder(crate::APP_INFO).i18n(crate::i18n::host_catalogs());
+        if let Some(files) = files {
+            host = host.files(files);
+        }
+        let host = host.build();
         let mut app = Self::with_host(Arc::new(host), services);
         app.embedded = true;
         app.update_check_at_start = false;
@@ -232,6 +244,13 @@ impl PdfCraftApp {
             }
         }
         ctx.request_repaint();
+    }
+
+    /// Whether files dropped now have a place in the document: a dialog is up (Fill & Sign's Scan
+    /// takes a photo), or the page grid shows (dropped PDFs and images go in as pages). Anywhere
+    /// else a drop would open other documents, which embedded mode refuses, so the host opens them.
+    pub fn host_takes_drops(&self) -> bool {
+        self.modal_open() || self.active.and_then(|i| self.views.get(i)).is_some_and(|view| view.organize)
     }
 
     /// Light or dark, as the host's appearance.

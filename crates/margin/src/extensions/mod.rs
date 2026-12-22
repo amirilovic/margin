@@ -6,11 +6,16 @@
 //! - [`process`]: one running process per editor type, serving every tab of that type.
 //! - [`view`]: the tab's view, which shows frames and forwards input, IME and the file lifecycle.
 //! - [`agent`]: the agent core's way in: the editor's MCP tools and its document as bytes.
+//! - [`panels`]: the Open and Save panels an editor asks for, as sheets on Margin's window.
 
 pub mod agent;
 pub mod catalog;
 pub mod manifest;
+pub mod panels;
 pub mod process;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests;
 pub mod view;
 
 use std::collections::{HashMap, HashSet};

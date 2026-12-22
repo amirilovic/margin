@@ -10,7 +10,9 @@
 //! - the file lifecycle: `init`, `ready`, `dirty`, `requestSave`, `save`, `saved`, `saveFailed`,
 //!   `reload` and `encode`;
 //! - the selection, sent once it stayed the same for 250 ms, and MCP messages passed to the
-//!   editor's own MCP server.
+//!   editor's own MCP server;
+//! - file panels through Margin ([`MarginFiles`], capability `files`) and files dropped on the
+//!   view, given to egui as its dropped files (capability `files.drop`).
 //!
 //! A document draws only when something changed: input, a host message, or a repaint egui or the
 //! editor asked for. With nothing to do, the process sleeps in a blocking read.
@@ -21,6 +23,7 @@
 #![cfg(target_os = "macos")]
 
 mod doc;
+mod files;
 mod gpu;
 mod input;
 pub mod tools_json;
@@ -32,8 +35,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
+pub use files::{FileFilter, MarginFiles, PickKind, PickRequest, Picked};
 pub use margin_editor_protocol::protocol::{
-    DocRect, EDITOR_ARG, FileInfo, Rect, Selection, ThemeMode,
+    CAP_FILES, CAP_FILES_DROP, DocRect, EDITOR_ARG, FileInfo, Rect, Selection, ThemeMode,
 };
 use margin_editor_protocol::{
     mach::{RENDEZVOUS_ENV, SurfaceInbox},
@@ -85,7 +89,9 @@ pub trait Editor {
     /// the slide show or whatever asked for `ViewportCommand::Fullscreen(true)`.
     fn present_ended(&mut self) {}
 
-    /// Runs before each frame with the input about to go in.
+    /// Runs before each frame with the input about to go in. Files dropped on the view are in
+    /// `raw.dropped_files`; the editor removes those it does not take, and Margin opens them as
+    /// new tabs instead.
     fn before_input(&mut self, _ctx: &egui::Context, _raw: &mut egui::RawInput) {}
 
     /// Draw the document's whole view.
@@ -112,12 +118,15 @@ pub struct Options {
     pub capabilities: Vec<String>,
 }
 
+/// Makes the editor of a document Margin opens, from the document's egui context and its file
+/// service.
+pub trait NewEditor: FnMut(&egui::Context, MarginFiles) -> Box<dyn Editor> {}
+
+impl<F: FnMut(&egui::Context, MarginFiles) -> Box<dyn Editor>> NewEditor for F {}
+
 /// Serves documents until Margin closes the control channel. `new_editor` makes the editor for
-/// each document Margin opens, with that document's egui context.
-pub fn run(
-    options: Options,
-    mut new_editor: impl FnMut(&egui::Context) -> Box<dyn Editor>,
-) -> Result<()> {
+/// each document Margin opens, with that document's egui context and file service.
+pub fn run(options: Options, mut new_editor: impl NewEditor) -> Result<()> {
     let start = Instant::now();
     // SAFETY: Margin passes the control socket as fd 3, and nothing else in this process owns it.
     let stream = unsafe { UnixStream::from_raw_fd(CONTROL_FD) };
@@ -222,7 +231,7 @@ impl Host {
     fn handle_wake(
         &mut self,
         wake: Wake,
-        new_editor: &mut impl FnMut(&egui::Context) -> Box<dyn Editor>,
+        new_editor: &mut impl NewEditor,
     ) -> Result<bool> {
         match wake {
             Wake::Closed => return Ok(true),
@@ -239,7 +248,7 @@ impl Host {
     fn handle(
         &mut self,
         received: Received<HostMessage>,
-        new_editor: &mut impl FnMut(&egui::Context) -> Box<dyn Editor>,
+        new_editor: &mut impl NewEditor,
     ) -> Result<()> {
         let Received { message, bytes } = received;
         match message {
@@ -272,11 +281,13 @@ impl Host {
                     }
                 };
                 let ctx = egui::Context::default();
-                let editor = new_editor(&ctx);
+                let files = MarginFiles::new(ctx.clone());
+                let editor = new_editor(&ctx, files.clone());
                 let mut opened = Doc::new(
                     doc.clone(),
                     ctx,
                     editor,
+                    files,
                     &self.gpu,
                     view,
                     theme,
