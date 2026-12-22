@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en" class="dark"><head><meta charset="utf-8"><title>Margin, Settings and agent menu</title>
+<!-- Mockup of the look only. Margin is a GPUI app; these are not real components. Tokens: designs/DESIGN.md.
+     Frames: ?f=appearance (default), ?f=chat, ?f=add, ?f=picker -->
+<style>
+/* Tokens: neutrals from band-extensions/extensions/macos-look/src/parts/10-tokens.css; Margin additions per designs/DESIGN.md */
+:root{
+--bg-editor:#ffffff;--bg-panel:#f6f6f6;--bg-titlebar:#ececec;--bg-elevated:#fbfbfb;
+--fill:rgb(0 0 0/.06);--fill-strong:rgb(0 0 0/.10);--border:rgb(0 0 0/.10);--border-strong:rgb(0 0 0/.16);
+--text:rgb(0 0 0/.85);--text-2:rgb(0 0 0/.50);--text-3:rgb(0 0 0/.30);
+--accent:#007aff;--accent-text:#0068da;--selection:rgb(0 122 255/.18);
+--context:rgb(175 82 222/.14);--context-line:#af52de;
+--add-bg:#e6f6ea;--add-text:#1a7f37;--del-bg:#fdecec;--del-text:#c9302c;--warn:#b25e00;
+--shadow:0 12px 32px rgb(0 0 0/.18);
+--ui:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",sans-serif;
+--mono:ui-monospace,"SF Mono",Menlo,monospace;
+}
+:root.dark{
+--bg-editor:#1e1e1e;--bg-panel:#232325;--bg-titlebar:#2a2a2c;--bg-elevated:#2b2b2d;
+--fill:rgb(255 255 255/.07);--fill-strong:rgb(255 255 255/.12);--border:rgb(255 255 255/.10);--border-strong:rgb(255 255 255/.16);
+--text:rgb(255 255 255/.85);--text-2:rgb(255 255 255/.55);--text-3:rgb(255 255 255/.28);
+--accent:#0a84ff;--accent-text:#419cff;--selection:rgb(10 132 255/.30);
+--context:rgb(191 90 242/.24);--context-line:#bf5af2;
+--add-bg:#1f3a28;--add-text:#5bd17a;--del-bg:#45201f;--del-text:#ff7b72;--warn:#ffb340;
+--shadow:0 12px 32px rgb(0 0 0/.5);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1440px;height:900px;overflow:hidden;background:#8a8f99}
+:root.dark body{background:#111}
+body{font:13px/18px var(--ui);color:var(--text);-webkit-font-smoothing:antialiased}
+.win{position:absolute;inset:0;display:flex;flex-direction:column;background:var(--bg-editor);overflow:hidden}
+.mono{font-family:var(--mono)}
+.muted{color:var(--text-2)}.faint{color:var(--text-3)}
+/* title bar */
+.titlebar{height:38px;flex:none;display:flex;align-items:center;background:var(--bg-titlebar);border-bottom:1px solid var(--border);padding:0 12px;gap:12px}
+.lights{display:flex;gap:8px;width:68px}.lights i{width:12px;height:12px;border-radius:50%;display:block}
+.lights i:nth-child(1){background:#ff5f57}.lights i:nth-child(2){background:#febc2e}.lights i:nth-child(3){background:#28c840}
+.tb-title{flex:1;text-align:center;font-weight:500;color:var(--text-2);font-size:12.5px}
+.tb-title b{color:var(--text);font-weight:600}
+.tb-r{display:flex;gap:4px;width:180px;justify-content:flex-end}
+.ib{width:26px;height:24px;border-radius:6px;display:grid;place-items:center;color:var(--text-2)}
+.ib.on{background:var(--fill-strong);color:var(--text)}
+.ib svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.4}
+.body{flex:1;display:flex;min-height:0}
+/* sidebar */
+.side{width:240px;flex:none;background:var(--bg-panel);border-right:1px solid var(--border);display:flex;flex-direction:column}
+.side-h{height:34px;display:flex;align-items:center;padding:0 12px;font-size:11px;font-weight:600;color:var(--text-2);justify-content:space-between}
+.tree{padding:0 6px;flex:1}
+.row{height:26px;display:flex;align-items:center;gap:6px;padding:0 6px;border-radius:5px;white-space:nowrap;font-size:13px}
+.row.sel{background:var(--fill-strong)}
+.row .chev{width:10px;color:var(--text-3);font-size:9px;text-align:center}
+.row .dot{margin-left:auto;width:6px;height:6px;border-radius:50%;background:var(--warn)}
+.row .tag{margin-left:auto;font-size:11px;color:var(--text-3)}
+.fi{width:14px;height:14px;border-radius:3px;flex:none;display:grid;place-items:center;font:700 7.5px/1 var(--ui);color:#fff}
+.fi.md{background:#6e7781}.fi.xl{background:#1d7f45}.fi.dc{background:#2b63c6}.fi.pp{background:#c4532a}.fi.pdf{background:#d0342c}.fi.rs{background:#b7410e}.fi.img{background:#8a5cd0}.fi.dg{background:#0e8a8a}.fi.json{background:#8a7a12}
+.fo{width:14px;height:12px;border-radius:2px;background:#7aa7e0;flex:none}
+:root.dark .fo{background:#4f7fbf}
+.side-f{border-top:1px solid var(--border);padding:8px 12px;font-size:12px;color:var(--text-2);display:flex;justify-content:space-between}
+/* center */
+.center{flex:1;display:flex;flex-direction:column;min-width:0;position:relative}
+.tabs{height:34px;flex:none;display:flex;background:var(--bg-titlebar);border-bottom:1px solid var(--border)}
+.tab{display:flex;align-items:center;gap:7px;padding:0 14px;border-right:1px solid var(--border);color:var(--text-2);font-size:12.5px;position:relative}
+.tab.on{background:var(--bg-editor);color:var(--text);margin-bottom:-1px}
+.tab.on:before{content:"";position:absolute;left:0;right:0;top:0;height:2px;background:var(--accent)}
+.tab .x{color:var(--text-3);font-size:11px;margin-left:4px}
+.tab .pend{width:6px;height:6px;border-radius:50%;background:var(--warn)}
+.crumbs{height:28px;flex:none;display:flex;align-items:center;gap:6px;padding:0 20px;font-size:12px;color:var(--text-2);border-bottom:1px solid var(--border)}
+.crumbs .sep{color:var(--text-3)}
+.crumbs .r{margin-left:auto;display:flex;gap:12px}
+.status{height:24px;flex:none;display:flex;align-items:center;gap:16px;padding:0 12px;font-size:11.5px;color:var(--text-2);background:var(--bg-panel);border-top:1px solid var(--border)}
+.status .r{margin-left:auto;display:flex;gap:16px}
+.ok{display:inline-block;width:7px;height:7px;border-radius:50%;background:#28c840;margin-right:5px}
+/* chat */
+.chat{width:400px;flex:none;border-left:1px solid var(--border);display:flex;flex-direction:column;background:var(--bg-editor)}
+.chat-h{white-space:nowrap;height:34px;flex:none;display:flex;align-items:center;gap:8px;padding:0 10px 0 14px;background:var(--bg-titlebar);border-bottom:1px solid var(--border);font-size:12.5px}
+.chat-h .fn{font-weight:600;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.chat-h .agent{flex:none}
+.chat-h .r{margin-left:auto;display:flex;gap:2px}
+.agent{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:6px;background:var(--fill);font-size:12px;color:var(--text)}
+.agent .ch{color:var(--text-3);font-size:9px}
+.alogo{width:14px;height:14px;border-radius:4px;display:grid;place-items:center;font:700 8px/1 var(--ui);color:#fff;flex:none}
+.alogo.cc{background:#d97757}.alogo.cx{background:#111}.alogo.oc{background:#3b3b3b}.alogo.gm{background:linear-gradient(135deg,#4285f4,#9b72cb)}.alogo.gs{background:#2f6fde}.alogo.ad{background:#6e7781}
+:root.dark .alogo.cx{background:#555}
+.msgs{flex:1;overflow:hidden;padding:14px 16px;display:flex;flex-direction:column;gap:14px}
+.msg-u{align-self:flex-end;max-width:88%;background:var(--fill);border-radius:10px;padding:8px 11px}
+.msg-a{line-height:19px}
+.msg-a p+p{margin-top:8px}
+.who{font-size:11px;color:var(--text-2);margin-bottom:4px;display:flex;align-items:center;gap:6px;font-weight:500}
+.chip{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 7px;border-radius:4px;font-size:11.5px;background:var(--context);color:var(--text);border:1px solid color-mix(in srgb,var(--context-line) 45%,transparent)}
+.chip.plain{background:var(--fill);border-color:transparent;color:var(--text-2)}
+.chip .x{color:var(--text-3)}
+.tool{border:1px solid var(--border);border-radius:8px;font-size:12px;overflow:hidden}
+.tool-h{display:flex;align-items:center;gap:8px;padding:6px 10px;background:var(--bg-panel)}
+.tool-h .r{margin-left:auto;color:var(--text-2)}
+.tool-b{padding:8px 10px;font:12px/18px var(--mono)}
+.tool-b .dl,.tool-b .al{padding:2px 6px}
+.dl{background:var(--del-bg);color:var(--del-text);display:block;padding:0 4px;border-radius:2px}
+.al{background:var(--add-bg);color:var(--add-text);display:block;padding:0 4px;border-radius:2px}
+.composer{flex:none;border-top:1px solid var(--border);background:var(--bg-panel);padding:10px 12px 10px}
+.box{background:var(--bg-editor);border:1px solid var(--border-strong);border-radius:8px;padding:8px 10px}
+.box.focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 25%,transparent)}
+.box .chips{display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap}
+.box .ph{color:var(--text-3);min-height:36px}
+.box .tx{min-height:36px}
+.box-f{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:12px;color:var(--text-2)}
+.box-f .r{margin-left:auto;display:flex;gap:8px;align-items:center}
+.kbd{font:500 10.5px/1 var(--mono);color:var(--text-2);border:1px solid var(--border-strong);border-radius:4px;padding:2px 4px;background:var(--bg-editor)}
+.btn{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:6px;font-size:12.5px;font-weight:500;background:var(--fill-strong);color:var(--text);white-space:nowrap}
+.btn.pri{background:var(--accent);color:#fff}
+.btn.sm{height:22px;padding:0 8px;font-size:12px}
+.btn.ghost{background:transparent;color:var(--text-2)}
+.btn.danger{color:var(--del-text)}
+.btn .kbd{background:transparent;border-color:currentColor;opacity:.7;color:inherit}
+.send{width:26px;height:26px;border-radius:6px;background:var(--accent);display:grid;place-items:center;color:#fff;font-size:14px}
+/* overlay */
+.scrim{position:absolute;inset:0;background:rgb(0 0 0/.18)}
+:root.dark .scrim{background:rgb(0 0 0/.4)}
+.pop{position:absolute;background:var(--bg-elevated);border:1px solid var(--border-strong);border-radius:10px;box-shadow:var(--shadow);overflow:hidden}
+.sec{font-size:11px;font-weight:600;color:var(--text-2);padding:10px 12px 4px}
+input.search{all:unset}
+.field{height:26px;border:1px solid var(--border-strong);border-radius:6px;background:var(--bg-editor);display:flex;align-items:center;gap:6px;padding:0 8px;color:var(--text-3);font-size:12.5px}
+
+.titlebar.withtabs{padding-right:12px;gap:8px;align-items:stretch}
+.titlebar.withtabs .lights{align-self:center;margin-right:4px}
+.titlebar.withtabs .tb-r{align-self:center;width:auto}
+.titlebar.withtabs .tabs{flex:1;height:auto;background:transparent;border:0;border-left:1px solid var(--border)}
+.titlebar.withtabs .tab.on{margin-bottom:-1px}
+
+.fi.svg{background:#d4467d}
+.review{position:absolute;left:50%;transform:translateX(-50%);bottom:20px;display:flex;align-items:center;gap:10px;background:var(--bg-elevated);border:1px solid var(--border-strong);border-radius:10px;box-shadow:var(--shadow);padding:6px 6px 6px 12px;font-size:12.5px;white-space:nowrap;z-index:5}
+.review .vs{width:1px;height:18px;background:var(--border)}
+.etb{height:36px;flex:none;display:flex;align-items:center;gap:4px;padding:0 10px;border-bottom:1px solid var(--border);font-size:12.5px;color:var(--text-2)}
+.etb .b{height:24px;min-width:26px;padding:0 7px;border-radius:5px;display:inline-flex;align-items:center;justify-content:center;gap:5px;color:var(--text)}
+.etb .b.on{background:var(--fill-strong)}
+.etb .sep{width:1px;height:18px;background:var(--border);margin:0 6px}
+.etb .r{margin-left:auto;display:flex;gap:10px;align-items:center}
+
+.fi.bl{background:#e87d0d}
+
+
+.ed{flex:1;display:flex;overflow:hidden}
+.gut{width:56px;flex:none;padding-top:28px;text-align:right;padding-right:14px;font:11.5px/24px var(--mono);color:var(--text-3)}
+.gut div{height:24px}
+.gut .h1{height:44px;line-height:44px}.gut .h2{height:38px;line-height:44px}
+.prose{flex:1;max-width:760px;padding:28px 24px 0 8px;margin:0 auto;font:15px/24px var(--ui)}
+.prose h1{font-size:26px;line-height:44px;font-weight:650;letter-spacing:-.01em}
+.prose h2{font-size:18px;line-height:38px;font-weight:620;padding-top:6px}
+.prose p,.prose li{min-height:24px}
+.prose code{font:13px var(--mono);background:var(--fill);padding:1px 5px;border-radius:4px}
+.prose ul{padding-left:20px}
+.ctx{background:var(--context);box-shadow:-3px 0 0 var(--context-line);border-radius:0 3px 3px 0;margin-left:-8px;padding-left:8px;position:relative}
+.ctx-tag{position:absolute;right:-6px;top:-20px;font:500 11px/16px var(--ui);color:var(--context-line);background:var(--bg-editor);padding:0 6px;border:1px solid color-mix(in srgb,var(--context-line) 40%,transparent);border-radius:4px}
+.gut .c{color:var(--context-line)}
+.cur{display:inline-block;width:1.5px;height:18px;background:var(--accent);vertical-align:-3px}
+
+.picker{right:12px;bottom:128px;width:660px;display:flex;flex-direction:column}
+.pk-s{display:flex;align-items:center;gap:8px;height:40px;padding:0 12px;border-bottom:1px solid var(--border);font-size:13.5px}
+.pk-s .q{color:var(--text)}
+.pk-b{display:flex;min-height:0}
+.pk-l{width:360px;border-right:1px solid var(--border);padding:4px 6px 8px}
+.pk-r{flex:1;padding:4px 6px 8px}
+.it{display:flex;align-items:center;gap:9px;padding:6px 8px;border-radius:6px}
+.it.on{background:var(--selection)}
+.it .nm{font-weight:500}
+.it .sub{font:11px/14px var(--mono);color:var(--text-2)}
+.it .r{margin-left:auto;font-size:11.5px;color:var(--text-2);text-align:right}
+.it .alogo{width:22px;height:22px;border-radius:6px;font-size:11px}
+.rad{width:14px;height:14px;border-radius:50%;border:1.5px solid var(--border-strong);flex:none}
+.rad.on{border:4px solid var(--accent)}
+.seg{display:flex;background:var(--fill);border-radius:6px;padding:2px;margin:4px 8px 0}
+.seg div{flex:1;text-align:center;font-size:12px;padding:3px 0;border-radius:5px;color:var(--text-2)}
+.seg div.on{background:var(--bg-editor);color:var(--text);box-shadow:0 0 0 .5px var(--border-strong)}
+.pk-f{display:flex;gap:14px;align-items:center;height:34px;padding:0 12px;border-top:1px solid var(--border);font-size:11.5px;color:var(--text-2);background:var(--bg-panel)}
+.pk-f .r{margin-left:auto}
+.note{margin:8px 8px 0;font-size:11.5px;color:var(--text-2);line-height:16px}
+.composer .agent{box-shadow:0 0 0 2px var(--accent);position:relative;z-index:2}
+
+.segm{display:flex;gap:2px;margin-right:6px;padding-right:8px;border-right:1px solid var(--border)}
+.clip{color:var(--text-2);display:grid;place-items:center}
+.sel{background:var(--selection)}
+.prose h2{padding-top:18px}
+.prose p+p,.prose h1+p{margin-top:12px}
+.box .chips{margin-bottom:6px}
+:root{--context:rgb(0 122 255/.14);--context-line:#007aff}
+:root.dark{--context:rgb(10 132 255/.24);--context-line:#0a84ff}
+.composer .agent{box-shadow:none}
+.scrim{position:fixed !important;z-index:4}.dlg{z-index:5}
+body.f-picker .composer .agent{box-shadow:0 0 0 2px var(--accent)}
+.frame{display:none !important}
+body.f-appearance #dlg,body.f-chat #dlg,body.f-add #dlg{display:flex !important}
+body.f-appearance .sec-appearance,body.f-chat .sec-chat,body.f-add .sec-chat,body.f-add .sheet,body.f-picker #menu{display:flex !important}
+body:not(.f-picker) .scrim{display:block !important}
+/* dialog */
+.dlg{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:760px;height:560px;background:var(--bg-elevated);border:1px solid var(--border-strong);border-radius:12px;box-shadow:var(--shadow);overflow:hidden}
+.dside{width:190px;flex:none;background:var(--bg-panel);border-right:1px solid var(--border);display:flex;flex-direction:column;padding:10px 8px}
+.dside .ttl{height:28px;display:flex;align-items:center;gap:8px;padding:0 6px;margin-bottom:10px}
+.xbtn{width:22px;height:22px;border-radius:6px;display:grid;place-items:center;color:var(--text-2);font-size:12px}
+.xbtn:hover{background:var(--fill)}
+.nav{height:28px;display:flex;align-items:center;gap:8px;padding:0 8px;border-radius:6px;font-size:13px}
+.nav.on{background:var(--fill-strong);font-weight:500}
+.nav .ic{width:18px;height:18px;border-radius:5px;display:grid;place-items:center;color:#fff;font-size:11px}
+.dmain{flex:1;display:flex;flex-direction:column;min-width:0;position:relative}
+.dh{height:48px;flex:none;display:flex;align-items:center;padding:0 24px;font:600 15px/20px var(--ui)}
+.dbody{flex:1;padding:4px 24px 24px;display:flex;flex-direction:column;gap:0;overflow:hidden}
+.srow{display:flex;gap:16px;padding:14px 0;border-top:1px solid var(--border)}
+.srow:first-child{border-top:0}
+.slab{width:120px;flex:none;padding-top:4px}
+.sctl{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px}
+.hint{font-size:12px;line-height:16px;color:var(--text-2)}
+.themes{display:flex;gap:14px}
+.th{display:flex;flex-direction:column;align-items:center;gap:6px;font-size:12px}
+.th .pv{width:84px;height:54px;border-radius:7px;border:1px solid var(--border-strong);overflow:hidden;display:flex;position:relative}
+.th.on .pv{box-shadow:0 0 0 2px var(--bg-elevated),0 0 0 4px var(--accent);border-color:transparent}
+.th.on span{font-weight:500}
+.pv .l,.pv .d{flex:1;position:relative}
+.pv .l{background:#fff}.pv .d{background:#1e1e1e}
+.pv i{position:absolute;left:8px;right:8px;height:4px;border-radius:2px}
+.pv .l i{background:rgb(0 0 0/.15)}.pv .d i{background:rgb(255 255 255/.2)}
+.pv b{position:absolute;top:0;left:0;right:0;height:10px}
+.pv .l b{background:#ececec}.pv .d b{background:#2a2a2c}
+.segc{display:inline-flex;background:var(--fill);border-radius:6px;padding:2px;height:26px;align-self:flex-start}
+.segc div{display:flex;align-items:center;gap:6px;padding:0 12px;border-radius:5px;font-size:12.5px;color:var(--text-2)}
+.segc div.on{background:var(--bg-editor);color:var(--text);box-shadow:0 0 0 .5px var(--border-strong),0 1px 1px rgb(0 0 0/.06)}
+.sideic{width:18px;height:12px;border:1.3px solid currentColor;border-radius:2px;position:relative}
+.sideic:after{content:"";position:absolute;top:0;bottom:0;width:6px;background:currentColor;opacity:.55}
+.sideic.l:after{left:0}.sideic.r:after{right:0}
+.size{display:flex;align-items:center;gap:12px}
+.sl{position:relative;width:260px;height:22px}
+.sl .tr{position:absolute;left:0;right:0;top:10px;height:3px;border-radius:2px;background:var(--fill-strong)}
+.sl .fl{position:absolute;left:0;top:10px;height:3px;border-radius:2px;background:var(--accent)}
+.sl .tk{position:absolute;top:16px;width:1px;height:4px;background:var(--text-3)}
+.sl .kn{position:absolute;top:3px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 0 0 .5px rgb(0 0 0/.25),0 1px 3px rgb(0 0 0/.25);margin-left:-8px}
+.aa{color:var(--text-2)}
+.val{font:500 12.5px var(--ui);width:40px}
+.sample{border:1px solid var(--border);border-radius:8px;padding:10px 12px;display:flex;flex-direction:column;gap:4px;background:var(--bg-editor)}
+.sws{display:flex;gap:10px;align-items:center}
+.sw{width:18px;height:18px;border-radius:50%;position:relative;box-shadow:inset 0 0 0 .5px rgb(0 0 0/.2)}
+.sw.on{box-shadow:0 0 0 2px var(--bg-elevated),0 0 0 3.5px var(--text-3)}
+.sw.on:after{content:"";position:absolute;left:6px;top:6px;width:6px;height:6px;border-radius:50%;background:#fff}
+.sw.multi{background:conic-gradient(#ff3b30,#ff9500,#ffcc00,#28cd41,#007aff,#af52de,#ff2d55,#ff3b30)}
+.dd{height:26px;display:inline-flex;align-items:center;gap:8px;padding:0 8px 0 8px;border:1px solid var(--border-strong);border-radius:6px;background:var(--bg-editor);font-size:12.5px;min-width:180px}
+.dd .ch{margin-left:auto;color:var(--text-3);font-size:9px}
+.dd.muted{color:var(--text-2)}
+.alist{border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--bg-editor)}
+.ar{display:flex;align-items:center;gap:10px;height:44px;padding:0 10px;border-top:1px solid var(--border)}
+.ar:first-child{border-top:0}
+.ar .alogo{width:22px;height:22px;border-radius:6px;font-size:11px}
+.ar .nm{font-weight:500}
+.ar .cmd{font:11px/14px var(--mono);color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ar .st{margin-left:auto;font-size:12px;color:var(--text-2);white-space:nowrap;display:flex;gap:8px;align-items:center}
+.ar.hid{opacity:.55}
+.tag{font-size:11px;padding:1px 6px;border-radius:4px;background:var(--fill);color:var(--text-2)}
+.okc{color:var(--add-text)}
+/* add agent sheet */
+.sheet{position:absolute;inset:0;background:rgb(0 0 0/.12);align-items:flex-start;justify-content:center;padding-top:36px}
+:root.dark .sheet{background:rgb(0 0 0/.3)}
+.sh{width:460px;background:var(--bg-elevated);border:1px solid var(--border-strong);border-radius:12px;box-shadow:var(--shadow);padding:18px 20px;display:flex;flex-direction:column;gap:12px}
+.sh h3{font:600 15px/20px var(--ui)}
+.fr{display:flex;flex-direction:column;gap:4px}
+.fr label{font-size:12px;color:var(--text-2)}
+.in{height:26px;border:1px solid var(--border-strong);border-radius:6px;background:var(--bg-editor);display:flex;align-items:center;padding:0 8px;font-size:12.5px}
+.in.mono{font:12px var(--mono)}
+.in.focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 25%,transparent)}
+.ta{border:1px solid var(--border-strong);border-radius:6px;background:var(--bg-editor);padding:5px 8px;font:12px/18px var(--mono);height:48px}
+.err{display:flex;gap:8px;font-size:12px;line-height:16px;color:var(--del-text);background:color-mix(in srgb,var(--del-text) 10%,transparent);border-radius:6px;padding:8px 10px}
+.shf{display:flex;gap:8px;justify-content:flex-end;margin-top:4px}
+/* menu */
+.menu{position:absolute;left:1086px;bottom:52px;width:280px;flex-direction:column;padding:5px;background:var(--bg-elevated);border:1px solid var(--border-strong);border-radius:8px;box-shadow:var(--shadow);font-size:13px}
+.mi{height:26px;display:flex;align-items:center;gap:8px;padding:0 8px;border-radius:5px}
+.mi .ck{width:12px;color:var(--accent-text);font-size:12px;text-align:center}
+.mi.hl{background:var(--selection)}
+.mi .alogo{width:16px;height:16px;border-radius:4px;font-size:9px}
+.mi .r{margin-left:auto;font-size:11.5px;color:var(--text-2)}
+.mi .r.kbd{color:var(--text-3)}
+.msep{height:1px;background:var(--border);margin:5px 4px}
+.mfilter{height:24px;margin:2px 4px 4px;border:1px solid var(--border-strong);border-radius:5px;background:var(--bg-editor);display:flex;align-items:center;gap:6px;padding:0 7px;font-size:12px;color:var(--text-3)}
+.mscroll{position:relative;max-height:208px;overflow:hidden}
+.mscroll:after{content:"";position:absolute;left:0;right:0;bottom:0;height:18px;background:linear-gradient(transparent,var(--bg-elevated));pointer-events:none}
+.mbar{position:absolute;right:1px;top:2px;width:5px;height:84px;border-radius:3px;background:var(--fill-strong)}
+.msec{font:500 11px/14px var(--ui);color:var(--text-2);padding:6px 8px 3px}
+body.f-appearance .n-app,body.f-chat .n-chat,body.f-add .n-chat{background:var(--fill-strong);font-weight:500}
+</style></head><body>
+<div class="win"><div class="titlebar withtabs"><div class="lights"><i></i><i></i><i></i></div>
+<div class="tabs"><div class="tab on"><span class="fi md">M</span>edit-contract.md<span class="x">✕</span></div><div class="tab"><span class="fi xl">X</span>household-budget.xlsx<span class="x">✕</span></div><div class="tab"><span class="fi rs">R</span>history.rs<span class="x">✕</span></div><div class="tab" style="border-right:0;padding:0 10px;color:var(--text-2);font-size:15px">+</div></div>
+<div class="tb-r"><div class="segm"><div class="ib on" title="Rendered"><svg viewBox="0 0 16 16"><path d="M3 4h10M3 8h10M3 12h6"/></svg></div><div class="ib" title="Source"><svg viewBox="0 0 16 16"><path d="M6 4 2 8l4 4M10 4l4 4-4 4"/></svg></div></div><div class="ib" title="History of this file"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1.5"/></svg></div></div></div>
+<div class="body"><div class="center">
+<div class="ed"><div class="prose"><h1>Edit contract</h1>
+<p>Every editor in Margin implements one contract. The agent never writes bytes to disk. It asks the editor to change its own document, and the editor decides how that maps to the file format.</p>
+<h2>Operations</h2>
+<ul><li><code>read(address)</code> returns the content at an address, as text the agent can quote.</li>
+<li><code>select(address)</code> moves the user's selection, so the agent can point at things.</li>
+<li><code>edit(changes)</code> applies a change set right away, as one step in the file's history.</li>
+<li><code>undo(id)</code> reverts one change set, from the chat or from the history.</li></ul>
+<h2>Addresses</h2>
+<p>An address is whatever the format already uses: <code>Lines 14–18</code> in text, <code>Sheet1!B2:C4</code> in a sheet, <code>slide2!title</code> in a deck. The editor reports the selection in the same form.</p>
+<h2>Conflicts</h2>
+<p><span class="sel">If the document changes after the agent read it, the editor rebases the edit onto the new version. If the rebase fails, the editor returns <b>stale</b>, and the agent must read the range again before editing.</span></p>
+<p>Every edit carries the document version it was made against.<span class="cur"></span></p></div></div>
+</div><div class="chat">
+<div class="msgs">
+<div class="msg-u"><div style="margin-bottom:6px"><span class="chip">¶ Lines 14–18</span></div>The conflict paragraph is vague. Say exactly what happens when the file changed after the agent read it, and drop the hedging.</div>
+<div class="msg-a"><div class="tool" style="margin-bottom:10px"><div class="tool-h"><span class="faint">✓</span>Read <span class="mono">edit-contract.md</span><span class="r">20 lines</span></div></div>
+<p>The paragraph mixes two rules and ends with three hedges. I rewrote it as two plain rules and moved the version rule into the next paragraph.</p></div>
+<div class="tool"><div class="tool-h"><span style="color:var(--add-text)">✓</span>Edited Lines 14–18<span class="r">1 paragraph, 2 sentences</span></div>
+<div class="tool-h" style="border-top:1px solid var(--border);gap:6px"><span class="muted" style="font-size:11.5px;margin-right:auto">Applied to edit-contract.md</span><span class="btn sm ghost">History</span><span class="btn sm">Undo <span class="kbd">⌘Z</span></span></div></div>
+</div>
+<div class="composer"><div class="box"><div class="chips"><span class="chip">¶ Lines 14–18<span class="x">✕</span></span></div>
+<div class="ph">Ask about this file, or select lines to add them</div>
+<div class="box-f"><span class="clip"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M10.5 5.5 6 10a1.4 1.4 0 0 0 2 2l5-5a2.8 2.8 0 0 0-4-4L4 8a4.2 4.2 0 0 0 6 6l4-4"/></svg></span><span class="agent"><span class="alogo oc">▢</span>claude-sonnet-5-5<span class="ch">▾</span></span><div class="r"><span class="send"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="#fff" stroke-width="1.5"><path d="M2 8 14 2 10 14 8 9z"/></svg></span></div></div></div></div></div></div></div>
+<div class="scrim" style="display:none"></div><div class="dlg frame" id="dlg"><div class="dside"><div class="ttl"><span class="xbtn">✕</span><span style="font-weight:600">Settings</span></div>
+<div class="nav n-app"><span class="ic" style="background:#8e8e93">◐</span>Appearance</div>
+<div class="nav n-chat"><span class="ic" style="background:var(--accent)">✦</span>Chat</div></div><div class="dmain frame sec-appearance"><div class="dh">Appearance</div><div class="dbody">
+<div class="srow"><div class="slab">Theme</div><div class="sctl"><div class="themes">
+<div class="th on"><div class="pv"><div class="l"><b></b><i style="top:18px"></i><i style="top:28px;right:16px"></i></div><div class="d"><b></b><i style="top:18px"></i><i style="top:28px;right:16px"></i></div></div><span>System</span></div>
+<div class="th"><div class="pv"><div class="l"><b></b><i style="top:18px"></i><i style="top:28px;right:24px"></i><i style="top:38px;right:30px"></i></div></div><span>Light</span></div>
+<div class="th"><div class="pv"><div class="d"><b></b><i style="top:18px"></i><i style="top:28px;right:24px"></i><i style="top:38px;right:30px"></i></div></div><span>Dark</span></div>
+</div><div class="hint">System follows macOS and switches when macOS does. Extension editors follow too.</div></div></div>
+<div class="srow"><div class="slab">Chat side</div><div class="sctl"><div class="segc"><div><span class="sideic l"></span>Left</div><div class="on"><span class="sideic r"></span>Right</div></div><div class="hint">The chat sits on this side of the editor in every tab.</div></div></div>
+<div class="srow"><div class="slab">Text size</div><div class="sctl"><div class="size"><span class="aa" style="font-size:11px">A</span>
+<div class="sl"><div class="tr"></div><div class="fl" style="width:25%"></div><div class="tk" style="left:0.0%"></div><div class="tk" style="left:12.5%"></div><div class="tk" style="left:25.0%"></div><div class="tk" style="left:37.5%"></div><div class="tk" style="left:50.0%"></div><div class="tk" style="left:62.5%"></div><div class="tk" style="left:75.0%"></div><div class="tk" style="left:87.5%"></div><div class="tk" style="left:100.0%"></div><div class="kn" style="left:25%"></div></div>
+<span class="aa" style="font-size:17px">A</span><span class="val">14 pt</span><span class="btn sm">Default</span></div>
+<div class="hint">Chat, Markdown and code. Tabs, menus and buttons stay at 13 pt, and extension editors keep their own sizes.</div></div></div>
+<div class="srow"><div class="slab">Accent colour</div><div class="sctl"><div class="sws">
+<div class="sw multi on"></div><div class="sw" style="background:#007aff"></div><div class="sw" style="background:#a550a7"></div><div class="sw" style="background:#f74f9e"></div><div class="sw" style="background:#ff5257"></div><div class="sw" style="background:#f7821b"></div><div class="sw" style="background:#ffc600"></div><div class="sw" style="background:#62ba46"></div><div class="sw" style="background:#8c8c8c"></div>
+<span style="margin-left:6px;font-size:12.5px">System</span></div>
+<div class="hint">Focus ring, caret, selection, send button, active tab and links.</div></div></div>
+</div></div><div class="dmain frame sec-chat"><div class="dh">Chat</div><div class="dbody">
+<div class="srow"><div class="slab">New files start with</div><div class="sctl"><div style="display:flex;gap:8px">
+<span class="dd"><span class="alogo cx">◎</span>Codex<span class="ch">▾</span></span><span class="dd" style="min-width:150px">GPT-5.5 Codex<span class="ch">▾</span></span></div>
+<div class="hint">Files that are open keep their agent. Change one file's agent from the menu under its chat.</div></div></div>
+<div class="srow" style="flex-direction:column;gap:10px"><div style="display:flex;align-items:center"><div>Agents</div><span class="btn sm" style="margin-left:auto">Add agent…</span></div>
+<div class="alist">
+<div class="ar"><span class="alogo cc">✻</span><div style="min-width:0"><div class="nm">Claude Code</div><div class="cmd">npx -y @agentclientprotocol/claude-agent-acp</div></div><div class="st"><span class="okc">Installed</span><span class="btn sm ghost">Hide</span></div></div>
+<div class="ar"><span class="alogo cx">◎</span><div style="min-width:0"><div class="nm">Codex</div><div class="cmd">npx -y @agentclientprotocol/codex-acp</div></div><div class="st"><span class="okc">Installed</span><span class="btn sm ghost">Hide</span></div></div>
+<div class="ar"><span class="alogo gm">✦</span><div style="min-width:0"><div class="nm">Gemini CLI</div><div class="cmd">gemini --acp</div></div><div class="st"><span class="okc">Installed</span><span class="btn sm ghost">Hide</span></div></div>
+<div class="ar"><span class="alogo ad">R</span><div style="min-width:0"><div class="nm">Review bot <span class="tag">Custom</span></div><div class="cmd">~/bin/review-acp --stdio</div></div><div class="st"><span class="okc">Installed</span><span class="btn sm ghost">Edit</span><span class="btn sm ghost danger">Remove</span></div></div>
+<div class="ar hid"><span class="alogo gs">G</span><div style="min-width:0"><div class="nm">Goose</div><div class="cmd">goose acp</div></div><div class="st"><span>Not installed</span><span class="btn sm ghost">Show</span></div></div>
+</div></div>
+</div></div><div class="frame sheet"><div class="sh"><h3>Add agent</h3>
+<div class="fr"><label>Name</label><div class="in">Local agent</div></div>
+<div class="fr"><label>Command</label><div class="in mono">/usr/local/bin/my-agent</div></div>
+<div class="fr"><label>Arguments</label><div class="in mono focus">--stdio</div></div>
+<div class="fr"><label>Environment variables, one KEY=value per line (optional)</label><div class="ta">MY_AGENT_MODEL=fast</div></div>
+<div class="err"><span>⚠</span><span>my-agent started but did not answer the ACP <span class="mono">initialize</span> request within 10 seconds. Nothing was saved.</span></div>
+<div class="shf"><span class="btn">Cancel</span><span class="btn pri">Check and add</span></div></div></div></div><div class="frame menu" id="menu">
+<div class="msec">Agent</div>
+<div class="mi"><span class="ck"></span><span class="alogo cc">✻</span>Claude Code</div>
+<div class="mi"><span class="ck"></span><span class="alogo cx">◎</span>Codex</div>
+<div class="mi"><span class="ck"></span><span class="alogo gm">✦</span>Gemini CLI</div>
+<div class="mi"><span class="ck">✓</span><span class="alogo oc">▢</span>OpenCode</div>
+<div class="mi"><span class="ck"></span><span class="alogo ad">R</span>Review bot</div>
+<div class="msep"></div>
+<div class="msec" style="display:flex">OpenCode model<span style="margin-left:auto;font-weight:400;color:var(--text-3)">18</span></div>
+<div class="mfilter"><svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg>Type to filter models</div>
+<div class="mscroll"><div class="mlist"><div class="mi"><span class="ck"></span>anthropic/claude-opus-5-5</div><div class="mi"><span class="ck">✓</span>anthropic/claude-sonnet-5-5</div><div class="mi"><span class="ck"></span>anthropic/claude-haiku-5-5</div><div class="mi hl"><span class="ck"></span>openai/gpt-5.5</div><div class="mi"><span class="ck"></span>openai/gpt-5.5-mini</div><div class="mi"><span class="ck"></span>openai/o5</div><div class="mi"><span class="ck"></span>google/gemini-3-pro</div><div class="mi"><span class="ck"></span>google/gemini-3-flash</div><div class="mi"><span class="ck"></span>xai/grok-5</div><div class="mi"><span class="ck"></span>deepseek/deepseek-v4</div><div class="mi"><span class="ck"></span>mistral/devstral-2</div><div class="mi"><span class="ck"></span>qwen/qwen3-coder</div><div class="mi"><span class="ck"></span>moonshot/kimi-k3</div><div class="mi"><span class="ck"></span>zai/glm-5</div><div class="mi"><span class="ck"></span>meta/llama-5</div><div class="mi"><span class="ck"></span>ollama/qwen3:32b</div><div class="mi"><span class="ck"></span>ollama/gpt-oss:20b</div><div class="mi"><span class="ck"></span>lmstudio/local-model</div></div><div class="mbar"></div></div>
+<div class="msep"></div>
+<div class="mi"><span class="ck"></span>Agent settings…<span class="r kbd">⌘,</span></div>
+</div>
+<script>const f=new URLSearchParams(location.search).get('f')||'appearance';document.body.classList.add('f-'+f);</script>
+</body></html>

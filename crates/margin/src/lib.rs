@@ -14,6 +14,8 @@ pub mod icons;
 pub mod ipc;
 pub mod menus;
 pub mod session;
+pub mod settings;
+pub mod settings_view;
 pub mod shell_env;
 pub mod theme;
 pub mod watcher;
