@@ -359,6 +359,7 @@ Scope:
 7. No agent name in the transcript. Remove the agent's name and icon row above its replies ("Claude Code", "Fake agent"). The agent shows only in the composer's dropdown. When the person switches agents mid-chat, one quiet line in `text-3` ("Switched to Codex") marks it.
 9. Attachments. The composer gets an attach button (a paperclip, left of the agent dropdown) that opens the macOS Open panel for one or more files, and it accepts files dropped onto the chat and images pasted with ⌘V (screenshots from the clipboard, for example after ⇧⌘⌃4). Each attachment shows as a chip in the composer with its name (or "Screenshot" and a small thumbnail for images) and an ×. On send, images go to the agent as ACP image content blocks when the agent supports images (check `promptCapabilities.image` from `initialize`), other files as resource links (or embedded text resources for small text files), and the message in the transcript shows its attachments. If the agent can't take images, the chip says so before sending. Pasted images are saved under Margin's data folder for that chat so a restored transcript still shows them. Attachments never change which file the chat belongs to.
 8. Composer area (`ref-23.png`). Remove the separator line above the composer and its different background: the area around the composer has the chat panel's own background, so the panel is one surface. No top margin or padding above the composer box; it sits directly under the transcript, keeping only its side and bottom inset. The composer box itself (its border, chips, input, agent dropdown and send button) stays as it is.
+10. Send and Stop buttons (`ref-25.png`). The send button shows a paper plane icon (Lucide `send`, or gpui-component's matching icon) instead of the current glyph. While a turn runs, the same spot shows Stop as an icon only, a filled square, with no "Stop" label, in the same size and shape as the send button, with a "Stop" tooltip and an accessible name. ⌘. and Esc still stop the turn.
 
 Acceptance scenarios:
 
@@ -372,6 +373,7 @@ Acceptance scenarios:
 - Given the paperclip, when the person picks two files, then two chips show and the agent receives both as resources; a file dropped on the chat does the same.
 - Given an agent without image support, then the image chip warns before sending.
 - Given the chat panel, then there is no line and no background change above the composer, and no gap between the transcript's scroll area and the composer box beyond the box's own border, in light and dark.
+- Given an idle composer, then the send button is a paper plane; given a running turn, then the button is a square stop icon with no text, and clicking it stops the turn.
 - Given any agent reply, then no agent name or icon shows above it; after switching agents, one "Switched to <agent>" line shows at the switch.
 
 Evidence: offscreen captures in light and dark of the dots, a collapsed group, an expanded group and an expanded call.
