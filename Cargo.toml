@@ -26,6 +26,7 @@ futures = "0.3"
 tempfile = "3"
 sha2 = "0.11"
 base64 = "0.23"
+pulldown-cmark = { version = "0.13", default-features = false }
 
 [workspace.lints.clippy]
 unwrap_used = "deny"

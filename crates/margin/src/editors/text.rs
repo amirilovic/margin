@@ -1,5 +1,6 @@
 //! The built-in text editor: gpui-component's code editor, set up for
-//! Markdown, HTML, code or plain text. HTML also has a rendered mode ([`HtmlView`]).
+//! Markdown, HTML, code or plain text. Markdown has a rendered mode ([`MarkdownView`]), and so
+//! has HTML ([`HtmlView`]).
 
 use std::ops::Range;
 use std::path::PathBuf;
@@ -12,6 +13,7 @@ use gpui::{
 use gpui_component::input::{Editor, EditorState, InputEvent, TabSize};
 
 use super::html::{ElementSelection, HtmlEvent, HtmlView};
+use super::markdown::MarkdownView;
 use super::{TextDocument, TextKind};
 use crate::theme::{self, PROSE_WIDTH};
 
@@ -20,8 +22,17 @@ pub enum TextEditorEvent {
     DirtyChanged(bool),
     /// Open this file in a tab: a link in a rendered HTML page.
     OpenPath(PathBuf),
-    /// Rendered or Source mode changed, or the element selected in the page.
-    ModeChanged,
+    /// The element selected in a rendered HTML page changed.
+    SelectionChanged,
+}
+
+/// How a Markdown or HTML file shows: rendered (formatted blocks, the page), or its source in
+/// the code editor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MarkdownMode {
+    #[default]
+    Rendered,
+    Source,
 }
 
 pub struct TextEditor {
@@ -30,10 +41,13 @@ pub struct TextEditor {
     /// The text as last loaded from or written to disk.
     saved: String,
     dirty: bool,
-    /// The rendered page of an HTML file.
+    /// The rendered view of a Markdown file, over the same text.
+    markdown: Option<Entity<MarkdownView>>,
+    /// The rendered page of an HTML file, over the same text.
     html: Option<Entity<HtmlView>>,
-    /// Whether an HTML file shows its rendered page instead of its source.
-    rendered: bool,
+    /// Whether the HTML page can show: the platform has a system web view.
+    html_available: bool,
+    mode: MarkdownMode,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -83,6 +97,10 @@ impl TextEditor {
                 }
             },
         )];
+        let markdown = (kind == TextKind::Markdown).then(|| {
+            let state = state.clone();
+            cx.new(|cx| MarkdownView::new(state, None, window, cx))
+        });
         let html = (kind == TextKind::Html).then(|| {
             let state = state.clone();
             cx.new(|cx| HtmlView::new(state, window, cx))
@@ -91,26 +109,38 @@ impl TextEditor {
             subscriptions.push(cx.subscribe(html, |_, _, event: &HtmlEvent, cx| match event {
                 HtmlEvent::OpenPath(path) => cx.emit(TextEditorEvent::OpenPath(path.clone())),
                 HtmlEvent::SelectionChanged => {
-                    cx.emit(TextEditorEvent::ModeChanged);
+                    cx.emit(TextEditorEvent::SelectionChanged);
                     cx.notify();
                 }
             }));
         }
-        // An existing page opens rendered; an empty file opens in Source to be written.
-        let rendered = html.as_ref().is_some_and(|h| h.read(cx).available())
-            && super::html::source::HtmlSource::parse(&text).is_some_and(|s| s.has_body_content());
+        // An existing page opens rendered; an empty one (a new page's skeleton) opens in Source
+        // to be written. Without a system web view there is only Source.
+        let html_available = html.as_ref().is_some_and(|h| h.read(cx).available());
+        let mode = match &html {
+            Some(view)
+                if !view.read(cx).available()
+                    || !super::html::source::HtmlSource::parse(&text)
+                        .is_some_and(|s| s.has_body_content()) =>
+            {
+                MarkdownMode::Source
+            }
+            _ => MarkdownMode::Rendered,
+        };
         Self {
             kind,
             state,
             saved: text,
             dirty: false,
+            markdown,
             html,
-            rendered,
+            html_available,
+            mode,
             _subscriptions: subscriptions,
         }
     }
 
-    /// The file this editor shows, for a rendered page's relative URLs and its first load.
+    /// The file this editor shows, for a rendered HTML page's relative URLs and its first load.
     pub fn set_path(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
         if let Some(html) = &self.html {
             html.update(cx, |html, cx| html.set_path(path, cx));
@@ -122,40 +152,19 @@ impl TextEditor {
         self.html.as_ref()
     }
 
-    /// Whether the file has a rendered mode: HTML, with a system web view.
-    pub fn can_render(&self, cx: &App) -> bool {
-        self.html.as_ref().is_some_and(|h| h.read(cx).available())
+    /// Whether the file has a rendered page: HTML, with a system web view.
+    pub fn can_render(&self, _cx: &App) -> bool {
+        self.html_available
     }
 
+    /// Whether an HTML file shows its rendered page.
     pub fn is_rendered(&self) -> bool {
-        self.rendered
-    }
-
-    /// Shows the rendered page or the source. The element selected in the page is the source's
-    /// selection, so Source mode opens on it.
-    pub fn set_rendered(&mut self, rendered: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if rendered == self.rendered || (rendered && !self.can_render(cx)) {
-            return;
-        }
-        self.rendered = rendered;
-        if rendered {
-            if let Some(html) = &self.html {
-                html.read(cx).focus_handle(cx).focus(window, cx);
-            }
-        } else {
-            self.state.update(cx, |state, cx| {
-                state.focus(window, cx);
-                let range = state.selected_range();
-                state.set_selected_range(range, cx);
-            });
-        }
-        cx.emit(TextEditorEvent::ModeChanged);
-        cx.notify();
+        self.html.is_some() && self.mode == MarkdownMode::Rendered
     }
 
     /// The element selected in the rendered page, while it shows.
     pub fn element_selection(&self, cx: &App) -> Option<ElementSelection> {
-        if !self.rendered {
+        if !self.is_rendered() {
             return None;
         }
         self.html.as_ref()?.read(cx).selection().cloned()
@@ -166,6 +175,94 @@ impl TextEditor {
             let on_disk = !self.dirty;
             html.update(cx, |html, cx| html.text_changed(on_disk, cx));
         }
+    }
+
+    /// The folder of the file, for images with relative paths.
+    pub fn set_dir(&mut self, dir: Option<std::path::PathBuf>, cx: &mut Context<Self>) {
+        if let Some(view) = &self.markdown {
+            view.update(cx, |view, cx| {
+                view.set_base_dir(dir);
+                cx.notify();
+            });
+        }
+    }
+
+    /// The mode of a Markdown file, or of an HTML file that can show its page; `None` for other
+    /// text.
+    pub fn markdown_mode(&self) -> Option<MarkdownMode> {
+        let html = self.html.is_some() && self.html_available;
+        (self.markdown.is_some() || html).then_some(self.mode)
+    }
+
+    pub fn markdown_view(&self) -> Option<&Entity<MarkdownView>> {
+        self.markdown.as_ref()
+    }
+
+    /// Shows the file rendered or as source. The caret stays in the same block.
+    pub fn set_markdown_mode(
+        &mut self,
+        mode: MarkdownMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.html.is_some() {
+            self.set_html_mode(mode, window, cx);
+            return;
+        }
+        let Some(view) = self.markdown.clone() else {
+            return;
+        };
+        if mode == self.mode {
+            return;
+        }
+        let had_focus = self.focus_handle(cx).contains_focused(window, cx);
+        // Typing in the rendered view ends with it, so source edits are steps of their own.
+        view.update(cx, |view, cx| view.end_typing(cx));
+        self.mode = mode;
+        match mode {
+            MarkdownMode::Source => {
+                let range = self.state.read(cx).selected_range();
+                let reversed = self.state.read(cx).is_selection_reversed();
+                self.state.update(cx, |state, cx| {
+                    state.set_selected_range_with_direction(range, reversed, cx);
+                    let position = state.cursor_position();
+                    state.set_cursor_position(position, window, cx);
+                });
+            }
+            MarkdownMode::Rendered => {
+                view.update(cx, |view, cx| {
+                    let offset = view.caret_offset();
+                    view.reveal_offset(offset, cx);
+                });
+            }
+        }
+        if had_focus {
+            self.focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Shows an HTML file's page or its source. The element selected in the page is the
+    /// source's selection, so Source mode opens on it.
+    fn set_html_mode(&mut self, mode: MarkdownMode, window: &mut Window, cx: &mut Context<Self>) {
+        if mode == self.mode || (mode == MarkdownMode::Rendered && !self.html_available) {
+            return;
+        }
+        let had_focus = self.focus_handle(cx).contains_focused(window, cx);
+        self.mode = mode;
+        if mode == MarkdownMode::Source {
+            self.state.update(cx, |state, cx| {
+                let range = state.selected_range();
+                state.set_selected_range(range, cx);
+                let position = state.cursor_position();
+                state.set_cursor_position(position, window, cx);
+            });
+        }
+        if had_focus {
+            self.focus_handle(cx).focus(window, cx);
+        }
+        cx.emit(TextEditorEvent::SelectionChanged);
+        cx.notify();
     }
 
     pub fn kind(&self) -> TextKind {
@@ -209,6 +306,10 @@ impl TextEditor {
             state.set_scroll_offset(scroll, cx);
         });
         self.saved = text;
+        // Setting the value is silent; the rendered view reads the new text now.
+        if let Some(view) = &self.markdown {
+            view.update(cx, |view, cx| view.sync_from_state(cx));
+        }
         self.refresh_dirty(cx);
         self.page_text_changed(cx);
     }
@@ -257,8 +358,9 @@ fn clamp_to_char_boundary(text: &str, offset: usize) -> usize {
 
 impl Focusable for TextEditor {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        match &self.html {
-            Some(html) if self.rendered => html.read(cx).focus_handle(cx),
+        match (&self.markdown, &self.html, self.mode) {
+            (Some(view), _, MarkdownMode::Rendered) => view.read(cx).focus_handle(cx),
+            (_, Some(html), MarkdownMode::Rendered) => html.read(cx).focus_handle(cx),
             _ => self.state.read(cx).focus_handle(cx),
         }
     }
@@ -266,12 +368,28 @@ impl Focusable for TextEditor {
 
 impl Render for TextEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.rendered
-            && let Some(html) = &self.html
-        {
+        let t = theme::tokens(cx);
+        if let (Some(html), MarkdownMode::Rendered) = (&self.html, self.mode) {
             return div().size_full().child(html.clone()).into_any_element();
         }
-        let t = theme::tokens(cx);
+        if let (Some(view), MarkdownMode::Rendered) = (&self.markdown, self.mode) {
+            // The code editor stays in the frame, out of sight, so its undo and redo can be
+            // sent to it while the rendered view has the focus.
+            return div()
+                .size_full()
+                .relative()
+                .child(view.clone())
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_0()
+                        .overflow_hidden()
+                        .child(Editor::new(&self.state).bordered(false).appearance(false)),
+                )
+                .into_any_element();
+        }
         let editor = Editor::new(&self.state)
             .bordered(false)
             .appearance(false)
