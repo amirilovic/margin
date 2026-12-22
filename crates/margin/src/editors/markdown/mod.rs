@@ -2,3 +2,8 @@
 
 pub mod doc;
 pub mod edit;
+mod field_text;
+mod paste;
+pub mod view;
+
+pub use view::{MarkdownView, MarkdownViewEvent, bind_keys};

@@ -13,6 +13,9 @@
 //! - `picker` and `history` open the agent picker and the history popover.
 //! - `undo` undoes the active chat's last agent turn, like the Edited card.
 //! - `shot:<png>` renders the window offscreen to a PNG.
+//! - `mdtype:<text>` types into the rendered Markdown view as the keyboard does (`\n` is
+//!   Return); `mdcaret:<offset>` and `mdselect:<anchor>..<head>` place its caret by source
+//!   byte offset. `action:source` toggles Markdown source.
 //!
 //! Board (extension editor) steps act on the active tab's extension view and go through the
 //! same GPUI handlers real input takes (`Window::dispatch_event` and the input handler):
@@ -105,6 +108,7 @@ async fn run(
                     "selectall" => Box::new(gpui_component::input::SelectAll),
                     "end" => Box::new(gpui_component::input::MoveToEnd),
                     "hidechat" => Box::new(crate::menus::ToggleChat),
+                    "source" => Box::new(crate::workspace::ToggleMarkdownSource),
                     other => return Err(anyhow!("unknown action {other}")),
                 };
                 cx.update_window(window, move |_, window, cx| {
@@ -327,6 +331,30 @@ async fn run(
                         gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }),
                         cx,
                     );
+                })?;
+            }
+            "mdtype" | "mdcaret" | "mdselect" => {
+                let arg = arg.to_string();
+                let verb = verb.to_string();
+                let view = view.clone();
+                cx.update_window(window, move |_, window, cx| {
+                    let markdown = view
+                        .read_with(cx, |this, cx| {
+                            this.active_text_editor()
+                                .and_then(|e| e.read(cx).markdown_view().cloned())
+                        })
+                        .ok()
+                        .flatten();
+                    let Some(markdown) = markdown else { return };
+                    markdown.update(cx, |md, cx| match verb.as_str() {
+                        "mdtype" => md.type_for_capture(&arg.replace("\\n", "\n"), window, cx),
+                        _ => {
+                            let (a, b) = arg.split_once("..").unwrap_or((&arg, &arg));
+                            let a = a.trim().parse().unwrap_or(0);
+                            let b = b.trim().parse().unwrap_or(a);
+                            md.select_source(a, b, cx);
+                        }
+                    });
                 })?;
             }
             "mark" | "commit" => {
@@ -560,7 +588,8 @@ async fn pointer(
         .ok()
         .flatten()
     })?;
-    let origin = origin.context("the active tab has no extension editor")?;
+    // An extension editor's points are in its view; anything else is in window points.
+    let origin = origin.unwrap_or_default();
     let at = |(x, y): (f32, f32)| origin + point(px(x), px(y));
     let (first, last) = match (points.first(), points.last()) {
         (Some(f), Some(l)) => (*f, *l),

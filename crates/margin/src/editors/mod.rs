@@ -14,7 +14,7 @@ use gpui::SharedString;
 
 use crate::extensions::manifest::FileEditor;
 
-pub use text::{TextEditor, TextEditorEvent};
+pub use text::{MarkdownMode, TextEditor, TextEditorEvent};
 
 /// The text a code editor should highlight, as a gpui-component language name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

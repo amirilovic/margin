@@ -17,7 +17,7 @@ use gpui_component::input;
 use crate::workspace::{
     ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
     ActivateTab7, ActivateTab8, ActivateTab9, CloseTab, NewFile, OpenFile, Quit, RemoveExtension,
-    Save, SaveAs, ToggleHistory,
+    Save, SaveAs, ToggleHistory, ToggleMarkdownSource,
 };
 
 actions!(
@@ -139,6 +139,8 @@ pub struct MenuState {
     /// ⌘Z would undo the last agent turn, and ⇧⌘Z would put it back.
     pub undo_agent: bool,
     pub redo_agent: bool,
+    /// The active tab is a Markdown file shown as source (`Some(true)`) or rendered.
+    pub markdown_source: Option<bool>,
 }
 
 /// The whole menu bar.
@@ -213,6 +215,13 @@ pub fn app_menus(state: &MenuState) -> Vec<Menu> {
                 ToggleChat,
             ),
             MenuItem::action("Show History", ToggleHistory),
+            MenuItem::Action {
+                name: "Show Markdown Source".into(),
+                action: Box::new(ToggleMarkdownSource),
+                os_action: None,
+                checked: state.markdown_source == Some(true),
+                disabled: false,
+            },
             MenuItem::separator(),
             MenuItem::action("Zoom In", ZoomIn),
             MenuItem::action("Zoom Out", ZoomOut),

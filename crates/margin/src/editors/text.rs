@@ -10,6 +10,7 @@ use gpui::{
 };
 use gpui_component::input::{Editor, EditorState, InputEvent, TabSize};
 
+use super::markdown::MarkdownView;
 use super::{TextDocument, TextKind};
 use crate::theme::{self, PROSE_WIDTH};
 
@@ -18,12 +19,23 @@ pub enum TextEditorEvent {
     DirtyChanged(bool),
 }
 
+/// How a Markdown file shows: formatted blocks, or its source in the code editor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MarkdownMode {
+    #[default]
+    Rendered,
+    Source,
+}
+
 pub struct TextEditor {
     kind: TextKind,
     state: Entity<EditorState>,
     /// The text as last loaded from or written to disk.
     saved: String,
     dirty: bool,
+    /// The rendered view of a Markdown file, over the same text.
+    markdown: Option<Entity<MarkdownView>>,
+    mode: MarkdownMode,
     _subscription: Subscription,
 }
 
@@ -64,13 +76,76 @@ impl TextEditor {
                 this.refresh_dirty(cx);
             }
         });
+        let markdown = (kind == TextKind::Markdown).then(|| {
+            let state = state.clone();
+            cx.new(|cx| MarkdownView::new(state, None, window, cx))
+        });
         Self {
             kind,
             state,
             saved: text,
             dirty: false,
+            markdown,
+            mode: MarkdownMode::Rendered,
             _subscription: subscription,
         }
+    }
+
+    /// The folder of the file, for images with relative paths.
+    pub fn set_dir(&mut self, dir: Option<std::path::PathBuf>, cx: &mut Context<Self>) {
+        if let Some(view) = &self.markdown {
+            view.update(cx, |view, cx| {
+                view.set_base_dir(dir);
+                cx.notify();
+            });
+        }
+    }
+
+    /// The mode of a Markdown file; `None` for other text.
+    pub fn markdown_mode(&self) -> Option<MarkdownMode> {
+        self.markdown.as_ref().map(|_| self.mode)
+    }
+
+    pub fn markdown_view(&self) -> Option<&Entity<MarkdownView>> {
+        self.markdown.as_ref()
+    }
+
+    /// Shows the file rendered or as source. The caret stays in the same block.
+    pub fn set_markdown_mode(
+        &mut self,
+        mode: MarkdownMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self.markdown.clone() else {
+            return;
+        };
+        if mode == self.mode {
+            return;
+        }
+        let had_focus = self.focus_handle(cx).contains_focused(window, cx);
+        self.mode = mode;
+        match mode {
+            MarkdownMode::Source => {
+                let range = self.state.read(cx).selected_range();
+                let reversed = self.state.read(cx).is_selection_reversed();
+                self.state.update(cx, |state, cx| {
+                    state.set_selected_range_with_direction(range, reversed, cx);
+                    let position = state.cursor_position();
+                    state.set_cursor_position(position, window, cx);
+                });
+            }
+            MarkdownMode::Rendered => {
+                view.update(cx, |view, cx| {
+                    let offset = view.caret_offset();
+                    view.reveal_offset(offset, cx);
+                });
+            }
+        }
+        if had_focus {
+            self.focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
     }
 
     pub fn kind(&self) -> TextKind {
@@ -161,13 +236,34 @@ fn clamp_to_char_boundary(text: &str, offset: usize) -> usize {
 
 impl Focusable for TextEditor {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.state.read(cx).focus_handle(cx)
+        match (&self.markdown, self.mode) {
+            (Some(view), MarkdownMode::Rendered) => view.read(cx).focus_handle(cx),
+            _ => self.state.read(cx).focus_handle(cx),
+        }
     }
 }
 
 impl Render for TextEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::tokens(cx);
+        if let (Some(view), MarkdownMode::Rendered) = (&self.markdown, self.mode) {
+            // The code editor stays in the frame, out of sight, so its undo and redo can be
+            // sent to it while the rendered view has the focus.
+            return div()
+                .size_full()
+                .relative()
+                .child(view.clone())
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_0()
+                        .overflow_hidden()
+                        .child(Editor::new(&self.state).bordered(false).appearance(false)),
+                )
+                .into_any_element();
+        }
         let editor = Editor::new(&self.state)
             .bordered(false)
             .appearance(false)
@@ -212,6 +308,7 @@ impl Render for TextEditor {
                 })
             }))
             .child(view)
+            .into_any_element()
     }
 }
 

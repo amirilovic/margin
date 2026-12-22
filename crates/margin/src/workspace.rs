@@ -21,7 +21,7 @@ use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use crate::agents::{AgentHub, badge_for as agent_badge, display_path};
 use crate::chat::{ChatPanel, ChatPanelEvent, PanelEditor};
 use crate::editors::{
-    EditorKind, EditorRegistry, EditorSpec, TextEditor, TextEditorEvent, TextKind,
+    EditorKind, EditorRegistry, EditorSpec, MarkdownMode, TextEditor, TextEditorEvent, TextKind,
 };
 use crate::extensions::view::Status;
 use crate::extensions::{ExtensionHost, ExtensionView, ExtensionViewEvent};
@@ -55,6 +55,7 @@ actions!(
         ActivateTab9,
         ToggleHistory,
         RemoveExtension,
+        ToggleMarkdownSource,
     ]
 );
 
@@ -78,6 +79,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-8", ActivateTab8, None),
         KeyBinding::new("cmd-9", ActivateTab9, None),
         KeyBinding::new("cmd-y", ToggleHistory, None),
+        KeyBinding::new("alt-cmd-u", ToggleMarkdownSource, None),
     ]);
     cx.bind_keys(crate::extensions::view::key_bindings());
 }
@@ -210,6 +212,8 @@ pub struct MarginWindow {
     installing_for_new_file: Option<String>,
     /// Files opened lately, most recent first, for File › Open Recent.
     recent: Vec<PathBuf>,
+    /// Markdown files shown as source, remembered between openings.
+    markdown_source: Vec<PathBuf>,
     /// View › Hide Chat.
     chat_hidden: bool,
     /// What the menu bar shows now, so it is set again only when that changes.
@@ -253,6 +257,7 @@ impl MarginWindow {
             extensions_seen: ExtensionHost::generation(cx),
             installing_for_new_file: None,
             recent: session.recent.clone(),
+            markdown_source: session.markdown_source.clone(),
             chat_hidden: false,
             menu_state: None,
             _tasks: Vec::new(),
@@ -512,7 +517,21 @@ impl MarginWindow {
         let mut known_bytes = None;
         let (editor, subscription) = match spec.kind {
             EditorKind::Text(kind) => {
-                let editor = cx.new(|cx| TextEditor::new(kind, text, window, cx));
+                let source = path
+                    .as_ref()
+                    .is_some_and(|p| self.markdown_source.iter().any(|s| s == p));
+                let dir = path
+                    .as_ref()
+                    .and_then(|p| p.parent())
+                    .map(Path::to_path_buf);
+                let editor = cx.new(|cx| {
+                    let mut editor = TextEditor::new(kind, text, window, cx);
+                    editor.set_dir(dir, cx);
+                    if source {
+                        editor.set_markdown_mode(MarkdownMode::Source, window, cx);
+                    }
+                    editor
+                });
                 let subscription =
                     cx.subscribe(&editor, |this: &mut Self, _, event, cx| match event {
                         TextEditorEvent::DirtyChanged(_) => {
@@ -868,6 +887,10 @@ impl MarginWindow {
             self.watcher.unwatch(&old);
         }
         self.watcher.watch(&path);
+        if let TabEditor::Text(editor) = &self.tabs[ix].editor {
+            let dir = path.parent().map(Path::to_path_buf);
+            editor.update(cx, |editor, cx| editor.set_dir(dir, cx));
+        }
         let name = file_name(&path);
         self.tabs[ix].chat.update(cx, |chat, cx| {
             chat.set_file_name(name, cx);
@@ -1453,6 +1476,7 @@ impl MarginWindow {
             active,
             chat_width: Some(self.chat_width),
             recent: self.recent.clone(),
+            markdown_source: self.markdown_source.clone(),
         };
         if let Err(err) = session.save(&self.support_dir) {
             log::warn!("cannot save the session: {err:#}");
@@ -1489,7 +1513,57 @@ impl MarginWindow {
             chat_hidden: self.chat_hidden,
             undo_agent: chat.as_ref().is_some_and(|c| c.read(cx).can_undo_turn(cx)),
             redo_agent: chat.as_ref().is_some_and(|c| c.read(cx).can_redo_turn(cx)),
+            markdown_source: self
+                .active_markdown_mode(cx)
+                .map(|mode| mode == MarkdownMode::Source),
         }
+    }
+
+    /// The active tab's Markdown mode, when it is a Markdown file.
+    fn active_markdown_mode(&self, cx: &App) -> Option<MarkdownMode> {
+        let tab = self.active.and_then(|ix| self.tabs.get(ix))?;
+        match &tab.editor {
+            TabEditor::Text(editor) => editor.read(cx).markdown_mode(),
+            _ => None,
+        }
+    }
+
+    /// Shows the active Markdown file as source, or rendered again, and remembers the choice
+    /// for the file.
+    fn toggle_markdown_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.active.filter(|ix| *ix < self.tabs.len()) else {
+            return;
+        };
+        let Some(mode) = self.active_markdown_mode(cx) else {
+            return;
+        };
+        let next = match mode {
+            MarkdownMode::Rendered => MarkdownMode::Source,
+            MarkdownMode::Source => MarkdownMode::Rendered,
+        };
+        self.set_markdown_mode(ix, next, window, cx);
+    }
+
+    fn set_markdown_mode(
+        &mut self,
+        ix: usize,
+        mode: MarkdownMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.get(ix) else { return };
+        let TabEditor::Text(editor) = &tab.editor else {
+            return;
+        };
+        editor.update(cx, |editor, cx| editor.set_markdown_mode(mode, window, cx));
+        if let Some(path) = tab.path.clone() {
+            self.markdown_source.retain(|p| p != &path);
+            if mode == MarkdownMode::Source {
+                self.markdown_source.push(path);
+            }
+            self.save_session();
+        }
+        cx.notify();
     }
 
     /// Sets the menu bar again when the tabs, the recent files or the chat's visibility changed.
@@ -1597,6 +1671,9 @@ impl MarginWindow {
             .child(crate::chat::clock_icon(t.text_2, 14.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_history(cx)));
+        let markdown_switch = self
+            .active_markdown_mode(cx)
+            .map(|mode| self.render_markdown_switch(mode, &t, cx));
         bar.child(lights)
             .child(
                 div()
@@ -1619,8 +1696,83 @@ impl MarginWindow {
                     .px(px(10.))
                     .flex()
                     .items_center()
+                    .gap(px(8.))
+                    .children(markdown_switch)
                     .child(history_button),
             )
+            .into_any_element()
+    }
+
+    /// The Rendered and Source buttons for a Markdown tab, left of the history clock.
+    fn render_markdown_switch(
+        &self,
+        mode: MarkdownMode,
+        t: &Tokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let fill_strong = t.fill_strong;
+        let fill = t.fill;
+        let button = |id: &'static str,
+                      active: bool,
+                      icon: AnyElement,
+                      tip: &'static str,
+                      target: MarkdownMode| {
+            div()
+                .id(id)
+                .w(px(24.))
+                .h(px(22.))
+                .rounded(px(5.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .when(active, |this| this.bg(fill_strong))
+                .when(!active, |this| this.hover(move |s| s.bg(fill)))
+                .child(icon)
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(tip)
+                        .key_binding(
+                            gpui_component::kbd::Kbd::new(
+                                gpui::Keystroke::parse("alt-cmd-u").unwrap_or_default(),
+                            )
+                            .into(),
+                        )
+                        .build(window, cx)
+                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    if let Some(ix) = this.active {
+                        this.set_markdown_mode(ix, target, window, cx);
+                    }
+                }))
+        };
+        let rendered = mode == MarkdownMode::Rendered;
+        let color = |active: bool| if active { t.text } else { t.text_2 };
+        div()
+            .flex()
+            .gap(px(2.))
+            .child(button(
+                "markdown-rendered",
+                rendered,
+                gpui::svg()
+                    .path(crate::assets::RENDERED)
+                    .size(px(15.))
+                    .text_color(color(rendered))
+                    .into_any_element(),
+                "Rendered",
+                MarkdownMode::Rendered,
+            ))
+            .child(button(
+                "markdown-source",
+                !rendered,
+                gpui::svg()
+                    .path(crate::assets::SOURCE)
+                    .size(px(15.))
+                    .text_color(color(!rendered))
+                    .into_any_element(),
+                "Markdown source",
+                MarkdownMode::Source,
+            ))
             .into_any_element()
     }
 
@@ -2229,6 +2381,7 @@ impl Render for MarginWindow {
         use crate::menus;
         self.update_menus(window, cx);
         let has_tab = self.active.is_some_and(|ix| ix < self.tabs.len());
+        let is_markdown = self.active_markdown_mode(cx).is_some();
         let can_revert = self
             .active
             .and_then(|ix| self.tabs.get(ix))
@@ -2305,6 +2458,11 @@ impl Render for MarginWindow {
                         this.activate_relative(-1, window, cx)
                     },
                 ))
+            })
+            .when(is_markdown, |this| {
+                this.on_action(cx.listener(|this, _: &ToggleMarkdownSource, window, cx| {
+                    this.toggle_markdown_source(window, cx)
+                }))
             })
             .when(can_revert, |this| {
                 this.on_action(cx.listener(|this, _: &menus::RevertToSaved, window, cx| {
