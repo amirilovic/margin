@@ -654,7 +654,7 @@ fn state_json(this: &MarginWindow, cx: &App) -> serde_json::Value {
         });
         tabs.push(serde_json::json!({
             "path": this.tab_path(ix),
-            "editor": this.tab_editor_kind(ix),
+            "editor": this.tab_editor_kind(ix, cx),
             "historyBreaks": breaks,
             "dirty": this.tab_dirty(ix, cx),
             "chip": chat.selection_chip().map(|c| c.label.clone()),
