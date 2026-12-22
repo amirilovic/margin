@@ -38,6 +38,7 @@ This file is the source of truth for the first implementation round. Read it wit
 | T10 Chat polish: working dots and collapsed tool calls | `app/chat-polish` | 3 | now |
 | T11 Markdown block editor, rendered and editable | `app/markdown-blocks` | 2 | now |
 | T12 Settings dialog, and a simpler agent picker | `app/settings` | 5 | now |
+| T13 Zoom the whole window with ⌘+ and ⌘− | `app/zoom` | 5 | now |
 
 Each task works in its own git worktree on its branch, commits there and reports to the coordinator. The coordinator reviews and merges into `main`. There is no remote.
 
@@ -467,3 +468,33 @@ Acceptance scenarios:
 - Given the composer's agent menu, then it lists the installed agents and the current agent's models with checks, has "Agent settings…", and has no Model column, add row or default checkbox; choosing another agent switches the chat as before.
 
 Evidence: offscreen captures in light and dark of both Settings sections, the simplified menu, a dark GridCraft tab after the switch, the chat on the left, text size 18, and the purple accent.
+
+---
+
+## T13 Zoom the whole window with ⌘+ and ⌘− (step 5)
+
+Goal: ⌘+ and ⌘− make everything in the window bigger or smaller, as zooming a page in Chrome or the UI in Herdr: tabs, menus drawn by Margin, editors, chat and extension editors, all at once. ⌘0 goes back to 100%.
+
+What exists: Margin's views size themselves with `px()` literals (about 440 of them) and no `rems`, so GPUI's `set_rem_size` would not scale them. View › Zoom In, Zoom Out and Actual Size exist (T9, `crates/margin/src/menus.rs`) and today only forward ⌘=, ⌘− and ⌘0 to an extension editor for its own content zoom. Margin vendors `gpui_platform_apple` (`vendor/gpui_platform_apple`), the macOS window and Metal renderer. Extension editors draw into surfaces sized in device pixels and are told the scale factor through the editor protocol.
+
+Scope:
+
+1. Zoom levels as in Chrome: 50, 67, 75, 80, 90, 100, 110, 125, 150, 175 and 200%. ⌘+ (and ⌘=) steps up, ⌘− steps down, ⌘0 resets. View › Zoom In, Zoom Out and Actual Size do the same, with Actual Size disabled at 100%. The level is one value for the app, saved in `settings.json` and applied at start.
+2. Everything scales, without changing each view's code. Recommended way: a zoom factor in the vendored macOS platform layer, so GPUI sees a scale factor of display scale × zoom and a window size in logical pixels divided by zoom, with mouse positions, IME rects and drag-and-drop positions converted the same way. Then every `px()` value, every font and the hit testing scale together, and the drawable stays at the display's real resolution so text stays sharp. If that does not work cleanly, say why and propose the alternative before switching (converting Margin's sizes to `rems` and using `set_rem_size`).
+3. Extension editors zoom with the window: their surfaces stay in device pixels and they receive the zoomed scale factor, so egui draws their UI larger or smaller (FigCraft, WordCraft, GridCraft and DeckCraft). Input coordinates sent to them stay correct. Their own content zoom (a sheet's zoom slider, a slide's zoom) stays theirs, reachable from their own controls; ⌘+ and ⌘− now mean window zoom everywhere.
+4. A small, quiet zoom indicator: when the level changes, the title bar shows the percentage for about 1.5 s (or in a short toast), as Chrome's zoom bubble does, and nothing at 100% otherwise.
+5. Presentation mode (T8) ignores zoom: a slideshow always fills the display at its real resolution.
+6. The window keeps its size and position when the zoom changes; only the content scales. The chat margin's width and other saved sizes are kept in logical pixels at 100% and scale with zoom.
+
+T12 is adding a Text size setting at the same time, which scales only reading text through theme tokens. Zoom multiplies on top of it. Do not touch the theme tokens; keep your changes to the platform layer, `menus.rs`, the zoom setting and the extension host's scale factor.
+
+Acceptance scenarios:
+
+- Given a Markdown tab and the chat, when the person presses ⌘+ three times, then tabs, text, the chat and its input all grow to 125%, the window size does not change, and clicks, text selection and drag-and-drop land where the pointer is.
+- Given a GridCraft tab at 150%, then its ribbon and grid draw 1.5 times larger and sharp, and clicking a cell selects that cell.
+- Given 80% and a restart, then Margin opens at 80%.
+- Given ⌘0, then the zoom returns to 100%, and View › Actual Size is disabled.
+- Given a deck at 150% and F5, then the slideshow fills the display at its real resolution, and leaving it returns to 150%.
+- Given any zoom change, then the percentage shows briefly and goes away, and an idle window uses 0% CPU.
+
+Evidence: offscreen captures at 80%, 100%, 125% and 150% of a Markdown tab with the chat and a GridCraft tab, plus a test that clicks at a known point at 150% and hits the right element.
