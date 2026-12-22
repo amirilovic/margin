@@ -460,10 +460,6 @@ impl ChatPanel {
             })
             .collect();
         let panel = cx.entity().downgrade();
-        // While a turn runs, the working dots in the transcript say so.
-        let status = self
-            .connecting
-            .then(|| format!("Starting {}…", self.agent_display_name(cx)));
         div()
             .relative()
             .flex_none()
@@ -526,11 +522,6 @@ impl ChatPanel {
                             .gap(px(8.))
                             .child(attach_button)
                             .child(agent_button)
-                            .when_some(status, |this, status| {
-                                this.child(
-                                    div().text_size(px(12.)).text_color(t.text_3).child(status),
-                                )
-                            })
                             .child(div().ml_auto().child(action)),
                     ),
             )
