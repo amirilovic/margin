@@ -22,12 +22,29 @@ use serde::Deserialize;
 
 use crate::theme;
 use crate::webview::{WebEvent, WebView, path_from_url};
-use source::{HtmlSource, PathStep};
+use source::{HtmlSource, PathStep, Signature};
 
 /// The key context of the rendered page, where ⌘Z and ⇧⌘Z undo the page's own edits.
 pub const KEY_CONTEXT: &str = "HtmlRendered";
 
 const INSPECTOR: &str = include_str!("inspector.js");
+
+/// The inspector as Margin runs it. The commands between `@capture-begin` and `@capture-end`
+/// drive the page for evidence runs and exist only in builds with the `capture` feature.
+fn inspector_script() -> String {
+    if cfg!(feature = "capture") {
+        return INSPECTOR.to_string();
+    }
+    match (
+        INSPECTOR.find("// @capture-begin"),
+        INSPECTOR.find("// @capture-end"),
+    ) {
+        (Some(start), Some(end)) if start < end => {
+            format!("{}{}", &INSPECTOR[..start], &INSPECTOR[end..])
+        }
+        _ => INSPECTOR.to_string(),
+    }
+}
 
 /// How long the page waits after a change to the source before it reloads, so a burst of
 /// agent edits or keystrokes reloads once.
@@ -51,13 +68,17 @@ pub enum HtmlEvent {
     SelectionChanged,
 }
 
-/// One edit made in the page, for ⌘Z and ⇧⌘Z in the page: the text at `range` was `before`
-/// and is `after`.
+/// One edit made in the page, for ⌘Z and ⇧⌘Z in the page: the text at `start` was `before`
+/// and is `after`. The whole text before and after is kept too: the step applies only to
+/// exactly that text, so an edit made since (in Source, by the agent) is never undone twice
+/// or at a shifted offset.
 #[derive(Clone, Debug)]
 struct PageEdit {
     start: usize,
     before: String,
     after: String,
+    text_before: String,
+    text_after: String,
 }
 
 #[derive(Deserialize)]
@@ -66,23 +87,42 @@ enum Message {
     Select {
         path: Option<Vec<PathStep>>,
         #[serde(default)]
+        sig: Signature,
+        #[serde(default)]
         label: String,
         #[serde(default)]
         selector: String,
+        #[serde(default, rename = "gen")]
+        load: u64,
     },
     Edit {
         path: Vec<PathStep>,
+        #[serde(default)]
+        sig: Signature,
         old: String,
         new: String,
+        #[serde(default, rename = "gen")]
+        load: u64,
     },
     Delete {
         path: Vec<PathStep>,
+        #[serde(default)]
+        sig: Signature,
+        #[serde(default, rename = "gen")]
+        load: u64,
+    },
+    /// An in-place edit started or ended; the page does not reload under it.
+    Editing {
+        on: bool,
     },
     Scroll {
         x: f64,
         y: f64,
     },
 }
+
+/// Why an edit in the page was refused because the page was not the source's latest.
+const STALE: &str = "the page was changing; try again";
 
 pub struct HtmlView {
     state: Entity<EditorState>,
@@ -109,6 +149,11 @@ pub struct HtmlView {
     loading: bool,
     /// Snapshots asked for while the page was loading, taken once it finished.
     waiting: Vec<futures::channel::oneshot::Sender<anyhow::Result<Vec<u8>>>>,
+    /// Counts loads. The page's messages carry the load they came from, and only those from
+    /// the latest load, with nothing pending, may change the source.
+    generation: u64,
+    /// The person is typing in an element; a reload waits until they finish.
+    editing: bool,
     _events: Option<Task<()>>,
 }
 
@@ -117,7 +162,7 @@ impl EventEmitter<HtmlEvent> for HtmlView {}
 impl HtmlView {
     pub fn new(state: Entity<EditorState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (tx, rx) = unbounded::<WebEvent>();
-        let (web, unavailable) = match WebView::new(INSPECTOR, tx, window, cx) {
+        let (web, unavailable) = match WebView::new(&inspector_script(), tx, window, cx) {
             Ok(web) => {
                 reserve_margin_keys(&web);
                 (Some(web), None)
@@ -145,6 +190,8 @@ impl HtmlView {
             error: None,
             loading: false,
             waiting: Vec::new(),
+            generation: 0,
+            editing: false,
             _events: events,
         }
     }
@@ -189,12 +236,17 @@ impl HtmlView {
     }
 
     fn reload_now(&mut self, cx: &mut Context<Self>) {
+        // Typing in the page goes on undisturbed; the reload runs when it ends.
+        if self.editing && self.loaded.is_some() {
+            return;
+        }
         self.reload = None;
         let Some(web) = &self.web else { return };
         let text = self.state.read(cx).text().to_string();
         if self.loaded.as_deref() == Some(text.as_str()) {
             return;
         }
+        self.generation += 1;
         match &self.path {
             Some(path) if self.on_disk && self.loaded.is_none() => web.load_file(path),
             Some(path) => web.load_html(&text, Some(path)),
@@ -319,10 +371,26 @@ impl HtmlView {
             (accent.g * 255.).round() as u8,
             (accent.b * 255.).round() as u8
         );
+        // The selection is found again by its bytes in the source, which the editor shifted
+        // through every edit since; the selector is the fallback.
+        let text = self.state.read(cx).text().to_string();
+        let path = self
+            .selection
+            .as_ref()
+            .map(|_| self.state.read(cx).selected_range())
+            .filter(|range| !range.is_empty())
+            .and_then(|range| HtmlSource::parse(&text)?.path_of(range))
+            .map(|path| {
+                path.into_iter()
+                    .map(|PathStep(tag, nth)| serde_json::json!([tag, nth]))
+                    .collect::<Vec<_>>()
+            });
         let command = serde_json::json!({
+            "gen": self.generation,
             "accent": hex,
             "scroll": [self.scroll.0, self.scroll.1],
             "select": self.selection.as_ref().map(|s| s.selector.clone()),
+            "path": path,
         });
         web.eval(&format!(
             "window.__marginInspector&&__marginInspector({command})"
@@ -330,24 +398,47 @@ impl HtmlView {
     }
 
     fn navigate(&mut self, url: &str, cx: &mut Context<Self>) {
+        log::info!("link clicked in the page: {url}");
         match link_target(url) {
             LinkTarget::Tab(path) => cx.emit(HtmlEvent::OpenPath(path)),
             LinkTarget::System(url) => cx.open_url(&url),
+            LinkTarget::Nothing => log::info!("a link to {url} opens nothing"),
         }
+    }
+
+    /// Whether a message comes from the page as it is now: the latest load, with no reload
+    /// pending, so the source is the text the page shows.
+    fn is_current(&self, load: u64) -> bool {
+        load == self.generation && self.reload.is_none() && !self.loading
+    }
+
+    /// The source element a message names, if the source has it and it is the same element.
+    fn find(
+        &self,
+        text: &str,
+        path: &[PathStep],
+        sig: &Signature,
+    ) -> Option<source::SourceElement> {
+        HtmlSource::parse(text)?
+            .find(path)
+            .filter(|el| sig.tag.is_empty() || el.matches(sig))
     }
 
     fn on_message(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
         match message {
             Message::Select {
                 path,
+                sig,
                 label,
                 selector,
+                load,
             } => {
+                if load != self.generation {
+                    return;
+                }
                 let selection = path.map(|path| {
                     let text = self.state.read(cx).text().to_string();
-                    let range = HtmlSource::parse(&text)
-                        .and_then(|src| src.find(&path))
-                        .map(|el| el.range);
+                    let range = self.find(&text, &path, &sig).map(|el| el.range);
                     ElementSelection {
                         label,
                         selector,
@@ -356,10 +447,20 @@ impl HtmlView {
                 });
                 self.set_selection(selection, window, cx);
             }
-            Message::Edit { path, old, new } => {
+            Message::Edit {
+                path,
+                sig,
+                old,
+                new,
+                load,
+            } => {
+                if !self.is_current(load) {
+                    self.fail(STALE, cx);
+                    return;
+                }
                 let text = self.state.read(cx).text().to_string();
-                let edit = HtmlSource::parse(&text)
-                    .and_then(|src| src.find(&path))
+                let edit = self
+                    .find(&text, &path, &sig)
                     .ok_or("this element is not in the source; a script made it")
                     .and_then(|el| source::text_edit(&text, &el, &old, &new));
                 match edit {
@@ -368,9 +469,13 @@ impl HtmlView {
                     Err(reason) => self.fail(reason, cx),
                 }
             }
-            Message::Delete { path } => {
+            Message::Delete { path, sig, load } => {
+                if !self.is_current(load) {
+                    self.fail(STALE, cx);
+                    return;
+                }
                 let text = self.state.read(cx).text().to_string();
-                match HtmlSource::parse(&text).and_then(|src| src.find(&path)) {
+                match self.find(&text, &path, &sig) {
                     Some(el) => {
                         let range = source::delete_range(&text, &el);
                         self.selection = None;
@@ -378,6 +483,12 @@ impl HtmlView {
                         self.edit(range, String::new(), window, cx);
                     }
                     None => self.fail("this element is not in the source; a script made it", cx),
+                }
+            }
+            Message::Editing { on } => {
+                self.editing = on;
+                if !on {
+                    self.reload_now(cx);
                 }
             }
             Message::Scroll { x, y } => self.scroll = (x, y),
@@ -427,20 +538,20 @@ impl HtmlView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let before = self
-            .state
-            .read(cx)
-            .text()
-            .to_string()
+        let text_before = self.state.read(cx).text().to_string();
+        let before = text_before
             .get(range.clone())
             .unwrap_or_default()
             .to_string();
         self.error = None;
         self.replace(range.clone(), &with, window, cx);
+        let text_after = self.state.read(cx).text().to_string();
         self.undo.push(PageEdit {
             start: range.start,
             before,
             after: with,
+            text_before,
+            text_after,
         });
         self.redo.clear();
     }
@@ -482,14 +593,14 @@ impl HtmlView {
         }) else {
             return false;
         };
-        let (from, to) = if undo {
-            (&edit.after, &edit.before)
+        let (from, to, expected) = if undo {
+            (&edit.after, &edit.before, &edit.text_after)
         } else {
-            (&edit.before, &edit.after)
+            (&edit.before, &edit.after, &edit.text_before)
         };
         let text = self.state.read(cx).text().to_string();
         let range = edit.start..edit.start + from.len();
-        if text.get(range.clone()) != Some(from.as_str()) {
+        if &text != expected || text.get(range.clone()) != Some(from.as_str()) {
             // The source changed under the edit since; it can no longer be undone here.
             self.undo.clear();
             self.redo.clear();
@@ -509,23 +620,28 @@ impl HtmlView {
 /// Where a link the person clicked in the page opens.
 #[derive(Debug, PartialEq, Eq)]
 enum LinkTarget {
-    /// Another local HTML file, in a Margin tab.
+    /// A local file, in a Margin tab (another page opens in the HTML editor).
     Tab(PathBuf),
-    /// Anything else, with the system: a web address in the default browser.
+    /// A web or mail address, with the system: the default browser or mail app.
     System(String),
+    /// Anything else: another scheme, a missing file, a folder or an app. Nothing opens.
+    Nothing,
 }
 
 fn link_target(url: &str) -> LinkTarget {
     if let Some(path) = path_from_url(url) {
-        let is_html = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "html" | "htm"));
-        if is_html && path.is_file() {
-            return LinkTarget::Tab(path);
-        }
+        return if path.is_file() {
+            LinkTarget::Tab(path)
+        } else {
+            LinkTarget::Nothing
+        };
     }
-    LinkTarget::System(url.to_string())
+    let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
+    if matches!(scheme.as_str(), "http" | "https" | "mailto") {
+        LinkTarget::System(url.to_string())
+    } else {
+        LinkTarget::Nothing
+    }
 }
 
 /// Margin's window-wide shortcuts reach Margin before the page, so a page cannot take ⌘S, ⌘W,
@@ -643,7 +759,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn local_pages_open_in_tabs_and_the_rest_with_the_system() {
+    fn local_files_open_in_tabs_web_and_mail_with_the_system_and_nothing_else() {
         let dir = tempfile::tempdir().unwrap();
         let other = dir.path().join("other page.html");
         std::fs::write(&other, "<p>x</p>").unwrap();
@@ -654,10 +770,25 @@ mod tests {
             link_target("https://example.com/brewing"),
             LinkTarget::System("https://example.com/brewing".into())
         );
-        // A missing page and a local file of another type go to the system.
+        assert_eq!(
+            link_target("mailto:hi@example.com"),
+            LinkTarget::System("mailto:hi@example.com".into())
+        );
+        // Any existing local file opens in a tab; a missing one, a folder, an app or another
+        // scheme opens nothing.
+        let pdf = dir.path().join("menu.pdf");
+        std::fs::write(&pdf, "%PDF").unwrap();
+        assert_eq!(
+            link_target(&crate::webview::file_url(&pdf)),
+            LinkTarget::Tab(pdf)
+        );
         let missing = crate::webview::file_url(&dir.path().join("gone.html"));
-        assert_eq!(link_target(&missing), LinkTarget::System(missing.clone()));
-        let pdf = crate::webview::file_url(&dir.path().join("menu.pdf"));
-        assert_eq!(link_target(&pdf), LinkTarget::System(pdf.clone()));
+        assert_eq!(link_target(&missing), LinkTarget::Nothing);
+        assert_eq!(
+            link_target("file:///Applications/Safari.app"),
+            LinkTarget::Nothing
+        );
+        assert_eq!(link_target("vscode://open?x"), LinkTarget::Nothing);
+        assert_eq!(link_target("javascript:alert(1)"), LinkTarget::Nothing);
     }
 }

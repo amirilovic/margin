@@ -10,7 +10,7 @@ use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
     IntoElement, ParentElement, Render, Styled, Subscription, Window, div, px,
 };
-use gpui_component::input::{Editor, EditorState, InputEvent, TabSize};
+use gpui_component::input::{Editor, EditorState, InputEvent, Redo, TabSize, Undo};
 
 use super::html::{ElementSelection, HtmlEvent, HtmlView};
 use super::markdown::MarkdownView;
@@ -375,7 +375,34 @@ impl Render for TextEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::tokens(cx);
         if let (Some(html), MarkdownMode::Rendered) = (&self.html, self.mode) {
-            return div().size_full().child(html.clone()).into_any_element();
+            // As for Markdown, the code editor stays in the frame out of sight: ⌘Z in the page
+            // with no page edit of its own to undo goes to the source's history.
+            let focus = self.state.read(cx).focus_handle(cx);
+            let undo_focus = focus.clone();
+            return div()
+                .size_full()
+                .relative()
+                .on_action(move |_: &Undo, window, cx| {
+                    if !undo_focus.is_focused(window) {
+                        undo_focus.dispatch_action(&Undo, window, cx);
+                    }
+                })
+                .on_action(move |_: &Redo, window, cx| {
+                    if !focus.is_focused(window) {
+                        focus.dispatch_action(&Redo, window, cx);
+                    }
+                })
+                .child(html.clone())
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_0()
+                        .overflow_hidden()
+                        .child(Editor::new(&self.state).bordered(false).appearance(false)),
+                )
+                .into_any_element();
         }
         if let (Some(view), MarkdownMode::Rendered) = (&self.markdown, self.mode) {
             // The code editor stays in the frame, out of sight, so its undo and redo can be

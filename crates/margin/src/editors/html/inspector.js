@@ -12,11 +12,21 @@
   var accent = "#007aff";
   var host = null, root = null, hoverBox = null, hoverTag = null, selBox = null, selTag = null;
   var hovered = null, selected = null, editing = null, editingOld = "";
-  var scrollTimer = 0, pendingSelect = null;
+  var scrollTimer = 0, pendingSelect = null, pendingPath = null;
+  // The load Margin gave this page. Messages carry it, so Margin ignores those about a page it
+  // has since replaced.
+  var gen = 0;
 
   // `__marginPost` comes from Margin's web view, which wraps this script.
   function post(message) {
+    message.gen = gen;
     try { __marginPost(JSON.stringify(message)); } catch (e) { /* the page went away */ }
+  }
+
+  // What Margin checks the source element against: positions shift when scripts add elements,
+  // tags, ids and classes do not.
+  function sigOf(el) {
+    return { tag: el.tagName.toLowerCase(), id: el.getAttribute("id") || "", class: el.getAttribute("class") || "" };
   }
 
   function isOurs(node) { return node === host || (host && host.contains(node)); }
@@ -136,7 +146,7 @@
     ensureOverlay();
     redraw();
     if (report) {
-      post(el ? { t: "select", path: pathOf(el), label: labelOf(el), selector: selectorOf(el) } : { t: "select", path: null });
+      post(el ? { t: "select", path: pathOf(el), sig: sigOf(el), label: labelOf(el), selector: selectorOf(el) } : { t: "select", path: null });
     }
   }
 
@@ -153,6 +163,7 @@
     el.setAttribute("contenteditable", "plaintext-only");
     el.focus();
     select(el, true);
+    post({ t: "editing", on: true });
   }
 
   function finishEdit(commit) {
@@ -164,8 +175,9 @@
     if (!commit) el.textContent = editingOld;
     redraw();
     if (commit && text !== editingOld) {
-      post({ t: "edit", path: pathOf(el), old: editingOld, new: text });
+      post({ t: "edit", path: pathOf(el), sig: sigOf(el), old: editingOld, new: text });
     }
+    post({ t: "editing", on: false });
   }
 
   function linkOf(node) {
@@ -215,7 +227,12 @@
     if (e.key === "Escape") { e.preventDefault(); select(null, true); }
     else if ((e.key === "Backspace" || e.key === "Delete") && !e.metaKey && !e.ctrlKey) {
       e.preventDefault(); e.stopPropagation();
-      post({ t: "delete", path: pathOf(selected) });
+      // One element per press: a held key repeats, and the page shows the old DOM until the
+      // reload, so a second press must not reach its next sibling.
+      if (e.repeat) return;
+      var el = selected;
+      select(null, false);
+      post({ t: "delete", path: pathOf(el), sig: sigOf(el) });
     }
   }, true);
 
@@ -231,11 +248,41 @@
 
   window.addEventListener("resize", redraw, { passive: true });
 
+  // The element at a path in the source's terms, which leaves out elements the parser adds
+  // (html, head, body, tbody): those are looked through.
+  function elementAtPath(path) {
+    var node = document;
+    for (var i = 0; i < path.length; i++) {
+      var tag = path[i][0].toUpperCase(), nth = path[i][1];
+      var next = nthChild(node, tag, nth);
+      if (!next) {
+        var kids = node.children || [];
+        for (var k = 0; k < kids.length && !next; k++) {
+          if (/^(HTML|HEAD|BODY|TBODY)$/.test(kids[k].tagName)) next = nthChild(kids[k], tag, nth);
+        }
+      }
+      if (!next) return null;
+      node = next;
+    }
+    return node === document ? null : node;
+  }
+
+  function nthChild(parent, tag, nth) {
+    var seen = 0, kids = parent.children || [];
+    for (var i = 0; i < kids.length; i++) {
+      if (kids[i].tagName === tag && ++seen === nth) return kids[i];
+    }
+    return null;
+  }
+
+  // After a load: the element Margin found in the source by its bytes, or else by selector.
   function applySelect() {
-    if (pendingSelect === null) return;
-    var target = null;
-    try { target = pendingSelect ? document.querySelector(pendingSelect) : null; } catch (e) { target = null; }
-    pendingSelect = null;
+    if (pendingSelect === null && pendingPath === null) return;
+    var target = pendingPath ? elementAtPath(pendingPath) : null;
+    if (!target && pendingSelect) {
+      try { target = document.querySelector(pendingSelect); } catch (e) { target = null; }
+    }
+    pendingSelect = null; pendingPath = null;
     select(target, true);
   }
 
@@ -243,12 +290,15 @@
 
   Object.defineProperty(window, "__marginInspector", {
     value: function (command) {
+      if (command.gen !== undefined) gen = command.gen;
+      if (command.path !== undefined) pendingPath = command.path;
       if (command.accent) { accent = command.accent; if (host) host.style.setProperty("--a", accent); }
       if (command.scroll) window.scrollTo(command.scroll[0], command.scroll[1]);
-      if (command.select !== undefined) {
+      if (command.select !== undefined || command.path !== undefined) {
         pendingSelect = command.select || "";
         if (document.readyState !== "loading") applySelect();
       }
+      // @capture-begin
       if (command.click) {
         // Evidence runs: a click or double-click on the element `command.click` selects.
         var el = document.querySelector(command.click);
@@ -261,6 +311,7 @@
       if (command.key && selected && !editing) {
         document.dispatchEvent(new KeyboardEvent("keydown", { key: command.key, bubbles: true, cancelable: true }));
       }
+      // @capture-end
     },
   });
 })();

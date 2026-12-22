@@ -16,18 +16,25 @@ use objc2::{DeclaredClass, MainThreadMarker, MainThreadOnly, define_class, msg_s
 use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
 use objc2_foundation::{NSDictionary, NSError, NSObjectProtocol, NSString, NSURL};
 use objc2_web_kit::{
-    WKScriptMessage, WKScriptMessageHandler, WKSnapshotConfiguration, WKUserContentController,
+    WKContentWorld, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
+    WKNavigationDelegate, WKNavigationType, WKScriptMessage, WKScriptMessageHandler,
+    WKSnapshotConfiguration, WKUserContentController, WKUserScript, WKUserScriptInjectionTime,
     WKWebView,
 };
-use wry::{NewWindowResponse, PageLoadEvent, WebViewBuilder, WebViewExtMacOS as _};
+use wry::{NewWindowResponse, WebViewBuilder, WebViewExtMacOS as _};
 
-use super::WebEvent;
+use super::{Navigation, Target, WebEvent};
 
-/// The name of Margin's message handler: the page posts with
+/// The name of Margin's message handler: Margin's script posts with
 /// `window.webkit.messageHandlers.margin.postMessage(text)`. wry's own `ipc` handler is not
 /// used, because it drops messages from `file://` pages (it parses the page URL with `http`,
 /// which refuses a URL without a host).
 const HANDLER: &str = "margin";
+
+/// Margin's script and its message handler live in a content world of their own. It shares the
+/// page's DOM but not its JavaScript, so the page's scripts see neither the handler nor the
+/// script's functions and cannot post to Margin.
+const WORLD: &str = "margin";
 
 /// The function the init script gets to post a message with.
 pub(super) const POST_JS: &str =
@@ -69,12 +76,106 @@ impl MessageHandler {
     }
 }
 
+struct NavigationIvars {
+    decide: Box<dyn Fn(&Navigation) -> bool>,
+    events: UnboundedSender<WebEvent>,
+}
+
+define_class!(
+    /// Margin's navigation policy, in place of wry's: wry's handler is not told which frame a
+    /// navigation is for or whether a click started it.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "MarginWebNavigationDelegate"]
+    #[ivars = NavigationIvars]
+    struct NavigationDelegate;
+
+    unsafe impl NSObjectProtocol for NavigationDelegate {}
+
+    unsafe impl WKNavigationDelegate for NavigationDelegate {
+        #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+        fn decide_policy(
+            &self,
+            _web_view: &WKWebView,
+            action: &WKNavigationAction,
+            handler: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy)>,
+        ) {
+            // SAFETY: WebKit calls this on the main thread with a live action.
+            let navigation = unsafe {
+                let url = action
+                    .request()
+                    .URL()
+                    .and_then(|u| u.absoluteString())
+                    .map(|s| s.to_string())
+                    .unwrap_or_default();
+                let target = match action.targetFrame() {
+                    None => Target::NewWindow,
+                    Some(frame) if frame.isMainFrame() => Target::Main,
+                    Some(_) => Target::Frame,
+                };
+                Navigation {
+                    url,
+                    target,
+                    clicked: action.navigationType() == WKNavigationType::LinkActivated,
+                }
+            };
+            let allow = (self.ivars().decide)(&navigation);
+            handler.call((if allow {
+                WKNavigationActionPolicy::Allow
+            } else {
+                WKNavigationActionPolicy::Cancel
+            },));
+        }
+
+        #[unsafe(method(webView:didFinishNavigation:))]
+        fn did_finish(&self, _web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
+            let _ = self.ivars().events.unbounded_send(WebEvent::Loaded);
+        }
+
+        // A failed load ends the load too, so nothing waits for it.
+        #[unsafe(method(webView:didFailNavigation:withError:))]
+        fn did_fail(
+            &self,
+            _web_view: &WKWebView,
+            _navigation: Option<&WKNavigation>,
+            _error: &NSError,
+        ) {
+            let _ = self.ivars().events.unbounded_send(WebEvent::Loaded);
+        }
+
+        #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
+        fn did_fail_provisional(
+            &self,
+            _web_view: &WKWebView,
+            _navigation: Option<&WKNavigation>,
+            _error: &NSError,
+        ) {
+            let _ = self.ivars().events.unbounded_send(WebEvent::Loaded);
+        }
+    }
+);
+
+impl NavigationDelegate {
+    fn new(
+        decide: Box<dyn Fn(&Navigation) -> bool>,
+        events: UnboundedSender<WebEvent>,
+        mtm: MainThreadMarker,
+    ) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(NavigationIvars { decide, events });
+        // SAFETY: NSObject's init on a freshly allocated object.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
 pub(super) struct Inner {
     /// Owns the web view and its handlers; dropping it removes the view.
     _wry: wry::WebView,
     web: Retained<WKWebView>,
     /// Holds Margin's message handler, which it retains until it is removed on drop.
     controller: Retained<WKUserContentController>,
+    world: Retained<WKContentWorld>,
+    /// The web view holds its navigation delegate weakly; this keeps it alive.
+    _navigation: Retained<NavigationDelegate>,
 }
 
 impl Drop for Inner {
@@ -82,7 +183,10 @@ impl Drop for Inner {
         // SAFETY: main thread (the web view is main-thread only); the name was added in `new`.
         unsafe {
             self.controller
-                .removeScriptMessageHandlerForName(&NSString::from_str(HANDLER));
+                .removeScriptMessageHandlerForName_contentWorld(
+                    &NSString::from_str(HANDLER),
+                    &self.world,
+                );
         }
     }
 }
@@ -90,45 +194,46 @@ impl Drop for Inner {
 impl Inner {
     pub(super) fn new(
         init_script: &str,
-        allow: Box<dyn Fn(&str) -> bool>,
+        decide: Box<dyn Fn(&Navigation) -> bool>,
         events: UnboundedSender<WebEvent>,
         window: &mut Window,
         cx: &mut App,
     ) -> Result<(Self, NativeView)> {
         let mtm = MainThreadMarker::new().context("the web view needs the main thread")?;
-        let allow: std::rc::Rc<dyn Fn(&str) -> bool> = allow.into();
         let messages = events.clone();
-        let loads = events;
-        let on_navigate = allow.clone();
-        let on_new_window = allow;
         let built = WebViewBuilder::new()
-            .with_initialization_script(init_script)
-            .with_navigation_handler(move |url| on_navigate(&url))
-            .with_new_window_req_handler(move |url, _| {
-                // A `target="_blank"` link never opens a second web view: Margin decides.
-                let _ = on_new_window(&url);
-                NewWindowResponse::Deny
-            })
-            .with_on_page_load_handler(move |event, _| {
-                if matches!(event, PageLoadEvent::Finished) {
-                    let _ = loads.unbounded_send(WebEvent::Loaded);
-                }
-            })
+            // The navigation delegate below already refused it; never a second web view.
+            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
             .with_accept_first_mouse(true)
             .with_focused(false)
             .with_hotkeys_zoom(false)
             .build_as_child(&*window)
             .map_err(|err| anyhow!("creating the web view: {err}"))?;
         let web: Retained<WKWebView> = Retained::into_super(built.webview());
+        let navigation = NavigationDelegate::new(decide, events, mtm);
+        // SAFETY: main thread; `navigation` lives as long as `Inner`, which owns the web view.
+        unsafe { web.setNavigationDelegate(Some(ProtocolObject::from_ref(&*navigation))) };
         let controller = built.manager();
         let handler = MessageHandler::new(messages, mtm);
-        // SAFETY: main thread; the controller retains the handler until `Drop` removes it.
-        unsafe {
-            controller.addScriptMessageHandler_name(
+        // SAFETY: main thread; the controller retains the handler until `Drop` removes it, and
+        // the script and the handler are in the same world.
+        let world = unsafe {
+            let world = WKContentWorld::worldWithName(&NSString::from_str(WORLD), mtm);
+            let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+                WKUserScript::alloc(mtm),
+                &NSString::from_str(init_script),
+                WKUserScriptInjectionTime::AtDocumentStart,
+                true,
+                &world,
+            );
+            controller.addUserScript(&script);
+            controller.addScriptMessageHandler_contentWorld_name(
                 ProtocolObject::from_ref(&*handler),
+                &world,
                 &NSString::from_str(HANDLER),
             );
-        }
+            world
+        };
         // GPUI's native view takes the web view out of the view wry put it in and composites it
         // beneath GPUI's content.
         let view = NonNull::from(&*web).cast();
@@ -139,6 +244,8 @@ impl Inner {
                 _wry: built,
                 web,
                 controller,
+                world,
+                _navigation: navigation,
             },
             native,
         ))
@@ -163,10 +270,16 @@ impl Inner {
     }
 
     pub(super) fn eval(&self, js: &str) {
+        // In Margin's own world, where its script is; the page's scripts are not.
         // SAFETY: main thread; no completion handler.
         unsafe {
             self.web
-                .evaluateJavaScript_completionHandler(&NSString::from_str(js), None);
+                .evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                    &NSString::from_str(js),
+                    None,
+                    &self.world,
+                    None,
+                );
         }
     }
 

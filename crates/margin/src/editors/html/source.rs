@@ -29,6 +29,37 @@ pub struct SourceElement {
     /// Whether the content is only text and character references: no child element, comment
     /// or raw text. Only such an element can be edited in place.
     pub text_only: bool,
+    /// The tag name, in lowercase.
+    pub tag: String,
+    /// The `id` attribute's value, if any.
+    pub id: Option<String>,
+    /// The classes in the `class` attribute.
+    pub classes: Vec<String>,
+}
+
+/// What the page says about an element, to check that the source element found by its path is
+/// the same one: a script that adds elements shifts positions, but not tags, ids and classes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct Signature {
+    pub tag: String,
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub class: String,
+}
+
+impl SourceElement {
+    /// Whether the page's element can be this one: the same tag and id, and every class the
+    /// source gives it (a script may add classes, as `loaded` or `active`).
+    pub fn matches(&self, page: &Signature) -> bool {
+        let page_classes: Vec<&str> = page.class.split_whitespace().collect();
+        self.tag.eq_ignore_ascii_case(&page.tag)
+            && self.id.as_deref().unwrap_or("") == page.id
+            && self
+                .classes
+                .iter()
+                .all(|c| page_classes.contains(&c.as_str()))
+    }
 }
 
 pub struct HtmlSource<'a> {
@@ -50,18 +81,59 @@ impl<'a> HtmlSource<'a> {
     /// a script made.
     pub fn find(&self, path: &[PathStep]) -> Option<SourceElement> {
         let mut node = self.tree.root_node();
-        let mut found = false;
+        let mut last_found = false;
         for PathStep(tag, nth) in path {
             match self.nth_child(node, tag, *nth) {
                 Some(child) => {
                     node = child;
-                    found = true;
+                    last_found = true;
                 }
-                None if IMPLIED.contains(&tag.as_str()) => {}
+                None if IMPLIED.contains(&tag.as_str()) => last_found = false,
                 None => return None,
             }
         }
-        found.then(|| self.element(node))
+        // An element the parser added (a `tbody` the source leaves out) is not in the source,
+        // and must not stand for its parent.
+        last_found.then(|| self.element(node))
+    }
+
+    /// The path of the element whose bytes are exactly `range`, in the source's own terms:
+    /// elements the parser would add are not in it.
+    pub fn path_of(&self, range: std::ops::Range<usize>) -> Option<Vec<PathStep>> {
+        let mut node = self
+            .tree
+            .root_node()
+            .descendant_for_byte_range(range.start, range.end)?;
+        while !(is_element(node) && node.byte_range() == range) {
+            node = node.parent()?;
+            if node.byte_range() != range {
+                return None;
+            }
+        }
+        let mut path = Vec::new();
+        let mut current = Some(node);
+        while let Some(element) = current.filter(|n| is_element(*n)) {
+            let tag = self.tag_name(element)?.to_ascii_lowercase();
+            let parent = element.parent()?;
+            let mut cursor = parent.walk();
+            let mut nth = 0;
+            for sibling in parent.named_children(&mut cursor) {
+                if is_element(sibling)
+                    && self
+                        .tag_name(sibling)
+                        .is_some_and(|t| t.eq_ignore_ascii_case(&tag))
+                {
+                    nth += 1;
+                }
+                if sibling == element {
+                    break;
+                }
+            }
+            path.push(PathStep(tag, nth));
+            current = Some(parent);
+        }
+        path.reverse();
+        Some(path)
     }
 
     /// The `nth` (1-based) child element of `parent` with tag `tag`.
@@ -113,11 +185,56 @@ impl<'a> HtmlSource<'a> {
         let content_start = start.unwrap_or(node.start_byte());
         // An element closed implicitly (a `<p>` before the next `<p>`) ends with its last child.
         let content_end = end.unwrap_or(node.end_byte()).max(content_start);
+        let (id, classes) = self.attributes(node);
         SourceElement {
             range: node.byte_range(),
             content: content_start..content_end,
             text_only,
+            tag: self.tag_name(node).unwrap_or("").to_ascii_lowercase(),
+            id,
+            classes,
         }
+    }
+
+    /// The `id` and the classes of an element's start tag.
+    fn attributes(&self, element: Node<'_>) -> (Option<String>, Vec<String>) {
+        let mut id = None;
+        let mut classes = Vec::new();
+        let mut cursor = element.walk();
+        let Some(tag) = element
+            .named_children(&mut cursor)
+            .find(|c| matches!(c.kind(), "start_tag" | "self_closing_tag"))
+        else {
+            return (id, classes);
+        };
+        let mut cursor = tag.walk();
+        for attribute in tag
+            .named_children(&mut cursor)
+            .filter(|c| c.kind() == "attribute")
+        {
+            let mut inner = attribute.walk();
+            let mut name = None;
+            let mut value = String::new();
+            for part in attribute.named_children(&mut inner) {
+                match part.kind() {
+                    "attribute_name" => name = self.text.get(part.byte_range()),
+                    "attribute_value" => {
+                        value = self.text.get(part.byte_range()).unwrap_or("").into()
+                    }
+                    "quoted_attribute_value" => {
+                        let raw = self.text.get(part.byte_range()).unwrap_or("");
+                        value = raw.trim_matches(['"', '\'']).to_string();
+                    }
+                    _ => {}
+                }
+            }
+            match name.map(str::to_ascii_lowercase).as_deref() {
+                Some("id") => id = Some(value),
+                Some("class") => classes = value.split_whitespace().map(String::from).collect(),
+                _ => {}
+            }
+        }
+        (id, classes)
     }
 }
 
@@ -296,36 +413,76 @@ fn collapse(text: &str) -> Vec<char> {
     out
 }
 
-/// A character reference at the start of `text`, and its length in bytes.
+/// The named character references of Latin-1, from U+00A0 (`nbsp`) to U+00FF (`yuml`).
+const LATIN1: [&str; 96] = [
+    "nbsp", "iexcl", "cent", "pound", "curren", "yen", "brvbar", "sect", "uml", "copy", "ordf",
+    "laquo", "not", "shy", "reg", "macr", "deg", "plusmn", "sup2", "sup3", "acute", "micro",
+    "para", "middot", "cedil", "sup1", "ordm", "raquo", "frac14", "frac12", "frac34", "iquest",
+    "Agrave", "Aacute", "Acirc", "Atilde", "Auml", "Aring", "AElig", "Ccedil", "Egrave", "Eacute",
+    "Ecirc", "Euml", "Igrave", "Iacute", "Icirc", "Iuml", "ETH", "Ntilde", "Ograve", "Oacute",
+    "Ocirc", "Otilde", "Ouml", "times", "Oslash", "Ugrave", "Uacute", "Ucirc", "Uuml", "Yacute",
+    "THORN", "szlig", "agrave", "aacute", "acirc", "atilde", "auml", "aring", "aelig", "ccedil",
+    "egrave", "eacute", "ecirc", "euml", "igrave", "iacute", "icirc", "iuml", "eth", "ntilde",
+    "ograve", "oacute", "ocirc", "otilde", "ouml", "divide", "oslash", "ugrave", "uacute", "ucirc",
+    "uuml", "yacute", "thorn", "yuml",
+];
+
+/// Other named references common in pages.
+const NAMED: [(&str, char); 32] = [
+    ("amp", '&'),
+    ("lt", '<'),
+    ("gt", '>'),
+    ("quot", '"'),
+    ("apos", '\''),
+    ("ndash", '–'),
+    ("mdash", '—'),
+    ("lsquo", '\u{2018}'),
+    ("rsquo", '\u{2019}'),
+    ("sbquo", '\u{201a}'),
+    ("ldquo", '\u{201c}'),
+    ("rdquo", '\u{201d}'),
+    ("bdquo", '\u{201e}'),
+    ("dagger", '†'),
+    ("Dagger", '‡'),
+    ("bull", '•'),
+    ("hellip", '…'),
+    ("permil", '‰'),
+    ("prime", '′'),
+    ("lsaquo", '‹'),
+    ("rsaquo", '›'),
+    ("euro", '€'),
+    ("trade", '™'),
+    ("larr", '←'),
+    ("uarr", '↑'),
+    ("rarr", '→'),
+    ("darr", '↓'),
+    ("harr", '↔'),
+    ("minus", '−'),
+    ("le", '≤'),
+    ("ge", '≥'),
+    ("ne", '≠'),
+];
+
+/// A character reference at the start of `text`, and its length in bytes. An unknown name is
+/// not decoded, and an edit to its element is then refused rather than guessed.
 fn decode_entity(text: &str) -> Option<(char, usize)> {
-    let end = text[..text.len().min(12)].find(';')?;
-    let name = &text[1..end];
+    // References are short and ASCII up to their `;`, so look only at the first few characters.
+    let end = text
+        .char_indices()
+        .take(34)
+        .find(|(_, c)| *c == ';')
+        .map(|(i, _)| i)?;
+    let name = text.get(1..end)?;
     let c = if let Some(num) = name.strip_prefix('#') {
         let code = match num.strip_prefix(['x', 'X']) {
             Some(hex) => u32::from_str_radix(hex, 16).ok()?,
             None => num.parse().ok()?,
         };
         char::from_u32(code)?
+    } else if let Some(i) = LATIN1.iter().position(|n| *n == name) {
+        char::from_u32(0xa0 + i as u32)?
     } else {
-        match name {
-            "amp" => '&',
-            "lt" => '<',
-            "gt" => '>',
-            "quot" => '"',
-            "apos" => '\'',
-            "nbsp" => '\u{a0}',
-            "copy" => '©',
-            "mdash" => '—',
-            "ndash" => '–',
-            "hellip" => '…',
-            "rsquo" => '\u{2019}',
-            "lsquo" => '\u{2018}',
-            "rdquo" => '\u{201d}',
-            "ldquo" => '\u{201c}',
-            "pound" => '£',
-            "euro" => '€',
-            _ => return None,
-        }
+        NAMED.iter().find(|(n, _)| *n == name)?.1
     };
     Some((c, end + 1))
 }
@@ -385,6 +542,50 @@ mod tests {
             src.find(&path(&[("html", 1), ("body", 1), ("nav", 1)]))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn an_implied_last_step_is_not_its_parent() {
+        let page = "<table><tr><td>Cell</td></tr></table>";
+        let src = HtmlSource::parse(page).unwrap();
+        assert!(
+            src.find(&path(&[
+                ("html", 1),
+                ("body", 1),
+                ("table", 1),
+                ("tbody", 1)
+            ]))
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn signatures_and_paths_back_from_ranges() {
+        let src = HtmlSource::parse(PAGE).unwrap();
+        let p = src
+            .find(&path(&[("html", 1), ("body", 1), ("section", 1), ("p", 1)]))
+            .unwrap();
+        assert_eq!(p.tag, "p");
+        assert_eq!(p.classes, vec!["lede".to_string()]);
+        let sig = |tag: &str, id: &str, class: &str| Signature {
+            tag: tag.into(),
+            id: id.into(),
+            class: class.into(),
+        };
+        assert!(p.matches(&sig("P", "", "lede")));
+        assert!(p.matches(&sig("p", "", "lede loaded")));
+        assert!(!p.matches(&sig("p", "", "")));
+        assert!(!p.matches(&sig("div", "", "lede")));
+        assert!(!p.matches(&sig("p", "x", "lede")));
+        assert_eq!(
+            src.path_of(p.range.clone()),
+            Some(path(&[("html", 1), ("body", 1), ("section", 1), ("p", 1)]))
+        );
+        assert_eq!(src.path_of(p.range.start..p.range.end - 1), None);
+        let implied = "<h1>A</h1><p>B</p><p>C</p>";
+        let src = HtmlSource::parse(implied).unwrap();
+        let second = implied.find("<p>C").unwrap()..implied.len();
+        assert_eq!(src.path_of(second), Some(path(&[("p", 2)])));
     }
 
     #[test]
@@ -504,6 +705,31 @@ mod tests {
         assert!(has("<h1>Hi</h1>"));
         assert!(has("Just text"));
         assert!(has("<html><body><p>x</p></body></html>"));
+    }
+
+    #[test]
+    fn entities_next_to_multibyte_text_decode_without_panicking() {
+        // `ü` straddles byte 12 after `&amp;`, where a byte slice would cut it.
+        let page = "<p>Tom &amp;éèàü &eacute; &times; &rarr; 日本語</p>";
+        let src = HtmlSource::parse(page).unwrap();
+        let p = src
+            .find(&path(&[("html", 1), ("body", 1), ("p", 1)]))
+            .unwrap();
+        let (range, with) = text_edit(
+            page,
+            &p,
+            "Tom &éèàü é × → 日本語",
+            "Tom &éèàü é × → 日本語!",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            apply(page, range, &with),
+            "<p>Tom &amp;éèàü &eacute; &times; &rarr; 日本語!</p>"
+        );
+        assert_eq!(decode_entity("&amp;日本語"), Some(('&', 5)));
+        assert_eq!(decode_entity("&日本語;"), None);
+        assert_eq!(decode_entity("&unknown;"), None);
     }
 
     #[test]

@@ -3303,6 +3303,18 @@ mod tests {
         assert!(html_view.update_in(cx, |h, window, cx| h.undo_redo(false, window, cx)));
         assert_eq!(text(cx), page.replace("Pause or", "Pause, skip or"));
 
+        // A delete whose element does not match the source (a script shifted the positions)
+        // changes nothing.
+        let before = text(cx);
+        html_view.update_in(cx, |h, window, cx| {
+            h.receive(
+                r#"{"t":"delete","path":[["html",1],["body",1],["p",2]],"sig":{"tag":"div","id":"","class":""}}"#,
+                window,
+                cx,
+            )
+        });
+        assert_eq!(text(cx), before);
+
         // Delete removes the second paragraph's whole line.
         html_view.update_in(cx, |h, window, cx| {
             h.receive(
@@ -3311,11 +3323,22 @@ mod tests {
                 cx,
             )
         });
-        assert_eq!(
-            text(cx),
-            page.replace("Pause or", "Pause, skip or")
-                .replace("  <p>Gone</p>\r\n", "")
-        );
+        let deleted = page
+            .replace("Pause or", "Pause, skip or")
+            .replace("  <p>Gone</p>\r\n", "");
+        assert_eq!(text(cx), deleted);
+
+        // Once the text changed under the page's last edit (here, typing in Source), the
+        // page's ⌘Z no longer applies it at a stale offset.
+        editor.update_in(cx, |editor, window, cx| {
+            editor.state().update(cx, |state, cx| {
+                state.set_selected_range(0..0, cx);
+                state.insert("<!-- note -->", window, cx);
+            })
+        });
+        let typed = text(cx);
+        assert!(!html_view.update_in(cx, |h, window, cx| h.undo_redo(true, window, cx)));
+        assert_eq!(text(cx), typed);
     }
 
     #[gpui::test]

@@ -16,13 +16,33 @@ use anyhow::Result;
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{App, NativeView, Window};
 
+/// Where a navigation would load.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Target {
+    /// The page itself.
+    Main,
+    /// An iframe in the page.
+    Frame,
+    /// A new window, as `target="_blank"` asks for.
+    NewWindow,
+}
+
+/// A navigation the web view asks Margin about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Navigation {
+    pub url: String,
+    pub target: Target,
+    /// The person clicked a link. Scripts, redirects, form posts and meta refresh are not clicks.
+    pub clicked: bool,
+}
+
 /// What the page tells Margin. Sent from the web view's callbacks on the main thread.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WebEvent {
     /// A message the page posted with `window.ipc.postMessage`.
     Message(String),
-    /// The page tried to go to `url`, which is not the document itself. The web view stayed;
-    /// Margin decides what to open.
+    /// The person clicked a link to `url`, which is not the document itself. The web view
+    /// stayed; Margin decides what to open.
     Navigate(String),
     /// The document finished loading.
     Loaded,
@@ -50,16 +70,16 @@ impl WebView {
         cx: &mut App,
     ) -> Result<Self> {
         let document: Arc<Mutex<Option<String>>> = Arc::default();
-        let allow = {
+        let decide = {
             let document = document.clone();
             let events = events.clone();
-            move |url: &str| -> bool {
+            move |navigation: &Navigation| -> bool {
                 let current = document.lock().ok().and_then(|d| d.clone());
-                if is_same_document(url, current.as_deref()) {
-                    return true;
+                let (allow, report) = decide(navigation, current.as_deref());
+                if report {
+                    let _ = events.unbounded_send(WebEvent::Navigate(navigation.url.clone()));
                 }
-                let _ = events.unbounded_send(WebEvent::Navigate(url.to_string()));
-                false
+                allow
             }
         };
         #[cfg(target_os = "macos")]
@@ -70,7 +90,7 @@ impl WebView {
                 "(function(__marginPost){{{init_script}\n}})({});",
                 macos::POST_JS
             );
-            let (inner, native) = macos::Inner::new(&script, Box::new(allow), events, window, cx)?;
+            let (inner, native) = macos::Inner::new(&script, Box::new(decide), events, window, cx)?;
             Ok(Self {
                 inner,
                 native,
@@ -79,7 +99,7 @@ impl WebView {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (init_script, allow, events, window, cx, document);
+            let _ = (init_script, decide, events, window, cx, document);
             anyhow::bail!("this platform has no web view back end yet")
         }
     }
@@ -187,6 +207,23 @@ pub fn path_from_url(url: &str) -> Option<PathBuf> {
     String::from_utf8(out).ok().map(PathBuf::from)
 }
 
+/// Whether to let a navigation happen, and whether to tell Margin about it (a click on a link
+/// to somewhere else). The page never leaves its document: only Margin's own loads, a reload
+/// and a click on a link to a fragment of the page go through in the main frame. An iframe
+/// loads what it likes, inside the page.
+fn decide(navigation: &Navigation, document: Option<&str>) -> (bool, bool) {
+    let same = is_same_document(&navigation.url, document);
+    match navigation.target {
+        Target::Frame => (true, false),
+        Target::NewWindow => (false, navigation.clicked),
+        Target::Main if !navigation.clicked => (same, false),
+        // A click on a link to the page itself: scroll to a fragment, but never load the file
+        // from disk over unsaved edits.
+        Target::Main if same => (navigation.url.contains('#'), false),
+        Target::Main => (false, true),
+    }
+}
+
 /// Whether going to `url` keeps the web view on the document: the document itself, or a
 /// fragment of it, or the blank page a web view starts with.
 fn is_same_document(url: &str, document: Option<&str>) -> bool {
@@ -217,6 +254,62 @@ mod tests {
         assert_eq!(
             path_from_url("file:///a/b.html#top").as_deref(),
             Some(Path::new("/a/b.html"))
+        );
+    }
+
+    #[test]
+    fn only_clicks_leave_and_the_page_keeps_its_document() {
+        let doc = file_url(Path::new("/site/index.html"));
+        let nav = |url: &str, target, clicked| Navigation {
+            url: url.into(),
+            target,
+            clicked,
+        };
+        // Margin's own loads and reloads.
+        assert_eq!(
+            decide(&nav(&doc, Target::Main, false), Some(&doc)),
+            (true, false)
+        );
+        // A script or meta refresh sending the page elsewhere: refused, nothing opens.
+        let away = "https://example.com/";
+        assert_eq!(
+            decide(&nav(away, Target::Main, false), Some(&doc)),
+            (false, false)
+        );
+        assert_eq!(
+            decide(
+                &nav("file:///Applications/X.app", Target::Main, false),
+                Some(&doc)
+            ),
+            (false, false)
+        );
+        // An iframe loads in the page, and opens nothing.
+        assert_eq!(
+            decide(&nav(away, Target::Frame, false), Some(&doc)),
+            (true, false)
+        );
+        // A click on a link elsewhere, in the page or in a new window: reported, not loaded.
+        assert_eq!(
+            decide(&nav(away, Target::Main, true), Some(&doc)),
+            (false, true)
+        );
+        assert_eq!(
+            decide(&nav(away, Target::NewWindow, true), Some(&doc)),
+            (false, true)
+        );
+        assert_eq!(
+            decide(&nav(away, Target::NewWindow, false), Some(&doc)),
+            (false, false)
+        );
+        // A click on a link to the page itself: a fragment scrolls, the bare file does not load.
+        let frag = format!("{doc}#pricing");
+        assert_eq!(
+            decide(&nav(&frag, Target::Main, true), Some(&doc)),
+            (true, false)
+        );
+        assert_eq!(
+            decide(&nav(&doc, Target::Main, true), Some(&doc)),
+            (false, false)
         );
     }
 
