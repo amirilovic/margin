@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use super::actor::Command;
-use super::history::{agent_tile, kbd};
+use super::history::agent_tile;
 use super::{ChatPanel, PickerState};
 use crate::agents::{AgentHub, badge_for};
 use crate::theme::{self, Tokens};
@@ -92,7 +92,7 @@ impl ChatPanel {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         self.picker = Some(PickerState {
-            highlighted: 0,
+            highlighted: None,
             filter: String::new(),
             focus,
             agents_scroll: ScrollHandle::new(),
@@ -124,18 +124,21 @@ impl ChatPanel {
             .filter(|i| matches!(i, PickerItem::Agent { .. }))
             .count();
         if let Some(picker) = &mut self.picker {
-            picker.highlighted = ix.min(items.len().saturating_sub(1));
-            match items.get(picker.highlighted) {
-                Some(PickerItem::Agent { .. }) => {
-                    picker.agents_scroll.scroll_to_item(picker.highlighted)
-                }
-                Some(PickerItem::Model { .. }) => picker
-                    .models_scroll
-                    .scroll_to_item(picker.highlighted - agents),
+            let ix = ix.min(items.len().saturating_sub(1));
+            picker.highlighted = items.get(ix).cloned();
+            match items.get(ix) {
+                Some(PickerItem::Agent { .. }) => picker.agents_scroll.scroll_to_item(ix),
+                Some(PickerItem::Model { .. }) => picker.models_scroll.scroll_to_item(ix - agents),
                 _ => {}
             }
         }
         cx.notify();
+    }
+
+    /// Where the highlighted row is now, if it is still in the menu.
+    fn highlighted_index(&self, items: &[PickerItem]) -> Option<usize> {
+        let current = self.picker.as_ref()?.highlighted.as_ref()?;
+        items.iter().position(|i| i == current)
     }
 
     /// Highlights the agent with registry id `agent`, for tests and keys.
@@ -159,19 +162,25 @@ impl ChatPanel {
         let first_model = items
             .iter()
             .position(|i| matches!(i, PickerItem::Model { .. }));
-        let agents = items
-            .iter()
-            .filter(|i| matches!(i, PickerItem::Agent { .. }))
-            .count();
-        self.highlight(first_model.unwrap_or(agents), cx);
+        match first_model {
+            Some(ix) => self.highlight(ix, cx),
+            // Nothing matches: nothing is highlighted, and Return does nothing.
+            None => {
+                if let Some(picker) = &mut self.picker {
+                    picker.highlighted = None;
+                }
+                cx.notify();
+            }
+        }
     }
 
     /// Picks the highlighted row.
     pub fn apply_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ix) = self.picker.as_ref().map(|p| p.highlighted) else {
+        let items = self.picker_items(cx);
+        let Some(ix) = self.highlighted_index(&items) else {
             return;
         };
-        let item = self.picker_items(cx).get(ix).cloned();
+        let item = items.get(ix).cloned();
         self.choose(item, window, cx);
     }
 
@@ -232,12 +241,10 @@ impl ChatPanel {
     }
 
     fn on_picker_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let count = self.picker_items(cx).len();
-        let Some((current, filter)) = self
-            .picker
-            .as_ref()
-            .map(|p| (p.highlighted, p.filter.clone()))
-        else {
+        let items = self.picker_items(cx);
+        let count = items.len();
+        let current = self.highlighted_index(&items);
+        let Some(filter) = self.picker.as_ref().map(|p| p.filter.clone()) else {
             return;
         };
         let keystroke = &event.keystroke;
@@ -245,9 +252,16 @@ impl ChatPanel {
             && !keystroke.modifiers.control
             && !keystroke.modifiers.alt;
         match keystroke.key.as_str() {
-            "up" if current > 0 => self.highlight(current - 1, cx),
-            "down" if current + 1 < count => self.highlight(current + 1, cx),
-            "up" | "down" => {}
+            "up" => match current {
+                Some(c) if c > 0 => self.highlight(c - 1, cx),
+                None if count > 0 => self.highlight(count - 1, cx),
+                _ => {}
+            },
+            "down" => match current {
+                Some(c) if c + 1 < count => self.highlight(c + 1, cx),
+                None if count > 0 => self.highlight(0, cx),
+                _ => {}
+            },
             "enter" => self.apply_picker(window, cx),
             "escape" => self.close_picker(window, cx),
             "backspace" if self.model_filter_shown() && !filter.is_empty() => {
@@ -275,8 +289,9 @@ impl ChatPanel {
         let mut agent_rows = Vec::new();
         let mut model_rows = Vec::new();
         for (ix, item) in items.iter().enumerate() {
-            let highlighted = ix == picker.highlighted;
+            let highlighted = picker.highlighted.as_ref() == Some(item);
             let chosen = item.clone();
+            let hovered = item.clone();
             let row =
                 match item {
                     PickerItem::Agent { id, name } => {
@@ -293,10 +308,10 @@ impl ChatPanel {
                     PickerItem::Settings => continue,
                 }
                 .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                    if this.picker.as_ref().is_some_and(|p| p.highlighted != ix) {
-                        if let Some(p) = &mut this.picker {
-                            p.highlighted = ix;
-                        }
+                    if let Some(p) = &mut this.picker
+                        && p.highlighted.as_ref() != Some(&hovered)
+                    {
+                        p.highlighted = Some(hovered.clone());
                         cx.notify();
                     }
                 }))
@@ -309,7 +324,6 @@ impl ChatPanel {
                 _ => model_rows.push(row),
             }
         }
-        let settings_ix = items.len().saturating_sub(1);
         let agent_name = self
             .agent
             .as_deref()
@@ -389,16 +403,15 @@ impl ChatPanel {
                 menu_row(
                     ("picker-settings", 0),
                     false,
-                    picker.highlighted == settings_ix,
+                    picker.highlighted == Some(PickerItem::Settings),
                     &t,
                 )
                 .child("Agent settings…")
-                .child(div().ml_auto().child(kbd("⌘,", &t)))
                 .on_mouse_move(cx.listener(move |this, _, _, cx| {
                     if let Some(p) = &mut this.picker
-                        && p.highlighted != settings_ix
+                        && p.highlighted != Some(PickerItem::Settings)
                     {
-                        p.highlighted = settings_ix;
+                        p.highlighted = Some(PickerItem::Settings);
                         cx.notify();
                     }
                 }))

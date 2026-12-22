@@ -217,16 +217,22 @@ impl Settings {
 
     /// Reads the settings. A missing or unreadable file gives the defaults.
     pub fn load(dir: &Path) -> Self {
+        Self::read(dir).unwrap_or_else(|err| {
+            log::warn!("ignoring {}: {err:#}", Self::path(dir).display());
+            Self::default()
+        })
+    }
+
+    /// Reads the settings. A missing file gives the defaults; a file that is not a JSON object
+    /// is an error, so a half-written or mistyped file does not reset anything.
+    pub fn read(dir: &Path) -> Result<Self> {
         let path = Self::path(dir);
         match std::fs::read(&path) {
-            Ok(bytes) => match serde_json::from_slice::<Map<String, Value>>(&bytes) {
-                Ok(map) => Self::from_map(map),
-                Err(err) => {
-                    log::warn!("ignoring {}: {err}", path.display());
-                    Self::default()
-                }
-            },
-            Err(_) => Self::default(),
+            Ok(bytes) => Ok(Self::from_map(
+                serde_json::from_slice::<Map<String, Value>>(&bytes)?,
+            )),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(err) => Err(err.into()),
         }
     }
 
@@ -234,10 +240,24 @@ impl Settings {
     /// too.
     pub fn save(&self, dir: &Path) -> Result<()> {
         let path = Self::path(dir);
-        let mut map = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Map<String, Value>>(&bytes).ok())
-            .unwrap_or_default();
+        let mut map = match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<Map<String, Value>>(&bytes) {
+                Ok(map) => map,
+                Err(_) => {
+                    // Keep what the person wrote before replacing a file Margin cannot read.
+                    let backup = path.with_extension("json.bak");
+                    std::fs::copy(&path, &backup)
+                        .with_context(|| format!("backing up {}", path.display()))?;
+                    log::warn!(
+                        "{} was not valid JSON; kept it as {}",
+                        path.display(),
+                        backup.display()
+                    );
+                    Map::new()
+                }
+            },
+            Err(_) => Map::new(),
+        };
         for key in KNOWN {
             map.remove(key);
         }
@@ -334,7 +354,10 @@ pub fn reload(cx: &mut App) {
     let Some(store) = cx.try_global::<SettingsStore>() else {
         return;
     };
-    let fresh = Settings::load(&store.dir);
+    // A file that does not parse (mid-write, or a typo) changes nothing.
+    let Ok(fresh) = Settings::read(&store.dir) else {
+        return;
+    };
     if fresh != store.settings {
         cx.global_mut::<SettingsStore>().settings = fresh;
     }
@@ -353,9 +376,11 @@ pub fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
         return;
     }
     let store = cx.global_mut::<SettingsStore>();
-    let mut next = store.settings.clone();
+    // Start from the file when it reads, so an edit the watcher has not delivered yet survives.
+    let base = Settings::read(&store.dir).unwrap_or_else(|_| store.settings.clone());
+    let mut next = base.clone();
     change(&mut next);
-    if next == store.settings {
+    if next == store.settings && next == base {
         return;
     }
     if let Err(err) = next.save(&store.dir) {
@@ -406,6 +431,18 @@ mod tests {
         settings.save(dir.path())?;
         let raw: Value = serde_json::from_slice(&std::fs::read(Settings::path(dir.path()))?)?;
         assert_eq!(raw["zoom"], Value::from(1.5));
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_that_does_not_parse_is_backed_up_before_a_save() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(Settings::path(dir.path()), b"{ \"zoom\": 1.5, oops")?;
+        assert!(Settings::read(dir.path()).is_err());
+        Settings::default().save(dir.path())?;
+        let backup = std::fs::read(dir.path().join("settings.json.bak"))?;
+        assert_eq!(backup, b"{ \"zoom\": 1.5, oops");
+        assert!(Settings::read(dir.path()).is_ok());
         Ok(())
     }
 

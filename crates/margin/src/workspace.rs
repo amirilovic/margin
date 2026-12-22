@@ -2311,6 +2311,7 @@ impl Render for MarginWindow {
             .and_then(|ix| self.tabs.get(ix))
             .is_some_and(|tab| tab.path.is_some() && (tab.is_dirty(cx) || tab.disk_changed));
         let t = theme::tokens(cx).clone();
+        let settings_open = self.settings_dialog.is_some();
         // Presentation mode shows only the presenting editor, filling the window.
         let presenting = self
             .presenting
@@ -2346,15 +2347,49 @@ impl Render for MarginWindow {
             .text_size(px(13.))
             .line_height(px(18.))
             .when(self.resizing_chat, |this| this.cursor_col_resize())
-            .on_action(cx.listener(|this, _: &OpenFile, window, cx| this.prompt_open(window, cx)))
-            .on_action(
-                cx.listener(|this, _: &NewFile, window, cx| this.toggle_new_file_menu(window, cx)),
-            )
+            // While Settings is open, the window's own shortcuts wait: ⌘W, ⌘S or ⌘1 typed in the
+            // dialog must not act on the tab behind it.
+            .when(!settings_open, |this| {
+                this.on_action(
+                    cx.listener(|this, _: &OpenFile, window, cx| this.prompt_open(window, cx)),
+                )
+                .on_action(cx.listener(|this, _: &NewFile, window, cx| {
+                    this.toggle_new_file_menu(window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &ToggleHistory, _, cx| this.toggle_history(cx)))
+                .on_action(
+                    cx.listener(|this, _: &ActivateTab1, w, cx| this.activate_number(1, w, cx)),
+                )
+                .on_action(
+                    cx.listener(|this, _: &ActivateTab2, w, cx| this.activate_number(2, w, cx)),
+                )
+                .on_action(
+                    cx.listener(|this, _: &ActivateTab3, w, cx| this.activate_number(3, w, cx)),
+                )
+                .on_action(
+                    cx.listener(|this, _: &ActivateTab4, w, cx| this.activate_number(4, w, cx)),
+                )
+                .on_action(
+                    cx.listener(|this, _: &ActivateTab5, w, cx| this.activate_number(5, w, cx)),
+                )
+                .on_action(
+                    cx.listener(|this, _: &ActivateTab6, w, cx| this.activate_number(6, w, cx)),
+                )
+                .on_action(
+                    cx.listener(|this, _: &ActivateTab7, w, cx| this.activate_number(7, w, cx)),
+                )
+                .on_action(
+                    cx.listener(|this, _: &ActivateTab8, w, cx| this.activate_number(8, w, cx)),
+                )
+                .on_action(
+                    cx.listener(|this, _: &ActivateTab9, w, cx| this.activate_number(9, w, cx)),
+                )
+            })
             .on_action(cx.listener(|this, _: &NewMarkdownFile, window, cx| {
                 this.new_markdown_file(window, cx)
             }))
             // Only with a tab open, so the menu items are disabled without one.
-            .when(has_tab, |this| {
+            .when(has_tab && !settings_open, |this| {
                 this.on_action(
                     cx.listener(|this, _: &Save, window, cx| this.save_active(false, window, cx)),
                 )
@@ -2425,19 +2460,9 @@ impl Render for MarginWindow {
                 this.open_paths(vec![menus::help_path()], window, cx)
             }))
             .on_action(cx.listener(|this, _: &Quit, window, cx| this.quit(window, cx)))
-            .on_action(cx.listener(|this, _: &ToggleHistory, _, cx| this.toggle_history(cx)))
             .on_action(cx.listener(|this, _: &RemoveExtension, window, cx| {
                 this.prompt_remove_extension(window, cx)
             }))
-            .on_action(cx.listener(|this, _: &ActivateTab1, w, cx| this.activate_number(1, w, cx)))
-            .on_action(cx.listener(|this, _: &ActivateTab2, w, cx| this.activate_number(2, w, cx)))
-            .on_action(cx.listener(|this, _: &ActivateTab3, w, cx| this.activate_number(3, w, cx)))
-            .on_action(cx.listener(|this, _: &ActivateTab4, w, cx| this.activate_number(4, w, cx)))
-            .on_action(cx.listener(|this, _: &ActivateTab5, w, cx| this.activate_number(5, w, cx)))
-            .on_action(cx.listener(|this, _: &ActivateTab6, w, cx| this.activate_number(6, w, cx)))
-            .on_action(cx.listener(|this, _: &ActivateTab7, w, cx| this.activate_number(7, w, cx)))
-            .on_action(cx.listener(|this, _: &ActivateTab8, w, cx| this.activate_number(8, w, cx)))
-            .on_action(cx.listener(|this, _: &ActivateTab9, w, cx| this.activate_number(9, w, cx)))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 if this.resizing_chat {
                     let x = event.position.x.as_f32();

@@ -1226,6 +1226,14 @@ fn settings_apply_at_once_and_are_saved(cx: &mut TestAppContext) {
         Section::Appearance
     );
 
+    // ⌘W and ⌘S typed in the dialog do not reach the tab behind it.
+    for action in [
+        Box::new(crate::workspace::CloseTab) as Box<dyn gpui::Action>,
+        Box::new(Save),
+    ] {
+        assert!(!cx.update(|window, cx| window.is_action_available(action.as_ref(), cx)));
+    }
+
     dialog.update(cx, |d, cx| d.set_theme(ThemeChoice::Dark, cx));
     cx.run_until_parked();
     assert!(cx.update(|_, cx| theme::tokens(cx).is_dark()));
@@ -1442,6 +1450,12 @@ fn the_agent_menu_lists_agents_and_models_and_opens_settings(cx: &mut TestAppCon
     };
     cx.update(|_, cx| chat.update(cx, |c, cx| c.set_picker_filter("smart", cx)));
     assert_eq!(models_named(cx), 1);
+    // A filter that matches nothing highlights nothing, and Return does nothing.
+    cx.update(|_, cx| chat.update(cx, |c, cx| c.set_picker_filter("zzz", cx)));
+    assert_eq!(models_named(cx), 0);
+    cx.simulate_keystrokes("enter");
+    assert!(chat.read_with(cx, |c, _| c.picker_open()));
+    assert!(settings_dialog(&view, cx).is_none());
     cx.update(|_, cx| chat.update(cx, |c, cx| c.set_picker_filter("", cx)));
     assert_eq!(models_named(cx), 2);
     cx.update(|window, cx| chat.update(cx, |c, cx| c.close_picker(window, cx)));

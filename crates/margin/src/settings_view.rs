@@ -72,6 +72,8 @@ pub struct SettingsDialog {
     agents_error: Option<String>,
     /// Whether the text size slider is being dragged.
     dragging_size: bool,
+    /// Ids in `agents.json`, read when the dialog opens and after it changes the file.
+    custom_ids: Vec<String>,
 }
 
 impl EventEmitter<SettingsDialogEvent> for SettingsDialog {}
@@ -107,6 +109,7 @@ impl SettingsDialog {
             sheet: None,
             agents_error: None,
             dragging_size: false,
+            custom_ids: Self::custom_agents(cx).into_iter().map(|a| a.id).collect(),
         }
     }
 
@@ -180,10 +183,9 @@ impl SettingsDialog {
     pub fn set_default_model(&mut self, model: Option<String>, cx: &mut Context<Self>) {
         let agent = AgentHub::global(cx).and_then(|h| h.default_agent(&settings::get(cx)));
         settings::update(cx, |s| {
-            // Pin the agent the model belongs to, so the pair stays together.
-            if s.default_agent.is_none() {
-                s.default_agent = agent;
-            }
+            // Pin the agent the model belongs to (the one the dropdown shows), so the pair stays
+            // together even when the saved default was hidden or removed.
+            s.default_agent = agent;
             s.default_model = model;
         });
         self.dropdown = None;
@@ -195,6 +197,11 @@ impl SettingsDialog {
         settings::update(cx, |s| {
             s.hidden_agents.retain(|a| a != &agent);
             if hidden {
+                // A hidden default no longer starts new files, and its model goes with it.
+                if s.default_agent.as_ref() == Some(&agent) {
+                    s.default_agent = None;
+                    s.default_model = None;
+                }
                 s.hidden_agents.push(agent);
             }
         });
@@ -398,9 +405,11 @@ impl SettingsDialog {
                 return;
             }
         };
-        let taken: Vec<String> = AgentHub::global(cx)
+        let mut taken: Vec<String> = AgentHub::global(cx)
             .map(|h| h.detected().iter().map(|a| a.spec.id.clone()).collect())
             .unwrap_or_default();
+        // agents.json may have gained entries since the list was detected.
+        taken.extend(agents.iter().map(|a| a.id.clone()));
         let id = editing
             .clone()
             .unwrap_or_else(|| CustomAgent::new_id(&name, &taken));
@@ -427,6 +436,7 @@ impl SettingsDialog {
         if cx.has_global::<AgentHub>() {
             cx.global_mut::<AgentHub>().refresh();
         }
+        self.custom_ids = agents.into_iter().map(|a| a.id).collect();
         self.sheet = None;
         cx.notify();
     }
@@ -439,6 +449,14 @@ impl SettingsDialog {
             agents.retain(|a| a.id != id);
             CustomAgent::save(&path, &agents)
         });
+        let removed = id.to_string();
+        settings::update(cx, |s| {
+            if s.default_agent.as_ref() == Some(&removed) {
+                s.default_agent = None;
+                s.default_model = None;
+            }
+        });
+        self.custom_ids = Self::custom_agents(cx).into_iter().map(|a| a.id).collect();
         self.agents_error = result
             .err()
             .map(|err| format!("Cannot change agents.json: {err:#}"));
@@ -450,7 +468,7 @@ impl SettingsDialog {
 
     fn agent_rows(&self, cx: &App) -> Vec<AgentRow> {
         let settings = settings::get(cx);
-        let custom: Vec<String> = Self::custom_agents(cx).into_iter().map(|a| a.id).collect();
+        let custom = &self.custom_ids;
         let detected: Vec<DetectedAgent> = AgentHub::global(cx)
             .map(|h| h.detected().to_vec())
             .unwrap_or_default();

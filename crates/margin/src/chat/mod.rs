@@ -170,8 +170,10 @@ pub struct SelectionChip {
 
 /// The agent menu while it is open.
 pub struct PickerState {
-    /// Index into [`ChatPanel::picker_items`].
-    pub highlighted: usize,
+    /// The highlighted row, kept as the row itself so it stays right when the models arrive
+    /// or the filter changes. `None` when nothing is highlighted, such as a filter that
+    /// matches no model.
+    pub highlighted: Option<PickerItem>,
     /// What the person typed to narrow a long model list.
     pub filter: String,
     pub focus: FocusHandle,
