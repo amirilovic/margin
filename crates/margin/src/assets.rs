@@ -44,7 +44,20 @@ pub const TRASH: &str = "icons/trash-2.svg";
 /// Lucide `maximize-2`, for opening a diagram large.
 pub const MAXIMIZE: &str = "icons/maximize-2.svg";
 
-const FILES: [(&str, &str); 15] = [
+/// Lucide `message-square`, for showing or hiding the chat.
+pub const CHAT: &str = "icons/message-square.svg";
+/// Lucide `search`, for the start screen's filter.
+pub const SEARCH: &str = "icons/search.svg";
+
+const FILES: [(&str, &str); 17] = [
+    (
+        CHAT,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/></svg>"#,
+    ),
+    (
+        SEARCH,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>"#,
+    ),
     (
         MAXIMIZE,
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/><path d="M9 21H3v-6"/></svg>"#,
@@ -143,6 +156,35 @@ const AGENT_LOGOS: [(&str, &str); 8] = [
     ),
 ];
 
+/// Lucide `download`, for installing an extension.
+pub const DOWNLOAD: &str = "icons/download.svg";
+/// Lucide `circle-arrow-up`, for updating an extension.
+pub const UPDATE: &str = "icons/circle-arrow-up.svg";
+/// Lucide `puzzle`, for Settings › Extensions.
+pub const PUZZLE: &str = "icons/puzzle.svg";
+/// Lucide `x`, for cancelling a download.
+pub const CLOSE: &str = "icons/x.svg";
+
+/// The icons of Settings › Extensions.
+const EXTENSION_ICONS: [(&str, &str); 4] = [
+    (
+        DOWNLOAD,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg>"#,
+    ),
+    (
+        UPDATE,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4"/><path d="M12 16V8"/></svg>"#,
+    ),
+    (
+        PUZZLE,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15.39 4.39a1 1 0 0 0 1.68-.474 2.5 2.5 0 1 1 3.014 3.015 1 1 0 0 0-.474 1.68l1.683 1.682a2.414 2.414 0 0 1 0 3.414L19.61 15.39a1 1 0 0 1-1.68-.474 2.5 2.5 0 1 0-3.014 3.015 1 1 0 0 1 .474 1.68l-1.683 1.682a2.414 2.414 0 0 1-3.414 0L8.61 19.61a1 1 0 0 0-1.68.474 2.5 2.5 0 1 1-3.014-3.015 1 1 0 0 0 .474-1.68l-1.683-1.682a2.414 2.414 0 0 1 0-3.414L4.39 8.61a1 1 0 0 1 1.68.474 2.5 2.5 0 1 0 3.014-3.015 1 1 0 0 1-.474-1.68l1.683-1.682a2.414 2.414 0 0 1 3.414 0z"/></svg>"#,
+    ),
+    (
+        CLOSE,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>"#,
+    ),
+];
+
 /// Margin's built-in assets.
 pub struct Assets;
 
@@ -152,6 +194,7 @@ impl AssetSource for Assets {
             .iter()
             .chain(crate::preview::ICONS.iter())
             .chain(AGENT_LOGOS.iter())
+            .chain(EXTENSION_ICONS.iter())
             .find(|(name, _)| *name == path)
             .map(|(_, svg)| Cow::Borrowed(svg.as_bytes())))
     }
@@ -161,6 +204,7 @@ impl AssetSource for Assets {
             .iter()
             .chain(crate::preview::ICONS.iter())
             .chain(AGENT_LOGOS.iter())
+            .chain(EXTENSION_ICONS.iter())
             .filter(|(name, _)| name.starts_with(path))
             .map(|(name, _)| SharedString::from(*name))
             .collect())

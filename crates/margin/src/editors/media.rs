@@ -44,6 +44,12 @@ enum Magic {
     Caf,
 }
 
+/// The file extensions the media preview shows, as [`media_kind`] accepts them.
+pub const PREVIEW_EXTENSIONS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "ico", "svg", "heic", "heif", "mp4",
+    "m4v", "mov", "m4a", "mp3", "aac", "wav", "aif", "aiff", "aifc", "flac", "caf",
+];
+
 /// The media kind of `path`, when its extension is one the preview shows and `head`, the file's
 /// first bytes, agrees.
 pub fn media_kind(path: &Path, head: &[u8]) -> Option<MediaKind> {

@@ -1504,3 +1504,78 @@ fn the_agent_menu_lists_agents_and_models_and_opens_settings(cx: &mut TestAppCon
         crate::settings_view::Section::Chat
     );
 }
+
+#[gpui::test]
+fn a_chat_without_an_agent_points_to_settings_and_starts_once_one_is_added(
+    cx: &mut TestAppContext,
+) {
+    use crate::settings_view::{Section, SheetStatus};
+    // No agents.json, and every built-in agent hidden: none can be used, whatever is installed
+    // on this Mac.
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    Settings {
+        hidden_agents: margin_agent::registry::builtin_agents()
+            .into_iter()
+            .map(|a| a.id)
+            .collect(),
+        ..Settings::default()
+    }
+    .save(&home)
+    .unwrap();
+    let (fake, cli) = agent_bins();
+    let shim = ShimCommand::new(cli.clone(), vec!["mcp-shim".into()]);
+    cx.executor().allow_parking();
+    let settings_home = home.clone();
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::settings::init(&settings_home, cx);
+        theme::apply(theme::Appearance::Light, cx);
+        workspace::bind_keys(cx);
+        let hub = AgentHub::new(&settings_home, shim).unwrap();
+        assert_eq!(hub.default_agent(&crate::settings::get(cx)), None);
+        hub.install(cx);
+    });
+    let md = dir.path().join("notes.md");
+    std::fs::write(&md, NOTES).unwrap();
+    let (view, cx) = open_window(cx, &home, vec![md]);
+    let chat = chat(&view, cx);
+    assert!(chat.read_with(cx, |c, cx| c.needs_agent_setup(cx)));
+
+    // The button opens Settings at Chat.
+    click(cx, "set-up-agent".into());
+    let dialog = settings_dialog(&view, cx).expect("Settings opened");
+    assert_eq!(dialog.read_with(cx, |d, _| d.section()), Section::Chat);
+
+    // Adding an agent there starts the chat with it, without reopening the file.
+    let state = dir.path().join("fake-state");
+    let env = format!("MARGIN_FAKE_AGENT_STATE={}", state.display());
+    let fake = fake.display().to_string();
+    cx.update(|window, cx| {
+        dialog.update(cx, |d, cx| {
+            d.open_sheet(None, window, cx);
+            d.fill_sheet("Added fake", &fake, "", &env, window, cx);
+            d.check_and_save(cx);
+        })
+    });
+    wait_for(cx, "the agent to be saved", |cx| {
+        dialog.read_with(cx, |d, _| {
+            assert!(
+                !matches!(d.sheet_status(), Some(SheetStatus::Failed(_))),
+                "the check failed"
+            );
+            d.sheet_status().is_none()
+        })
+    });
+    cx.update(|_, cx| dialog.update(cx, |d, cx| d.close(cx)));
+    assert_eq!(
+        chat.read_with(cx, |c, _| c.agent().map(str::to_string))
+            .as_deref(),
+        Some("added-fake")
+    );
+    assert!(!chat.read_with(cx, |c, cx| c.needs_agent_setup(cx)));
+    send(&chat, "hello", cx);
+    wait_idle(&chat, cx);
+    assert!(!agent_text(&chat, cx).is_empty());
+}

@@ -9,8 +9,12 @@
 //! checksums come from the catalog, so a catalog anyone on the network can change proves nothing.
 
 use std::collections::HashMap;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
@@ -100,7 +104,7 @@ impl CatalogEntry {
 impl Catalog {
     /// Reads the catalog at `url`.
     pub fn fetch(url: &str) -> Result<Self> {
-        let bytes = fetch(url, None).with_context(|| format!("reading the catalog at {url}"))?;
+        let bytes = fetch(url).with_context(|| format!("reading the catalog at {url}"))?;
         let mut catalog: Catalog = serde_json::from_slice(&bytes)
             .with_context(|| format!("parsing the catalog at {url}"))?;
         catalog.url = url.to_string();
@@ -192,18 +196,27 @@ fn file_path(url: &str) -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf8(out).ok()?))
 }
 
-/// The bytes at `url`. With `to`, they are written to that file instead and nothing is returned.
-fn fetch(url: &str, to: Option<&Path>) -> Result<Vec<u8>> {
+/// The bytes at `url`.
+fn fetch(url: &str) -> Result<Vec<u8>> {
     if let Some(path) = file_path(url) {
-        let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-        return match to {
-            Some(to) => {
-                std::fs::write(to, &bytes).with_context(|| format!("writing {}", to.display()))?;
-                Ok(Vec::new())
-            }
-            None => Ok(bytes),
-        };
+        return std::fs::read(&path).with_context(|| format!("reading {}", path.display()));
     }
+    let out = curl(url)?
+        .arg("--")
+        .arg(url)
+        .output()
+        .context("running curl")?;
+    if !out.status.success() {
+        bail!(
+            "downloading {url} failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(out.stdout)
+}
+
+/// curl for an `https://` URL, which refuses everything else, redirects included.
+fn curl(url: &str) -> Result<Command> {
     if !url.starts_with("https://") {
         bail!("Margin reads only file:// and https:// URLs, not {url}");
     }
@@ -211,17 +224,125 @@ fn fetch(url: &str, to: Option<&Path>) -> Result<Vec<u8>> {
     curl.args(["--fail", "--silent", "--show-error", "--location"])
         .args(["--proto", "=https", "--proto-redir", "=https"])
         .args(["--max-time", "600", "--connect-timeout", "20"]);
-    if let Some(to) = to {
-        curl.arg("--output").arg(to);
+    Ok(curl)
+}
+
+/// How far a download is, and whether the person cancelled it. Shared between the install
+/// running in the background and the views that show it.
+#[derive(Debug, Default)]
+pub struct Progress {
+    /// Bytes written so far.
+    pub done: AtomicU64,
+    /// The archive's size from the catalog, when it gives one.
+    pub total: Option<u64>,
+    cancelled: AtomicBool,
+    /// At most this many bytes a second, for tests and captures that need to see a download
+    /// in progress. `None` is as fast as the disk or network goes.
+    pub limit: Option<u64>,
+}
+
+/// The message of the error an install ends with when the person cancels it.
+pub const CANCELLED: &str = "Cancelled";
+
+impl Progress {
+    pub fn new(total: Option<u64>, limit: Option<u64>) -> Arc<Self> {
+        Arc::new(Self {
+            total,
+            limit,
+            ..Self::default()
+        })
     }
-    let out = curl.arg("--").arg(url).output().context("running curl")?;
-    if !out.status.success() {
-        bail!(
-            "downloading {url} failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
     }
-    Ok(if to.is_some() { Vec::new() } else { out.stdout })
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    pub fn done(&self) -> u64 {
+        self.done.load(Ordering::SeqCst)
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.is_cancelled() {
+            bail!(CANCELLED);
+        }
+        Ok(())
+    }
+}
+
+/// Whether `err` is the person cancelling, not a failure.
+pub fn is_cancelled(err: &anyhow::Error) -> bool {
+    err.chain().any(|e| e.to_string() == CANCELLED)
+}
+
+/// Writes the bytes at `url` to `to`, counting them in `progress` and stopping when it is
+/// cancelled.
+fn download(url: &str, to: &Path, progress: &Progress) -> Result<()> {
+    if let Some(path) = file_path(url) {
+        let mut from =
+            std::fs::File::open(&path).with_context(|| format!("reading {}", path.display()))?;
+        let mut out =
+            std::fs::File::create(to).with_context(|| format!("writing {}", to.display()))?;
+        let started = Instant::now();
+        let mut buf = vec![0u8; 256 * 1024];
+        loop {
+            progress.check()?;
+            let n = from
+                .read(&mut buf)
+                .with_context(|| format!("reading {}", path.display()))?;
+            if n == 0 {
+                break;
+            }
+            out.write_all(&buf[..n])
+                .with_context(|| format!("writing {}", to.display()))?;
+            let done = progress.done.fetch_add(n as u64, Ordering::SeqCst) + n as u64;
+            if let Some(limit) = progress.limit.filter(|l| *l > 0) {
+                let due = Duration::from_secs_f64(done as f64 / limit as f64);
+                if let Some(wait) = due.checked_sub(started.elapsed()) {
+                    std::thread::sleep(wait);
+                }
+            }
+        }
+        return Ok(());
+    }
+    let mut child = curl(url)?
+        .arg("--output")
+        .arg(to)
+        .arg("--")
+        .arg(url)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("running curl")?;
+    // curl writes the file as it downloads; its size is the progress.
+    let status = loop {
+        if progress.is_cancelled() {
+            child.kill().ok();
+            child.wait().ok();
+            bail!(CANCELLED);
+        }
+        if let Some(status) = child.try_wait().context("waiting for curl")? {
+            break status;
+        }
+        if let Ok(meta) = std::fs::metadata(to) {
+            progress.done.store(meta.len(), Ordering::SeqCst);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    if !status.success() {
+        let mut err = String::new();
+        if let Some(mut stderr) = child.stderr.take() {
+            stderr.read_to_string(&mut err).ok();
+        }
+        bail!("downloading {url} failed: {}", err.trim());
+    }
+    if let Ok(meta) = std::fs::metadata(to) {
+        progress.done.store(meta.len(), Ordering::SeqCst);
+    }
+    Ok(())
 }
 
 /// The lowercase hex sha256 of the file at `path`.
@@ -241,6 +362,26 @@ pub struct Installed {
     pub version: String,
     /// `<install dir>/<id>/<version>`.
     pub folder: PathBuf,
+    /// Bytes the folder takes on disk.
+    pub size: u64,
+}
+
+/// The bytes the files under `path` take, symlinks not followed.
+pub fn folder_size(path: &Path) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if !meta.is_dir() {
+        return meta.len();
+    }
+    std::fs::read_dir(path)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|e| folder_size(&e.path()))
+                .sum()
+        })
+        .unwrap_or(0)
 }
 
 /// Every extension installed in `dir` (`<support dir>/extensions`), one version each: the
@@ -272,6 +413,7 @@ pub fn installed(dir: &Path) -> Vec<Installed> {
                 id,
                 name,
                 version,
+                size: folder_size(&folder),
                 folder,
             }),
             Err(err) => log::warn!("skipping {}: {err:#}", folder.display()),
@@ -290,10 +432,36 @@ fn dir_name(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Compares dotted versions number by number, so 0.10.0 is above 0.9.0.
-fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
-    let parts = |v: &str| -> Vec<u64> { v.split('.').map(|p| p.parse().unwrap_or(0)).collect() };
-    parts(a).cmp(&parts(b)).then_with(|| a.cmp(b))
+/// Compares versions number by number, so 0.10.0 is above 0.9.0, and 0.21 equals 0.21.0. A
+/// pre-release (`1.0.0-beta`) is below its release; build metadata (`+3`) is ignored.
+pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let split = |v: &str| -> (Vec<u64>, Option<String>) {
+        let v = v.trim().trim_start_matches('v');
+        let v = v.split('+').next().unwrap_or(v);
+        let (core, pre) = match v.split_once('-') {
+            Some((core, pre)) => (core, Some(pre.to_string())),
+            None => (v, None),
+        };
+        let mut nums: Vec<u64> = core.split('.').map(|p| p.parse().unwrap_or(0)).collect();
+        while nums.len() > 1 && nums.last() == Some(&0) {
+            nums.pop();
+        }
+        (nums, pre)
+    };
+    let (an, ap) = split(a);
+    let (bn, bp) = split(b);
+    an.cmp(&bn).then_with(|| match (ap, bp) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(a), Some(b)) => compare_versions(&a, &b).then_with(|| a.cmp(&b)),
+    })
+}
+
+/// Whether `candidate` is a newer version than `current`.
+pub fn is_newer(candidate: &str, current: &str) -> bool {
+    compare_versions(candidate, current) == std::cmp::Ordering::Greater
 }
 
 #[derive(Deserialize)]
@@ -321,6 +489,17 @@ fn read_header(folder: &Path) -> Result<(String, String, String)> {
 /// the manifest and the executable, and only then moves it to `<id>/<version>`. A failure at any
 /// step leaves nothing installed. Blocking; run it off the main thread.
 pub fn install(catalog: &Catalog, entry: &CatalogEntry, dir: &Path) -> Result<Installed> {
+    install_with(catalog, entry, dir, &Progress::default())
+}
+
+/// [`install`], counting the download in `progress` and stopping, with nothing installed, when
+/// it is cancelled. Cancelling is checked up to the moment the folder moves into place.
+pub fn install_with(
+    catalog: &Catalog,
+    entry: &CatalogEntry,
+    dir: &Path,
+    progress: &Progress,
+) -> Result<Installed> {
     let archive = entry
         .archive()
         .with_context(|| format!("{} has no build for this Mac ({PLATFORM})", entry.name))?;
@@ -330,11 +509,18 @@ pub fn install(catalog: &Catalog, entry: &CatalogEntry, dir: &Path) -> Result<In
         .prefix(&format!(".install-{}-", entry.id))
         .tempdir_in(dir)
         .with_context(|| format!("creating a temporary folder in {}", dir.display()))?;
-    let download = staging.path().join("archive.tar.gz");
+    let archive_path = staging.path().join("archive.tar.gz");
     let url = catalog.resolve(&archive.url);
-    fetch(&url, Some(&download)).context("The download failed")?;
+    download(&url, &archive_path, progress).map_err(|err| {
+        if is_cancelled(&err) {
+            err
+        } else {
+            err.context("The download failed")
+        }
+    })?;
+    progress.check()?;
 
-    let actual = sha256_file(&download)?;
+    let actual = sha256_file(&archive_path)?;
     if !actual.eq_ignore_ascii_case(archive.sha256.trim()) {
         bail!(
             "The download's checksum does not match the catalog (expected {}, got {actual}). \
@@ -348,7 +534,7 @@ pub fn install(catalog: &Catalog, entry: &CatalogEntry, dir: &Path) -> Result<In
     // bsdtar refuses absolute paths and `..` in an archive unless told otherwise.
     let out = Command::new("/usr/bin/tar")
         .arg("-xzf")
-        .arg(&download)
+        .arg(&archive_path)
         .arg("-C")
         .arg(&unpacked)
         .output()
@@ -373,6 +559,7 @@ pub fn install(catalog: &Catalog, entry: &CatalogEntry, dir: &Path) -> Result<In
         bail!("The extension in the archive has no editors.");
     }
 
+    progress.check()?;
     let target = dir
         .join(safe_component(&id)?)
         .join(safe_component(&version)?);
@@ -389,6 +576,7 @@ pub fn install(catalog: &Catalog, entry: &CatalogEntry, dir: &Path) -> Result<In
         id,
         name,
         version,
+        size: folder_size(&target),
         folder: target,
     })
 }
@@ -413,6 +601,27 @@ pub fn remove(dir: &Path, id: &str) -> Result<()> {
             .with_context(|| format!("removing {}", folder.display()))?;
     }
     Ok(())
+}
+
+/// Removes every installed version of `id` but `keep`, after an update. Returns the versions
+/// it removed.
+pub fn remove_other_versions(dir: &Path, id: &str, keep: &str) -> Result<Vec<String>> {
+    let folder = dir.join(safe_component(id)?);
+    let mut removed = Vec::new();
+    let Ok(entries) = std::fs::read_dir(&folder) else {
+        return Ok(removed);
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        let name = dir_name(&path);
+        if name == keep || !path.is_dir() {
+            continue;
+        }
+        std::fs::remove_dir_all(&path).with_context(|| format!("removing {}", path.display()))?;
+        removed.push(name);
+    }
+    removed.sort_by(|a, b| compare_versions(a, b));
+    Ok(removed)
 }
 
 /// A human size: "4.8 MB".
@@ -615,7 +824,67 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         assert!(remove(dir.path(), "..").is_err());
-        assert!(fetch("http://example.com/index.json", None).is_err());
+        assert!(fetch("http://example.com/index.json").is_err());
+    }
+
+    #[test]
+    fn versions_compare_by_number() {
+        use std::cmp::Ordering::*;
+        for (a, b, order) in [
+            ("0.21.1", "0.21.0", Greater),
+            ("0.10.0", "0.9.0", Greater),
+            ("1.0.0", "0.99.99", Greater),
+            ("0.21", "0.21.0", Equal),
+            ("v1.2.0", "1.2.0", Equal),
+            ("1.0.0+3", "1.0.0", Equal),
+            ("1.0.0-beta", "1.0.0", Less),
+            ("1.0.0-beta.2", "1.0.0-beta.10", Less),
+            ("0.20.9", "0.21.0", Less),
+        ] {
+            assert_eq!(compare_versions(a, b), order, "{a} vs {b}");
+        }
+        assert!(is_newer("0.21.1", "0.21.0"));
+        assert!(!is_newer("0.21.0", "0.21.0"));
+        assert!(!is_newer("0.20.0", "0.21.0"));
+    }
+
+    #[test]
+    fn an_update_replaces_the_version_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let installs = dir.path().join("support/extensions");
+        let old_dir = dir.path().join("old");
+        let old = packed(&old_dir, "gridcraft", "0.21.0", true);
+        install(&old, &old.extensions[0], &installs).unwrap();
+        let new_dir = dir.path().join("new");
+        let new = packed(&new_dir, "gridcraft", "0.21.1", true);
+        let progress = Progress::new(new.extensions[0].archive().and_then(|a| a.size), None);
+        let done = install_with(&new, &new.extensions[0], &installs, &progress).unwrap();
+        // The download was counted, to the archive's size.
+        assert_eq!(Some(progress.done()), progress.total);
+        assert_eq!(done.folder, installs.join("gridcraft/0.21.1"));
+        assert!(done.size > 0);
+        // Both are there until the old one is removed; the newer one is loaded.
+        assert_eq!(installed(&installs)[0].version, "0.21.1");
+        assert!(installs.join("gridcraft/0.21.0").is_dir());
+        assert_eq!(
+            remove_other_versions(&installs, "gridcraft", "0.21.1").unwrap(),
+            vec!["0.21.0".to_string()]
+        );
+        assert!(!installs.join("gridcraft/0.21.0").exists());
+        assert_eq!(installed(&installs), vec![done]);
+    }
+
+    #[test]
+    fn a_cancelled_install_installs_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = packed(dir.path(), "gridcraft", "0.20.0", true);
+        let installs = dir.path().join("support/extensions");
+        let progress = Progress::new(None, None);
+        progress.cancel();
+        let err = install_with(&catalog, &catalog.extensions[0], &installs, &progress).unwrap_err();
+        assert!(is_cancelled(&err), "{err:#}");
+        assert!(installed(&installs).is_empty());
+        assert_eq!(std::fs::read_dir(&installs).unwrap().count(), 0);
     }
 
     #[test]

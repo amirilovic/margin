@@ -21,8 +21,9 @@ pub fn clipboard_markdown(plain: bool, cx: &App) -> Option<String> {
 }
 
 /// The HTML flavour on the general pasteboard, when it carries formatting worth keeping. Code
-/// editors put styled spans there too; those paste as their plain text.
-#[cfg(target_os = "macos")]
+/// editors put styled spans there too; those paste as their plain text. Tests use GPUI's own
+/// clipboard, so they never read the person's pasteboard.
+#[cfg(all(target_os = "macos", not(test)))]
 fn clipboard_html() -> Option<String> {
     use objc2_app_kit::{NSPasteboard, NSPasteboardTypeHTML};
     let pasteboard = NSPasteboard::generalPasteboard();
@@ -32,7 +33,7 @@ fn clipboard_html() -> Option<String> {
     has_formatting(&html).then_some(html)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(not(target_os = "macos"), test))]
 fn clipboard_html() -> Option<String> {
     None
 }

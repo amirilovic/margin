@@ -16,7 +16,7 @@ use gpui::SharedString;
 
 use crate::extensions::manifest::FileEditor;
 
-pub use media::{MediaKind, is_unplayable_media, media_kind};
+pub use media::{MediaKind, PREVIEW_EXTENSIONS, is_unplayable_media, media_kind};
 pub use text::{MarkdownMode, TextEditor, TextEditorEvent};
 
 /// The text a code editor should highlight, as a gpui-component language name.
@@ -126,6 +126,47 @@ impl EditorRegistry {
             });
         }
         self
+    }
+
+    /// Every entry as its id, the file extensions it claims and its kind, built-in ones first.
+    pub fn claims(&self) -> Vec<(SharedString, Vec<String>, EditorKind)> {
+        self.entries
+            .iter()
+            .map(|e| (e.id.clone(), e.extensions.clone(), e.kind))
+            .collect()
+    }
+
+    /// [`Self::resolve_claimed`], but the entry with id `prefer` wins when it claims `path`
+    /// too: the person's "Opens with" choice for the type.
+    pub fn resolve_preferred(
+        &self,
+        path: &Path,
+        bytes: Option<&[u8]>,
+        prefer: Option<&str>,
+    ) -> Option<EditorSpec> {
+        if let Some(prefer) = prefer {
+            let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let extension = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase);
+            let chosen = self.entries.iter().rev().find(|entry| {
+                entry.id == prefer
+                    && (entry.file_names.iter().any(|n| n == file_name)
+                        || extension
+                            .as_deref()
+                            .is_some_and(|ext| entry.extensions.iter().any(|e| e == ext)))
+            });
+            if let Some(entry) = chosen
+                && (!matches!(entry.kind, EditorKind::Text(_)) || bytes.is_none_or(is_text))
+            {
+                return Some(EditorSpec {
+                    id: entry.id.clone(),
+                    kind: entry.kind,
+                });
+            }
+        }
+        self.resolve_claimed(path, bytes)
     }
 
     /// Picks the editor for `path`. `bytes` is the file content when known;
@@ -282,6 +323,60 @@ mod tests {
         assert_eq!(
             registry.resolve(Path::new("a.md"), None).kind,
             EditorKind::Text(TextKind::Markdown)
+        );
+    }
+
+    #[test]
+    fn opens_with_picks_among_the_editors_for_a_type() {
+        let editor = |id: &str, ext: &str| {
+            Arc::new(FileEditor {
+                id: id.into(),
+                extension: id.split('.').next().unwrap_or(id).into(),
+                label: id.into(),
+                extensions: vec![ext.into()],
+                file_names: Vec::new(),
+                writes: Vec::new(),
+                executable: format!("bin/{id}").into(),
+                tools: Vec::new(),
+                create: Vec::new(),
+            })
+        };
+        let registry = EditorRegistry::builtin().with_extensions(&[
+            (0, editor("wordcraft.document", "rtf")),
+            (1, editor("rtfpad.editor", "rtf")),
+            (2, editor("mdpro.editor", "md")),
+        ]);
+        let path = Path::new("letter.rtf");
+        // Without a choice, the last one registered wins.
+        assert_eq!(
+            registry.resolve_preferred(path, None, None).map(|s| s.kind),
+            Some(EditorKind::Extension(1))
+        );
+        assert_eq!(
+            registry
+                .resolve_preferred(path, None, Some("wordcraft.document"))
+                .map(|s| s.kind),
+            Some(EditorKind::Extension(0))
+        );
+        // A choice that does not open the type, or is gone, falls back to the default.
+        assert_eq!(
+            registry
+                .resolve_preferred(path, None, Some("markdown"))
+                .map(|s| s.kind),
+            Some(EditorKind::Extension(1))
+        );
+        // A built-in can win back its type.
+        assert_eq!(
+            registry
+                .resolve_preferred(Path::new("a.md"), Some(b"# Hi"), Some("markdown"))
+                .map(|s| s.kind),
+            Some(EditorKind::Text(TextKind::Markdown))
+        );
+        assert_eq!(
+            registry
+                .resolve_preferred(Path::new("a.md"), Some(b"# Hi"), None)
+                .map(|s| s.kind),
+            Some(EditorKind::Extension(2))
         );
     }
 
