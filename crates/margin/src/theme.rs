@@ -7,6 +7,8 @@ use gpui::{App, Global, Hsla, Pixels, Rgba, SharedString, WindowAppearance, px, 
 use gpui_component::highlighter::HighlightTheme;
 use gpui_component::{Theme, ThemeMode};
 
+use crate::settings::{AccentChoice, ThemeChoice};
+
 /// Title bar and tab height.
 pub const TITLEBAR_HEIGHT: Pixels = px(38.);
 /// Default, minimum and maximum chat margin width.
@@ -23,6 +25,15 @@ pub enum Appearance {
 }
 
 impl Appearance {
+    /// The appearance for the Theme setting: Light or Dark as chosen, System as macOS is.
+    pub fn resolve(choice: ThemeChoice, appearance: WindowAppearance) -> Self {
+        match choice {
+            ThemeChoice::Light => Self::Light,
+            ThemeChoice::Dark => Self::Dark,
+            ThemeChoice::System => Self::from_window(appearance),
+        }
+    }
+
     /// The appearance to use for the system's `appearance`. `MARGIN_APPEARANCE`
     /// set to `light` or `dark` overrides it, for screenshots.
     pub fn from_window(appearance: WindowAppearance) -> Self {
@@ -63,6 +74,16 @@ pub struct Tokens {
     pub warn: Hsla,
     pub ui_font: SharedString,
     pub mono_font: SharedString,
+    /// Reading text, scaled by the Text size setting. `prose` is the Markdown body, `code` the
+    /// code and plain text editors, `chat` the messages and the composer. All are 14/21 at the
+    /// default size. The UI chrome stays at 13 and the `mono` font for cell values and key hints
+    /// at 12.5; neither scales.
+    pub prose_size: Pixels,
+    pub prose_line_height: Pixels,
+    pub code_size: Pixels,
+    pub code_line_height: Pixels,
+    pub chat_size: Pixels,
+    pub chat_line_height: Pixels,
 }
 
 impl Global for Tokens {}
@@ -116,6 +137,12 @@ impl Tokens {
             warn: hex(0xb25e00),
             ui_font: ".SystemUIFont".into(),
             mono_font: "Menlo".into(),
+            prose_size: px(14.),
+            prose_line_height: px(21.),
+            code_size: px(14.),
+            code_line_height: px(21.),
+            chat_size: px(14.),
+            chat_line_height: px(21.),
         }
     }
 
@@ -143,6 +170,12 @@ impl Tokens {
             warn: hex(0xffb340),
             ui_font: ".SystemUIFont".into(),
             mono_font: "Menlo".into(),
+            prose_size: px(14.),
+            prose_line_height: px(21.),
+            code_size: px(14.),
+            code_line_height: px(21.),
+            chat_size: px(14.),
+            chat_line_height: px(21.),
         }
     }
 
@@ -156,6 +189,137 @@ impl Tokens {
     pub fn is_dark(&self) -> bool {
         self.appearance == Appearance::Dark
     }
+
+    /// Scales the reading text by `scale` (the Text size over 14), keeping its ratios. Sizes
+    /// round to a half point and line heights to a whole one, so text stays crisp.
+    pub fn with_text_scale(mut self, scale: f32) -> Self {
+        let half = |v: f32| px((v * scale * 2.).round() / 2.);
+        let whole = |v: f32| px((v * scale).round());
+        self.prose_size = half(14.);
+        self.prose_line_height = whole(21.);
+        self.code_size = half(14.);
+        self.code_line_height = whole(21.);
+        self.chat_size = half(14.);
+        self.chat_line_height = whole(21.);
+        self
+    }
+
+    /// Uses `accent` for the focus ring, caret, selection, primary buttons, the active tab mark,
+    /// the selection chip and links. Blue keeps the exact values of `DESIGN.md`.
+    pub fn with_accent(mut self, accent: Accent) -> Self {
+        let dark = self.is_dark();
+        let (base, text) = match accent {
+            Accent::Blue if dark => (hex(0x0a84ff), hex(0x419cff)),
+            Accent::Blue => (hex(0x007aff), hex(0x0068da)),
+            other => {
+                let base = hex(other.hex(dark));
+                (base, accent_text(base, dark))
+            }
+        };
+        self.accent = base;
+        self.accent_text = text;
+        self.selection = base.opacity(if dark { 0.30 } else { 0.18 });
+        self.context = base.opacity(if dark { 0.24 } else { 0.14 });
+        self.context_line = base;
+        self
+    }
+}
+
+/// A resolved accent colour: the setting, with System replaced by the colour macOS uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Accent {
+    Blue,
+    Purple,
+    Pink,
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Graphite,
+}
+
+impl Accent {
+    /// The macOS accent colours, as AppKit draws controls with them.
+    pub fn hex(self, dark: bool) -> u32 {
+        match (self, dark) {
+            (Accent::Blue, false) => 0x007aff,
+            (Accent::Blue, true) => 0x0a84ff,
+            (Accent::Purple, false) => 0x953d96,
+            (Accent::Purple, true) => 0xa550a7,
+            (Accent::Pink, false) => 0xe0398d,
+            (Accent::Pink, true) => 0xf74f9e,
+            (Accent::Red, false) => 0xe0383e,
+            (Accent::Red, true) => 0xff5257,
+            (Accent::Orange, false) => 0xf7821b,
+            (Accent::Orange, true) => 0xf7821b,
+            (Accent::Yellow, false) => 0xffc600,
+            (Accent::Yellow, true) => 0xffc600,
+            (Accent::Green, false) => 0x62ba46,
+            (Accent::Green, true) => 0x62ba46,
+            (Accent::Graphite, false) => 0x8c8c8c,
+            (Accent::Graphite, true) => 0x8c8c8c,
+        }
+    }
+
+    /// The accent for a setting. System reads the accent set in System Settings; Multicolour
+    /// (no accent set) is blue.
+    pub fn resolve(choice: AccentChoice) -> Self {
+        match choice {
+            AccentChoice::System => system_accent(),
+            AccentChoice::Blue => Accent::Blue,
+            AccentChoice::Purple => Accent::Purple,
+            AccentChoice::Pink => Accent::Pink,
+            AccentChoice::Red => Accent::Red,
+            AccentChoice::Orange => Accent::Orange,
+            AccentChoice::Yellow => Accent::Yellow,
+            AccentChoice::Green => Accent::Green,
+            AccentChoice::Graphite => Accent::Graphite,
+        }
+    }
+}
+
+/// The accent colour set in System Settings › Appearance, from the global `AppleAccentColor`
+/// default: -1 graphite, 0 red, 1 orange, 2 yellow, 3 green, 4 blue, 5 purple, 6 pink, and no
+/// value for Multicolour.
+fn system_accent() -> Accent {
+    use objc2_core_foundation::{CFPreferencesGetAppIntegerValue, CFString};
+    let key = CFString::from_static_str("AppleAccentColor");
+    let mut exists: u8 = 0;
+    // SAFETY: both strings are valid CFStrings and `exists` outlives the call.
+    let value = unsafe {
+        CFPreferencesGetAppIntegerValue(
+            &key,
+            objc2_core_foundation::kCFPreferencesAnyApplication,
+            &mut exists,
+        )
+    };
+    if exists == 0 {
+        return Accent::Blue;
+    }
+    match value {
+        -1 => Accent::Graphite,
+        0 => Accent::Red,
+        1 => Accent::Orange,
+        2 => Accent::Yellow,
+        3 => Accent::Green,
+        5 => Accent::Purple,
+        6 => Accent::Pink,
+        _ => Accent::Blue,
+    }
+}
+
+/// Accent text on a tinted fill: darker than the accent in light, lighter in dark.
+fn accent_text(base: Hsla, dark: bool) -> Hsla {
+    let c = Rgba::from(base);
+    let (toward, amount) = if dark { (1., 0.25) } else { (0., 0.15) };
+    let mix = |v: f32| v + (toward - v) * amount;
+    Rgba {
+        r: mix(c.r),
+        g: mix(c.g),
+        b: mix(c.b),
+        a: 1.,
+    }
+    .into()
 }
 
 /// The popover shadow, the only shadow in the app:
@@ -186,10 +350,20 @@ fn mono_font_name(cx: &App) -> SharedString {
     }
 }
 
-/// Installs the tokens for `appearance` and projects them onto
-/// gpui-component's theme and syntax colours.
+/// Installs the tokens for the window's system `appearance` and the settings: the Theme setting
+/// picks light or dark (System follows `appearance`), and the accent and text size apply too.
+pub fn apply_for_window(appearance: WindowAppearance, cx: &mut App) {
+    let settings = crate::settings::get(cx);
+    apply(Appearance::resolve(settings.theme, appearance), cx);
+}
+
+/// Installs the tokens for `appearance`, with the accent and text size from the settings, and
+/// projects them onto gpui-component's theme and syntax colours.
 pub fn apply(appearance: Appearance, cx: &mut App) {
-    let mut tokens = Tokens::for_appearance(appearance);
+    let settings = crate::settings::get(cx);
+    let mut tokens = Tokens::for_appearance(appearance)
+        .with_accent(Accent::resolve(settings.accent))
+        .with_text_scale(settings.text_scale());
     tokens.mono_font = mono_font_name(cx);
     let mode = match appearance {
         Appearance::Light => ThemeMode::Light,
@@ -335,6 +509,23 @@ mod tests {
                 theme.name
             );
         }
+    }
+
+    #[test]
+    fn accent_and_text_scale_follow_the_settings() {
+        let purple = Tokens::dark().with_accent(Accent::Purple);
+        assert_eq!(Rgba::from(purple.accent), Rgba::from(hex(0xa550a7)));
+        assert_eq!(Rgba::from(purple.context_line), Rgba::from(hex(0xa550a7)));
+        assert!((Rgba::from(purple.selection).a - 0.30).abs() < 0.01);
+        let blue = Tokens::light().with_accent(Accent::Blue);
+        assert_eq!(Rgba::from(blue.accent_text), Rgba::from(hex(0x0068da)));
+        let big = Tokens::light().with_text_scale(18. / 14.);
+        assert_eq!(big.chat_size, px(18.));
+        assert_eq!(big.prose_line_height, px(27.));
+        assert_eq!(big.code_size, px(18.));
+        let default = Tokens::light().with_text_scale(1.);
+        assert_eq!(default.prose_size, px(14.));
+        assert_eq!(default.chat_line_height, px(21.));
     }
 
     #[test]
