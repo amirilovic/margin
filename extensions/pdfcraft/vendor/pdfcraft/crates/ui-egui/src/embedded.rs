@@ -47,6 +47,8 @@ const BLOCKED: &[&str] = &[
     "comment.export",
     "form.export_data",
     "measure.export",
+    // Makes a new document of the comments and shows it in place of the host's.
+    "comment.summarize",
     "doc.compare",
     "actions.wizard",
     "actions.distribution",
@@ -305,7 +307,7 @@ fn text_selection(view: &crate::DocView) -> Option<HostSelection> {
     Some(HostSelection {
         address: json!({ "page": page + 1, "find": text.lines().next().unwrap_or_default().trim() }),
         kind: "text",
-        label: format!("Page {} · \u{201c}{words}\u{201d}", page + 1),
+        label: format!("Page {} · \"{words}\"", page + 1),
         text: Some(text),
         page_rect: rect.map(|r| (page, r)),
         view_rect: rect.and_then(|r| on_screen(view, page, r)),

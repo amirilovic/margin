@@ -739,6 +739,12 @@ impl PdfCraftApp {
         let _ = ctx;
         let Some(mut p) = self.password_prompt.take() else { return };
         let Some(pw) = password.map(zeroize::Zeroizing::new) else {
+            // Margin's patch: embedded, the tab is the protected file, so the prompt stays until the password is given:
+            // with no Home there is nothing else to show.
+            if self.embedded && self.views.is_empty() {
+                self.password_prompt = Some(p);
+                return;
+            }
             // A cancelled recovery goes back on offer; its snapshot stays in the store and must
             // not attach itself to whatever document is unlocked next (#813).
             if let Some(meta) = p.recovered.take() {

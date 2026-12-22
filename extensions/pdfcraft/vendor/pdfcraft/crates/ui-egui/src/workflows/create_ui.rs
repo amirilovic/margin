@@ -110,6 +110,10 @@ impl PdfCraftApp {
 
     /// Open `bytes`, a PDF the app just made, as a new, unsaved tab called `name`.
     pub(crate) fn open_new_document(&mut self, name: &str, bytes: Arc<Vec<u8>>) -> Result<(), String> {
+        // Margin's patch: embedded, the tab shows the host's one document; nothing opens beside it.
+        if self.embedded && !self.views.is_empty() {
+            return Err(crate::embedded::refusal("file.open"));
+        }
         let id = self.session.open_new(name, bytes).map_err(|e| e.to_string())?;
         // The reading-colours preference is app-wide: the newly created document starts with it.
         self.session.set_reading_colors(id, self.reading_colors);

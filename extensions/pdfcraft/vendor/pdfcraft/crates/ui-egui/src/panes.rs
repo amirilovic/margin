@@ -305,6 +305,10 @@ impl PdfCraftApp {
     /// Show tab `index`'s document in `place` too (a second view of it), or bring forward the
     /// view of it already there.
     fn show_twin(&mut self, index: usize, place: Place) {
+        // Margin's patch: embedded, there is no split view.
+        if self.embedded {
+            return;
+        }
         let Some(view) = self.views.get(index) else { return };
         let id = view.id;
         if let Some(there) = self.views.iter().position(|v| v.id == id && v.pane.place == place) {

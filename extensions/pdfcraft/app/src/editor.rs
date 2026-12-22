@@ -107,7 +107,12 @@ impl Editor for PdfcraftEditor {
         };
         match result {
             Ok(()) => self.broken = false,
-            Err(why) => log::error!("reload failed: {why}"),
+            Err(why) => {
+                // What is on screen is not what Margin asked for: the tab shows unsaved changes, so
+                // the person sees it and a save writes what is shown, not a stale mix.
+                log::error!("reload failed: {why}");
+                self.failed = true;
+            }
         }
         self.ctx.request_repaint();
     }

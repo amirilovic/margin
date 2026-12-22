@@ -48,6 +48,7 @@ pub const NOT_FOR_AGENTS: &[&str] = &[
     "page_extract",
     "page_insert_file",
     "printers",
+    "doc_print",
     "printer_options",
     "print_color_profiles",
     "measure_export",
@@ -73,8 +74,21 @@ pub const NOT_FOR_AGENTS: &[&str] = &[
 /// writing one reaches files the tab does not own. (`path` is also a bookmark's position, a list
 /// of numbers, which is not a file.)
 const PATH_ARGS: &[&str] = &[
-    "path", "paths", "out", "out_dir", "output", "input", "inputs", "file", "files", "dir",
-    "folder", "source", "sources",
+    "path",
+    "paths",
+    "out",
+    "out_dir",
+    "output",
+    "input",
+    "inputs",
+    "file",
+    "files",
+    "dir",
+    "folder",
+    "source",
+    "sources",
+    "image",
+    "color_profile",
 ];
 
 /// The arguments of `def` that name files on disk.
@@ -297,6 +311,16 @@ fn check_steps(name: &str, args: &mut Map<String, Value>, doc: u64) -> Result<()
         if let Some(why) = tool.and_then(hidden) {
             return Err(format!("{id}: not available in Margin ({why})"));
         }
+        let params = step.get("params");
+        if let Some(arg) = tool.into_iter().flat_map(file_args).find(|arg| {
+            params
+                .and_then(|p| p.get(*arg))
+                .is_some_and(|v| !v.is_null())
+        }) {
+            return Err(format!(
+                "{id}: `{arg}` names a file, and Margin gives the editor no files but the open PDF"
+            ));
+        }
         if tool.is_some_and(takes_doc) {
             let params = step.entry("params").or_insert_with(|| json!({}));
             if let Some(params) = params.as_object_mut() {
@@ -398,6 +422,9 @@ mod tests {
         let mut batch = json!({"steps": [{"id": "page.rotate", "params": {"pages": [1], "degrees": 90}}, {"id": "export.docx"}]});
         let batch = batch.as_object_mut().unwrap_or_else(|| panic!("object"));
         assert!(check_steps("command_batch", batch, 1).is_err());
+        let mut ocr = json!({"id": "ocr.recognize", "params": {"output_mode": "editable", "out": "/tmp/x.pdf"}});
+        let ocr = ocr.as_object_mut().unwrap();
+        assert!(check_steps("command_run", ocr, 1).is_err());
         let mut rotate = json!({"id": "page.rotate", "params": {"pages": [1], "degrees": 90}});
         let rotate = rotate.as_object_mut().unwrap_or_else(|| panic!("object"));
         assert!(check_steps("command_run", rotate, 7).is_ok());

@@ -3551,7 +3551,7 @@
       "title": "List printer paper sizes"
     },
     {
-      "agent": true,
+      "agent": false,
       "annotations": {
         "destructiveHint": false,
         "readOnlyHint": false,
@@ -3734,6 +3734,9 @@
           },
           "paper": {
             "description": "A paper name (US Letter, A4…) or a size of its own such as 8.5x14in, 210x297mm, 10x15cm or 612x792pt (1 to 200 inches a side). The paper the document is laid out on determines the `media` option sent to the printer; any caller-supplied `media` option in `options` is replaced by this paper.",
+            "type": "string"
+          },
+          "path": {
             "type": "string"
           },
           "per_sheet": {
@@ -4074,10 +4077,6 @@
             "maximum": 1,
             "minimum": 0,
             "type": "number"
-          },
-          "image": {
-            "description": "Replace the picture with this file.",
-            "type": "string"
           },
           "index": {
             "minimum": 1,
