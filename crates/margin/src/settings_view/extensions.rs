@@ -1,0 +1,1006 @@
+//! Settings › Extensions: every extension in the catalog, with Install, Update and Remove, the
+//! built-in editors, and which editor opens a file type that more than one can open.
+//!
+//! The rows come from [`ExtensionHost`]: what is installed, what the catalog lists, and the
+//! installs running. Removing an extension that open tabs use goes through the window, which
+//! knows the tabs: the dialog emits [`SettingsDialogEvent::RemoveExtension`], and the window
+//! either removes it or asks back with [`SettingsDialog::ask_remove`].
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::Duration;
+
+use gpui::{
+    AnyElement, App, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Task, div, prelude::FluentBuilder, px,
+};
+use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+
+use super::{
+    SettingsDialog, SettingsDialogEvent, dropdown_button, error_box, hint, primary_button,
+    secondary_button,
+};
+use crate::editors::{EditorKind, EditorRegistry, PREVIEW_EXTENSIONS, TextKind};
+use crate::extensions::catalog::human_size;
+use crate::extensions::{ExtensionHost, InstallStatus};
+use crate::icons;
+use crate::settings;
+use crate::theme::{self, Tokens};
+
+/// The section's own state in the dialog.
+#[derive(Default)]
+pub struct ExtensionsState {
+    /// The remove prompt, while it is open.
+    remove: Option<RemovePrompt>,
+    /// Why the last remove failed, by extension id.
+    errors: BTreeMap<String, String>,
+    /// Redraws the rows while a download runs.
+    _poll: Option<Task<()>>,
+}
+
+/// "Remove WordCraft?": the extension and the tabs that show files in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemovePrompt {
+    pub id: String,
+    pub name: String,
+    pub tabs: Vec<String>,
+}
+
+/// One extension row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionRow {
+    pub id: String,
+    pub name: String,
+    /// The installed version, or the catalog's for one not installed.
+    pub version: String,
+    /// File extensions it opens, without the dot.
+    pub types: Vec<String>,
+    /// Bytes on disk when installed, the download's size when not.
+    pub size: Option<u64>,
+    pub installed: bool,
+    /// From the development folder (`MARGIN_EXTENSIONS_DIR`): it can't be changed here.
+    pub dev: bool,
+    /// The catalog's newer version, when there is one.
+    pub update: Option<String>,
+}
+
+/// A built-in editor: a name and the file types it opens.
+pub struct BuiltIn {
+    pub name: &'static str,
+    pub types: Vec<String>,
+}
+
+/// One editor that can open a file type, for "Opens with".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpensWithChoice {
+    /// The editor id saved in `opens_with`.
+    pub editor: String,
+    pub label: String,
+}
+
+/// A file type more than one editor opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpensWithRow {
+    /// Lowercase, without the dot.
+    pub ext: String,
+    pub choices: Vec<OpensWithChoice>,
+    /// The editor that opens the type now: the saved choice, or the default.
+    pub current: String,
+}
+
+/// Every extension: installed ones first by name, then the catalog's others in catalog order.
+pub fn extension_rows(cx: &App) -> Vec<ExtensionRow> {
+    let catalog = ExtensionHost::catalog(cx);
+    let editors = ExtensionHost::loaded_editors(cx);
+    let types_of = |id: &str| -> Vec<String> {
+        let mut types: Vec<String> = Vec::new();
+        for editor in editors.iter().filter(|e| e.extension == id) {
+            for ext in &editor.extensions {
+                if !types.contains(ext) {
+                    types.push(ext.clone());
+                }
+            }
+        }
+        if types.is_empty()
+            && let Some(entry) = catalog.as_ref().and_then(|c| c.get(id))
+        {
+            types = entry.extensions();
+        }
+        types
+    };
+    let mut rows: Vec<ExtensionRow> = Vec::new();
+    for ext in ExtensionHost::installed(cx) {
+        let update = catalog
+            .as_ref()
+            .and_then(|c| c.get(&ext.id))
+            .filter(|entry| crate::extensions::catalog::is_newer(&entry.version, &ext.version))
+            .map(|entry| entry.version.clone());
+        rows.push(ExtensionRow {
+            types: types_of(&ext.id),
+            dev: ExtensionHost::is_dev(&ext.id, cx),
+            id: ext.id,
+            name: ext.name,
+            version: ext.version,
+            size: Some(ext.size),
+            installed: true,
+            update,
+        });
+    }
+    // Extensions from the development folder, which are not installed but run.
+    let mut dev_ids: Vec<String> = editors
+        .iter()
+        .filter(|e| ExtensionHost::is_dev(&e.extension, cx))
+        .map(|e| e.extension.clone())
+        .collect();
+    dev_ids.dedup();
+    for id in dev_ids {
+        if rows.iter().any(|r| r.id == id) {
+            continue;
+        }
+        let entry = catalog.as_ref().and_then(|c| c.get(&id));
+        rows.push(ExtensionRow {
+            name: entry.map_or_else(|| id.clone(), |e| e.name.clone()),
+            version: String::new(),
+            types: types_of(&id),
+            size: None,
+            installed: true,
+            dev: true,
+            update: None,
+            id,
+        });
+    }
+    rows.sort_by_key(|r| r.name.to_lowercase());
+    if let Some(catalog) = &catalog {
+        for entry in &catalog.extensions {
+            if rows.iter().any(|r| r.id == entry.id) {
+                continue;
+            }
+            rows.push(ExtensionRow {
+                id: entry.id.clone(),
+                name: entry.name.clone(),
+                version: entry.version.clone(),
+                types: entry.extensions(),
+                size: entry.archive().and_then(|a| a.size),
+                installed: false,
+                dev: false,
+                update: None,
+            });
+        }
+    }
+    rows
+}
+
+/// The built-in editors, in the order the section lists them.
+pub fn built_in_editors() -> Vec<BuiltIn> {
+    let mut markdown = Vec::new();
+    let mut html = Vec::new();
+    let mut code = Vec::new();
+    for (_, exts, kind) in EditorRegistry::builtin().claims() {
+        match kind {
+            EditorKind::Text(TextKind::Markdown) => markdown.extend(exts),
+            EditorKind::Text(TextKind::Html) => html.extend(exts),
+            EditorKind::Text(_) => code.extend(exts),
+            _ => {}
+        }
+    }
+    vec![
+        BuiltIn {
+            name: "Markdown",
+            types: markdown,
+        },
+        BuiltIn {
+            name: "HTML",
+            types: html,
+        },
+        BuiltIn {
+            name: "Code",
+            types: code,
+        },
+        BuiltIn {
+            name: "Plain text",
+            types: vec!["txt".into()],
+        },
+        BuiltIn {
+            name: "Media preview",
+            types: PREVIEW_EXTENSIONS.iter().map(|e| e.to_string()).collect(),
+        },
+    ]
+}
+
+/// The file types more than one editor opens, with the editors that can and the one that does
+/// now. Built-in editors, the media preview and loaded extension editors count.
+pub fn opens_with_rows(cx: &App) -> Vec<OpensWithRow> {
+    let host_editors = ExtensionHost::editors(cx);
+    let registry = EditorRegistry::builtin().with_extensions(&host_editors);
+    let names: BTreeMap<String, String> = ExtensionHost::installed(cx)
+        .into_iter()
+        .map(|i| (i.id, i.name))
+        .chain(
+            ExtensionHost::catalog(cx)
+                .map(|c| {
+                    c.extensions
+                        .iter()
+                        .map(|e| (e.id.clone(), e.name.clone()))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default(),
+        )
+        .collect();
+    let mut by_type: BTreeMap<String, Vec<OpensWithChoice>> = BTreeMap::new();
+    let mut add = |ext: &str, editor: &str, label: String| {
+        let choices = by_type.entry(ext.to_string()).or_default();
+        if !choices.iter().any(|c| c.editor == editor) {
+            choices.push(OpensWithChoice {
+                editor: editor.to_string(),
+                label,
+            });
+        }
+    };
+    for (id, exts, kind) in registry.claims() {
+        let label = match kind {
+            EditorKind::Text(TextKind::Markdown) => "Markdown".to_string(),
+            EditorKind::Text(TextKind::Html) => "HTML".to_string(),
+            EditorKind::Text(_) => "Code".to_string(),
+            EditorKind::Extension(index) => match ExtensionHost::editor(index, cx) {
+                Some(editor) => names
+                    .get(&editor.extension)
+                    .cloned()
+                    .unwrap_or_else(|| editor.label.clone()),
+                None => continue,
+            },
+            _ => continue,
+        };
+        for ext in exts {
+            add(&ext, &id, label.clone());
+        }
+    }
+    for ext in PREVIEW_EXTENSIONS {
+        add(ext, "preview", "Media preview".to_string());
+    }
+    let saved = settings::get(cx);
+    by_type
+        .into_iter()
+        .filter(|(_, choices)| choices.len() > 1)
+        .map(|(ext, choices)| {
+            let path = format!("file.{ext}");
+            let default = registry
+                .resolve_claimed(Path::new(&path), None)
+                .map_or_else(|| "preview".to_string(), |s| s.id.to_string());
+            let current = saved
+                .opens_with(&ext)
+                .filter(|chosen| choices.iter().any(|c| c.editor == *chosen))
+                .map_or(default, str::to_string);
+            OpensWithRow {
+                ext,
+                choices,
+                current,
+            }
+        })
+        .collect()
+}
+
+/// "Downloading 12 of 58 MB".
+pub fn progress_label(done: u64, total: Option<u64>) -> String {
+    let mb = |b: u64| b as f64 / 1_000_000.0;
+    match total {
+        Some(total) if done >= total => "Installing…".to_string(),
+        Some(total) if total >= 1_000_000 => {
+            format!("Downloading {:.0} of {:.0} MB", mb(done), mb(total))
+        }
+        Some(total) => format!(
+            "Downloading {} of {} KB",
+            done.div_ceil(1000),
+            total.div_ceil(1000)
+        ),
+        None => format!("Downloading {}", human_size(done)),
+    }
+}
+
+impl SettingsDialog {
+    /// Redraws when the extensions or the catalog change, and reads the catalog again, so the
+    /// section shows updates published since Margin started.
+    pub(super) fn watch_extensions(cx: &mut Context<Self>) {
+        cx.observe_global::<ExtensionHost>(|_, cx| cx.notify())
+            .detach();
+        ExtensionHost::check_catalog(cx);
+    }
+
+    /// Installs catalog extension `id`, or updates it to the catalog's version when it is
+    /// installed. The row shows progress until it ends.
+    pub fn install_extension(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.extensions.errors.remove(id);
+        ExtensionHost::clear_failure(id, cx);
+        drop(ExtensionHost::install(id, cx));
+        self.poll_progress(cx);
+        cx.notify();
+    }
+
+    /// Updates every installed extension the catalog has a newer version of.
+    pub fn update_all_extensions(&mut self, cx: &mut Context<Self>) {
+        for (installed, _) in ExtensionHost::updates(cx) {
+            if ExtensionHost::install_status(&installed.id, cx) != Some(InstallStatus::Installing) {
+                self.install_extension(&installed.id, cx);
+            }
+        }
+    }
+
+    pub fn cancel_extension_install(&mut self, id: &str, cx: &mut Context<Self>) {
+        ExtensionHost::cancel_install(id, cx);
+        cx.notify();
+    }
+
+    /// Asks the window to remove extension `id`. It removes it at once when no tab uses it,
+    /// and otherwise calls [`Self::ask_remove`].
+    pub fn request_remove_extension(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.extensions.errors.remove(id);
+        cx.emit(SettingsDialogEvent::RemoveExtension {
+            id: id.to_string(),
+            confirmed: false,
+        });
+    }
+
+    /// Shows the remove prompt for extension `id`, which the tabs `tabs` use.
+    pub fn ask_remove(&mut self, id: &str, tabs: Vec<String>, cx: &mut Context<Self>) {
+        let name = extension_rows(cx)
+            .into_iter()
+            .find(|r| r.id == id)
+            .map_or_else(|| id.to_string(), |r| r.name);
+        self.extensions.remove = Some(RemovePrompt {
+            id: id.to_string(),
+            name,
+            tabs,
+        });
+        cx.notify();
+    }
+
+    pub fn remove_prompt(&self) -> Option<&RemovePrompt> {
+        self.extensions.remove.as_ref()
+    }
+
+    /// "Remove" in the prompt.
+    pub fn confirm_remove(&mut self, cx: &mut Context<Self>) {
+        if let Some(prompt) = self.extensions.remove.take() {
+            cx.emit(SettingsDialogEvent::RemoveExtension {
+                id: prompt.id,
+                confirmed: true,
+            });
+        }
+        cx.notify();
+    }
+
+    pub(super) fn cancel_remove(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.extensions.remove.take().is_some();
+        cx.notify();
+        open
+    }
+
+    /// The window could not remove extension `id`; the row says why.
+    pub fn remove_failed(&mut self, id: &str, message: String, cx: &mut Context<Self>) {
+        self.extensions.errors.insert(id.to_string(), message);
+        cx.notify();
+    }
+
+    /// Opens files of type `ext` with `editor` from now on.
+    pub fn set_opens_with(&mut self, ext: &str, editor: &str, cx: &mut Context<Self>) {
+        let (ext, editor) = (ext.to_ascii_lowercase(), editor.to_string());
+        settings::update(cx, |s| {
+            s.opens_with.insert(ext, editor);
+        });
+        cx.notify();
+    }
+
+    /// Redraws while any download runs, so the rows show its progress.
+    fn poll_progress(&mut self, cx: &mut Context<Self>) {
+        if self
+            .extensions
+            ._poll
+            .as_ref()
+            .is_some_and(|_| ExtensionHost::any_installing(cx))
+        {
+            return;
+        }
+        self.extensions._poll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+                let Ok(running) = this.update(cx, |_, cx| {
+                    cx.notify();
+                    ExtensionHost::any_installing(cx)
+                }) else {
+                    return;
+                };
+                if !running {
+                    return;
+                }
+            }
+        }));
+    }
+
+    pub(super) fn render_extensions(&self, t: &Tokens, cx: &mut Context<Self>) -> AnyElement {
+        let rows = extension_rows(cx);
+        let updates = rows.iter().filter(|r| r.update.is_some()).count();
+        let (checking, catalog_error) = ExtensionHost::catalog_state(cx);
+        let row_elements: Vec<AnyElement> = rows
+            .into_iter()
+            .enumerate()
+            .map(|(ix, row)| self.render_extension_row(ix, row, t, cx))
+            .collect();
+        let empty = row_elements.is_empty();
+        let built_in: Vec<AnyElement> = built_in_editors()
+            .into_iter()
+            .enumerate()
+            .map(|(ix, b)| built_in_row(ix, b, t))
+            .collect();
+        let opens_with = opens_with_rows(cx);
+        let view = cx.entity().downgrade();
+        let opens_with_rows: Vec<AnyElement> = opens_with
+            .into_iter()
+            .enumerate()
+            .map(|(ix, row)| {
+                let current_label: SharedString = row
+                    .choices
+                    .iter()
+                    .find(|c| c.editor == row.current)
+                    .map_or_else(|| row.current.clone(), |c| c.label.clone())
+                    .into();
+                let choices = row.choices.clone();
+                let current = row.current.clone();
+                let ext = row.ext.clone();
+                let view = view.clone();
+                let button = dropdown_button(("opens-with", ix), None, current_label, t)
+                    .min_w(px(180.))
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for choice in &choices {
+                            let view = view.clone();
+                            let ext = ext.clone();
+                            let editor = choice.editor.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(choice.label.clone())
+                                    .checked(choice.editor == current)
+                                    .on_click(move |_, _, cx| {
+                                        view.update(cx, |this, cx| {
+                                            this.set_opens_with(&ext, &editor, cx)
+                                        })
+                                        .ok();
+                                    }),
+                            );
+                        }
+                        menu.min_w(px(180.))
+                    });
+                let badge = icons::badge_for(Path::new(&format!("x.{}", row.ext)));
+                div()
+                    .id(("opens-with-row", ix))
+                    .h(px(40.))
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .when(ix > 0, |this| this.border_t_1().border_color(t.border))
+                    .child(type_tile(badge.letter, badge.color, 18.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_family(t.mono_font.clone())
+                            .text_size(px(12.))
+                            .child(format!(".{}", row.ext)),
+                    )
+                    .child(button)
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .pt(px(6.))
+                    .pb(px(10.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().flex_1().min_w_0().child(hint(
+                        "Editors for more file types. Margin checks for updates when Settings opens and once a day, and updates only when you ask.",
+                        t,
+                    )))
+                    .when(checking, |this| {
+                        this.child(div().text_size(px(12.)).text_color(t.text_3).child("Checking…"))
+                    })
+                    .when(updates > 0, |this| {
+                        this.child(
+                            primary_button("update-all", "Update all", true, t)
+                                .h(px(22.))
+                                .px(px(8.))
+                                .text_size(px(12.))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.update_all_extensions(cx)
+                                })),
+                        )
+                    }),
+            )
+            .when_some(catalog_error, |this, error| {
+                this.child(
+                    div()
+                        .pb(px(10.))
+                        .child(error_box(error, t)),
+                )
+            })
+            .child(
+                div()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.bg_editor)
+                    .overflow_hidden()
+                    .when(empty, |this| {
+                        this.child(
+                            div()
+                                .px(px(10.))
+                                .py(px(12.))
+                                .text_size(px(12.))
+                                .text_color(t.text_2)
+                                .child("The catalog lists no extensions for this Mac."),
+                        )
+                    })
+                    .children(row_elements),
+            )
+            .child(
+                div()
+                    .pt(px(16.))
+                    .pb(px(8.))
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.text_2)
+                    .child("Built in"),
+            )
+            .child(
+                div()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.bg_editor)
+                    .overflow_hidden()
+                    .children(built_in),
+            )
+            .when(!opens_with_rows.is_empty(), |this| {
+                this.child(
+                    div()
+                        .pt(px(16.))
+                        .pb(px(8.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(t.text_2)
+                                .child("Opens with"),
+                        )
+                        .child(hint(
+                            "More than one editor opens these types. New tabs open in the one chosen here.",
+                            t,
+                        )),
+                )
+                .child(
+                    div()
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(t.border)
+                        .bg(t.bg_editor)
+                        .overflow_hidden()
+                        .children(opens_with_rows),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_extension_row(
+        &self,
+        ix: usize,
+        row: ExtensionRow,
+        t: &Tokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let first = row.types.first().cloned().unwrap_or_default();
+        let badge = icons::badge_for(Path::new(&format!("x.{first}")));
+        let status = ExtensionHost::install_status(&row.id, cx);
+        let installing = status == Some(InstallStatus::Installing);
+        let progress = ExtensionHost::install_progress(&row.id, cx);
+        let error = match &status {
+            Some(InstallStatus::Failed(message)) => Some(message.clone()),
+            _ => self.extensions.errors.get(&row.id).cloned(),
+        };
+        let types = row
+            .types
+            .iter()
+            .map(|e| format!(".{e}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let detail = match (row.dev, row.installed, row.size) {
+            (true, _, _) => format!("{types} · development folder"),
+            (false, true, Some(size)) => format!("{types} · {} on disk", human_size(size)),
+            (false, false, Some(size)) => format!("{types} · {} download", human_size(size)),
+            _ => types,
+        };
+        let mut actions: Vec<AnyElement> = Vec::new();
+        if installing {
+            let id = row.id.clone();
+            actions.push(
+                icon_button(
+                    ("ext-cancel", ix),
+                    crate::assets::CLOSE,
+                    "Cancel".into(),
+                    t.text_2,
+                    t,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.cancel_extension_install(&id, cx)))
+                .into_any_element(),
+            );
+        } else if !row.dev {
+            if !row.installed {
+                let id = row.id.clone();
+                let tip = if error.is_some() {
+                    "Try the install again"
+                } else {
+                    "Install"
+                };
+                actions.push(
+                    icon_button(
+                        ("ext-install", ix),
+                        crate::assets::DOWNLOAD,
+                        tip.into(),
+                        t.accent,
+                        t,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.install_extension(&id, cx)))
+                    .into_any_element(),
+                );
+            }
+            if let Some(version) = &row.update {
+                let id = row.id.clone();
+                actions.push(
+                    icon_button(
+                        ("ext-update", ix),
+                        crate::assets::UPDATE,
+                        format!("Update to {version}").into(),
+                        t.accent,
+                        t,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.install_extension(&id, cx)))
+                    .into_any_element(),
+                );
+            }
+            if row.installed {
+                let id = row.id.clone();
+                actions.push(
+                    icon_button(
+                        ("ext-remove", ix),
+                        crate::assets::TRASH,
+                        "Remove".into(),
+                        t.danger,
+                        t,
+                    )
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.request_remove_extension(&id, cx)),
+                    )
+                    .into_any_element(),
+                );
+            }
+        }
+        let version = match (&row.update, row.version.is_empty()) {
+            (_, true) => String::new(),
+            (Some(new), false) => format!("{} → {new}", row.version),
+            (None, false) => row.version.clone(),
+        };
+        div()
+            .id(("ext-row", ix))
+            .px(px(10.))
+            .py(px(8.))
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .when(ix > 0, |this| this.border_t_1().border_color(t.border))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(type_tile(badge.letter, badge.color, 26.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(row.name.clone()),
+                                    )
+                                    .when(!version.is_empty(), |this| {
+                                        this.child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .text_color(t.text_2)
+                                                .child(version),
+                                        )
+                                    })
+                                    .when(row.installed && !row.dev, |this| {
+                                        this.child(tag(
+                                            if row.update.is_some() {
+                                                "Update"
+                                            } else {
+                                                "Installed"
+                                            },
+                                            if row.update.is_some() {
+                                                t.accent_text
+                                            } else {
+                                                t.ok
+                                            },
+                                            t,
+                                        ))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .line_height(px(16.))
+                                    .text_color(t.text_2)
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(detail),
+                            ),
+                    )
+                    .child(div().flex().flex_none().gap(px(2.)).children(actions)),
+            )
+            .when_some(progress.filter(|_| installing), |this, (done, total)| {
+                let fraction = total
+                    .filter(|t| *t > 0)
+                    .map(|total| (done as f32 / total as f32).clamp(0., 1.));
+                this.child(
+                    div()
+                        .pl(px(36.))
+                        .pr(px(4.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .id(("ext-progress", ix))
+                                .h(px(3.))
+                                .w_full()
+                                .rounded(px(2.))
+                                .bg(t.fill_strong)
+                                .overflow_hidden()
+                                .child(div().h_full().rounded(px(2.)).bg(t.accent).map(|this| {
+                                    match fraction {
+                                        Some(f) => this.w(gpui::relative(f)),
+                                        None => this.w(px(40.)),
+                                    }
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .line_height(px(14.))
+                                .text_color(t.text_2)
+                                .child(progress_label(done, total)),
+                        ),
+                )
+            })
+            .when_some(error.filter(|_| !installing), |this, message| {
+                this.child(
+                    div()
+                        .pl(px(36.))
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .text_color(t.danger)
+                        .child(message),
+                )
+            })
+            .into_any_element()
+    }
+
+    pub(super) fn render_remove_sheet(
+        &self,
+        t: &Tokens,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let prompt = self.extensions.remove.as_ref()?;
+        let (files, after) = match prompt.tabs.len() {
+            1 => (
+                format!("{} is open in it.", prompt.tabs[0]),
+                "Its tab stays open and shows the install card instead of the editor. The file on disk does not change.",
+            ),
+            _ => (
+                format!("{} are open in it.", prompt.tabs.join(", ")),
+                "Their tabs stay open and show the install card instead of the editor. The files on disk do not change.",
+            ),
+        };
+        let card = div()
+            .id("remove-sheet")
+            .occlude()
+            .w(px(420.))
+            .p(px(20.))
+            .pt(px(18.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .bg(t.bg_elevated)
+            .border_1()
+            .border_color(t.border_strong)
+            .rounded(px(12.))
+            .shadow(theme::popover_shadow(t))
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .line_height(px(20.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!("Remove {}?", prompt.name)),
+            )
+            .child(div().text_size(px(13.)).line_height(px(18.)).child(files))
+            .child(hint(after, t))
+            .child(
+                div()
+                    .mt(px(6.))
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(
+                        secondary_button("remove-cancel", "Cancel", true, t).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.cancel_remove(cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        primary_button("remove-confirm", "Remove", true, t)
+                            .bg(t.danger)
+                            .on_click(cx.listener(|this, _, _, cx| this.confirm_remove(cx))),
+                    ),
+            );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .bg(gpui::black().opacity(if t.is_dark() { 0.30 } else { 0.12 }))
+                .flex()
+                .items_start()
+                .justify_center()
+                .pt(px(36.))
+                .child(card)
+                .into_any_element(),
+        )
+    }
+}
+
+fn built_in_row(ix: usize, built_in: BuiltIn, t: &Tokens) -> AnyElement {
+    let first = built_in.types.first().cloned().unwrap_or_default();
+    let badge = icons::badge_for(Path::new(&format!("x.{first}")));
+    let types = built_in
+        .types
+        .iter()
+        .map(|e| format!(".{e}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let types = if built_in.name == "Plain text" {
+        format!("{types} and any other text file")
+    } else {
+        types
+    };
+    div()
+        .id(("builtin-row", ix))
+        .h(px(44.))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .when(ix > 0, |this| this.border_t_1().border_color(t.border))
+        .child(type_tile(badge.letter, badge.color, 26.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(div().font_weight(FontWeight::MEDIUM).child(built_in.name))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .text_color(t.text_2)
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(types),
+                ),
+        )
+        .into_any_element()
+}
+
+/// A file-type tile: the badge letter on its colour.
+fn type_tile(letter: &'static str, color: Hsla, size: f32) -> impl IntoElement {
+    div()
+        .size(px(size))
+        .flex_none()
+        .rounded(px(size / 4.5))
+        .bg(color)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(size * 0.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(gpui::white())
+        .child(letter)
+}
+
+/// A small label next to a name: "Installed", "Update".
+fn tag(text: &'static str, color: Hsla, t: &Tokens) -> impl IntoElement {
+    div()
+        .px(px(6.))
+        .rounded(px(4.))
+        .bg(t.fill)
+        .text_size(px(11.))
+        .line_height(px(16.))
+        .text_color(color)
+        .child(text)
+}
+
+/// A square button with an icon and a tooltip that can say more than a fixed string.
+fn icon_button(
+    id: (&'static str, usize),
+    icon: &'static str,
+    tip: SharedString,
+    color: Hsla,
+    t: &Tokens,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .size(px(24.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(|s| s.bg(t.fill))
+        .child(gpui::svg().path(icon).size(px(15.)).text_color(color))
+        .tooltip(move |window, cx| {
+            gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_reads_plainly() {
+        assert_eq!(
+            progress_label(12_000_000, Some(58_000_000)),
+            "Downloading 12 of 58 MB"
+        );
+        assert_eq!(progress_label(58_000_000, Some(58_000_000)), "Installing…");
+        assert_eq!(progress_label(1_500, Some(9_000)), "Downloading 2 of 9 KB");
+        assert_eq!(progress_label(4_800_000, None), "Downloading 4.8 MB");
+    }
+
+    #[test]
+    fn built_ins_list_their_types() {
+        let built_in = built_in_editors();
+        let names: Vec<&str> = built_in.iter().map(|b| b.name).collect();
+        assert_eq!(
+            names,
+            ["Markdown", "HTML", "Code", "Plain text", "Media preview"]
+        );
+        assert!(built_in[0].types.contains(&"md".to_string()));
+        assert!(built_in[2].types.contains(&"rs".to_string()));
+        assert!(built_in[4].types.contains(&"png".to_string()));
+    }
+}

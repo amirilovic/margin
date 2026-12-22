@@ -33,7 +33,58 @@ impl MarginWindow {
         for ix in stale {
             self.reopen_tab(ix, window, cx);
         }
+        self.restart_outdated_tabs(window, cx);
         cx.notify();
+    }
+
+    /// Tabs whose extension was updated move to the new version's editor at their next idle
+    /// moment: with nothing unsaved, no save waiting and no agent turn running. The file is read
+    /// again from disk, so no edit is lost; a busy tab waits, and this runs again when one of its
+    /// editor's or chat's events says it may be idle.
+    pub(super) fn restart_outdated_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for ix in 0..self.tabs.len() {
+            let tab = &self.tabs[ix];
+            let TabEditor::Extension(view) = &tab.editor else {
+                continue;
+            };
+            let old = view.read(cx).editor().clone();
+            if ExtensionHost::is_current(&old, cx) {
+                continue;
+            }
+            // A removed extension's tabs go back to the install card instead.
+            let Some(new) = ExtensionHost::current_editor(&old.id, cx) else {
+                continue;
+            };
+            if tab.is_dirty(cx) || !tab.pending_saves.is_empty() || tab.chat.read(cx).is_running() {
+                log::info!(
+                    "{} waits to restart with the new {} until it is idle",
+                    tab.name(),
+                    old.extension
+                );
+                continue;
+            }
+            log::info!(
+                "restarting {} with {}",
+                tab.name(),
+                new.executable.display()
+            );
+            let view = view.clone();
+            view.update(cx, |view, cx| view.switch_editor(new, window, cx));
+            let tab = &mut self.tabs[ix];
+            tab.known_bytes = tab.path.as_deref().and_then(|p| std::fs::read(p).ok());
+        }
+    }
+
+    /// The names of the open tabs whose file extension `id`'s editors show.
+    pub fn tabs_using_extension(&self, id: &str, cx: &App) -> Vec<String> {
+        self.tabs
+            .iter()
+            .filter(|tab| match &tab.editor {
+                TabEditor::Extension(view) => view.read(cx).editor().extension == id,
+                _ => false,
+            })
+            .map(|tab| tab.name())
+            .collect()
     }
 
     /// Whether the tab at `ix` would open with another editor now.
@@ -302,7 +353,50 @@ impl MarginWindow {
     /// Removes the installed extension `id`, unless one of its tabs has unsaved changes. The
     /// capture steps call this directly, as the alert can't be driven from there.
     pub fn remove_extension(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let dirty: Vec<String> = self
+        if let Err(err) = self.try_remove_extension(id, window, cx) {
+            let detail = format!("{err:#}");
+            drop(window.prompt(
+                PromptLevel::Warning,
+                "Margin can't remove the extension.",
+                Some(&detail),
+                &["OK"],
+                cx,
+            ));
+        }
+    }
+
+    /// Settings › Extensions asked to remove `id`. When open tabs use it and the person has
+    /// not confirmed yet, the dialog asks first; a failure shows in the extension's row.
+    pub(super) fn remove_extension_from_settings(
+        &mut self,
+        id: &str,
+        confirmed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dialog) = self.settings_dialog.clone() else {
+            return;
+        };
+        let tabs = self.tabs_using_extension(id, cx);
+        if !confirmed && !tabs.is_empty() {
+            dialog.update(cx, |dialog, cx| dialog.ask_remove(id, tabs, cx));
+            return;
+        }
+        if let Err(err) = self.try_remove_extension(id, window, cx) {
+            let message = format!("{err:#}");
+            dialog.update(cx, |dialog, cx| dialog.remove_failed(id, message, cx));
+        }
+    }
+
+    /// Removes the installed extension `id` and brings its tabs back to the install card,
+    /// unless one of them has unsaved changes, a save waiting or an agent turn running.
+    pub fn try_remove_extension(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        let busy: Vec<String> = self
             .tabs
             .iter()
             .filter(|tab| match &tab.editor {
@@ -314,29 +408,22 @@ impl MarginWindow {
             })
             .map(|tab| tab.name())
             .collect();
-        let result = if dirty.is_empty() {
+        let result = if busy.is_empty() {
             ExtensionHost::remove(id, cx)
         } else {
             Err(anyhow::anyhow!(
                 "{} has unsaved changes or an agent turn running. Save it, or wait for the turn \
                  to end, and try again.",
-                dirty.join(", ")
+                busy.join(", ")
             ))
         };
-        if let Err(err) = result {
+        if let Err(err) = &result {
             log::warn!("cannot remove {id}: {err:#}");
-            let detail = format!("{err:#}");
-            drop(window.prompt(
-                PromptLevel::Warning,
-                "Margin can't remove the extension.",
-                Some(&detail),
-                &["OK"],
-                cx,
-            ));
-            return;
+            return result;
         }
         // The observer runs after this update; bring the tabs along now so callers see them.
         self.extensions_changed(window, cx);
+        Ok(())
     }
 }
 

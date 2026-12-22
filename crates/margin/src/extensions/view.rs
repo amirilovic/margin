@@ -317,6 +317,19 @@ impl ExtensionView {
         self.start(window, cx);
     }
 
+    /// Opens the file again with `editor`, the same editor from a newer version of its
+    /// extension. The file is read from disk, so call it only when the tab has nothing unsaved.
+    pub fn switch_editor(
+        &mut self,
+        editor: Arc<FileEditor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_doc(cx);
+        self.editor = editor;
+        self.start(window, cx);
+    }
+
     /// Ends the editor's process at once, as a crash would. For tests and evidence.
     pub fn kill_process(&self) {
         if let Some(process) = &self.process {
@@ -1162,6 +1175,13 @@ impl ExtensionView {
     }
 
     /// The key events sent to the editor so far, for tests.
+    /// Marks the document as having unsaved edits or not, as the editor's `dirty` message does.
+    #[cfg(test)]
+    pub(crate) fn set_dirty_for_tests(&mut self, dirty: bool, cx: &mut Context<Self>) {
+        self.dirty = dirty;
+        cx.emit(ExtensionViewEvent::DirtyChanged(dirty));
+    }
+
     #[cfg(test)]
     pub(crate) fn forwarded_keys(&self) -> &[InputEvent] {
         &self.forwarded_keys

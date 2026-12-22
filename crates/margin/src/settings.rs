@@ -5,6 +5,7 @@
 //! again when it changes on disk. Keys Margin does not know are kept when it writes the file, so
 //! a newer or older Margin, or a person editing it, loses nothing.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
@@ -98,6 +99,9 @@ pub struct Settings {
     pub accent: AccentChoice,
     /// Registry agents the person hid: they leave the composer's menu and the default choice.
     pub hidden_agents: Vec<String>,
+    /// The editor that opens a file type when more than one can: file extension (lowercase,
+    /// no dot) to editor id (`markdown`, `preview`, `wordcraft.document`).
+    pub opens_with: BTreeMap<String, String>,
     /// Keys this Margin does not know, kept as they were.
     pub extra: Map<String, Value>,
 }
@@ -113,13 +117,14 @@ impl Default for Settings {
             text_size: TEXT_SIZE_DEFAULT,
             accent: AccentChoice::default(),
             hidden_agents: Vec::new(),
+            opens_with: BTreeMap::new(),
             extra: Map::new(),
         }
     }
 }
 
 /// The keys [`Settings`] owns. Any other key in the file goes to [`Settings::extra`].
-const KNOWN: [&str; 8] = [
+const KNOWN: [&str; 9] = [
     "default_agent",
     "default_model",
     "catalog_url",
@@ -128,6 +133,7 @@ const KNOWN: [&str; 8] = [
     "text_size",
     "accent",
     "hidden_agents",
+    "opens_with",
 ];
 
 /// One field from the file, or `None` when it is missing or has the wrong shape. A bad value
@@ -166,6 +172,13 @@ impl Settings {
         self.text_size() / TEXT_SIZE_DEFAULT
     }
 
+    /// The editor chosen for files with extension `ext`, if the person chose one.
+    pub fn opens_with(&self, ext: &str) -> Option<&str> {
+        self.opens_with
+            .get(&ext.to_ascii_lowercase())
+            .map(String::as_str)
+    }
+
     pub fn is_hidden(&self, agent: &str) -> bool {
         self.hidden_agents.iter().any(|a| a == agent)
     }
@@ -182,6 +195,11 @@ impl Settings {
             text_size: field(&map, "text_size").unwrap_or(defaults.text_size),
             accent: field(&map, "accent").unwrap_or(defaults.accent),
             hidden_agents: field(&map, "hidden_agents").unwrap_or_default(),
+            opens_with: field::<BTreeMap<String, String>>(&map, "opens_with")
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(ext, editor)| (ext.trim_start_matches('.').to_ascii_lowercase(), editor))
+                .collect(),
             extra: map
                 .into_iter()
                 .filter(|(key, _)| !KNOWN.contains(&key.as_str()))
@@ -211,6 +229,9 @@ impl Settings {
         put("accent", json(&self.accent));
         if !self.hidden_agents.is_empty() {
             put("hidden_agents", json(&self.hidden_agents));
+        }
+        if !self.opens_with.is_empty() {
+            put("opens_with", json(&self.opens_with));
         }
         map
     }

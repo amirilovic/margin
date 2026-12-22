@@ -184,6 +184,10 @@ Margin installs extensions from a catalog: one `index.json` at a URL. The URL is
 
 Installing checks the archive's sha256 against the catalog, unpacks it into a temporary folder inside the install folder, loads the manifest and checks that the id matches and the executable is there, and only then moves the folder to `~/Library/Application Support/Margin/extensions/<id>/<version>/`. A failure at any step leaves nothing installed. At start Margin loads the highest version of each installed extension.
 
+Settings › Extensions lists the catalog's extensions with Install, Update and Remove. Margin reads the catalog again when Settings opens and once a day, and updates nothing on its own. Versions compare number by number (0.10.0 is above 0.9.0; 1.0.0-beta is below 1.0.0). Update installs the catalog's version next to the installed one, with the same checks, and deletes the older version folders only once the new one is in place, so a failed or cancelled update leaves the installed version as it was. A tab open in an updated extension moves to the new version's editor at its next idle moment: with no unsaved edits, no save waiting and no agent turn running. It reads the file from disk again and keeps its chat.
+
+When more than one editor opens a file type (an extension and a built-in editor, or two extensions), `opens_with` in `settings.json` maps the file extension to the editor id that opens new tabs of that type, for example `{"rtf": "wordcraft.document"}`. Built-in ids are `markdown`, `html`, the code languages and `preview`. Without a choice, an extension editor wins over a built-in one, and the media preview only shows files no editor claims.
+
 `scripts/package-extensions.sh` builds every extension in `extensions/` and writes the archives and `index.json` to `dist/catalog/`.
 
 ## One file per tab

@@ -19,7 +19,13 @@
 //!   byte offset. `action:source` toggles Markdown source. `mdcode:<block>` presses a
 //!   diagram's Code button; `mdkey:escape` presses Esc in the view. `mdexpand:<block>` presses
 //!   Expand; `mdzoom:<percent>` and `mdpan:<dx>,<dy>` zoom and pan the expanded diagram.
-//! - `settings:<appearance|chat>` opens Settings at that section; `closesettings` closes it.
+//! - `settings:<appearance|chat|extensions>` opens Settings at that section; `closesettings`
+//!   closes it.
+//! - Settings › Extensions: `extinstall:<id>` presses Install or Update in its row,
+//!   `extcancel:<id>` cancels it, `updateall` presses Update all, `extremove:<id>` presses
+//!   Remove and `extconfirm` answers the remove prompt. `throttle:<bytes per second>` slows
+//!   downloads so a shot can show one running, `catalog:<url>` reads the catalog from another
+//!   URL, and `opens:<ext>=<editor id>` chooses an editor in "Opens with".
 //! - `set:<key>=<value>` changes a setting as the dialog does: `theme`, `chat_side`,
 //!   `text_size`, `accent`, `default_agent` or `default_model`.
 //! - `addagent:<name>|<command>|<args>|<env>` opens Add agent, fills it and presses Check and
@@ -318,6 +324,7 @@ async fn run(
             "settings" | "closesettings" => {
                 let section = match arg {
                     "chat" => crate::settings_view::Section::Chat,
+                    "extensions" => crate::settings_view::Section::Extensions,
                     _ => crate::settings_view::Section::Appearance,
                 };
                 let close = verb == "closesettings";
@@ -363,6 +370,43 @@ async fn run(
                         });
                     }
                 })?;
+            }
+            "extinstall" | "extcancel" | "extremove" | "extconfirm" | "updateall" | "opens" => {
+                let (verb, arg) = (verb.to_string(), arg.to_string());
+                let view = view.clone();
+                cx.update_window(window, move |_, _, cx| {
+                    let dialog = view
+                        .read_with(cx, |this, _| this.settings_dialog())
+                        .ok()
+                        .flatten()
+                        .context("Settings is not open")?;
+                    dialog.update(cx, |d, cx| match verb.as_str() {
+                        "extinstall" => d.install_extension(&arg, cx),
+                        "extcancel" => d.cancel_extension_install(&arg, cx),
+                        "extremove" => d.request_remove_extension(&arg, cx),
+                        "extconfirm" => d.confirm_remove(cx),
+                        "updateall" => d.update_all_extensions(cx),
+                        _ => {
+                            if let Some((ext, editor)) = arg.split_once('=') {
+                                d.set_opens_with(ext, editor, cx)
+                            }
+                        }
+                    });
+                    anyhow::Ok(())
+                })??;
+            }
+            "throttle" => {
+                let limit: u64 = arg.parse().context("throttle needs bytes per second")?;
+                cx.update(|cx| {
+                    crate::extensions::ExtensionHost::set_download_limit(
+                        (limit > 0).then_some(limit),
+                        cx,
+                    )
+                });
+            }
+            "catalog" => {
+                let url = arg.to_string();
+                cx.update(|cx| crate::extensions::ExtensionHost::set_catalog_url(&url, cx));
             }
             "sheetwait" => {
                 let started = std::time::Instant::now();
