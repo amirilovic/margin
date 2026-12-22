@@ -153,9 +153,10 @@ pub fn builtin_agents() -> Vec<AgentSpec> {
         AgentSpec::builtin(
             "hermes",
             "Hermes",
+            // `hermes acp` is the documented command; older installs lack the `hermes-acp` launcher.
             vec![
-                launch("hermes-acp", &[], &[]),
                 launch("hermes", &["acp"], &[]),
+                launch("hermes-acp", &[], &[]),
             ],
         ),
         // The bridge needs a running OpenClaw gateway, which `openclaw acp` connects to.
