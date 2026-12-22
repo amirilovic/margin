@@ -547,10 +547,16 @@ impl ChatPanel {
                 images,
             } => {
                 self.connecting = false;
-                self.canceller = Some(canceller);
                 if cx.has_global::<AgentHub>() {
                     cx.global_mut::<AgentHub>().remember_images(&agent, images);
                 }
+                // A warm start can finish after the person switched agents; its session
+                // is dropped then, so it must not take over the panel.
+                if self.agent.as_deref() != Some(agent.as_str()) {
+                    cx.notify();
+                    return;
+                }
+                self.canceller = Some(canceller);
                 self.set_models(&agent, models, cx);
                 if let margin_agent::file_chat::SessionStart::LoadFailed { reason } = start {
                     self.items.push(ChatItem::Notice {
@@ -948,6 +954,10 @@ impl ChatPanel {
     /// attaches it as a Screenshot.
     pub fn attach_image(&mut self, image: &gpui::Image, cx: &mut Context<Self>) {
         let (Some(path), Some(hub)) = (self.path.as_ref(), AgentHub::global(cx)) else {
+            self.items.push(ChatItem::Error {
+                text: "Save the file first. Pasted images are kept with its chat.".into(),
+            });
+            cx.notify();
             return;
         };
         let ext = match image.format {
@@ -969,20 +979,31 @@ impl ChatPanel {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let file = dir.join(format!("screenshot-{stamp:x}.{ext}"));
-        let saved =
-            std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, &image.bytes));
-        match saved {
-            Ok(()) => {
-                let mut attachment = Attachment::file(&file);
-                attachment.name = "Screenshot".into();
-                self.attachments.push(attachment);
-                self.learn_image_support(cx);
-            }
-            Err(err) => self.items.push(ChatItem::Error {
-                text: format!("Margin could not keep the pasted image: {err}."),
-            }),
-        }
-        cx.notify();
+        // A Retina screenshot is several MB: write it off the GPUI thread.
+        let bytes = image.bytes.clone();
+        let write = cx.background_executor().spawn({
+            let file = file.clone();
+            async move { std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, bytes)) }
+        });
+        cx.spawn(async move |this, cx| {
+            let saved = write.await;
+            this.update(cx, |this, cx| {
+                match saved {
+                    Ok(()) => {
+                        let mut attachment = Attachment::file(&file);
+                        attachment.name = "Screenshot".into();
+                        this.attachments.push(attachment);
+                        this.learn_image_support(cx);
+                    }
+                    Err(err) => this.items.push(ChatItem::Error {
+                        text: format!("Margin could not keep the pasted image: {err}."),
+                    }),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Takes a paste the composer would otherwise insert as text: images become
@@ -1031,7 +1052,7 @@ impl ChatPanel {
 
     /// With an image attached and the agent's image support not known yet,
     /// starts the agent, so the chip can warn before the person sends.
-    fn learn_image_support(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn learn_image_support(&mut self, cx: &mut Context<Self>) {
         let has_image = self.attachments.iter().any(|a| a.image.is_some());
         if !has_image || self.running || self.connecting || self.agent_takes_images(cx).is_some() {
             return;
@@ -1088,7 +1109,8 @@ impl ChatPanel {
                 ))
             }
         });
-        let attachments = std::mem::take(&mut self.attachments);
+        // Kept in the composer until the prompt is on its way.
+        let attachments = self.attachments.clone();
         // An extension tab always tells the agent how to change the file, selection or not.
         let context = match (context, self.editor.as_ref()) {
             (None, Some(PanelEditor::Extension(view))) => Some(extension_context(
@@ -1126,6 +1148,7 @@ impl ChatPanel {
         }
         self.running = true;
         self.undo_turn = None;
+        self.attachments.clear();
         self.composer
             .update(cx, |composer, cx| composer.clean(window, cx));
         self.scroll.scroll_to_bottom();

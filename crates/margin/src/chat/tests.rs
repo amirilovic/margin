@@ -1082,6 +1082,17 @@ fn send_is_a_paper_plane_and_stop_is_a_square_that_stops(cx: &mut TestAppContext
     click(cx, "stop-button".into());
     wait_idle(&chat, cx);
 
+    // With the picker open during a turn, Esc closes the picker and the turn goes on.
+    send(&chat, "slow please", cx);
+    cx.update(|window, cx| chat.update(cx, |chat, cx| chat.toggle_picker(window, cx)));
+    cx.run_until_parked();
+    assert!(chat.read_with(cx, |chat, _| chat.picker_open()));
+    cx.simulate_keystrokes("escape");
+    assert!(!chat.read_with(cx, |chat, _| chat.picker_open()));
+    assert!(chat.read_with(cx, |chat, _| chat.is_running()));
+    chat.update(cx, |chat, cx| chat.stop(cx));
+    wait_idle(&chat, cx);
+
     // Esc in the composer stops a turn too, and so does ⌘.
     for keys in ["escape", "cmd-."] {
         send(&chat, "slow please", cx);

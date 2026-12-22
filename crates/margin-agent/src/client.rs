@@ -365,7 +365,11 @@ impl AgentConnection {
         attachments: &[Attachment],
         document: Option<&Path>,
     ) -> anyhow::Result<PromptResponse> {
-        let mut blocks = vec![ContentBlock::Text(TextContent::new(text))];
+        // A message of attachments alone has no text; models reject empty text blocks.
+        let mut blocks = Vec::new();
+        if !text.is_empty() || attachments.is_empty() {
+            blocks.push(ContentBlock::Text(TextContent::new(text)));
+        }
         if let Some(context) = context {
             blocks.push(ContentBlock::Text(TextContent::new(context)));
         }
@@ -561,6 +565,10 @@ fn read_regular_file(path: &Path) -> std::io::Result<String> {
 /// The most of a text file Margin embeds in a prompt; larger files go as links.
 const EMBED_LIMIT: usize = 64 * 1024;
 
+/// The largest image Margin sends inline; larger ones go as links. Claude's API
+/// takes images up to 5 MB.
+const IMAGE_LIMIT: u64 = 5 * 1024 * 1024;
+
 /// The content block for an attachment: an image block when the agent takes
 /// images, the text of a small text file when it takes embedded resources,
 /// otherwise a link to the file.
@@ -569,7 +577,8 @@ pub fn attachment_block(attachment: &Attachment, images: bool, embedded: bool) -
     let link =
         || ContentBlock::ResourceLink(ResourceLink::new(attachment.name.clone(), uri.clone()));
     if let Some(mime) = &attachment.image {
-        if !images {
+        let too_big = std::fs::metadata(&attachment.path).is_ok_and(|m| m.len() > IMAGE_LIMIT);
+        if !images || too_big {
             return link();
         }
         return match std::fs::read(&attachment.path) {

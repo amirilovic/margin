@@ -133,13 +133,20 @@ pub async fn run(
                 if chat.as_ref().is_none_or(|c| c.agent_id() != agent) {
                     chat = None;
                     send(Update::Connecting);
-                    match open(&pool, &agent, &path, &buffer, tools.as_ref(), &options).await {
-                        Ok(mut opened) => {
+                    // Only a warm start for the image chip: give up rather than hold
+                    // the commands queued behind it.
+                    let opening = open(&pool, &agent, &path, &buffer, tools.as_ref(), &options);
+                    match tokio::time::timeout(CONNECT_TIMEOUT, opening).await {
+                        Ok(Ok(mut opened)) => {
                             opened.set_write_to(write_to.clone());
                             send(opened_update(&agent, &opened));
                             chat = Some(opened);
                         }
-                        Err(err) => send(Update::ConnectFailed(format!("{err:#}"))),
+                        Ok(Err(err)) => send(Update::ConnectFailed(format!("{err:#}"))),
+                        Err(_) => send(Update::ConnectFailed(format!(
+                            "{agent} did not start within {} s.",
+                            CONNECT_TIMEOUT.as_secs()
+                        ))),
                     }
                 }
             }
@@ -231,6 +238,9 @@ pub async fn run(
         }
     }
 }
+
+/// How long a `Connect` waits for the agent to start.
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// What the panel hears when a session opens.
 fn opened_update(agent: &str, opened: &FileChat) -> Update {

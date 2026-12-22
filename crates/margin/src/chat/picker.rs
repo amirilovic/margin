@@ -130,6 +130,8 @@ impl ChatPanel {
                 let _ = commands.send(Command::SetModel(model));
             }
         }
+        // An image chip already in the composer learns whether the new agent takes it.
+        self.learn_image_support(cx);
         if picker.make_default && cx.has_global::<AgentHub>() {
             cx.global_mut::<AgentHub>().set_default_agent(&agent);
         }

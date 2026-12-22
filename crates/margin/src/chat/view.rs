@@ -604,8 +604,12 @@ impl Render for ChatPanel {
         let drop_tint = t.selection;
         div()
             .key_context("ChatPanel")
-            .on_action(cx.listener(|this, _: &super::StopTurn, _, cx| {
-                if this.running {
+            .on_action(cx.listener(|this, _: &super::StopTurn, window, cx| {
+                // Esc closes the open picker first; it reaches this action before
+                // the picker's own key handler.
+                if this.picker.is_some() {
+                    this.close_picker(window, cx);
+                } else if this.running {
                     this.stop(cx);
                 } else {
                     cx.propagate();
@@ -719,6 +723,23 @@ fn sent_attachments(ix: usize, attachments: &[Attachment], t: &Tokens) -> AnyEle
         .children(attachments.iter().map(|a| {
             match &a.image {
                 Some(_) => gpui::img(a.path.clone())
+                    .with_fallback({
+                        // The image is gone from disk: show its name instead.
+                        let (name, color, bg) = (a.name.clone(), t.text_2, t.bg_editor);
+                        move || {
+                            div()
+                                .h(px(22.))
+                                .px(px(6.))
+                                .flex()
+                                .items_center()
+                                .rounded(px(4.))
+                                .bg(bg)
+                                .text_size(px(12.))
+                                .text_color(color)
+                                .child(name.clone())
+                                .into_any_element()
+                        }
+                    })
                     .max_w(px(180.))
                     .max_h(px(120.))
                     .rounded(px(6.))
