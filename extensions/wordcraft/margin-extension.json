@@ -1,0 +1,37 @@
+{
+  "id": "wordcraft",
+  "name": "WordCraft",
+  "version": "0.21.0",
+  "marginApi": 1,
+  "contributes": {
+    "fileEditors": [
+      {
+        "id": "document",
+        "label": "WordCraft",
+        "selector": [
+          "*.docx",
+          "*.odt",
+          "*.rtf"
+        ],
+        "writes": [
+          "*.docx",
+          "*.odt",
+          "*.rtf"
+        ],
+        "create": [
+          {
+            "label": "Document",
+            "extension": "docx",
+            "template": "templates/document.docx"
+          }
+        ],
+        "default": true,
+        "binary": true,
+        "tools": "tools.json",
+        "executable": {
+          "macos-arm64": "bin/wordcraft-margin"
+        }
+      }
+    ]
+  }
+}
