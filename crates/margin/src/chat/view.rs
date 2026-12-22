@@ -11,11 +11,43 @@ use margin_agent::chat_store::Attachment;
 
 use super::history::{agent_tile, kbd, small_button};
 use super::tools::{group_end, working_dots};
-use super::{ChatItem, ChatPanel, PermissionState};
+use super::{ChatItem, ChatPanel, ChatPanelEvent, PermissionState, links};
 use crate::agents::{AgentHub, badge_for};
 use crate::theme::{self, Tokens};
+use gpui::SharedString;
+
+/// Opens a link from the agent's text: files in a tab, folders in Finder,
+/// anything else with the system.
+pub(super) fn open_link(
+    chat: &gpui::WeakEntity<ChatPanel>,
+    href: &str,
+    base: Option<&std::path::Path>,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) {
+    match links::link_target(href, base) {
+        links::LinkTarget::Url(url) => cx.open_url(&url),
+        links::LinkTarget::Folder(path) => cx.open_with_system(&path),
+        links::LinkTarget::File(path) => {
+            chat.update(cx, |_, cx| cx.emit(ChatPanelEvent::OpenPath(path)))
+                .ok();
+        }
+        links::LinkTarget::Missing(path) => {
+            let message = format!("{} doesn't exist.", path.display());
+            drop(window.prompt(gpui::PromptLevel::Info, &message, None, &["OK"], cx));
+        }
+    }
+}
 
 impl ChatPanel {
+    /// The folder links in the agent's text are relative to: the agent's working directory.
+    fn link_base(&self) -> Option<std::path::PathBuf> {
+        self.path
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .map(std::path::Path::to_path_buf)
+    }
+
     fn agent_display_name(&self, cx: &gpui::App) -> String {
         match self.agent.as_deref() {
             Some(agent) => AgentHub::global(cx).map_or(agent.to_string(), |h| h.agent_name(agent)),
@@ -44,12 +76,23 @@ impl ChatPanel {
                         .px(px(11.))
                         .py(px(8.))
                         .rounded(px(8.))
-                        .bg(t.fill)
+                        .rounded_br(px(0.))
+                        .bg(t.accent)
+                        .text_color(gpui::white())
                         .flex()
                         .flex_col()
                         .gap(px(6.))
                         .when_some(context.clone(), |this, label| {
-                            this.child(div().flex().child(context_chip(label, t)))
+                            // On the accent bubble the blue chip would vanish: draw it in white.
+                            let white = gpui::white();
+                            this.child(
+                                div().flex().child(
+                                    context_chip(label, t)
+                                        .bg(white.opacity(0.18))
+                                        .border_color(white.opacity(0.45))
+                                        .text_color(white),
+                                ),
+                            )
                         })
                         .when(!attachments.is_empty(), |this| {
                             this.child(sent_attachments(ix, attachments, t))
@@ -59,10 +102,32 @@ impl ChatPanel {
                         }),
                 )
                 .into_any_element(),
-            ChatItem::Agent { text } => div()
-                .line_height(px(21.))
-                .child(TextView::markdown(("agent-text", ix), text.clone()).selectable(true))
-                .into_any_element(),
+            ChatItem::Agent { text } => {
+                let base = self.link_base();
+                let text = links::link_code_spans(
+                    text,
+                    base.as_deref(),
+                    &mut self.link_cache.borrow_mut(),
+                )
+                .map_or_else(|| SharedString::from(text.clone()), SharedString::from);
+                let chat = cx.entity().downgrade();
+                div()
+                    .line_height(px(21.))
+                    .child(
+                        TextView::markdown(("agent-text", ix), text)
+                            .selectable(true)
+                            .on_link_click(move |href, event, window, cx| {
+                                // The view hands every button to the handler; only a left click opens.
+                                if let gpui::ClickEvent::Mouse(click) = event
+                                    && click.up.button != gpui::MouseButton::Left
+                                {
+                                    return;
+                                }
+                                open_link(&chat, href, base.as_deref(), window, cx)
+                            }),
+                    )
+                    .into_any_element()
+            }
             ChatItem::Thought { text, open } => {
                 let open = *open;
                 div()

@@ -1165,3 +1165,24 @@ fn send_is_a_paper_plane_and_stop_is_a_square_that_stops(cx: &mut TestAppContext
         wait_idle(&chat, cx);
     }
 }
+
+#[gpui::test]
+fn a_file_link_in_the_chat_opens_the_file_in_a_tab(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let a = f.file("a.md", "# A\n");
+    let b = f.file("b.md", "# B\n");
+    let (view, cx) = open_window(cx, &f.home, vec![a.clone()]);
+    let chat_a = chat(&view, cx);
+    assert!(view.read_with(cx, |this, _| this.chat_at(1)).is_none());
+
+    // The agent wrote `b.md:1`; the link resolves against a.md's folder.
+    let base = a.parent().map(Path::to_path_buf);
+    let weak = chat_a.downgrade();
+    cx.update(|window, cx| super::view::open_link(&weak, "b.md:1", base.as_deref(), window, cx));
+    cx.run_until_parked();
+    let opened = view.read_with(cx, |this, _| this.active_chat()).unwrap();
+    assert_ne!(opened, chat_a);
+    let path = opened.read_with(cx, |chat, _| chat.path.clone()).unwrap();
+    assert_eq!(canonical(&path), canonical(&b));
+}
