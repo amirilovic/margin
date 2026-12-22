@@ -341,8 +341,62 @@ impl ChatPanel {
             _tasks: Vec::new(),
             _subscriptions: subscriptions,
         };
+        // An agent installed, added or chosen in Settings: a chat without a usable agent starts
+        // with it.
+        this._subscriptions
+            .push(cx.observe_global::<AgentHub>(|this: &mut Self, cx| this.refresh_agent(cx)));
+        this._subscriptions
+            .push(
+                cx.observe_global::<crate::settings::SettingsStore>(|this: &mut Self, cx| {
+                    this.refresh_agent(cx)
+                }),
+            );
         this.set_path(path, window, cx);
         this
+    }
+
+    /// Whether the chat has an agent it can start: one that is installed.
+    pub fn has_usable_agent(&self, cx: &App) -> bool {
+        let (Some(agent), Some(hub)) = (self.agent.as_deref(), AgentHub::global(cx)) else {
+            return false;
+        };
+        hub.installed().any(|d| d.spec.id == agent)
+    }
+
+    /// Whether the chat shows "Set up a chat agent": it could run, but no agent can be used.
+    pub fn needs_agent_setup(&self, cx: &App) -> bool {
+        self.commands.is_some() && !self.has_usable_agent(cx)
+    }
+
+    /// The agents or the settings changed: a chat whose agent cannot be used moves to the
+    /// default agent, when there is one now.
+    fn refresh_agent(&mut self, cx: &mut Context<Self>) {
+        if self.commands.is_none() || self.has_usable_agent(cx) {
+            return;
+        }
+        let Some(hub) = AgentHub::global(cx) else {
+            return;
+        };
+        let settings = crate::settings::get(cx);
+        let next = hub.default_agent(&settings);
+        if next == self.agent {
+            return;
+        }
+        self.models = next.as_deref().and_then(|a| hub.models_for(a)).cloned();
+        let start_model = settings
+            .default_model
+            .clone()
+            .filter(|_| next.is_some() && next == settings.default_agent);
+        self.agent = next;
+        if let (Some(model), Some(commands)) = (start_model, &self.commands) {
+            let _ = commands.send(Command::SetModel(model.clone()));
+            if let Some(models) = &mut self.models
+                && models.options.iter().any(|o| o.id == model)
+            {
+                models.current = model;
+            }
+        }
+        cx.notify();
     }
 
     pub fn file_name(&self) -> &SharedString {
@@ -427,7 +481,11 @@ impl ChatPanel {
         // first prompt.
         let record = ChatStore::new(&data).load(&canonical(&path)).ok().flatten();
         let history = History::open(&data, &canonical(&path)).ok();
-        let saved_agent = record.as_ref().and_then(|r| r.agent.clone());
+        // The agent the chat last used, while it is still installed; otherwise the default.
+        let saved_agent = record
+            .as_ref()
+            .and_then(|r| r.agent.clone())
+            .filter(|a| hub.installed().any(|d| &d.spec.id == a));
         // A chat that starts on the default agent starts on the default model too.
         let start_model = settings
             .default_model
@@ -1219,11 +1277,8 @@ impl ChatPanel {
             cx.notify();
             return;
         };
-        let Some(agent) = self.agent.clone() else {
-            self.items.push(ChatItem::Error {
-                text: "No ACP agent is installed. Add one in Settings › Chat (⌘,).".into(),
-            });
-            cx.notify();
+        let Some(agent) = self.agent.clone().filter(|_| self.has_usable_agent(cx)) else {
+            // The set-up message under the transcript already says what to do.
             return;
         };
         let chip = self.selection_chip().cloned();

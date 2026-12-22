@@ -26,6 +26,8 @@
 //!   add; `sheetwait` waits until the check ended (at most 20 s).
 //! - `menufilter:<text>` types into the agent menu's model filter.
 //! - `draft:<text>` puts text in the active chat's composer and focuses it.
+//! - `resize:<width>,<height>` resizes the window's content to that many points.
+//! - `filter:<text>` sets the start screen's recent files filter, as typing in it does.
 //! - `zoom:<percent>` sets the window zoom, as ⌘+ and ⌘− do, and draws the frames that apply it.
 //! - `frame` draws the frames a window on screen would draw next, for example after `key:cmd-=`.
 //! - `nsclick:<x>,<y>` clicks through AppKit at window point x, y (points from the top left),
@@ -397,6 +399,24 @@ async fn run(
                             chat.focus_composer(window, cx);
                         });
                     }
+                })?;
+            }
+            "resize" => {
+                let (w, h) = arg
+                    .split_once(',')
+                    .context("resize needs <width>,<height>")?;
+                let size = gpui::size(
+                    gpui::px(w.trim().parse().context("bad width")?),
+                    gpui::px(h.trim().parse().context("bad height")?),
+                );
+                cx.update_window(window, move |_, window, _| window.resize(size))?;
+            }
+            "filter" => {
+                let text = arg.to_string();
+                let view = view.clone();
+                cx.update_window(window, move |_, window, cx| {
+                    view.update(cx, |this, cx| this.set_start_filter(&text, window, cx))
+                        .ok();
                 })?;
             }
             "menufilter" => {
