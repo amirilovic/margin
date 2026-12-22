@@ -50,9 +50,13 @@ actions!(
         PasteAndMatchStyle,
         ZoomIn,
         ZoomOut,
-        ActualSize
+        ActualSize,
+        Copy
     ]
 );
+
+/// A key context no view has: bindings in it only give a menu item its shortcut to show.
+const MENU_ONLY: &str = "MenuShortcutOnly";
 
 /// Opens a file from File › Open Recent.
 #[derive(Clone, Debug, PartialEq, gpui::Action)]
@@ -93,6 +97,8 @@ pub fn bind_keys(cx: &mut App) {
             ActualSize,
             Some(crate::extensions::view::KEY_CONTEXT),
         ),
+        // ⌘C itself stays gpui-base's input::Copy; see the Copy item.
+        KeyBinding::new("cmd-c", Copy, Some(MENU_ONLY)),
     ]);
 }
 
@@ -166,7 +172,10 @@ pub fn app_menus(state: &MenuState) -> Vec<Menu> {
             ),
             MenuItem::separator(),
             MenuItem::action("Cut", input::Cut),
-            MenuItem::action("Copy", input::Copy),
+            // Margin's own Copy: gpui-base's Root takes input::Copy everywhere (for selected
+            // labels), which would leave Copy enabled with no tab. The window handles this one
+            // only while a tab is open, by sending input::Copy to the focused view.
+            MenuItem::action("Copy", Copy),
             MenuItem::action("Paste", input::Paste),
             MenuItem::action("Paste and Match Style", PasteAndMatchStyle),
             MenuItem::action("Delete", input::Delete),
@@ -308,4 +317,26 @@ pub fn describe(menus: &[Menu]) -> Vec<(String, Vec<String>)> {
             (menu.name.to_string(), out)
         })
         .collect()
+}
+
+/// Every action item in `menus` by "Menu › Item", for captures.
+pub fn menu_actions(menus: &[Menu]) -> Vec<(String, Box<dyn Action>)> {
+    fn walk(path: &str, items: &[MenuItem], out: &mut Vec<(String, Box<dyn Action>)>) {
+        for item in items {
+            match item {
+                MenuItem::Action { name, action, .. } => {
+                    out.push((format!("{path} › {name}"), action.boxed_clone()))
+                }
+                MenuItem::Submenu(menu) => {
+                    walk(&format!("{path} › {}", menu.name), &menu.items, out)
+                }
+                MenuItem::Separator | MenuItem::SystemMenu(_) => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for menu in menus {
+        walk(&menu.name, &menu.items, &mut out);
+    }
+    out
 }

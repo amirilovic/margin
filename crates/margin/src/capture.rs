@@ -27,6 +27,9 @@
 //! - `drop:<x>,<y>,<path>|<path>…` drops files from Finder at window point x, y.
 //! - `install:<id>` presses Install on the card for extension `id`; `remove:<id>` removes it, as
 //!   "Remove extension…" does once its alert is answered; `iwait` waits until no install runs.
+//! - `menus:<json>` writes the menu bar and which of its items the focused view enables.
+//! - `action:<name>` also takes `undo`, `redo`, `copy`, `paste`, `selectall` and `hidechat`, as
+//!   the menu items dispatch them.
 //! - `moremenu` opens the "+" menu's "More" submenu.
 //! - `kill` ends the editor's process; `restart` presses Restart.
 //! - `state:<json>` writes the window's tabs, dirty marks, selections and chat chips.
@@ -95,6 +98,13 @@ async fn run(
                     "tab1" => Box::new(ActivateTab1),
                     "tab2" => Box::new(ActivateTab2),
                     "tab3" => Box::new(ActivateTab3),
+                    "undo" => Box::new(gpui_component::input::Undo),
+                    "redo" => Box::new(gpui_component::input::Redo),
+                    "copy" => Box::new(crate::menus::Copy),
+                    "paste" => Box::new(gpui_component::input::Paste),
+                    "selectall" => Box::new(gpui_component::input::SelectAll),
+                    "end" => Box::new(gpui_component::input::MoveToEnd),
+                    "hidechat" => Box::new(crate::menus::ToggleChat),
                     other => return Err(anyhow!("unknown action {other}")),
                 };
                 cx.update_window(window, move |_, window, cx| {
@@ -434,6 +444,28 @@ async fn run(
                         });
                     }
                 })?;
+            }
+            "menus" => {
+                // The menu bar as Margin sets it, and which items the focused view enables.
+                let path = arg.to_string();
+                let view = view.clone();
+                let json = cx.update_window(window, move |_, window, cx| {
+                    // Availability follows the last drawn frame's focus path.
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    let state = view.read_with(cx, |this, cx| this.menu_state(cx))?;
+                    let menus = crate::menus::app_menus(&state);
+                    let mut enabled = serde_json::Map::new();
+                    for (name, action) in crate::menus::menu_actions(&menus) {
+                        enabled
+                            .insert(name, window.is_action_available(action.as_ref(), cx).into());
+                    }
+                    anyhow::Ok(serde_json::json!({
+                        "menus": crate::menus::describe(&menus),
+                        "enabled": enabled,
+                    }))
+                })??;
+                std::fs::write(&path, serde_json::to_vec_pretty(&json)?)?;
             }
             "state" => {
                 let path = arg.to_string();

@@ -2252,6 +2252,9 @@ impl Render for MarginWindow {
                         this.close_tab(id, window, cx);
                     }
                 }))
+                .on_action(|_: &menus::Copy, window, cx| {
+                    window.dispatch_action(Box::new(gpui_component::input::Copy), cx)
+                })
                 .on_action(cx.listener(|this, _: &menus::ToggleChat, _, cx| {
                     this.chat_hidden = !this.chat_hidden;
                     cx.notify();
@@ -3198,7 +3201,7 @@ mod tests {
             "Undo [input::Undo]",
             "Redo [input::Redo]",
             "Cut",
-            "Copy",
+            "Copy [edit::Copy]",
             "Paste",
             "Paste and Match Style",
             "Delete",
@@ -3261,7 +3264,7 @@ mod tests {
             (Box::new(menus::OpenSettings), "cmd-,"),
             (Box::new(gpui_component::input::Undo), "cmd-z"),
             (Box::new(gpui_component::input::Redo), "cmd-shift-z"),
-            (Box::new(gpui_component::input::Copy), "cmd-c"),
+            (Box::new(menus::Copy), "cmd-c"),
             (Box::new(gpui_component::input::SelectAll), "cmd-a"),
             (Box::new(gpui_component::input::Search), "cmd-f"),
             (Box::new(menus::FindNext), "cmd-g"),
@@ -3294,7 +3297,7 @@ mod tests {
             ("Close Tab", Box::new(CloseTab)),
             ("Revert", Box::new(crate::menus::RevertToSaved)),
             ("Undo", Box::new(input::Undo)),
-            ("Copy", Box::new(input::Copy)),
+            ("Copy", Box::new(crate::menus::Copy)),
             ("Paste", Box::new(input::Paste)),
             ("Select All", Box::new(input::SelectAll)),
             ("Find", Box::new(input::Search)),
@@ -3389,9 +3392,9 @@ mod tests {
                     .unwrap_or_default()
             })
         };
-        assert!(available(&input::Copy, cx));
+        assert!(available(&crate::menus::Copy, cx));
         dispatch(input::SelectAll, cx);
-        dispatch(input::Copy, cx);
+        dispatch(crate::menus::Copy, cx);
         dispatch(input::MoveToEnd, cx);
         dispatch(input::Paste, cx);
         assert_eq!(text(cx), "hellohello");
@@ -3408,7 +3411,7 @@ mod tests {
             composer.read(cx).focus_handle(cx).focus(window, cx);
         });
         dispatch(input::SelectAll, cx);
-        dispatch(input::Copy, cx);
+        dispatch(crate::menus::Copy, cx);
         dispatch(input::MoveToEnd, cx);
         dispatch(input::Paste, cx);
         assert_eq!(
@@ -3430,10 +3433,10 @@ mod tests {
             .read_with(cx, |this, _| this.active_extension_view())
             .unwrap();
         cx.update(|window, cx| board_view.read(cx).focus_handle(cx).focus(window, cx));
-        assert!(available(&input::Copy, cx));
+        assert!(available(&crate::menus::Copy, cx));
         assert!(available(&crate::menus::ZoomIn, cx));
         for action in [
-            Box::new(input::Copy) as Box<dyn gpui::Action>,
+            Box::new(crate::menus::Copy) as Box<dyn gpui::Action>,
             Box::new(input::Paste),
             Box::new(input::Undo),
             Box::new(input::Redo),
