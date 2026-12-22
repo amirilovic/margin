@@ -268,6 +268,11 @@ impl Render for TextEditor {
             .bordered(false)
             .appearance(false)
             .h_full();
+        // The reading text sizes, scaled by the Text size setting.
+        let (size, line_height) = match self.kind {
+            TextKind::Markdown => (t.prose_size, t.prose_line_height),
+            _ => (t.code_size, t.code_line_height),
+        };
         let view = match self.kind {
             // Prose in a centred column at a readable width.
             TextKind::Markdown | TextKind::Plain => div()
@@ -284,15 +289,15 @@ impl Render for TextEditor {
                         .child(
                             editor
                                 .font_family(t.ui_font.clone())
-                                .text_size(t.prose_size)
-                                .line_height(t.prose_line_height),
+                                .text_size(size)
+                                .line_height(line_height),
                         ),
                 ),
-            TextKind::Code(_) => div().size_full().bg(t.bg_editor).pt(px(8.)).child(
-                editor
-                    .text_size(t.code_size)
-                    .line_height(t.code_line_height),
-            ),
+            TextKind::Code(_) => div()
+                .size_full()
+                .bg(t.bg_editor)
+                .pt(px(8.))
+                .child(editor.text_size(size).line_height(line_height)),
         };
         div()
             .size_full()

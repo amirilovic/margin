@@ -17,6 +17,13 @@
 //! - `mdtype:<text>` types into the rendered Markdown view as the keyboard does (`\n` is
 //!   Return); `mdcaret:<offset>` and `mdselect:<anchor>..<head>` place its caret by source
 //!   byte offset. `action:source` toggles Markdown source.
+//! - `settings:<appearance|chat>` opens Settings at that section; `closesettings` closes it.
+//! - `set:<key>=<value>` changes a setting as the dialog does: `theme`, `chat_side`,
+//!   `text_size`, `accent`, `default_agent` or `default_model`.
+//! - `addagent:<name>|<command>|<args>|<env>` opens Add agent, fills it and presses Check and
+//!   add; `sheetwait` waits until the check ended (at most 20 s).
+//! - `menufilter:<text>` types into the agent menu's model filter.
+//! - `draft:<text>` puts text in the active chat's composer and focuses it.
 //! - `zoom:<percent>` sets the window zoom, as ⌘+ and ⌘− do, and draws the frames that apply it.
 //! - `frame` draws the frames a window on screen would draw next, for example after `key:cmd-=`.
 //! - `nsclick:<x>,<y>` clicks through AppKit at window point x, y (points from the top left),
@@ -243,6 +250,105 @@ async fn run(
                                 None => chat.toggle_tool_group(start, cx),
                             }
                         });
+                    }
+                })?;
+            }
+            "settings" | "closesettings" => {
+                let section = match arg {
+                    "chat" => crate::settings_view::Section::Chat,
+                    _ => crate::settings_view::Section::Appearance,
+                };
+                let close = verb == "closesettings";
+                let view = view.clone();
+                cx.update_window(window, move |_, window, cx| {
+                    view.update(cx, |this, cx| {
+                        if close {
+                            this.close_settings(window, cx)
+                        } else {
+                            this.open_settings(section, window, cx)
+                        }
+                    })
+                })??;
+            }
+            "set" => {
+                let (key, value) = arg.split_once('=').context("set needs <key>=<value>")?;
+                let (key, value) = (key.to_string(), value.to_string());
+                cx.update(move |cx| {
+                    crate::settings::update(cx, |s| {
+                        let quoted = serde_json::Value::from(value.clone());
+                        let parsed = serde_json::from_str(&value).unwrap_or(quoted);
+                        let mut map = s.to_map();
+                        map.insert(key, parsed);
+                        *s = crate::settings::Settings::from_map(map);
+                    })
+                });
+            }
+            "addagent" => {
+                let parts: Vec<String> = arg.split('|').map(str::to_string).collect();
+                let field = |ix: usize| parts.get(ix).cloned().unwrap_or_default();
+                let (name, command, args, env) = (field(0), field(1), field(2), field(3));
+                let view = view.clone();
+                cx.update_window(window, move |_, window, cx| {
+                    let dialog = view
+                        .read_with(cx, |this, _| this.settings_dialog())
+                        .ok()
+                        .flatten();
+                    if let Some(dialog) = dialog {
+                        dialog.update(cx, |d, cx| {
+                            d.open_sheet(None, window, cx);
+                            d.fill_sheet(&name, &command, &args, &env, window, cx);
+                            d.check_and_save(cx);
+                        });
+                    }
+                })?;
+            }
+            "sheetwait" => {
+                let started = std::time::Instant::now();
+                loop {
+                    let view = view.clone();
+                    let checking = cx.update_window(window, move |_, _, cx| {
+                        view.read_with(cx, |this, cx| {
+                            this.settings_dialog().is_some_and(|d| {
+                                d.read(cx).sheet_status()
+                                    == Some(&crate::settings_view::SheetStatus::Checking)
+                            })
+                        })
+                        .unwrap_or(false)
+                    })?;
+                    if !checking || started.elapsed() > Duration::from_secs(20) {
+                        break;
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(100))
+                        .await;
+                }
+            }
+            "draft" => {
+                let text = arg.to_string();
+                let view = view.clone();
+                cx.update_window(window, move |_, window, cx| {
+                    let chat = view
+                        .read_with(cx, |this, _| this.active_chat())
+                        .ok()
+                        .flatten();
+                    if let Some(chat) = chat {
+                        chat.update(cx, |chat, cx| {
+                            chat.set_draft(&text, window, cx);
+                            chat.focus_composer(window, cx);
+                        });
+                    }
+                })?;
+            }
+            "menufilter" => {
+                let text = arg.to_string();
+                let view = view.clone();
+                cx.update_window(window, move |_, _, cx| {
+                    let chat = view
+                        .read_with(cx, |this, _| this.active_chat())
+                        .ok()
+                        .flatten();
+                    if let Some(chat) = chat {
+                        chat.update(cx, |chat, cx| chat.set_picker_filter(&text, cx));
                     }
                 })?;
             }

@@ -1,25 +1,84 @@
-//! The agent picker (screen 03): installed agents with their models, "Add
-//! an ACP agent", and "Make this the default for files I open next".
+//! The agent menu under the composer: the installed agents with a check on this chat's one, the
+//! current agent's models with a check on the current model, and "Agent settings…". Defaults
+//! and adding agents live in Settings.
+//!
+//! A long model list scrolls after [`VISIBLE_ROWS`] rows and gets a filter field; typing
+//! narrows it. Arrows move through agents and models, Return picks, Esc closes.
 
 use gpui::{
     Anchor, AnyElement, Context, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, StatefulInteractiveElement, Styled, Window, anchored, deferred, div,
-    prelude::FluentBuilder, px,
+    ParentElement, ScrollHandle, StatefulInteractiveElement, Styled, Window, anchored, deferred,
+    div, prelude::FluentBuilder, px,
 };
-use margin_agent::registry::DetectedAgent;
 
 use super::actor::Command;
-use super::history::{agent_tile, kbd};
-use super::view::primary_button;
+use super::history::agent_tile;
 use super::{ChatPanel, PickerState};
-use crate::agents::{AgentHub, badge_for, display_path};
+use crate::agents::{AgentHub, badge_for};
 use crate::theme::{self, Tokens};
 
+/// Rows a section shows before it scrolls.
+pub const VISIBLE_ROWS: usize = 8;
+const ROW: f32 = 26.;
+
+/// One row of the menu.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PickerItem {
+    Agent { id: String, name: String },
+    Model { id: String, name: String },
+    Settings,
+}
+
 impl ChatPanel {
-    fn installed_agents(&self, cx: &gpui::App) -> Vec<DetectedAgent> {
+    /// The agents the menu lists: installed and not hidden in Settings.
+    fn menu_agents(&self, cx: &gpui::App) -> Vec<(String, String)> {
+        let settings = crate::settings::get(cx);
         AgentHub::global(cx)
-            .map(|h| h.installed().cloned().collect())
+            .map(|h| {
+                h.available(&settings)
+                    .map(|a| (a.spec.id.clone(), a.spec.name.clone()))
+                    .collect()
+            })
             .unwrap_or_default()
+    }
+
+    /// Whether the current agent has enough models for a filter field.
+    fn model_filter_shown(&self) -> bool {
+        self.models
+            .as_ref()
+            .is_some_and(|m| m.options.len() > VISIBLE_ROWS)
+    }
+
+    /// Every row, in order, with the filter applied to the models.
+    pub fn picker_items(&self, cx: &gpui::App) -> Vec<PickerItem> {
+        let filter = self
+            .picker
+            .as_ref()
+            .map(|p| p.filter.to_lowercase())
+            .unwrap_or_default();
+        let mut items: Vec<PickerItem> = self
+            .menu_agents(cx)
+            .into_iter()
+            .map(|(id, name)| PickerItem::Agent { id, name })
+            .collect();
+        if let Some(models) = &self.models {
+            items.extend(
+                models
+                    .options
+                    .iter()
+                    .filter(|o| {
+                        filter.is_empty()
+                            || o.name.to_lowercase().contains(&filter)
+                            || o.id.to_lowercase().contains(&filter)
+                    })
+                    .map(|o| PickerItem::Model {
+                        id: o.id.clone(),
+                        name: o.name.clone(),
+                    }),
+            );
+        }
+        items.push(PickerItem::Settings);
+        items
     }
 
     pub fn toggle_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -30,20 +89,23 @@ impl ChatPanel {
         if cx.has_global::<AgentHub>() {
             cx.global_mut::<AgentHub>().refresh();
         }
-        let installed = self.installed_agents(cx);
-        let highlighted = self
-            .agent
-            .as_deref()
-            .and_then(|a| installed.iter().position(|d| d.spec.id == a))
-            .unwrap_or(0);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         self.picker = Some(PickerState {
-            highlighted,
-            make_default: false,
-            model: None,
+            highlighted: None,
+            filter: String::new(),
             focus,
+            agents_scroll: ScrollHandle::new(),
+            models_scroll: ScrollHandle::new(),
         });
+        // Start on this chat's agent.
+        let current = self.agent.clone();
+        let items = self.picker_items(cx);
+        let start = items
+            .iter()
+            .position(|i| matches!(i, PickerItem::Agent { id, .. } if Some(id) == current.as_ref()))
+            .unwrap_or(0);
+        self.highlight(start, cx);
         cx.notify();
     }
 
@@ -54,195 +116,227 @@ impl ChatPanel {
         cx.notify();
     }
 
+    /// Highlights row `ix` and scrolls it into view.
     fn highlight(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let items = self.picker_items(cx);
+        let agents = items
+            .iter()
+            .filter(|i| matches!(i, PickerItem::Agent { .. }))
+            .count();
         if let Some(picker) = &mut self.picker {
-            picker.highlighted = ix;
-            picker.model = None;
+            let ix = ix.min(items.len().saturating_sub(1));
+            picker.highlighted = items.get(ix).cloned();
+            match items.get(ix) {
+                Some(PickerItem::Agent { .. }) => picker.agents_scroll.scroll_to_item(ix),
+                Some(PickerItem::Model { .. }) => picker.models_scroll.scroll_to_item(ix - agents),
+                _ => {}
+            }
         }
         cx.notify();
     }
 
-    pub fn set_picker_model(&mut self, model: String, cx: &mut Context<Self>) {
-        if let Some(picker) = &mut self.picker {
-            picker.model = Some(model);
-        }
-        cx.notify();
-    }
-
-    pub fn set_picker_default(&mut self, make_default: bool, cx: &mut Context<Self>) {
-        if let Some(picker) = &mut self.picker {
-            picker.make_default = make_default;
-        }
-        cx.notify();
+    /// Where the highlighted row is now, if it is still in the menu.
+    fn highlighted_index(&self, items: &[PickerItem]) -> Option<usize> {
+        let current = self.picker.as_ref()?.highlighted.as_ref()?;
+        items.iter().position(|i| i == current)
     }
 
     /// Highlights the agent with registry id `agent`, for tests and keys.
     pub fn pick_agent(&mut self, agent: &str, cx: &mut Context<Self>) {
-        let installed = self.installed_agents(cx);
-        if let Some(ix) = installed.iter().position(|d| d.spec.id == agent) {
+        let items = self.picker_items(cx);
+        if let Some(ix) = items
+            .iter()
+            .position(|i| matches!(i, PickerItem::Agent { id, .. } if id == agent))
+        {
             self.highlight(ix, cx);
         }
     }
 
-    /// "Use <agent>": hands the chat to the highlighted agent and model.
+    /// Types into the model filter, for tests and keys.
+    pub fn set_picker_filter(&mut self, filter: &str, cx: &mut Context<Self>) {
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
+        picker.filter = filter.to_string();
+        let items = self.picker_items(cx);
+        let first_model = items
+            .iter()
+            .position(|i| matches!(i, PickerItem::Model { .. }));
+        match first_model {
+            Some(ix) => self.highlight(ix, cx),
+            // Nothing matches: nothing is highlighted, and Return does nothing.
+            None => {
+                if let Some(picker) = &mut self.picker {
+                    picker.highlighted = None;
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// Picks the highlighted row.
     pub fn apply_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(picker) = self.picker.take() else {
+        let items = self.picker_items(cx);
+        let Some(ix) = self.highlighted_index(&items) else {
             return;
         };
-        let installed = self.installed_agents(cx);
-        let Some(chosen) = installed.get(picker.highlighted) else {
-            self.close_picker(window, cx);
-            return;
-        };
-        let agent = chosen.spec.id.clone();
-        if self.agent.as_deref() != Some(agent.as_str()) {
-            if self.running {
+        let item = items.get(ix).cloned();
+        self.choose(item, window, cx);
+    }
+
+    fn choose(&mut self, item: Option<PickerItem>, window: &mut Window, cx: &mut Context<Self>) {
+        match item {
+            Some(PickerItem::Agent { id, name }) => self.switch_agent(id, name, cx),
+            Some(PickerItem::Model { id, .. }) => self.choose_model(id),
+            Some(PickerItem::Settings) => {
                 self.close_picker(window, cx);
+                window.dispatch_action(Box::new(crate::menus::OpenAgentSettings), cx);
                 return;
             }
-            // The line marks a switch mid-chat; a chat with no message yet keeps its
-            // empty state.
-            let mark = self
-                .items
-                .iter()
-                .any(|i| matches!(i, super::ChatItem::User { .. }));
-            if let Some(commands) = &self.commands {
-                let _ = commands.send(Command::SwitchAgent {
-                    agent: agent.clone(),
-                    name: chosen.spec.name.clone(),
-                    mark,
-                });
-            }
-            if mark {
-                self.items.push(super::ChatItem::Switched {
-                    text: super::switched_text(&chosen.spec.name),
-                });
-            }
-            self.agent = Some(agent.clone());
-            self.canceller = None;
-            self.models = AgentHub::global(cx).and_then(|h| h.models_for(&agent).cloned());
-        }
-        if let Some(model) = picker.model {
-            if let Some(models) = &mut self.models {
-                models.current = model.clone();
-            }
-            if let Some(commands) = &self.commands {
-                let _ = commands.send(Command::SetModel(model));
-            }
-        }
-        // An image chip already in the composer learns whether the new agent takes it.
-        self.learn_image_support(cx);
-        if picker.make_default && cx.has_global::<AgentHub>() {
-            cx.global_mut::<AgentHub>().set_default_agent(&agent);
+            None => {}
         }
         self.close_picker(window, cx);
     }
 
-    fn on_picker_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let count = self.installed_agents(cx).len();
-        let Some(current) = self.picker.as_ref().map(|p| p.highlighted) else {
+    /// Hands the chat to `agent`, as the menu does. A running turn keeps its agent.
+    fn switch_agent(&mut self, agent: String, name: String, cx: &mut Context<Self>) {
+        if self.agent.as_deref() == Some(agent.as_str()) || self.running {
+            return;
+        }
+        // The line marks a switch mid-chat; a chat with no message yet keeps its empty state.
+        let mark = self
+            .items
+            .iter()
+            .any(|i| matches!(i, super::ChatItem::User { .. }));
+        if let Some(commands) = &self.commands {
+            let _ = commands.send(Command::SwitchAgent {
+                agent: agent.clone(),
+                name: name.clone(),
+                mark,
+            });
+        }
+        if mark {
+            self.items.push(super::ChatItem::Switched {
+                text: super::switched_text(&name),
+            });
+        }
+        self.models = AgentHub::global(cx).and_then(|h| h.models_for(&agent).cloned());
+        self.agent = Some(agent);
+        self.canceller = None;
+        // An image chip already in the composer learns whether the new agent takes it.
+        self.learn_image_support(cx);
+    }
+
+    fn choose_model(&mut self, model: String) {
+        let Some(models) = &mut self.models else {
             return;
         };
-        match event.keystroke.key.as_str() {
-            "up" if current > 0 => self.highlight(current - 1, cx),
-            "down" if current + 1 < count => self.highlight(current + 1, cx),
+        if models.current == model {
+            return;
+        }
+        models.current = model.clone();
+        if let Some(commands) = &self.commands {
+            let _ = commands.send(Command::SetModel(model));
+        }
+    }
+
+    fn on_picker_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let items = self.picker_items(cx);
+        let count = items.len();
+        let current = self.highlighted_index(&items);
+        let Some(filter) = self.picker.as_ref().map(|p| p.filter.clone()) else {
+            return;
+        };
+        let keystroke = &event.keystroke;
+        let plain = !keystroke.modifiers.platform
+            && !keystroke.modifiers.control
+            && !keystroke.modifiers.alt;
+        match keystroke.key.as_str() {
+            "up" => match current {
+                Some(c) if c > 0 => self.highlight(c - 1, cx),
+                None if count > 0 => self.highlight(count - 1, cx),
+                _ => {}
+            },
+            "down" => match current {
+                Some(c) if c + 1 < count => self.highlight(c + 1, cx),
+                None if count > 0 => self.highlight(0, cx),
+                _ => {}
+            },
             "enter" => self.apply_picker(window, cx),
             "escape" => self.close_picker(window, cx),
-            _ => return,
+            "backspace" if self.model_filter_shown() && !filter.is_empty() => {
+                let mut filter = filter;
+                filter.pop();
+                self.set_picker_filter(&filter, cx);
+            }
+            _ => match keystroke.key_char.as_deref() {
+                Some(text) if plain && self.model_filter_shown() && !text.is_empty() => {
+                    self.set_picker_filter(&format!("{filter}{text}"), cx);
+                }
+                _ => return,
+            },
         }
         cx.stop_propagation();
     }
 
-    pub(super) fn render_picker(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_picker(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(picker) = &self.picker else {
             return div().into_any_element();
         };
         let t = theme::tokens(cx).clone();
-        let installed = self.installed_agents(cx);
-        let highlighted = installed.get(picker.highlighted);
-        let hub = AgentHub::global(cx);
-        let rows: Vec<AnyElement> = installed
-            .iter()
-            .enumerate()
-            .map(|(ix, agent)| {
-                let is_current = self.agent.as_deref() == Some(agent.spec.id.as_str());
-                let models = hub
-                    .and_then(|h| h.models_for(&agent.spec.id))
-                    .map(|m| m.options.len());
-                agent_row(ix, agent, ix == picker.highlighted, is_current, models, &t)
-                    .on_click(cx.listener(move |this, _, _, cx| this.highlight(ix, cx)))
-                    .into_any_element()
-            })
-            .collect();
-        let models = highlighted.and_then(|a| {
-            if self.agent.as_deref() == Some(a.spec.id.as_str()) {
-                self.models.clone()
-            } else {
-                hub.and_then(|h| h.models_for(&a.spec.id).cloned())
+        let items = self.picker_items(cx);
+        let current_model = self.models.as_ref().map(|m| m.current.clone());
+        let mut agent_rows = Vec::new();
+        let mut model_rows = Vec::new();
+        for (ix, item) in items.iter().enumerate() {
+            let highlighted = picker.highlighted.as_ref() == Some(item);
+            let chosen = item.clone();
+            let hovered = item.clone();
+            let row =
+                match item {
+                    PickerItem::Agent { id, name } => {
+                        let badge = badge_for(id);
+                        let checked = self.agent.as_deref() == Some(id.as_str());
+                        menu_row(("picker-agent", ix), checked, highlighted, &t)
+                            .child(agent_tile(badge.glyph, badge.color, 16.))
+                            .child(name.clone())
+                    }
+                    PickerItem::Model { id, name } => {
+                        let checked = current_model.as_deref() == Some(id.as_str());
+                        menu_row(("picker-model", ix), checked, highlighted, &t).child(name.clone())
+                    }
+                    PickerItem::Settings => continue,
+                }
+                .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                    if let Some(p) = &mut this.picker
+                        && p.highlighted.as_ref() != Some(&hovered)
+                    {
+                        p.highlighted = Some(hovered.clone());
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.choose(Some(chosen.clone()), window, cx)
+                }))
+                .into_any_element();
+            match item {
+                PickerItem::Agent { .. } => agent_rows.push(row),
+                _ => model_rows.push(row),
             }
-        });
-        let chosen_model = picker
-            .model
-            .clone()
-            .or_else(|| models.as_ref().map(|m| m.current.clone()));
-        let model_rows: Vec<AnyElement> =
-            match &models {
-                Some(models) => models
-                    .options
-                    .iter()
-                    .enumerate()
-                    .map(|(ix, option)| {
-                        let id = option.id.clone();
-                        let selected = chosen_model.as_deref() == Some(option.id.as_str());
-                        div()
-                            .id(("model", ix))
-                            .flex()
-                            .gap(px(10.))
-                            .py(px(6.))
-                            .cursor_pointer()
-                            .child(radio(selected, &t))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .child(option.name.clone())
-                                    .when_some(option.description.clone(), |this, d| {
-                                        this.child(
-                                            div().text_size(px(11.5)).text_color(t.text_2).child(d),
-                                        )
-                                    }),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.set_picker_model(id.clone(), cx)
-                            }))
-                            .into_any_element()
-                    })
-                    .collect(),
-                None => vec![
-                    div()
-                        .py(px(6.))
-                        .text_size(px(12.))
-                        .line_height(px(17.))
-                        .text_color(t.text_2)
-                        .child(format!(
-                            "{} lists its models when its first session starts.",
-                            highlighted.map_or("The agent", |a| a.spec.name.as_str())
-                        ))
-                        .into_any_element(),
-                ],
-            };
-        let make_default = picker.make_default;
-        let use_label = format!(
-            "Use {}",
-            highlighted.map_or("agent", |a| a.spec.name.as_str())
-        );
+        }
+        let agent_name = self
+            .agent
+            .as_deref()
+            .and_then(|a| AgentHub::global(cx).map(|h| h.agent_name(a)))
+            .unwrap_or_else(|| "Agent".into());
+        let model_count = self.models.as_ref().map_or(0, |m| m.options.len());
+        let max_list = px(ROW * VISIBLE_ROWS as f32);
         let panel = div()
             .id("agent-picker")
             .track_focus(&picker.focus)
             .occlude()
-            .w(px(660.))
+            .w(px(280.))
+            .p(px(5.))
             .flex()
             .flex_col()
             .bg(t.bg_elevated)
@@ -251,269 +345,161 @@ impl ChatPanel {
             .rounded(px(8.))
             .shadow(theme::popover_shadow(&t))
             .text_size(px(13.))
+            .line_height(px(18.))
             .text_color(t.text)
             .font_family(t.ui_font.clone())
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.on_picker_key(event, window, cx)
             }))
             .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_picker(window, cx)))
+            .child(section_label("Agent".into(), None, &t))
+            .when(agent_rows.is_empty(), |this| {
+                this.child(
+                    div()
+                        .px(px(8.))
+                        .py(px(4.))
+                        .text_color(t.text_2)
+                        .child("No ACP agent found on this Mac."),
+                )
+            })
             .child(
                 div()
-                    .h(px(40.))
-                    .px(px(14.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .border_b_1()
-                    .border_color(t.border)
-                    .child(format!("Agent for {}", self.file_name)),
+                    .id("picker-agents")
+                    .max_h(max_list)
+                    .overflow_y_scroll()
+                    .track_scroll(&picker.agents_scroll)
+                    .children(agent_rows),
             )
-            .child(
-                div()
-                    .flex()
+            .when(self.models.is_some(), |this| {
+                this.child(separator(&t))
+                    .child(section_label(
+                        format!("{agent_name} model"),
+                        (model_count > VISIBLE_ROWS).then(|| model_count.to_string()),
+                        &t,
+                    ))
+                    .when(self.model_filter_shown(), |this| {
+                        this.child(filter_field(&picker.filter, &t))
+                    })
+                    .when(model_rows.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .px(px(8.))
+                                .py(px(4.))
+                                .text_color(t.text_3)
+                                .child("No model matches."),
+                        )
+                    })
                     .child(
                         div()
-                            .w(px(360.))
-                            .p(px(6.))
-                            .border_r_1()
-                            .border_color(t.border)
-                            .flex()
-                            .flex_col()
-                            .child(section_label("Installed ACP agents", &t))
-                            .when(rows.is_empty(), |this| {
-                                this.child(
-                                    div()
-                                        .px(px(12.))
-                                        .py(px(8.))
-                                        .text_color(t.text_2)
-                                        .child("No ACP agent found on this Mac."),
-                                )
-                            })
-                            .children(rows)
-                            .child(section_label("Other", &t))
-                            .child(
-                                div()
-                                    .id("add-agent")
-                                    .px(px(8.))
-                                    .py(px(6.))
-                                    .rounded(px(6.))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(10.))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(t.fill))
-                                    .child(agent_tile("+", gpui::rgb(0x6e7781).into(), 22.))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .child("Add an ACP agent")
-                                            .child(
-                                                div()
-                                                    .text_size(px(11.5))
-                                                    .text_color(t.text_2)
-                                                    .child("Any command that speaks ACP on stdio"),
-                                            ),
-                                    )
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.open_agents_config(cx)),
-                                    ),
-                            ),
+                            .id("picker-models")
+                            .max_h(max_list)
+                            .overflow_y_scroll()
+                            .track_scroll(&picker.models_scroll)
+                            .children(model_rows),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .p(px(14.))
-                            .pt(px(6.))
-                            .flex()
-                            .flex_col()
-                            .child(section_label("Model", &t).mx(px(-8.)))
-                            .children(model_rows)
-                            .child(
-                                div()
-                                    .id("make-default")
-                                    .mt(px(8.))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(10.))
-                                    .cursor_pointer()
-                                    .child(checkbox(make_default, &t))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .child("Make this the default for files I open next"),
-                                    )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.set_picker_default(!make_default, cx)
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .mt(px(14.))
-                                    .text_size(px(11.5))
-                                    .line_height(px(16.))
-                                    .text_color(t.text_2)
-                                    .w_full()
-                                    .child("This file has one chat and one agent. Changing the agent here hands the same chat, with its messages, the file and the selection, to the new agent."),
-                            ),
-                    ),
-            )
+            })
+            .child(separator(&t))
             .child(
-                div()
-                    .h(px(40.))
-                    .px(px(12.))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .border_t_1()
-                    .border_color(t.border)
-                    .bg(t.bg_panel)
-                    .rounded_b(px(8.))
-                    .text_size(px(12.))
-                    .text_color(t.text_2)
-                    .child(kbd("↑↓", &t))
-                    .child("Agent")
-                    .child(div().ml_auto().child(kbd("esc", &t)))
-                    .child(
-                        div()
-                            .id("close-picker")
-                            .cursor_pointer()
-                            .child("Close")
-                            .on_click(cx.listener(|this, _, window, cx| this.close_picker(window, cx))),
-                    )
-                    .child(
-                        primary_button("use-agent", use_label, &t)
-                            .ml(px(8.))
-                            .child(
-                                div()
-                                    .px(px(3.))
-                                    .rounded(px(3.))
-                                    .border_1()
-                                    .border_color(gpui::white().opacity(0.6))
-                                    .text_size(px(10.))
-                                    .child("↵"),
-                            )
-                            .on_click(cx.listener(|this, _, window, cx| this.apply_picker(window, cx))),
-                    ),
+                menu_row(
+                    ("picker-settings", 0),
+                    false,
+                    picker.highlighted == Some(PickerItem::Settings),
+                    &t,
+                )
+                .child("Agent settings…")
+                .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                    if let Some(p) = &mut this.picker
+                        && p.highlighted != Some(PickerItem::Settings)
+                    {
+                        p.highlighted = Some(PickerItem::Settings);
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.choose(Some(PickerItem::Settings), window, cx)
+                })),
             );
-        let _ = window;
-        deferred(anchored().anchor(Anchor::BottomRight).child(panel))
+        deferred(anchored().anchor(Anchor::BottomLeft).child(panel))
             .with_priority(1)
             .into_any_element()
     }
 }
 
-fn agent_row(
-    ix: usize,
-    agent: &DetectedAgent,
+fn menu_row(
+    id: (&'static str, usize),
+    checked: bool,
     highlighted: bool,
-    is_current: bool,
-    models: Option<usize>,
     t: &Tokens,
 ) -> gpui::Stateful<gpui::Div> {
-    let badge = badge_for(&agent.spec.id);
-    let command = agent
-        .launch
-        .as_ref()
-        .map(|l| {
-            let program = l
-                .program
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| display_path(&l.program));
-            std::iter::once(program)
-                .chain(l.args.iter().cloned())
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .unwrap_or_default();
     div()
-        .id(("agent", ix))
+        .id(id)
+        .h(px(ROW))
+        .flex_none()
         .px(px(8.))
-        .py(px(6.))
-        .rounded(px(6.))
+        .rounded(px(5.))
         .flex()
         .items_center()
-        .gap(px(10.))
+        .gap(px(8.))
         .cursor_pointer()
+        .overflow_hidden()
+        .whitespace_nowrap()
         .when(highlighted, |this| this.bg(t.selection))
-        .when(!highlighted, |this| this.hover(|s| s.bg(t.fill)))
-        .child(agent_tile(badge.glyph, badge.color, 22.))
         .child(
             div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(agent.spec.name.clone())
-                .child(
-                    div()
-                        .font_family(t.mono_font.clone())
-                        .text_size(px(11.))
-                        .text_color(t.text_2)
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(command),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .items_end()
-                .text_size(px(11.5))
-                .text_color(t.text_2)
-                .when(is_current, |this| {
-                    this.child(div().text_color(t.accent_text).child("This file"))
-                })
-                .when_some(models, |this, n| {
-                    this.child(format!("{n} {}", if n == 1 { "model" } else { "models" }))
-                }),
+                .w(px(12.))
+                .flex_none()
+                .text_size(px(12.))
+                .text_color(t.accent_text)
+                .when(checked, |this| this.child("✓")),
         )
 }
 
-fn section_label(text: &'static str, t: &Tokens) -> gpui::Div {
+fn section_label(text: String, count: Option<String>, t: &Tokens) -> gpui::Div {
     div()
         .px(px(8.))
-        .pt(px(8.))
-        .pb(px(4.))
+        .pt(px(6.))
+        .pb(px(3.))
+        .flex()
         .text_size(px(11.))
+        .line_height(px(14.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(t.text_2)
         .child(text)
-}
-
-fn radio(selected: bool, t: &Tokens) -> impl IntoElement {
-    div()
-        .mt(px(2.))
-        .size(px(14.))
-        .flex_none()
-        .rounded_full()
-        .border_1()
-        .border_color(if selected { t.accent } else { t.border_strong })
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(selected, |this| {
-            this.child(div().size(px(6.)).rounded_full().bg(t.accent))
+        .when_some(count, |this, count| {
+            this.child(
+                div()
+                    .ml_auto()
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(t.text_3)
+                    .child(count),
+            )
         })
 }
 
-fn checkbox(checked: bool, t: &Tokens) -> impl IntoElement {
+fn separator(t: &Tokens) -> gpui::Div {
+    div().h(px(1.)).mx(px(4.)).my(px(5.)).bg(t.border)
+}
+
+fn filter_field(filter: &str, t: &Tokens) -> gpui::Div {
+    let empty = filter.is_empty();
     div()
-        .size(px(14.))
-        .flex_none()
-        .rounded(px(3.))
-        .border_1()
-        .border_color(if checked { t.accent } else { t.border_strong })
-        .when(checked, |this| this.bg(t.accent))
+        .h(px(24.))
+        .mx(px(4.))
+        .mt(px(2.))
+        .mb(px(4.))
+        .px(px(7.))
         .flex()
         .items_center()
-        .justify_center()
-        .text_size(px(10.))
-        .text_color(gpui::white())
-        .when(checked, |this| this.child("✓"))
+        .gap(px(6.))
+        .rounded(px(5.))
+        .border_1()
+        .border_color(if empty { t.border_strong } else { t.accent })
+        .bg(t.bg_editor)
+        .text_size(px(12.))
+        .child(div().text_color(t.text_3).child("⌕"))
+        .child(if empty {
+            div().text_color(t.text_3).child("Type to filter models")
+        } else {
+            div().text_color(t.text).child(filter.to_string())
+        })
 }
