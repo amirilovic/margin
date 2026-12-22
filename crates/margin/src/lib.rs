@@ -4,6 +4,7 @@
 #![recursion_limit = "256"]
 
 pub mod agents;
+pub mod assets;
 #[cfg(feature = "capture")]
 pub mod capture;
 pub mod chat;

@@ -58,6 +58,8 @@ actions!(
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-o", OpenFile, None),
+        KeyBinding::new("cmd-.", crate::chat::StopTurn, Some("ChatPanel")),
+        KeyBinding::new("escape", crate::chat::StopTurn, Some("ChatPanel")),
         KeyBinding::new("cmd-n", NewFile, None),
         KeyBinding::new("cmd-s", Save, None),
         KeyBinding::new("cmd-shift-s", SaveAs, None),

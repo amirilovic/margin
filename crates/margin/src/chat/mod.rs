@@ -27,7 +27,7 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, RopeExt, TextareaState};
 use margin_agent::PromptContext;
-use margin_agent::chat_store::{ChatStore, TranscriptItem};
+use margin_agent::chat_store::{Attachment, ChatStore, TranscriptItem, attachments_dir};
 use margin_agent::events::{ModelSelector, PlanItem, SessionEvent, ToolStatus};
 use margin_agent::file_chat::Canceller;
 use margin_agent::history::{EntryKind, History, HistoryEntry};
@@ -42,6 +42,14 @@ use actor::{ActorSetup, Command, Update};
 use buffer::{BufferOp, EditorBuffer, narrow_edit};
 
 pub use history::{agent_tile, clock_icon, describe_change};
+
+gpui::actions!(
+    chat,
+    [
+        /// Stops the running turn: ⌘. or Esc in the chat.
+        StopTurn
+    ]
+);
 
 /// What the panel tells the window.
 pub enum ChatPanelEvent {
@@ -87,6 +95,7 @@ pub enum ChatItem {
     User {
         text: String,
         context: Option<String>,
+        attachments: Vec<Attachment>,
     },
     Agent {
         text: String,
@@ -199,6 +208,8 @@ pub struct ChatPanel {
     stop_flag: Arc<std::sync::atomic::AtomicBool>,
     /// The sender the policy routes this chat's permission requests to.
     updates_tx: Option<futures::channel::mpsc::UnboundedSender<Update>>,
+    /// Files and images attached in the composer, sent with the next message.
+    attachments: Vec<Attachment>,
     /// Expanded tool groups, by the index of their first call.
     open_groups: HashSet<usize>,
     /// When the agent's text last grew, so the working dots wait while it streams.
@@ -290,6 +301,7 @@ impl ChatPanel {
             actor: None,
             stop_flag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             updates_tx: None,
+            attachments: Vec::new(),
             open_groups: HashSet::new(),
             last_text_at: None,
             quiet_timer: None,
@@ -350,6 +362,7 @@ impl ChatPanel {
         self.connecting = false;
         self.undo_turn = None;
         self.items.clear();
+        self.attachments.clear();
         self.open_groups.clear();
         self.last_text_at = None;
         self.quiet_timer = None;
@@ -531,15 +544,25 @@ impl ChatPanel {
                 models,
                 canceller,
                 start,
+                images,
             } => {
                 self.connecting = false;
                 self.canceller = Some(canceller);
+                if cx.has_global::<AgentHub>() {
+                    cx.global_mut::<AgentHub>().remember_images(&agent, images);
+                }
                 self.set_models(&agent, models, cx);
                 if let margin_agent::file_chat::SessionStart::LoadFailed { reason } = start {
                     self.items.push(ChatItem::Notice {
                         text: format!("Started a new session: {reason}"),
                     });
                 }
+            }
+            Update::ConnectFailed(err) => {
+                self.connecting = false;
+                self.items.push(ChatItem::Error {
+                    text: self.plain_error(&err, cx),
+                });
             }
             Update::Event(event) => self.apply_event(event, cx),
             Update::Models(models) => {
@@ -898,6 +921,126 @@ impl ChatPanel {
         cx.notify();
     }
 
+    /// The attachments waiting in the composer.
+    pub fn attachments(&self) -> &[Attachment] {
+        &self.attachments
+    }
+
+    /// Whether the chat's agent takes images: `None` until one of its sessions said.
+    pub fn agent_takes_images(&self, cx: &App) -> Option<bool> {
+        let agent = self.agent.as_deref()?;
+        AgentHub::global(cx)?.takes_images(agent)
+    }
+
+    /// Adds files as attachments: from the paperclip, a drop or a paste.
+    /// Folders are skipped. Attaching never changes the chat's own file.
+    pub fn attach_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        for path in paths.into_iter().filter(|p| p.is_file()) {
+            if !self.attachments.iter().any(|a| a.path == path) {
+                self.attachments.push(Attachment::file(&path));
+            }
+        }
+        self.learn_image_support(cx);
+        cx.notify();
+    }
+
+    /// Keeps a pasted image with the chat, under Margin's data folder, and
+    /// attaches it as a Screenshot.
+    pub fn attach_image(&mut self, image: &gpui::Image, cx: &mut Context<Self>) {
+        let (Some(path), Some(hub)) = (self.path.as_ref(), AgentHub::global(cx)) else {
+            return;
+        };
+        let ext = match image.format {
+            gpui::ImageFormat::Png => "png",
+            gpui::ImageFormat::Jpeg => "jpg",
+            gpui::ImageFormat::Gif => "gif",
+            gpui::ImageFormat::Webp => "webp",
+            _ => {
+                self.items.push(ChatItem::Error {
+                    text: "Margin can attach PNG, JPEG, GIF and WebP images.".into(),
+                });
+                cx.notify();
+                return;
+            }
+        };
+        let dir = attachments_dir(hub.data(), &canonical(path));
+        let stamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let file = dir.join(format!("screenshot-{stamp:x}.{ext}"));
+        let saved =
+            std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, &image.bytes));
+        match saved {
+            Ok(()) => {
+                let mut attachment = Attachment::file(&file);
+                attachment.name = "Screenshot".into();
+                self.attachments.push(attachment);
+                self.learn_image_support(cx);
+            }
+            Err(err) => self.items.push(ChatItem::Error {
+                text: format!("Margin could not keep the pasted image: {err}."),
+            }),
+        }
+        cx.notify();
+    }
+
+    /// Takes a paste the composer would otherwise insert as text: images become
+    /// Screenshot attachments, copied files become file attachments.
+    pub fn paste(&mut self, item: &gpui::ClipboardItem, cx: &mut Context<Self>) -> bool {
+        let mut taken = false;
+        for entry in item.entries() {
+            match entry {
+                gpui::ClipboardEntry::Image(image) => {
+                    self.attach_image(image, cx);
+                    taken = true;
+                }
+                gpui::ClipboardEntry::ExternalPaths(paths) => {
+                    self.attach_paths(paths.paths().to_vec(), cx);
+                    taken = true;
+                }
+                _ => {}
+            }
+        }
+        taken
+    }
+
+    pub fn remove_attachment(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix < self.attachments.len() {
+            self.attachments.remove(ix);
+        }
+        cx.notify();
+    }
+
+    /// The paperclip: the macOS Open panel, for one or more files.
+    pub fn pick_files(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = picked.await {
+                this.update(cx, |this, cx| this.attach_paths(paths, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// With an image attached and the agent's image support not known yet,
+    /// starts the agent, so the chip can warn before the person sends.
+    fn learn_image_support(&mut self, cx: &mut Context<Self>) {
+        let has_image = self.attachments.iter().any(|a| a.image.is_some());
+        if !has_image || self.running || self.connecting || self.agent_takes_images(cx).is_some() {
+            return;
+        }
+        if let (Some(commands), Some(agent)) = (&self.commands, self.agent.clone()) {
+            let _ = commands.send(Command::Connect { agent });
+        }
+    }
+
     /// Puts `text` in the composer, as if the person typed it.
     pub fn set_draft(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let text = text.to_string();
@@ -908,7 +1051,7 @@ impl ChatPanel {
     /// Sends the composer's text as a prompt.
     pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_string();
-        if text.is_empty() || self.running {
+        if (text.is_empty() && self.attachments.is_empty()) || self.running {
             return;
         }
         let Some(commands) = self.commands.clone() else {
@@ -945,9 +1088,11 @@ impl ChatPanel {
                 ))
             }
         });
+        let attachments = std::mem::take(&mut self.attachments);
         self.items.push(ChatItem::User {
             text: text.clone(),
             context: context.as_ref().map(|c| c.label.clone()),
+            attachments: attachments.clone(),
         });
         self.stop_flag
             .store(false, std::sync::atomic::Ordering::SeqCst);
@@ -955,6 +1100,7 @@ impl ChatPanel {
             .send(Command::Prompt {
                 text,
                 context,
+                attachments,
                 agent,
             })
             .is_err()
@@ -1201,9 +1347,14 @@ fn items_from_transcript(items: &[TranscriptItem], history: Option<&History>) ->
     let mut out = Vec::new();
     for item in items {
         out.push(match item {
-            TranscriptItem::User { text, context } => ChatItem::User {
+            TranscriptItem::User {
+                text,
+                context,
+                attachments,
+            } => ChatItem::User {
                 text: text.clone(),
                 context: context.clone(),
+                attachments: attachments.clone(),
             },
             TranscriptItem::Agent { text } => ChatItem::Agent { text: text.clone() },
             TranscriptItem::Thought { text } => ChatItem::Thought {

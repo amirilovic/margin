@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures::channel::mpsc::UnboundedSender;
-use margin_agent::chat_store::{ChatRecord, ChatStore};
+use margin_agent::chat_store::{Attachment, ChatRecord, ChatStore};
 use margin_agent::client::AgentPool;
 use margin_agent::events::ModelSelector;
 use margin_agent::file_chat::{self, Canceller, SessionStart};
@@ -29,8 +29,12 @@ pub enum Command {
     Prompt {
         text: String,
         context: Option<PromptContext>,
+        attachments: Vec<Attachment>,
         agent: String,
     },
+    /// Start the agent and open the session without a prompt, so the panel
+    /// learns what the agent takes (images) before the person sends.
+    Connect { agent: String },
     /// Pick a model. Applied now when the session is open, otherwise when it
     /// opens.
     SetModel(String),
@@ -60,7 +64,11 @@ pub enum Update {
         models: Option<ModelSelector>,
         canceller: Canceller,
         start: SessionStart,
+        /// Whether the agent takes images in a prompt.
+        images: bool,
     },
+    /// A `Connect` failed; the panel stops showing that the agent starts.
+    ConnectFailed(String),
     /// A session event, as it streams in.
     Event(SessionEvent),
     /// The turn ended.
@@ -121,9 +129,24 @@ pub async fn run(
     let mut wanted_model: Option<String> = None;
     while let Some(command) = commands.recv().await {
         match command {
+            Command::Connect { agent } => {
+                if chat.as_ref().is_none_or(|c| c.agent_id() != agent) {
+                    chat = None;
+                    send(Update::Connecting);
+                    match open(&pool, &agent, &path, &buffer, tools.as_ref(), &options).await {
+                        Ok(mut opened) => {
+                            opened.set_write_to(write_to.clone());
+                            send(opened_update(&agent, &opened));
+                            chat = Some(opened);
+                        }
+                        Err(err) => send(Update::ConnectFailed(format!("{err:#}"))),
+                    }
+                }
+            }
             Command::Prompt {
                 text,
                 context,
+                attachments,
                 agent,
             } => {
                 if chat.as_ref().is_none_or(|c| c.agent_id() != agent) {
@@ -132,12 +155,7 @@ pub async fn run(
                     match open(&pool, &agent, &path, &buffer, tools.as_ref(), &options).await {
                         Ok(mut opened) => {
                             opened.set_write_to(write_to.clone());
-                            send(Update::Opened {
-                                agent: agent.clone(),
-                                models: opened.models().cloned(),
-                                canceller: opened.canceller(),
-                                start: opened.start().clone(),
-                            });
+                            send(opened_update(&agent, &opened));
                             chat = Some(opened);
                         }
                         Err(err) => {
@@ -162,7 +180,7 @@ pub async fn run(
                     }
                 }
                 let result = open_chat
-                    .prompt_with_context(&text, context.as_ref(), |event| {
+                    .prompt_with_attachments(&text, context.as_ref(), &attachments, |event| {
                         send(Update::Event(event.clone()));
                     })
                     .await;
@@ -211,6 +229,17 @@ pub async fn run(
                 send(Update::Restored(result.map_err(|e| format!("{e:#}"))));
             }
         }
+    }
+}
+
+/// What the panel hears when a session opens.
+fn opened_update(agent: &str, opened: &FileChat) -> Update {
+    Update::Opened {
+        agent: agent.to_string(),
+        models: opened.models().cloned(),
+        canceller: opened.canceller(),
+        start: opened.start().clone(),
+        images: opened.takes_images(),
     }
 }
 

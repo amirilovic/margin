@@ -877,3 +877,219 @@ fn the_composer_sits_right_under_the_transcript(cx: &mut TestAppContext) {
     assert_eq!(composer.left() - transcript.left(), gpui::px(12.));
     assert_eq!(transcript.right() - composer.right(), gpui::px(12.));
 }
+
+/// A 2×2 PNG, small enough to keep inline.
+fn tiny_png() -> Vec<u8> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP4z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==")
+        .unwrap()
+}
+
+fn focus_composer(chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        let handle = chat.read(cx).composer.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+    });
+    cx.run_until_parked();
+}
+
+fn user_attachments(
+    chat: &Entity<ChatPanel>,
+    cx: &mut VisualTestContext,
+) -> Vec<margin_agent::chat_store::Attachment> {
+    chat.read_with(cx, |chat, _| {
+        chat.items()
+            .iter()
+            .rev()
+            .find_map(|i| match i {
+                ChatItem::User { attachments, .. } => Some(attachments.clone()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    })
+}
+
+#[gpui::test]
+fn a_pasted_screenshot_goes_as_an_image_and_comes_back_after_a_restart(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    {
+        let (view, cx) = open_window(cx, &f.home, vec![md.clone()]);
+        let chat = chat(&view, cx);
+        focus_composer(&chat, cx);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            tiny_png(),
+        )));
+        cx.simulate_keystrokes("cmd-v");
+        let chips = chat.read_with(cx, |chat, _| chat.attachments().to_vec());
+        assert_eq!(chips.len(), 1, "{chips:?}");
+        assert_eq!(chips[0].name, "Screenshot");
+        assert_eq!(chips[0].image.as_deref(), Some("image/png"));
+        // Kept under Margin's data folder, not next to the file.
+        assert!(chips[0].path.starts_with(&f.home), "{:?}", chips[0].path);
+        assert_eq!(std::fs::read(&chips[0].path).unwrap(), tiny_png());
+        // Nothing went into the composer's text.
+        assert_eq!(
+            chat.read_with(cx, |chat, cx| chat.composer.read(cx).value().to_string()),
+            ""
+        );
+
+        send(&chat, "echo the picture", cx);
+        wait_idle(&chat, cx);
+        let reply = agent_text(&chat, cx);
+        let bytes = tiny_png().len();
+        assert!(
+            reply.contains(&format!("[image image/png, {bytes} bytes]")),
+            "{reply}"
+        );
+        assert_eq!(user_attachments(&chat, cx), chips);
+        assert!(chat.read_with(cx, |chat, _| chat.attachments().is_empty()));
+        cx.update(|window, _| window.remove_window());
+    }
+    let (view, cx) = open_window(cx, &f.home, vec![]);
+    let chat = chat(&view, cx);
+    let restored = user_attachments(&chat, cx);
+    assert_eq!(restored.len(), 1);
+    assert!(restored[0].path.is_file());
+}
+
+#[gpui::test]
+fn picked_and_dropped_files_go_as_resources(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    let a = f.file("a.txt", "Alpha text.\n");
+    let b = f.file("b.csv", "x,y\n1,2\n");
+    let big = f.file("big.log", &"line\n".repeat(20_000));
+    let (view, cx) = open_window(cx, &f.home, vec![md.clone()]);
+    let chat = chat(&view, cx);
+
+    // The paperclip opens the Open panel for several files.
+    click(cx, "attach-button".into());
+    assert!(cx.did_prompt_for_paths());
+    let picked = vec![a.clone(), b.clone()];
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.files && options.multiple && !options.directories);
+        Some(picked)
+    });
+    cx.run_until_parked();
+    let names: Vec<String> = chat.read_with(cx, |chat, _| {
+        chat.attachments().iter().map(|a| a.name.clone()).collect()
+    });
+    assert_eq!(names, ["a.txt", "b.csv"]);
+    send(&chat, "echo two files", cx);
+    wait_idle(&chat, cx);
+    let reply = agent_text(&chat, cx);
+    assert!(
+        reply.contains("[embedded a.txt] [embedded b.csv]"),
+        "{reply}"
+    );
+
+    // A file dropped on the chat does the same; a large one goes as a link.
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let at = cx.debug_bounds("composer-box").unwrap().center();
+    let paths = gpui::ExternalPaths(std::iter::once(big.clone()).collect());
+    cx.update(|window, cx| {
+        for event in [
+            gpui::FileDropEvent::Entered {
+                position: at,
+                paths,
+            },
+            gpui::FileDropEvent::Pending { position: at },
+            gpui::FileDropEvent::Submit { position: at },
+        ] {
+            window.dispatch_event(gpui::PlatformInput::FileDrop(event), cx);
+        }
+    });
+    cx.run_until_parked();
+    let names: Vec<String> = chat.read_with(cx, |chat, _| {
+        chat.attachments().iter().map(|a| a.name.clone()).collect()
+    });
+    assert_eq!(names, ["big.log"]);
+    // The drop did not open the file in a tab, and the chat still belongs to notes.md.
+    assert!(view.read_with(cx, |this, _| this.chat_at(1)).is_none());
+    send(&chat, "echo the log", cx);
+    wait_idle(&chat, cx);
+    assert!(agent_text(&chat, cx).contains("[link big.log]"));
+    let record = ChatStore::new(&margin_agent::DataDir::new(&f.home))
+        .load(&canonical(&md))
+        .unwrap();
+    assert!(record.is_some());
+}
+
+#[gpui::test]
+fn an_image_chip_warns_when_the_agent_takes_no_images(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    // The fake agent without image support.
+    let (fake, _) = agent_bins();
+    let agents = serde_json::json!([{
+        "id": "fake",
+        "name": "Fake agent",
+        "command": fake,
+        "env": {
+            "MARGIN_FAKE_AGENT_STATE": f.dir.path().join("state"),
+            "MARGIN_FAKE_AGENT_NO_IMAGES": "1",
+        },
+    }]);
+    std::fs::write(f.home.join("agents.json"), agents.to_string()).unwrap();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    let png = f.dir.path().join("shot.png");
+    std::fs::write(&png, tiny_png()).unwrap();
+    let (view, cx) = open_window(cx, &f.home, vec![md]);
+    let chat = chat(&view, cx);
+    assert_eq!(
+        chat.read_with(cx, |chat, cx| chat.agent_takes_images(cx)),
+        None
+    );
+    // Attaching an image starts the agent, so the chip knows before sending.
+    chat.update(cx, |chat, cx| chat.attach_paths(vec![png], cx));
+    wait_for(cx, "the agent's capabilities", |cx| {
+        chat.read_with(cx, |chat, cx| chat.agent_takes_images(cx).is_some())
+    });
+    assert_eq!(
+        chat.read_with(cx, |chat, cx| chat.agent_takes_images(cx)),
+        Some(false)
+    );
+    assert!(chat.read_with(cx, |chat, _| chat.items().is_empty()));
+    // Sent anyway, the image goes as a link.
+    send(&chat, "echo it", cx);
+    wait_idle(&chat, cx);
+    assert!(agent_text(&chat, cx).contains("[link shot.png]"));
+}
+
+#[gpui::test]
+fn send_is_a_paper_plane_and_stop_is_a_square_that_stops(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    let (view, cx) = open_window(cx, &f.home, vec![md]);
+    let chat = chat(&view, cx);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let send_button = cx.debug_bounds("send-button").unwrap();
+    send(&chat, "slow please", cx);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("send-button").is_none());
+    let stop = cx.debug_bounds("stop-button").unwrap();
+    assert_eq!(stop.size, send_button.size, "same size as send");
+    assert_eq!(stop.origin, send_button.origin, "same spot as send");
+    click(cx, "stop-button".into());
+    wait_idle(&chat, cx);
+
+    // Esc in the composer stops a turn too, and so does ⌘.
+    for keys in ["escape", "cmd-."] {
+        send(&chat, "slow please", cx);
+        focus_composer(&chat, cx);
+        wait_for(cx, "the session", |cx| {
+            chat.read_with(cx, |chat, _| chat.canceller.is_some())
+        });
+        cx.simulate_keystrokes(keys);
+        wait_idle(&chat, cx);
+    }
+}
