@@ -13,8 +13,8 @@ use anyhow::{Context as _, Result, anyhow};
 use block2::RcBlock;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext, Bounds, Context, InteractiveElement, IntoElement, NativeView, ParentElement, Render, Styled,
-    Window, WindowBounds, WindowOptions, div, px, rgb, size,
+    App, AppContext, Bounds, Context, InteractiveElement, IntoElement, NativeView, ParentElement,
+    Render, Styled, Window, WindowBounds, WindowOptions, div, px, rgb, size,
 };
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -79,12 +79,18 @@ fn main() {
                     use wry::WebViewExtMacOS as _;
                     let built = wry::WebViewBuilder::new()
                         .with_ipc_handler(|req| println!("ipc: {}", req.body()))
-                        .with_navigation_handler(|url| { println!("navigate: {url}"); true })
+                        .with_navigation_handler(|url| {
+                            println!("navigate: {url}");
+                            true
+                        })
                         .with_initialization_script("window.ipc.postMessage('init script ran')")
                         .build_as_child(&*window);
                     let wv = match built {
                         Ok(wv) => wv,
-                        Err(err) => { eprintln!("wry failed: {err}"); std::process::exit(1) }
+                        Err(err) => {
+                            eprintln!("wry failed: {err}");
+                            std::process::exit(1)
+                        }
                     };
                     let web: Retained<WKWebView> = Retained::into_super(wv.webview());
                     println!("built with wry");
@@ -101,7 +107,10 @@ fn main() {
                     (None, web)
                 };
                 let url = NSURL::fileURLWithPath(&NSString::from_str(&page2.to_string_lossy()));
-                let dir = page2.parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
+                let dir = page2
+                    .parent()
+                    .map(|d| d.to_string_lossy().to_string())
+                    .unwrap_or_default();
                 let dir = NSURL::fileURLWithPath(&NSString::from_str(&dir));
                 unsafe { web.loadFileURL_allowingReadAccessToURL(&url, &dir) };
                 let ptr = NonNull::from(&*web).cast();
@@ -112,7 +121,12 @@ fn main() {
                         std::process::exit(1);
                     }
                 };
-                cx.new(|_| Spike { _wry: wry_view, web, native, popover: false })
+                cx.new(|_| Spike {
+                    _wry: wry_view,
+                    web,
+                    native,
+                    popover: false,
+                })
             },
         );
         cx.spawn(async move |cx| {
@@ -123,7 +137,7 @@ fn main() {
             if let Err(err) = result {
                 eprintln!("spike failed: {err:#}");
             }
-            let _ = cx.update(|cx| cx.quit());
+            cx.update(|cx| cx.quit());
         })
         .detach();
     });
@@ -169,30 +183,44 @@ fn click(window_number: isize, p: NSPoint) -> Result<()> {
     Ok(())
 }
 
-async fn run(handle: gpui::WindowHandle<Spike>, out: PathBuf, cx: &mut gpui::AsyncApp) -> Result<()> {
-    let (web, gpui_view): (Retained<WKWebView>, NonNull<std::ffi::c_void>) =
-        cx.update_window(handle.into(), |_, window, _| {
-            let RawWindowHandle::AppKit(h) = window.window_handle().map_err(|e| anyhow!("{e}"))?.as_raw() else {
+async fn run(
+    handle: gpui::WindowHandle<Spike>,
+    out: PathBuf,
+    cx: &mut gpui::AsyncApp,
+) -> Result<()> {
+    let (web, gpui_view): (Retained<WKWebView>, NonNull<std::ffi::c_void>) = cx
+        .update_window(handle.into(), |_, window, _| {
+            let RawWindowHandle::AppKit(h) =
+                window.window_handle().map_err(|e| anyhow!("{e}"))?.as_raw()
+            else {
                 return Err(anyhow!("not AppKit"));
             };
-            anyhow::Ok((NonNull::new(h.ns_view.as_ptr()).context("view")?, ))
+            anyhow::Ok((NonNull::new(h.ns_view.as_ptr()).context("view")?,))
         })?
         .map(|(v,)| v)
         .and_then(|v| Ok((handle.update(cx, |this, _, _| this.web.clone())?, v)))?;
     cx.update(|cx| cx.activate(true));
     cx.update_window(handle.into(), |_, window, _| window.activate_window())?;
-    cx.background_executor().timer(Duration::from_millis(1200)).await;
+    cx.background_executor()
+        .timer(Duration::from_millis(1200))
+        .await;
     let occlusion = cx.update_window(handle.into(), |_, window, _| window.is_window_active())?;
     println!("window active: {occlusion}");
 
-    let order: Vec<f32> = std::env::var("ZOOMS").unwrap_or("1.5,1,0.5".into()).split(',').filter_map(|z| z.parse().ok()).collect();
+    let order: Vec<f32> = std::env::var("ZOOMS")
+        .unwrap_or("1.5,1,0.5".into())
+        .split(',')
+        .filter_map(|z| z.parse().ok())
+        .collect();
     for zoom in order {
         cx.update_window(handle.into(), |_, window, _| window.activate_window())?;
         unsafe { gpui_platform_macos::set_window_zoom(gpui_view, zoom) };
         unsafe { web.setPageZoom(f64::from(zoom)) };
         for _ in 0..3 {
             draw(handle, cx)?;
-            cx.background_executor().timer(Duration::from_millis(150)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
         }
         let frame = web.convertRect_toView(web.bounds(), None);
         let window = web.window().context("web view has no window")?;
@@ -202,22 +230,36 @@ async fn run(handle: gpui::WindowHandle<Spike>, out: PathBuf, cx: &mut gpui::Asy
         let expect_h = (f32::from(viewport.height) - 38.) * zoom;
         println!(
             "zoom {zoom}: content {}x{}, gpui viewport {:?}, web frame in window {:.1},{:.1} {:.1}x{:.1}, expected height {:.1}",
-            content.size.width, content.size.height, viewport,
-            frame.origin.x, frame.origin.y, frame.size.width, frame.size.height, expect_h
+            content.size.width,
+            content.size.height,
+            viewport,
+            frame.origin.x,
+            frame.origin.y,
+            frame.size.width,
+            frame.size.height,
+            expect_h
         );
         // Click the centre of #target: CSS px times page zoom is points from the web view's top left.
         let rect = eval(&web, "(()=>{const r=document.getElementById('target').getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2].join(',')})()", cx).await?;
         let mut it = rect.split(',').filter_map(|v| v.trim().parse::<f64>().ok());
         let (cxs, cys) = (it.next().context("x")?, it.next().context("y")?);
         let z = f64::from(zoom);
-        let p = NSPoint::new(frame.origin.x + cxs * z, frame.origin.y + frame.size.height - cys * z);
+        let p = NSPoint::new(
+            frame.origin.x + cxs * z,
+            frame.origin.y + frame.size.height - cys * z,
+        );
         eval(&web, "window.hit='none'", cx).await?;
         click(window.windowNumber(), p)?;
-        cx.background_executor().timer(Duration::from_millis(200)).await;
+        cx.background_executor()
+            .timer(Duration::from_millis(200))
+            .await;
         let hit = eval(&web, "window.hit", cx).await?;
         let active = cx.update_window(handle.into(), |_, w, _| w.is_window_active())?;
         println!("zoom {zoom}: active {active}");
-        println!("zoom {zoom}: clicked window point {:.1},{:.1}, page saw click on: {hit}", p.x, p.y);
+        println!(
+            "zoom {zoom}: clicked window point {:.1},{:.1}, page saw click on: {hit}",
+            p.x, p.y
+        );
     }
 
     // A popover over the live view: GPUI's frame must hold the popover's pixels there.
@@ -229,7 +271,9 @@ async fn run(handle: gpui::WindowHandle<Spike>, out: PathBuf, cx: &mut gpui::Asy
     })?;
     for _ in 0..3 {
         draw(handle, cx)?;
-        cx.background_executor().timer(Duration::from_millis(150)).await;
+        cx.background_executor()
+            .timer(Duration::from_millis(150))
+            .await;
     }
     let image = cx.update_window(handle.into(), |_, window, cx| {
         window.refresh();
@@ -242,10 +286,13 @@ async fn run(handle: gpui::WindowHandle<Spike>, out: PathBuf, cx: &mut gpui::Asy
     println!("GPUI pixel inside popover {inside:?}, over the page (hole) {page:?}");
     let superview = unsafe { web.superview() }.context("no superview")?;
     let gpui: &NSView = unsafe { gpui_view.cast::<NSView>().as_ref() };
-    let siblings = unsafe { superview.superview() }.map(|s| s.subviews().len()).unwrap_or(0);
+    let siblings = unsafe { superview.superview() }
+        .map(|s| s.subviews().len())
+        .unwrap_or(0);
     println!(
         "web view's container is below GPUI's view: container index {:?}, gpui index {:?} of {siblings}",
-        unsafe { superview.superview() }.and_then(|s| s.subviews().iter().position(|v| *v == *superview)),
+        unsafe { superview.superview() }
+            .and_then(|s| s.subviews().iter().position(|v| *v == *superview)),
         unsafe { gpui.superview() }.and_then(|s| s.subviews().iter().position(|v| &*v == gpui)),
     );
     Ok(())

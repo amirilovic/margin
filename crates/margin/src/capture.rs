@@ -1184,9 +1184,8 @@ async fn paste_page(
     let Some(html) = active_html(view, window, cx)? else {
         return Ok(());
     };
-    let (bounds, shot) = cx.update(|cx| {
-        html.update(cx, |html, cx| (html.bounds(), html.snapshot(cx)))
-    });
+    let (bounds, shot) =
+        cx.update(|cx| html.update(cx, |html, cx| (html.bounds(), html.snapshot(cx))));
     let (Some(bounds), Some(shot)) = (bounds, shot) else {
         return Ok(());
     };
@@ -1197,7 +1196,12 @@ async fn paste_page(
     let y = (bounds.origin.y.as_f32() * scale).round() as u32;
     let w = (bounds.size.width.as_f32() * scale).round() as u32;
     let h = (bounds.size.height.as_f32() * scale).round() as u32;
-    let page = image::imageops::resize(&page, w.max(1), h.max(1), image::imageops::FilterType::Triangle);
+    let page = image::imageops::resize(
+        &page,
+        w.max(1),
+        h.max(1),
+        image::imageops::FilterType::Triangle,
+    );
     // GPUI's pixels go over the page, as on screen: a popover covers it, the hole shows it.
     for (px, py, below) in page.enumerate_pixels() {
         let (ix, iy) = (x + px, y + py);
@@ -1206,9 +1210,8 @@ async fn paste_page(
         }
         let above = *image.get_pixel(ix, iy);
         let a = f32::from(above[3]) / 255.;
-        let mix = |c: usize| {
-            (f32::from(above[c]) * a + f32::from(below[c]) * (1. - a)).round() as u8
-        };
+        let mix =
+            |c: usize| (f32::from(above[c]) * a + f32::from(below[c]) * (1. - a)).round() as u8;
         image.put_pixel(ix, iy, image::Rgba([mix(0), mix(1), mix(2), 255]));
     }
     Ok(())

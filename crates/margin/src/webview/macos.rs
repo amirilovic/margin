@@ -213,15 +213,15 @@ impl Inner {
 fn urls(path: &Path) -> (Retained<NSURL>, Retained<NSURL>) {
     let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
     let folder = path.parent().unwrap_or(Path::new("/"));
-    let folder = NSURL::fileURLWithPath_isDirectory(
-        &NSString::from_str(&folder.to_string_lossy()),
-        true,
-    );
+    let folder =
+        NSURL::fileURLWithPath_isDirectory(&NSString::from_str(&folder.to_string_lossy()), true);
     (url, folder)
 }
 
 fn png_of(image: &NSImage) -> Result<Vec<u8>> {
-    let tiff = image.TIFFRepresentation().context("the snapshot has no bitmap")?;
+    let tiff = image
+        .TIFFRepresentation()
+        .context("the snapshot has no bitmap")?;
     let rep = NSBitmapImageRep::imageRepWithData(&tiff).context("the snapshot has no bitmap")?;
     // SAFETY: an empty property dictionary is valid for PNG.
     let png = unsafe {

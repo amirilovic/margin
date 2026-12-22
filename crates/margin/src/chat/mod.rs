@@ -1007,7 +1007,11 @@ impl ChatPanel {
         }
         let state = editor.read(cx).state().read(cx);
         let range = state.selected_range();
-        if self.selection.as_ref().is_some_and(|s| s.range == range && s.address.is_none()) {
+        if self
+            .selection
+            .as_ref()
+            .is_some_and(|s| s.range == range && s.address.is_none())
+        {
             return;
         }
         let chip = (range.start < range.end).then(|| {

@@ -14,9 +14,8 @@ use std::time::Duration;
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::{
-    App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Render, Styled, Task, Window, canvas,
-    div, px,
+    App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, ParentElement, Pixels, Render, Styled, Task, Window, canvas, div, px,
 };
 use gpui_component::input::{EditorState, Redo, Undo};
 use serde::Deserialize;
@@ -286,7 +285,12 @@ impl HtmlView {
 
     /// The page's own ⌘Z and ⇧⌘Z, for tests.
     #[cfg(test)]
-    pub(crate) fn undo_redo(&mut self, undo: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn undo_redo(
+        &mut self,
+        undo: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         self.step(undo, window, cx)
     }
 
@@ -320,7 +324,9 @@ impl HtmlView {
             "scroll": [self.scroll.0, self.scroll.1],
             "select": self.selection.as_ref().map(|s| s.selector.clone()),
         });
-        web.eval(&format!("window.__marginInspector&&__marginInspector({command})"));
+        web.eval(&format!(
+            "window.__marginInspector&&__marginInspector({command})"
+        ));
     }
 
     fn navigate(&mut self, url: &str, cx: &mut Context<Self>) {
@@ -414,7 +420,13 @@ impl HtmlView {
     }
 
     /// Replaces `range` of the source with `with`, as one step of the editor's undo history.
-    fn edit(&mut self, range: Range<usize>, with: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn edit(
+        &mut self,
+        range: Range<usize>,
+        with: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let before = self
             .state
             .read(cx)
@@ -433,7 +445,13 @@ impl HtmlView {
         self.redo.clear();
     }
 
-    fn replace(&mut self, range: Range<usize>, with: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn replace(
+        &mut self,
+        range: Range<usize>,
+        with: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let keep = self.selection.as_ref().and_then(|s| s.range.clone());
         let with = with.to_string();
         self.state.update(cx, |state, cx| {
@@ -457,7 +475,11 @@ impl HtmlView {
     }
 
     fn step(&mut self, undo: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(edit) = (if undo { self.undo.pop() } else { self.redo.pop() }) else {
+        let Some(edit) = (if undo {
+            self.undo.pop()
+        } else {
+            self.redo.pop()
+        }) else {
             return false;
         };
         let (from, to) = if undo {
@@ -512,8 +534,8 @@ fn reserve_margin_keys(web: &WebView) {
     use crate::menus::{ActualSize, OpenSettings, ToggleChat, ZoomIn, ZoomOut};
     use crate::workspace::{
         ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
-        ActivateTab7, ActivateTab8, ActivateTab9, CloseTab, NewFile, OpenFile, Quit, Save,
-        SaveAs, ToggleHistory,
+        ActivateTab7, ActivateTab8, ActivateTab9, CloseTab, NewFile, OpenFile, Quit, Save, SaveAs,
+        ToggleHistory,
     };
     let view = web.element();
     view.reserve_action::<Save>();
@@ -616,6 +638,7 @@ impl Render for HtmlView {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 

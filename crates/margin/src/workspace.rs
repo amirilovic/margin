@@ -625,20 +625,20 @@ impl MarginWindow {
                     }
                     editor
                 });
-                let subscription = cx.subscribe_in(
-                    &editor,
-                    window,
-                    |this: &mut Self, _, event, window, cx| match event {
-                        TextEditorEvent::DirtyChanged(_) | TextEditorEvent::SelectionChanged => {
-                            cx.notify();
-                        }
-                        TextEditorEvent::OpenPath(path) => {
-                            if let Err(err) = this.open_path(path, window, cx) {
-                                log::warn!("cannot open {}: {err:#}", path.display());
+                let subscription =
+                    cx.subscribe_in(&editor, window, |this: &mut Self, _, event, window, cx| {
+                        match event {
+                            TextEditorEvent::DirtyChanged(_)
+                            | TextEditorEvent::SelectionChanged => {
+                                cx.notify();
+                            }
+                            TextEditorEvent::OpenPath(path) => {
+                                if let Err(err) = this.open_path(path, window, cx) {
+                                    log::warn!("cannot open {}: {err:#}", path.display());
+                                }
                             }
                         }
-                    },
-                );
+                    });
                 (TabEditor::Text(editor), Some(subscription))
             }
             EditorKind::Extension(index) => match (ExtensionHost::editor(index, cx), &path) {
@@ -3256,7 +3256,9 @@ mod tests {
         let page = "\u{feff}<!doctype html>\r\n<html>\r\n<body>\r\n  <h1>Coffee</h1>\r\n  <p class=\"lede\">Pause or cancel\r\n    whenever you like.</p>\r\n  <p>Gone</p>\r\n</body>\r\n</html>\r\n";
         let html = f.file("index.html", page.as_bytes());
         let (view, cx, _tx) = open(cx, &f.home, vec![html]);
-        let editor = view.read_with(cx, |this, _| this.active_text_editor()).unwrap();
+        let editor = view
+            .read_with(cx, |this, _| this.active_text_editor())
+            .unwrap();
         editor.read_with(cx, |editor, cx| {
             assert_eq!(editor.kind(), TextKind::Html);
             // GPUI's test platform has no native views, so there is no rendered page and the
@@ -3271,7 +3273,9 @@ mod tests {
         let lede = r#"[["html",1],["body",1],["p",1]]"#;
         html_view.update_in(cx, |h, window, cx| {
             h.receive(
-                &format!(r#"{{"t":"select","path":{lede},"label":"body > p.lede","selector":"p.lede"}}"#),
+                &format!(
+                    r#"{{"t":"select","path":{lede},"label":"body > p.lede","selector":"p.lede"}}"#
+                ),
                 window,
                 cx,
             )
@@ -3301,11 +3305,16 @@ mod tests {
 
         // Delete removes the second paragraph's whole line.
         html_view.update_in(cx, |h, window, cx| {
-            h.receive(r#"{"t":"delete","path":[["html",1],["body",1],["p",2]]}"#, window, cx)
+            h.receive(
+                r#"{"t":"delete","path":[["html",1],["body",1],["p",2]]}"#,
+                window,
+                cx,
+            )
         });
         assert_eq!(
             text(cx),
-            page.replace("Pause or", "Pause, skip or").replace("  <p>Gone</p>\r\n", "")
+            page.replace("Pause or", "Pause, skip or")
+                .replace("  <p>Gone</p>\r\n", "")
         );
     }
 

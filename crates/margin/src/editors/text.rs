@@ -88,15 +88,15 @@ impl TextEditor {
                     .folding(false),
             }
         });
-        let mut subscriptions = vec![cx.subscribe(
-            &state,
-            |this: &mut Self, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    this.refresh_dirty(cx);
-                    this.page_text_changed(cx);
-                }
-            },
-        )];
+        let mut subscriptions =
+            vec![
+                cx.subscribe(&state, |this: &mut Self, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.refresh_dirty(cx);
+                        this.page_text_changed(cx);
+                    }
+                }),
+            ];
         let markdown = (kind == TextKind::Markdown).then(|| {
             let state = state.clone();
             cx.new(|cx| MarkdownView::new(state, None, window, cx))
@@ -106,13 +106,15 @@ impl TextEditor {
             cx.new(|cx| HtmlView::new(state, window, cx))
         });
         if let Some(html) = &html {
-            subscriptions.push(cx.subscribe(html, |_, _, event: &HtmlEvent, cx| match event {
-                HtmlEvent::OpenPath(path) => cx.emit(TextEditorEvent::OpenPath(path.clone())),
-                HtmlEvent::SelectionChanged => {
-                    cx.emit(TextEditorEvent::SelectionChanged);
-                    cx.notify();
-                }
-            }));
+            subscriptions.push(
+                cx.subscribe(html, |_, _, event: &HtmlEvent, cx| match event {
+                    HtmlEvent::OpenPath(path) => cx.emit(TextEditorEvent::OpenPath(path.clone())),
+                    HtmlEvent::SelectionChanged => {
+                        cx.emit(TextEditorEvent::SelectionChanged);
+                        cx.notify();
+                    }
+                }),
+            );
         }
         // An existing page opens rendered; an empty one (a new page's skeleton) opens in Source
         // to be written. Without a system web view there is only Source.

@@ -302,7 +302,10 @@ impl ServerHandler for DocumentServer {
                     error: None,
                 });
                 if let Some(image) = value.get(crate::tools::IMAGE_RESULT) {
-                    let data = image.get("data").and_then(Value::as_str).unwrap_or_default();
+                    let data = image
+                        .get("data")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
                     let mime = image
                         .get("mimeType")
                         .and_then(Value::as_str)

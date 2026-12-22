@@ -72,7 +72,10 @@ impl<'a> HtmlSource<'a> {
             if !is_element(child) {
                 continue;
             }
-            if self.tag_name(child).is_some_and(|t| t.eq_ignore_ascii_case(tag)) {
+            if self
+                .tag_name(child)
+                .is_some_and(|t| t.eq_ignore_ascii_case(tag))
+            {
                 seen += 1;
                 if seen == nth {
                     return Some(child);
@@ -130,7 +133,11 @@ impl HtmlSource<'_> {
         for child in node.named_children(&mut cursor) {
             match child.kind() {
                 "text" | "entity" => {
-                    if self.text.get(child.byte_range()).is_some_and(|t| !t.trim().is_empty()) {
+                    if self
+                        .text
+                        .get(child.byte_range())
+                        .is_some_and(|t| !t.trim().is_empty())
+                    {
                         return true;
                     }
                 }
@@ -339,6 +346,7 @@ fn escape(text: &str) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 
@@ -359,7 +367,12 @@ mod tests {
     fn finds_elements_by_path() {
         let src = HtmlSource::parse(PAGE).unwrap();
         let h2 = src
-            .find(&path(&[("html", 1), ("body", 1), ("section", 1), ("h2", 1)]))
+            .find(&path(&[
+                ("html", 1),
+                ("body", 1),
+                ("section", 1),
+                ("h2", 1),
+            ]))
             .unwrap();
         assert_eq!(&PAGE[h2.range.clone()], "<h2>Choose a plan</h2>");
         assert_eq!(&PAGE[h2.content.clone()], "Choose a plan");
@@ -368,14 +381,19 @@ mod tests {
             .find(&path(&[("html", 1), ("body", 1), ("section", 1), ("p", 2)]))
             .unwrap();
         assert!(!p2.text_only);
-        assert!(src.find(&path(&[("html", 1), ("body", 1), ("nav", 1)])).is_none());
+        assert!(
+            src.find(&path(&[("html", 1), ("body", 1), ("nav", 1)]))
+                .is_none()
+        );
     }
 
     #[test]
     fn skips_elements_the_parser_implies() {
         let page = "<title>T</title>\n<h1>Hi</h1>\n<table><tr><td>Cell</td></tr></table>\n";
         let src = HtmlSource::parse(page).unwrap();
-        let h1 = src.find(&path(&[("html", 1), ("body", 1), ("h1", 1)])).unwrap();
+        let h1 = src
+            .find(&path(&[("html", 1), ("body", 1), ("h1", 1)]))
+            .unwrap();
         assert_eq!(&page[h1.range], "<h1>Hi</h1>");
         let td = src
             .find(&path(&[
@@ -388,7 +406,9 @@ mod tests {
             ]))
             .unwrap();
         assert_eq!(&page[td.content], "Cell");
-        let title = src.find(&path(&[("html", 1), ("head", 1), ("title", 1)])).unwrap();
+        let title = src
+            .find(&path(&[("html", 1), ("head", 1), ("title", 1)]))
+            .unwrap();
         assert_eq!(&page[title.content], "T");
     }
 
@@ -422,16 +442,27 @@ mod tests {
         let new = "Every plan ships whole beans. Pause or cancel & more <soon>.";
         let (range, with) = text_edit(PAGE, &p, old, new).unwrap().unwrap();
         let edited = apply(PAGE, range, &with);
-        assert!(edited.contains("cancel &amp; more &lt;soon&gt;.</p>"), "{edited}");
+        assert!(
+            edited.contains("cancel &amp; more &lt;soon&gt;.</p>"),
+            "{edited}"
+        );
     }
 
     #[test]
     fn unchanged_text_is_no_edit_and_script_text_is_refused() {
         let src = HtmlSource::parse(PAGE).unwrap();
         let h2 = src
-            .find(&path(&[("html", 1), ("body", 1), ("section", 1), ("h2", 1)]))
+            .find(&path(&[
+                ("html", 1),
+                ("body", 1),
+                ("section", 1),
+                ("h2", 1),
+            ]))
             .unwrap();
-        assert_eq!(text_edit(PAGE, &h2, "Choose a plan", "Choose a plan"), Ok(None));
+        assert_eq!(
+            text_edit(PAGE, &h2, "Choose a plan", "Choose a plan"),
+            Ok(None)
+        );
         assert!(text_edit(PAGE, &h2, "Made by a script", "x").is_err());
         let p2 = src
             .find(&path(&[("html", 1), ("body", 1), ("section", 1), ("p", 2)]))
@@ -443,9 +474,16 @@ mod tests {
     fn replacing_all_text_and_appending() {
         let src = HtmlSource::parse(PAGE).unwrap();
         let h2 = src
-            .find(&path(&[("html", 1), ("body", 1), ("section", 1), ("h2", 1)]))
+            .find(&path(&[
+                ("html", 1),
+                ("body", 1),
+                ("section", 1),
+                ("h2", 1),
+            ]))
             .unwrap();
-        let (range, with) = text_edit(PAGE, &h2, "Choose a plan", "Pick one").unwrap().unwrap();
+        let (range, with) = text_edit(PAGE, &h2, "Choose a plan", "Pick one")
+            .unwrap()
+            .unwrap();
         assert!(apply(PAGE, range, &with).contains("<h2>Pick one</h2>"));
         let (range, with) = text_edit(PAGE, &h2, "Choose a plan", "Choose a plan now")
             .unwrap()
@@ -458,7 +496,9 @@ mod tests {
     #[test]
     fn a_skeleton_has_no_body_content() {
         let has = |t: &str| HtmlSource::parse(t).unwrap().has_body_content();
-        assert!(!has("<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <title>Untitled</title>\n</head>\n<body>\n\n</body>\n</html>\n"));
+        assert!(!has(
+            "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <title>Untitled</title>\n</head>\n<body>\n\n</body>\n</html>\n"
+        ));
         assert!(!has(""));
         assert!(has(PAGE));
         assert!(has("<h1>Hi</h1>"));
@@ -470,14 +510,21 @@ mod tests {
     fn deleting_a_lone_element_takes_its_line() {
         let src = HtmlSource::parse(PAGE).unwrap();
         let h2 = src
-            .find(&path(&[("html", 1), ("body", 1), ("section", 1), ("h2", 1)]))
+            .find(&path(&[
+                ("html", 1),
+                ("body", 1),
+                ("section", 1),
+                ("h2", 1),
+            ]))
             .unwrap();
         let range = delete_range(PAGE, &h2);
         let edited = apply(PAGE, range, "");
         assert!(edited.contains("<section class=\"pricing\">\r\n    <p class=\"lede\">"));
         let page = "<p>One <b>two</b> three</p>";
         let src = HtmlSource::parse(page).unwrap();
-        let b = src.find(&path(&[("html", 1), ("body", 1), ("p", 1), ("b", 1)])).unwrap();
+        let b = src
+            .find(&path(&[("html", 1), ("body", 1), ("p", 1), ("b", 1)]))
+            .unwrap();
         assert_eq!(apply(page, delete_range(page, &b), ""), "<p>One  three</p>");
     }
 }

@@ -66,7 +66,10 @@ impl WebView {
         {
             // The script gets the platform's way to post a message as `__marginPost`, so it
             // runs unchanged on every back end.
-            let script = format!("(function(__marginPost){{{init_script}\n}})({});", macos::POST_JS);
+            let script = format!(
+                "(function(__marginPost){{{init_script}\n}})({});",
+                macos::POST_JS
+            );
             let (inner, native) = macos::Inner::new(&script, Box::new(allow), events, window, cx)?;
             Ok(Self {
                 inner,
@@ -201,6 +204,7 @@ fn is_same_document(url: &str, document: Option<&str>) -> bool {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 
@@ -221,7 +225,10 @@ mod tests {
         let doc = file_url(Path::new("/site/index.html"));
         assert!(is_same_document("about:blank", Some(&doc)));
         assert!(is_same_document("file:///site/index.html", Some(&doc)));
-        assert!(is_same_document("file:///site/index.html#pricing", Some(&doc)));
+        assert!(is_same_document(
+            "file:///site/index.html#pricing",
+            Some(&doc)
+        ));
         assert!(!is_same_document("file:///site/other.html", Some(&doc)));
         assert!(!is_same_document("https://example.com/", Some(&doc)));
         assert!(!is_same_document("file:///site/index.html", None));

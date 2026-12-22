@@ -587,7 +587,10 @@ mod tests {
         assert!(plain.tools().iter().all(|t| t["name"] != RENDER_PAGE));
         assert!(plain.call(RENDER_PAGE, json!({})).is_err());
 
-        let page = TextDocumentTools::new(Arc::new(Page(MemoryDocument::new("<p>x</p>"))), "index.html");
+        let page = TextDocumentTools::new(
+            Arc::new(Page(MemoryDocument::new("<p>x</p>"))),
+            "index.html",
+        );
         let tool = page
             .tools()
             .into_iter()

@@ -99,14 +99,7 @@ impl Render for Spike {
             )
             .when_some(
                 self.snapshot.clone().filter(|_| self.popover),
-                |el, image| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .child(img(image).size_full()),
-                    )
-                },
+                |el, image| el.child(div().absolute().inset_0().child(img(image).size_full())),
             );
         let _ = window;
         div()
@@ -205,7 +198,7 @@ fn main() {
             if let Err(err) = result {
                 eprintln!("spike failed: {err:#}");
             }
-            let _ = cx.update(|cx| cx.quit());
+            cx.update(|cx| cx.quit());
         })
         .detach();
     });
@@ -219,8 +212,12 @@ async fn run(handle: gpui::WindowHandle<Spike>, cx: &mut gpui::AsyncApp) -> Resu
         anyhow::Ok(())
     })??;
     println!("attached web view in {:?}", start.elapsed());
-    cx.background_executor().timer(Duration::from_millis(1500)).await;
-    let web = handle.update(cx, |this, _, _| this.web.clone())?.context("no web view")?;
+    cx.background_executor()
+        .timer(Duration::from_millis(1500))
+        .await;
+    let web = handle
+        .update(cx, |this, _, _| this.web.clone())?
+        .context("no web view")?;
     let out = handle.update(cx, |this, _, _| this.out.clone())?;
 
     // Snapshot latency, a few times.
@@ -247,9 +244,14 @@ async fn run(handle: gpui::WindowHandle<Spike>, cx: &mut gpui::AsyncApp) -> Resu
             window.refresh();
             window.draw(cx).clear(cx);
         })?;
-        cx.background_executor().timer(Duration::from_millis(100)).await;
+        cx.background_executor()
+            .timer(Duration::from_millis(100))
+            .await;
     }
-    println!("swap to snapshot took {:?} (incl. 300 ms wait)", t.elapsed());
+    println!(
+        "swap to snapshot took {:?} (incl. 300 ms wait)",
+        t.elapsed()
+    );
     let frame = cx.update_window(handle.into(), |_, window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
@@ -267,7 +269,9 @@ async fn run(handle: gpui::WindowHandle<Spike>, cx: &mut gpui::AsyncApp) -> Resu
         }
         cx.notify();
     })?;
-    cx.background_executor().timer(Duration::from_millis(300)).await;
+    cx.background_executor()
+        .timer(Duration::from_millis(300))
+        .await;
     let frame = web.frame();
     println!(
         "web view back, frame {}x{} at {},{}",
