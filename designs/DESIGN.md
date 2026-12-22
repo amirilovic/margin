@@ -35,12 +35,12 @@ Every surface and text colour exists in light and dark. Names are what the theme
 | `accent` | `#007aff` | `#0a84ff` | Focus ring, primary button, active tab marker |
 | `accent-text` | `#0068da` | `#419cff` | Links, accent text on a tinted fill |
 | `selection` | `rgb(0 122 255 / .18)` | `rgb(10 132 255 / .30)` | Text and cell selection in an editor |
-| `context` | `rgb(175 82 222 / .14)` | `rgb(191 90 242 / .24)` | A range the chat refers to (outline `#af52de` / `#bf5af2`) |
+| `context` | `rgb(0 122 255 / .14)` | `rgb(10 132 255 / .24)` | A range the chat refers to (outline and text `accent`) |
 | `ok` | `#1a7f37` | `#5bd17a` | Done marks on tool steps, passing tests |
 | `danger` | `#c9302c` | `#ff7b72` | Errors |
 | `warn` | `#b25e00` | `#ffb340` | Needs sign-in, needs attention |
 
-The context colour (purple) is the only colour Margin adds to the macOS palette. It marks what the agent is looking at, so it must never mean anything else. Blue stays the user's own selection and focus.
+The context chip uses the accent blue, the same colour as the selection it comes from, so Margin adds no colour of its own to the macOS palette.
 
 ## Type
 
