@@ -284,6 +284,9 @@ pub fn badge_for(agent: &str) -> AgentBadge {
         "opencode" => ("▢", 0x3a3a3c),
         "gemini" => ("✦", 0x7b6cf6),
         "goose" => ("G", 0x2f6fde),
+        "copilot" => ("◉", 0x24292f),
+        "hermes" => ("H", 0x8a5a2b),
+        "openclaw" => ("✣", 0xe5484d),
         _ => ("A", 0x6e7781),
     };
     AgentBadge {

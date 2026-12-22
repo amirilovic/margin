@@ -145,6 +145,25 @@ pub fn builtin_agents() -> Vec<AgentSpec> {
             vec![launch("opencode", &["acp"], &[])],
         ),
         AgentSpec::builtin("goose", "Goose", vec![launch("goose", &["acp"], &[])]),
+        AgentSpec::builtin(
+            "copilot",
+            "GitHub Copilot",
+            vec![launch("copilot", &["--acp", "--stdio"], &[])],
+        ),
+        AgentSpec::builtin(
+            "hermes",
+            "Hermes",
+            vec![
+                launch("hermes-acp", &[], &[]),
+                launch("hermes", &["acp"], &[]),
+            ],
+        ),
+        // The bridge needs a running OpenClaw gateway, which `openclaw acp` connects to.
+        AgentSpec::builtin(
+            "openclaw",
+            "OpenClaw",
+            vec![launch("openclaw", &["acp"], &[])],
+        ),
     ]
 }
 
@@ -289,7 +308,7 @@ mod tests {
     fn config_adds_and_replaces() {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = tmp.path().join("agents.json");
-        assert_eq!(Registry::load(&cfg).unwrap().agents().len(), 5);
+        assert_eq!(Registry::load(&cfg).unwrap().agents().len(), 8);
         std::fs::write(
             &cfg,
             r#"[{"id": "mine", "command": "/bin/echo", "args": ["acp"]},
@@ -297,7 +316,7 @@ mod tests {
         )
         .unwrap();
         let reg = Registry::load(&cfg).unwrap();
-        assert_eq!(reg.agents().len(), 6);
+        assert_eq!(reg.agents().len(), 9);
         assert_eq!(reg.get("gemini").unwrap().name, "Gemini dev");
         let mine = reg.get("mine").unwrap().resolve().unwrap();
         assert_eq!(mine.program, PathBuf::from("/bin/echo"));
