@@ -72,7 +72,7 @@ pub struct Caret {
     pub at: usize,
 }
 
-fn field<'a>(doc: &'a Doc, spot: Spot) -> Option<&'a Field> {
+fn field(doc: &Doc, spot: Spot) -> Option<&Field> {
     doc.field(spot)
 }
 

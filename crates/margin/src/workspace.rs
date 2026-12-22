@@ -3600,6 +3600,50 @@ mod tests {
     }
 
     #[gpui::test]
+    fn slash_menu_makes_a_todo_and_an_image(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        let md = f.file("notes.md", b"Intro.\n\n");
+        std::fs::create_dir_all(f.dir.path().join("pics")).unwrap();
+        let image = f.file("pics/harbour.png", b"not really a png");
+        let (view, cx, _tx) = open(cx, &f.home, vec![md.clone()]);
+        let editor = view
+            .read_with(cx, |this, _| this.active_text_editor())
+            .unwrap();
+        let markdown = editor
+            .read_with(cx, |e, _| e.markdown_view().cloned())
+            .unwrap();
+        let text = |cx: &mut VisualTestContext| editor.read_with(cx, |e, cx| e.text(cx));
+        let end = text(cx).len();
+        // `/to` and Return: a to-do item.
+        cx.update(|window, cx| {
+            markdown.update(cx, |md, cx| {
+                md.select_source(end, end, window, cx);
+                md.type_for_capture("/to\n", window, cx);
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(text(cx), "Intro.\n\n- [ ] ");
+        // `/image` and Return: the Open panel, then a relative path.
+        let end = text(cx).len();
+        cx.update(|window, cx| {
+            markdown.update(cx, |md, cx| {
+                md.select_source(end, end, window, cx);
+                md.type_for_capture("x\n\n/image\n", window, cx);
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|_| Some(vec![image.clone()]));
+        cx.run_until_parked();
+        assert!(
+            text(cx).ends_with("![](pics/harbour.png)"),
+            "{:?}",
+            text(cx)
+        );
+    }
+
+    #[gpui::test]
     fn the_menu_bar_has_the_standard_menus_items_and_shortcuts(cx: &mut TestAppContext) {
         use crate::menus::{self, MenuState};
         init(cx);

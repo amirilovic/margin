@@ -32,6 +32,9 @@ use crate::theme::{self, PROSE_WIDTH, Tokens};
 
 pub const KEY_CONTEXT: &str = "MarkdownBlocks";
 
+/// A code block's syntax colours, by byte range.
+type Highlights = Vec<(Range<usize>, gpui::HighlightStyle)>;
+
 actions!(
     markdown_blocks,
     [
@@ -249,7 +252,7 @@ pub struct MarkdownView {
     typing: bool,
     conversion: Option<Conversion>,
     base_dir: Option<PathBuf>,
-    highlights: RefCell<HashMap<(String, String), Vec<(Range<usize>, gpui::HighlightStyle)>>>,
+    highlights: RefCell<HashMap<(String, String), Highlights>>,
     bar: Option<Bar>,
     /// When the view was made, until its first frame is logged.
     created: Option<std::time::Instant>,
