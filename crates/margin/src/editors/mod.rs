@@ -3,6 +3,7 @@
 //! The registry maps a file to an [`EditorSpec`]. Extension editors are
 //! another [`EditorKind`], registered from the extensions Margin found.
 
+pub mod markdown;
 mod text;
 
 use std::ops::Range;

@@ -63,6 +63,15 @@ pub struct Tokens {
     pub warn: Hsla,
     pub ui_font: SharedString,
     pub mono_font: SharedString,
+    /// Markdown body text, 14/21 by default.
+    pub prose_size: Pixels,
+    pub prose_line_height: Pixels,
+    /// Source in the code and plain text editors and in Markdown code blocks, 14/21 by default.
+    pub code_size: Pixels,
+    pub code_line_height: Pixels,
+    /// Chat messages and input, 14/21 by default.
+    pub chat_size: Pixels,
+    pub chat_line_height: Pixels,
 }
 
 impl Global for Tokens {}
@@ -116,6 +125,12 @@ impl Tokens {
             warn: hex(0xb25e00),
             ui_font: ".SystemUIFont".into(),
             mono_font: "Menlo".into(),
+            prose_size: px(14.),
+            prose_line_height: px(21.),
+            code_size: px(14.),
+            code_line_height: px(21.),
+            chat_size: px(14.),
+            chat_line_height: px(21.),
         }
     }
 
@@ -143,6 +158,12 @@ impl Tokens {
             warn: hex(0xffb340),
             ui_font: ".SystemUIFont".into(),
             mono_font: "Menlo".into(),
+            prose_size: px(14.),
+            prose_line_height: px(21.),
+            code_size: px(14.),
+            code_line_height: px(21.),
+            chat_size: px(14.),
+            chat_line_height: px(21.),
         }
     }
 

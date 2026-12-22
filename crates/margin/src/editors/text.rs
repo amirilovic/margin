@@ -188,15 +188,15 @@ impl Render for TextEditor {
                         .child(
                             editor
                                 .font_family(t.ui_font.clone())
-                                .text_size(px(14.))
-                                .line_height(px(21.)),
+                                .text_size(t.prose_size)
+                                .line_height(t.prose_line_height),
                         ),
                 ),
-            TextKind::Code(_) => div()
-                .size_full()
-                .bg(t.bg_editor)
-                .pt(px(8.))
-                .child(editor.text_size(px(14.)).line_height(px(21.))),
+            TextKind::Code(_) => div().size_full().bg(t.bg_editor).pt(px(8.)).child(
+                editor
+                    .text_size(t.code_size)
+                    .line_height(t.code_line_height),
+            ),
         };
         div()
             .size_full()
