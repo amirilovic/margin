@@ -40,6 +40,8 @@ This file is the source of truth for the first implementation round. Read it wit
 | T12 Settings dialog, and a simpler agent picker | `app/settings` | 5 | now |
 | T13 Zoom the whole window with ⌘+ and ⌘− | `app/zoom` | 5 | now |
 | T14 Preview images, video and audio when no editor is installed | `app/media-preview` | 2 | now |
+| T15 PdfCraft: PDFs in a tab | `ext/pdfcraft` | 4 | now |
+| T16 HTML editor: rendered page with an inspector, and source | `app/html` | 2 | now |
 
 Each task works in its own git worktree on its branch, commits there and reports to the coordinator. The coordinator reviews and merges into `main`. There is no remote.
 
@@ -530,3 +532,61 @@ Acceptance scenarios:
 - Given a catalog entry that edits PNGs and is not installed, then the PNG preview shows with the "Edit with" bar, and Install opens the editor in the tab.
 
 Evidence: offscreen captures of each preview in light and dark, a gpui test per media kind that opens a fixture and checks the tab's editor kind, and CPU measured on an idle paused video tab.
+
+## T15 PdfCraft: PDFs in a tab (step 4)
+
+Goal: PDFs open in a Margin tab in PdfCraft, the way T6 to T8 host WordCraft, GridCraft and DeckCraft: the app's ribbon, sidebar and canvas for that one file, none of its app chrome, and the file's chat edits it through PdfCraft's own tools.
+
+What exists: everything T6 to T8 used (`margin-editor-protocol`, `editors/margin-editor`, `extensions/wordcraft` as the closest worked example with its `vendor/PATCHES.md`, the catalog and install flow from T9, `scripts/package-extensions.sh`). PdfCraft is `storytold/pdfcraft`, latest release v0.23.2. Its egui UI is `crates/ui-egui` and its agent tools and MCP server are in `crates/automation` (`tools.rs`, `mcp.rs`). Band has no PdfCraft glue, so the editor and MCP adapter are new rather than ported.
+
+Scope: the same nine points as T6 to T8, with these specifics.
+
+1. `extensions/pdfcraft/`, binary `pdfcraft-margin`, opening `.pdf`. No "+" menu entry: Margin does not create empty PDFs.
+2. Keep the ribbon (Home, Annotate, Edit, Page, View), the thumbnails and outline sidebar, find, zoom and page navigation. Remove the document tabs, start screen, file menu, title bar, and PdfCraft's built-in agent, agent settings and any AI panel. Password-protected PDFs ask for the password inside the tab, not in a second window.
+3. Agent tools: expose PdfCraft's reading, annotating, form-filling, page organising and text-editing tools from `crates/automation`, each with `readOnlyHint` set. Hide open, save, export, print, new-document and window-driving tools, and refuse batch or command steps that do any of those, as T4 to T8 do.
+4. Saving: ⌘S writes the PDF in place. Annotations, filled forms, page moves, rotations and text edits survive a reopen in PdfCraft and in Preview.
+5. Selection chip: a text selection reports `Page 3 · "first words…"`, a selected annotation `Page 3 · Highlight`, a page in the sidebar `Page 3`.
+6. Add it to the catalog in `dist/catalog` through `scripts/package-extensions.sh`, so opening a PDF without it installed offers the install card.
+
+Acceptance scenarios (use a small text PDF, a scanned one, a form, and a password-protected one, made with the CLI or taken from PdfCraft's test fixtures):
+
+- Given a PDF, when it opens, then the tab shows it with PdfCraft's ribbon and sidebar and none of its app chrome or agent, in light and dark; first frame within 300 ms of a warm start.
+- Given the person highlights a sentence and moves page 3 before page 2, then ⌘S writes a file that PdfCraft and Preview show with both changes.
+- Given a form, when the person asks the real Claude Code agent to fill it from a short description, then the fields fill live, the file is saved after the turn, the Edited card appears, and Undo returns the file and the view to the bytes before.
+- Given a text selection, then the composer shows its chip and the prompt carries it.
+- Given ⌘N, ⌘O, ⌘T or ⌘W with the tab focused, then PdfCraft opens or switches nothing and Margin's action runs.
+- Given a password-protected PDF, then the password prompt is inside the tab.
+- Given the extension is not installed, when a PDF opens, then the install card offers PdfCraft from the catalog, and after Install the PDF shows in the tab.
+- Given nothing changes for 10 s, then the process uses 0% CPU; record its footprint with a 5-page and a 300-page PDF.
+
+## T16 HTML editor: rendered page with an inspector, and source (step 2)
+
+Goal: `.html` and `.htm` files open in a built-in editor with two modes, as GenOffice's HTML editor does: a rendered page you can inspect and edit in place, and the source. The agent edits the HTML as text and the page updates live.
+
+What exists: the built-in text editor (`crates/margin/src/editors/text.rs`) with tree-sitter grammars and the Rendered and Source switch in the title bar for Markdown (T11 is building the rendered Markdown mode now). GPUI cannot render HTML, so the rendered mode needs WebKit.
+
+Scope:
+
+1. A built-in HTML editor, chosen for `.html` and `.htm`. Source mode is the code editor with an HTML grammar (add `tree-sitter-html`, with CSS and JavaScript injections if gpui-component supports them). Rendered mode is the default for an existing file; an empty file opens in Source. The title bar's Rendered and Source switch toggles them, as for Markdown.
+2. Rendered mode uses a `WKWebView` (through `objc2-web-kit`) as a native child view of the window, laid out over the editor area and kept in place on resize, tab switch, chat resize and T13's zoom (set its page zoom to the window zoom). Margin's popovers, menus and dialogs must still draw on top: while one overlaps the editor area, replace the web view with a snapshot of it and swap back when it closes. If this does not work cleanly, report why and propose another way before building the rest.
+3. Loading: the file loads with a `file://` URL and read access to its folder, so relative stylesheets, scripts and images load. Clicking a link to another local `.html` file opens it in a Margin tab, and any other link opens in the default browser; the web view never navigates away from the file. No Margin object or API is exposed to the page except the inspector's message handler.
+4. Inspector, in rendered mode: hovering outlines an element; clicking selects it and reports it as the selection, with a chip label such as `section.pricing > h2` and an address that is a unique CSS selector. Double-clicking an element with only text edits its text in place; Return or clicking elsewhere commits, Esc cancels. Delete removes the selected element. Each edit changes only the bytes of that element in the source, found through the parser's source positions, never by serializing the DOM, so the rest of the file stays byte-identical (BOM, line endings, indentation, comments). An edit is one step in history and ⌘Z undoes it.
+5. Saving is byte-faithful: an unmodified file is never rewritten.
+6. The agent edits the file with the existing text tools. Add one read-only tool, `render_page`, that returns a PNG snapshot of the rendered page at the editor's width, so the agent can see its result. After each agent edit, the rendered page reloads and keeps its scroll position.
+7. "+" menu: Web page (`.html`), created with a minimal skeleton (doctype, `lang`, `charset`, `title`, empty `body`).
+
+Mockup first: draw the rendered mode with an element selected and its chip in the composer, the hover outline, an in-place text edit, and Source mode, as HTML in `designs/16-html-{light,dark}.html` with PNGs at 1440×900 and the current app around them, following `DESIGN.md`. Send the PNG paths to the coordinator and wait for approval before building.
+
+Acceptance scenarios:
+
+- Given an HTML file with a relative stylesheet and image, when it opens, then the page renders with its styles and image in the tab, and switching to Source shows the highlighted HTML.
+- Given rendered mode, when the person clicks a heading, then the composer shows a chip with its selector, and the prompt carries it.
+- Given the person double-clicks a paragraph and changes a word, then only that paragraph's bytes change in the file, the dirty mark shows, ⌘S saves, and ⌘Z restores the word.
+- Given the person asks the real Claude Code agent to "make the selected heading red and add a subtitle", then the page updates live, the file is saved after the turn, the Edited card appears, and Undo returns the file and the page to before.
+- Given a link to `other.html` in the same folder, when clicked, then it opens in a new Margin tab; an `https` link opens in the default browser.
+- Given a menu or the history popover opens over the page, then it draws on top of the page.
+- Given the window zoom changes (T13), then the page scales with it and clicks still land on the right element.
+- Given a file with CRLF line endings and a BOM, when it opens and is saved unmodified or after an in-place edit, then everything outside the edited element is byte-identical.
+- Given nothing changes for 10 s with a static page, then Margin uses 0% CPU.
+
+Evidence: offscreen captures of both modes in light and dark (or real window captures if the web view does not draw offscreen; say which), byte-diff tests for in-place edits, and a gpui test that opens an HTML file and checks the editor kind.
