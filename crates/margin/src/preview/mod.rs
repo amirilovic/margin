@@ -4,6 +4,7 @@
 //! the agent's own tools. It records no history. When the file changes on disk the workspace
 //! calls [`MediaPreview::reload`].
 
+pub mod agent;
 pub mod av;
 mod image;
 mod player;
@@ -402,10 +403,7 @@ impl Render for MediaPreview {
         if let Some(player) = self.player_mut() {
             player.pump(window);
         }
-        let failed = match self.status() {
-            Status::Failed(_) if self.kind != MediaKind::Image => true,
-            _ => false,
-        };
+        let failed = self.kind != MediaKind::Image && matches!(self.status(), Status::Failed(_));
         let root = div()
             .id("media-preview")
             .key_context(KEY_CONTEXT)

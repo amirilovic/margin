@@ -187,9 +187,27 @@ fn decode(path: &Path, svg: gpui::SvgRenderer) -> Result<Arc<RenderImage>> {
         .context("the image can't be decoded")
 }
 
+/// The image's own size in pixels. GPUI rasterises an SVG at twice its size, so it stays sharp
+/// on a Retina screen.
+fn image_size(path: &Path, image: &RenderImage) -> (u32, u32) {
+    let size = image.size(0);
+    let is_svg = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+    let density = if is_svg {
+        gpui::SMOOTH_SVG_SCALE_FACTOR
+    } else {
+        1.
+    };
+    (
+        (size.width.0 as f32 / density).round() as u32,
+        (size.height.0 as f32 / density).round() as u32,
+    )
+}
+
 /// Whether any pixel of the first frame is not opaque. BGRA, so alpha is every fourth byte.
 fn has_alpha(bgra: &[u8]) -> bool {
-    bgra.chunks_exact(4).any(|px| px[3] != 255)
+    bgra.as_chunks::<4>().0.iter().any(|px| px[3] != 255)
 }
 
 /// A press in the stage, to tell a click from a drag.
@@ -248,8 +266,8 @@ impl ImagePreview {
     fn loaded(&mut self, result: Result<Arc<RenderImage>>, cx: &mut App) {
         match result {
             Ok(image) => {
-                let px = image.size(0);
-                let natural = (px.width.0 as f32, px.height.0 as f32);
+                let (w, h) = image_size(&self.path, &image);
+                let natural = (w as f32, h as f32);
                 if natural != self.zoom.natural {
                     let stage = self.zoom.stage;
                     self.zoom = Zoom::new(natural);
@@ -269,8 +287,7 @@ impl ImagePreview {
     }
 
     pub fn pixel_size(&self) -> Option<(u32, u32)> {
-        let size = self.image.as_ref()?.size(0);
-        Some((size.width.0 as u32, size.height.0 as u32))
+        Some(image_size(&self.path, self.image.as_ref()?))
     }
 
     fn anchor(&self, position: Point<Pixels>) -> (f32, f32) {

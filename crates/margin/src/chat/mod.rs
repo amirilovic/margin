@@ -70,13 +70,15 @@ pub enum ChatPanelEvent {
 pub enum PanelEditor {
     Text(Entity<TextEditor>),
     Extension(Entity<ExtensionView>),
+    /// A media preview: no document, no selection and no editor tools.
+    Preview(crate::editors::MediaKind),
 }
 
 impl PanelEditor {
     fn text(&self) -> Option<&Entity<TextEditor>> {
         match self {
             PanelEditor::Text(editor) => Some(editor),
-            PanelEditor::Extension(_) => None,
+            PanelEditor::Extension(_) | PanelEditor::Preview(_) => None,
         }
     }
 
@@ -86,6 +88,8 @@ impl PanelEditor {
         match self {
             PanelEditor::Text(editor) => Some(editor.read(cx).text(cx).into_bytes()),
             PanelEditor::Extension(_) => std::fs::read(path?).ok(),
+            // A preview keeps no versions.
+            PanelEditor::Preview(_) => None,
         }
     }
 }
@@ -251,6 +255,7 @@ impl ChatPanel {
             Some(PanelEditor::Extension(_)) => {
                 "Ask about this file, or select something in it to add it"
             }
+            Some(PanelEditor::Preview(_)) => "Ask about this file",
             _ => "Ask about this file, or select lines to add them",
         };
         let composer = cx.new(|cx| {
@@ -288,7 +293,7 @@ impl ChatPanel {
                     },
                 ));
             }
-            None => {}
+            Some(PanelEditor::Preview(_)) | None => {}
         }
         let opened = editor
             .as_ref()
@@ -448,6 +453,11 @@ impl ChatPanel {
                     spec.save_path(&path),
                 )
             }
+            PanelEditor::Preview(kind) => (
+                Arc::new(crate::preview::agent::PreviewBuffer::new(*kind)),
+                None,
+                None,
+            ),
         };
         let setup = ActorSetup {
             path: path.clone(),
@@ -932,7 +942,7 @@ impl ChatPanel {
                 }
                 return;
             }
-            None => return,
+            Some(PanelEditor::Preview(_)) | None => return,
         };
         let state = editor.read(cx).state().read(cx);
         let range = state.selected_range();
@@ -1161,6 +1171,7 @@ impl ChatPanel {
                     Some(selection),
                 ))
             }
+            PanelEditor::Preview(_) => None,
         });
         // Kept in the composer until the prompt is on its way.
         let attachments = self.attachments.clone();

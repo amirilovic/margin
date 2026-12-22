@@ -583,7 +583,8 @@ impl MarginWindow {
             TabEditor::Text(editor) => Some(PanelEditor::Text(editor.clone())),
             TabEditor::Extension(view) => Some(PanelEditor::Extension(view.clone())),
             // A preview has no selection and no editor tools; the agent reads the file itself.
-            TabEditor::Preview(_) | TabEditor::Install(_) | TabEditor::Unsupported => None,
+            TabEditor::Preview(preview) => Some(PanelEditor::Preview(preview.read(cx).kind())),
+            TabEditor::Install(_) | TabEditor::Unsupported => None,
         };
         let chat_path = path.clone();
         let chat = cx.new(|cx| ChatPanel::new(chat_path, name, panel_editor, window, cx));
@@ -3824,5 +3825,153 @@ mod tests {
             );
         });
         assert!(active_dirty(&view, cx));
+    }
+
+    /// A `width` × `height` RGBA PNG, transparent when `alpha` is below 255.
+    fn png_bytes(width: u32, height: u32, alpha: u8) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        let data: Vec<u8> = (0..width * height)
+            .flat_map(|_| [200, 80, 40, alpha])
+            .collect();
+        writer.write_image_data(&data).unwrap();
+        writer.finish().unwrap();
+        out
+    }
+
+    fn kinds(view: &Entity<MarginWindow>, cx: &mut VisualTestContext) -> Vec<String> {
+        view.read_with(cx, |this, cx| {
+            (0..this.tabs.len())
+                .map(|ix| this.tab_editor_kind(ix, cx).unwrap())
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn images_video_and_audio_open_in_the_preview(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        let png = f.file("shot.png", &png_bytes(40, 30, 128));
+        let svg = f.file(
+            "logo.svg",
+            br#"<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10"/></svg>"#,
+        );
+        let mp4 = f.file("clip.mp4", include_bytes!("preview/fixtures/tiny.mp4"));
+        let m4a = f.file("tone.m4a", include_bytes!("preview/fixtures/tiny.m4a"));
+        let webm = f.file(
+            "clip.webm",
+            &[0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81],
+        );
+        // A PNG name on bytes that are not a PNG gets no preview.
+        let fake = f.file("fake.png", b"not a picture");
+        let (view, cx, _tx) = open(cx, &f.home, vec![png, svg, mp4, m4a, webm.clone(), fake]);
+        cx.run_until_parked();
+        assert_eq!(
+            kinds(&view, cx),
+            [
+                "preview image",
+                "preview image",
+                "preview video",
+                "preview audio",
+                "none",
+                "text"
+            ]
+        );
+        view.read_with(cx, |this, cx| {
+            // The chat works and gets no editor: no selection and no editor tools.
+            for ix in 0..4 {
+                let chat = this.chat_at(ix).unwrap();
+                assert!(chat.read(cx).selection_chip().is_none());
+            }
+            let png = this.preview_at(0).unwrap();
+            assert_eq!(png.read(cx).pixel_size(), Some((40, 30)));
+            assert_eq!(png.read(cx).status(), crate::preview::Status::Ready);
+            let svg = this.preview_at(1).unwrap();
+            assert_eq!(svg.read(cx).pixel_size(), Some((20, 10)));
+            // The media file macOS can't play keeps the no-editor card, with the button.
+            assert!(is_unplayable_media(&webm));
+        });
+    }
+
+    #[gpui::test]
+    fn the_image_preview_zooms_and_pans(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        let png = f.file("big.png", &png_bytes(4000, 3000, 255));
+        let (view, cx, _tx) = open(cx, &f.home, vec![png]);
+        cx.run_until_parked();
+        let preview = view.read_with(cx, |this, _| this.preview_at(0).unwrap());
+        // Draw once, so the stage has its size.
+        cx.update(|window, cx| {
+            window.refresh();
+            let _ = cx;
+        });
+        cx.run_until_parked();
+        let zoom = preview.read_with(cx, |p, _| p.zoom().unwrap());
+        assert!(zoom.is_fit());
+        assert!(zoom.scale() < 1.);
+        assert!(zoom.stage.0 > 0.);
+        preview.update(cx, |p, cx| p.zoom_action("100", cx));
+        let zoom = preview.read_with(cx, |p, _| p.zoom().unwrap());
+        assert_eq!(zoom.scale(), 1.);
+        assert!(zoom.can_pan());
+        // The keys a focused preview takes.
+        cx.update(|window, cx| preview.read(cx).focus_handle(cx).focus(window, cx));
+        cx.simulate_keystrokes("=");
+        let zoomed = preview.read_with(cx, |p, _| p.zoom().unwrap().scale());
+        assert!((zoomed - 1.25).abs() < 0.001);
+        cx.simulate_keystrokes("0");
+        assert!(preview.read_with(cx, |p, _| p.zoom().unwrap().is_fit()));
+    }
+
+    #[gpui::test]
+    fn a_catalog_editor_for_pngs_shows_the_edit_with_bar_and_install_opens_it(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::extensions::catalog;
+        init(cx);
+        let f = Fixture::new();
+        let catalog = catalog::packed_with_selector_for_tests(
+            f.dir.path(),
+            "photocraft",
+            "1.0.0",
+            true,
+            &["*.png"],
+        );
+        let installs = f.home.join("extensions");
+        cx.update(|cx| {
+            ExtensionHost::init_with(Vec::new(), cx);
+            ExtensionHost::set_catalog_for_tests(catalog, installs.clone(), cx);
+        });
+        let png = f.file("shot.png", &png_bytes(8, 8, 255));
+        let (view, cx, _tx) = open(cx, &f.home, vec![png.clone()]);
+        cx.run_until_parked();
+        // The preview comes before the install card, and the bar offers the editor.
+        assert_eq!(kinds(&view, cx), ["preview image"]);
+        let entry = cx.update(|_, cx| ExtensionHost::catalog_entry_for(&png, cx));
+        assert_eq!(entry.map(|e| e.id), Some("photocraft".to_string()));
+        // Install, as the bar's button does: the tab opens in the editor.
+        cx.update(|_, cx| drop(ExtensionHost::install("photocraft", cx)));
+        cx.run_until_parked();
+        assert_eq!(kinds(&view, cx), ["extension"]);
+    }
+
+    #[gpui::test]
+    fn the_preview_reloads_when_the_file_changes(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        let png = f.file("shot.png", &png_bytes(40, 30, 255));
+        let (view, cx, _tx) = open(cx, &f.home, vec![png.clone()]);
+        cx.run_until_parked();
+        std::fs::write(&png, png_bytes(64, 48, 255)).unwrap();
+        view.update_in(cx, |this, window, cx| this.on_disk_change(&png, window, cx));
+        cx.run_until_parked();
+        let size = view.read_with(cx, |this, cx| {
+            this.preview_at(0).unwrap().read(cx).pixel_size()
+        });
+        assert_eq!(size, Some((64, 48)));
     }
 }

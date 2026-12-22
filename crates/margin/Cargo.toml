@@ -52,11 +52,10 @@ objc2-image-io = { version = "0.3", default-features = false, features = ["std",
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSCursor"] }
 
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
-objc2 = { version = "0.6", optional = true }
 
 [features]
 # Offscreen screenshots for evidence: `MARGIN_CAPTURE` steps, see `capture.rs`.
-capture = ["dep:image", "dep:objc2", "gpui/test-support", "gpui_platform/test-support"]
+capture = ["dep:image", "gpui/test-support", "gpui_platform/test-support"]
 
 [dev-dependencies]
 base64.workspace = true
