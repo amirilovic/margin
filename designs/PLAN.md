@@ -39,6 +39,7 @@ This file is the source of truth for the first implementation round. Read it wit
 | T11 Markdown block editor, rendered and editable | `app/markdown-blocks` | 2 | now |
 | T12 Settings dialog, and a simpler agent picker | `app/settings` | 5 | now |
 | T13 Zoom the whole window with ⌘+ and ⌘− | `app/zoom` | 5 | now |
+| T14 Preview images, video and audio when no editor is installed | `app/media-preview` | 2 | now |
 
 Each task works in its own git worktree on its branch, commits there and reports to the coordinator. The coordinator reviews and merges into `main`. There is no remote.
 
@@ -498,3 +499,34 @@ Acceptance scenarios:
 - Given any zoom change, then the percentage shows briefly and goes away, and an idle window uses 0% CPU.
 
 Evidence: offscreen captures at 80%, 100%, 125% and 150% of a Markdown tab with the chat and a GridCraft tab, plus a test that clicks at a known point at 150% and hits the right element.
+
+## T14 Preview images, video and audio when no editor is installed (step 2)
+
+Goal: opening an image, a video or an audio file shows it in the tab, instead of the "no editor" card, when no installed editor handles the file. The chat works as for any other file.
+
+What exists: `MarginWindow::resolve` in `crates/margin/src/workspace.rs` picks an installed editor, then an install card from the catalog, then `EditorKind::Unsupported`, which `TabEditor::Unsupported` draws as a card. GPUI's `img()` draws PNG, JPEG, GIF, WebP, BMP, TIFF and SVG. GPUI's `surface()` element draws a `CVPixelBuffer` on macOS. GPUI has no video or audio playback.
+
+Scope:
+
+1. A new built-in `EditorKind::Preview(MediaKind)` with `Image`, `Video` and `Audio`, chosen by extension and checked against the file's first bytes. Order in `resolve`: an installed editor that claims the file wins; then the preview for a media file; then the install card and the unsupported card as today. When the catalog has an editor for a media file that is not installed, the preview shows a one-line bar above it, "Edit with <name>" and an Install button, which runs the existing install flow.
+2. Image preview. Formats: png, jpg, jpeg, gif (animated), webp, bmp, tiff, svg, ico, and heic through macOS ImageIO, converted once to a format GPUI can draw. The image fits the editor area and is never scaled up past 100%. A click toggles between fit and 100%, and at 100% the image scrolls. The background is `bg-editor`, with a checkerboard under transparent pixels. A quiet footer shows the size in pixels and the file size.
+3. Video preview: mp4, mov and m4v, through AVFoundation (`AVPlayer` and `AVPlayerItemVideoOutput`), with each frame drawn by GPUI's `surface()` element so popovers and menus draw over it correctly. Do not put a native `AVPlayerView` in the window. Margin draws the controls in its own style: play and pause, a scrubber with the current time and the duration, mute, and space to play or pause when the tab has focus. The video fits the editor area and keeps its aspect ratio. It does not start playing on open.
+4. Audio preview: mp3, m4a, aac, wav, aiff, flac and caf, through `AVPlayer`. A centred card with the file name, the duration, play and pause, a scrubber and mute. No waveform.
+5. Playback stops when the tab closes and pauses when another tab is activated. A paused or stopped player uses 0% CPU: no timers and no redraws while nothing plays.
+6. A file AVFoundation cannot play (for example a webm or mkv) shows the unsupported card with an "Open with default app" button, which uses `cx.open_with_system`.
+7. The preview has no selection and no editor tools for the agent. The chat still works, and the agent reads the file with its own tools. History has no steps for a preview. If the file changes on disk, the preview reloads.
+
+Mockup first: draw the image, video and audio previews and the install bar as HTML in `designs/14-media-preview-{light,dark}.html` with PNGs at 1440×900, with the current app around them (title bar, tabs and chat, as T12's mockups do), following `DESIGN.md`. Send the PNG paths to the coordinator and wait for approval before building.
+
+Acceptance scenarios:
+
+- Given a PNG and no image editor installed, when it opens, then it shows fitted in the tab, with its pixel size and file size in the footer, and the chat works.
+- Given a 4000×3000 JPEG, when the person clicks it, then it shows at 100% and scrolls, and a second click fits it again.
+- Given an animated GIF, then it animates.
+- Given an MP4, when it opens, then the first frame shows, paused. When the person presses space, then it plays with sound, the scrubber moves and seeking lands at the dragged time.
+- Given a playing video, when another tab is activated, then it pauses, and the idle window uses 0% CPU.
+- Given an M4A, then the audio card shows its duration and plays.
+- Given a webm, then the unsupported card shows with "Open with default app".
+- Given a catalog entry that edits PNGs and is not installed, then the PNG preview shows with the "Edit with" bar, and Install opens the editor in the tab.
+
+Evidence: offscreen captures of each preview in light and dark, a gpui test per media kind that opens a fixture and checks the tab's editor kind, and CPU measured on an idle paused video tab.
