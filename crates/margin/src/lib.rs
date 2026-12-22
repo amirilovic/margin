@@ -18,3 +18,4 @@ pub mod shell_env;
 pub mod theme;
 pub mod watcher;
 pub mod workspace;
+pub mod zoom;

@@ -2625,8 +2625,6 @@ dependencies = [
 [[package]]
 name = "gpui_platform_macos"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c824aeadb7d718d6407c7cb61912844a89e948085419446b641af737657d3afd"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_macos",
@@ -3783,18 +3781,21 @@ dependencies = [
  "gpui",
  "gpui-component",
  "gpui_platform",
+ "gpui_platform_macos",
  "image",
  "libc",
  "log",
  "margin-agent",
  "margin-editor-protocol",
  "notify 8.2.2",
+ "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
  "objc2-core-video",
  "objc2-io-surface",
  "png",
  "pulldown-cmark",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "sha2",

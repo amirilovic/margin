@@ -6,8 +6,9 @@
 //! disabled. Edit items are gpui-base's `input::` actions, which the text editors and the chat
 //! composer handle; an extension editor handles them by forwarding the same key event the person
 //! would press. Margin's own window-wide shortcuts are the `margin::` bindings without a context,
-//! the list `margin_owns` reads; the Edit, Find and zoom keys are bound only inside editors, so
-//! they still reach extension editors as keys.
+//! the list `margin_owns` reads; the Edit and Find keys are bound only inside editors, so they
+//! still reach extension editors as keys. ⌘+, ⌘− and ⌘0 zoom the whole window everywhere
+//! ([`crate::zoom`]), extension editors included.
 
 use std::path::{Path, PathBuf};
 
@@ -34,6 +35,9 @@ actions!(
         ToggleFullScreen,
         Minimize,
         Zoom,
+        ZoomIn,
+        ZoomOut,
+        ActualSize,
         ShowNextTab,
         ShowPreviousTab,
         BringAllToFront,
@@ -42,18 +46,7 @@ actions!(
 );
 
 // Editor actions, bound only in the editors' own key contexts.
-actions!(
-    edit,
-    [
-        FindNext,
-        FindPrevious,
-        PasteAndMatchStyle,
-        ZoomIn,
-        ZoomOut,
-        ActualSize,
-        Copy
-    ]
-);
+actions!(edit, [FindNext, FindPrevious, PasteAndMatchStyle, Copy]);
 
 /// A key context no view has: bindings in it only give a menu item its shortcut to show.
 const MENU_ONLY: &str = "MenuShortcutOnly";
@@ -89,15 +82,12 @@ pub fn bind_keys(cx: &mut App) {
         // Find Next and Previous in the text editors. Extension editors get the keys as keys.
         KeyBinding::new("cmd-g", FindNext, Some(INPUT_CONTEXT)),
         KeyBinding::new("cmd-shift-g", FindPrevious, Some(INPUT_CONTEXT)),
-        // Zoom in extension editors: the bindings show the shortcuts in the View menu, and the
-        // view forwards them as the keys they are.
-        KeyBinding::new("cmd-=", ZoomIn, Some(crate::extensions::view::KEY_CONTEXT)),
-        KeyBinding::new("cmd--", ZoomOut, Some(crate::extensions::view::KEY_CONTEXT)),
-        KeyBinding::new(
-            "cmd-0",
-            ActualSize,
-            Some(crate::extensions::view::KEY_CONTEXT),
-        ),
+        // Window zoom. The menu shows the first binding, ⌘+; ⌘= is the same key unshifted.
+        KeyBinding::new("cmd-+", ZoomIn, None),
+        KeyBinding::new("cmd-=", ZoomIn, None),
+        KeyBinding::new("cmd-shift-=", ZoomIn, None),
+        KeyBinding::new("cmd--", ZoomOut, None),
+        KeyBinding::new("cmd-0", ActualSize, None),
         // ⌘C itself stays gpui-base's input::Copy; see the Copy item.
         KeyBinding::new("cmd-c", Copy, Some(MENU_ONLY)),
     ]);
