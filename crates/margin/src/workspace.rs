@@ -3520,6 +3520,44 @@ mod tests {
     }
 
     #[gpui::test]
+    fn new_file_menu_moves_with_arrows_and_filters_as_you_type(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        let (view, cx, _tx) = open(cx, &f.home, vec![]);
+        cx.simulate_keystrokes("cmd-n");
+        // Markdown is highlighted; down twice reaches the Code file row, → opens it on Rust.
+        cx.simulate_keystrokes("down down right");
+        view.read_with(cx, |this, _| {
+            let menu = this.new_file_menu.as_ref().unwrap();
+            assert_eq!(menu.highlight, 2);
+            assert_eq!(menu.sub_highlight, Some(0));
+        });
+        // ← leaves the submenu, and typing filters the whole list.
+        cx.simulate_keystrokes("left");
+        cx.simulate_input("pyt");
+        view.read_with(cx, |this, _| {
+            let menu = this.new_file_menu.as_ref().unwrap();
+            assert_eq!(menu.query, "pyt");
+            assert_eq!(menu.highlight, 0);
+        });
+        // Return chooses the first match, Python, and the Save panel makes the file.
+        let target = f.dir.path().join("tool.py");
+        let chosen = target.clone();
+        cx.simulate_keystrokes("enter");
+        cx.simulate_new_path_selection(move |_| Some(chosen));
+        cx.run_until_parked();
+        assert!(target.is_file());
+        assert_eq!(tab_names(&view, cx), ["tool.py"]);
+        // Escape clears a filter first, then closes the menu.
+        cx.simulate_keystrokes("cmd-n");
+        cx.simulate_input("zz");
+        cx.simulate_keystrokes("escape");
+        assert!(view.read_with(cx, |this, _| this.new_file_menu_open()));
+        cx.simulate_keystrokes("escape");
+        assert!(view.read_with(cx, |this, _| !this.new_file_menu_open()));
+    }
+
+    #[gpui::test]
     fn new_file_menu_creates_the_file_on_disk_and_opens_it(cx: &mut TestAppContext) {
         init(cx);
         let f = Fixture::new();

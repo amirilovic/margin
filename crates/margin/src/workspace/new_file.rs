@@ -103,6 +103,68 @@ pub fn new_file_types(cx: &App) -> Vec<NewFileType> {
 pub(super) struct NewFileMenu {
     /// The submenu that is open: "Code file" or "More".
     open_group: Option<&'static str>,
+    /// What the person typed; a non-empty filter shows one flat list of matching types.
+    pub(super) query: String,
+    /// The highlighted row of the main list, for the arrow keys and Return.
+    pub(super) highlight: usize,
+    /// The highlighted row of the open submenu, when the keys are in it.
+    pub(super) sub_highlight: Option<usize>,
+}
+
+/// One row of the main list that the keys can move to.
+#[derive(Clone, Debug, PartialEq)]
+enum Entry {
+    /// A file type, by its index in [`new_file_types`].
+    Type(usize),
+    /// "Code file" or "More".
+    Group(&'static str),
+    Open,
+}
+
+/// The rows of the main list in order, with `true` where a separator goes before a row.
+fn entries(types: &[NewFileType], query: &str) -> Vec<(Entry, bool)> {
+    let query = query.trim().to_lowercase();
+    if !query.is_empty() {
+        // One flat list of every type, submenus included; prefix matches first.
+        let mut hits: Vec<(bool, usize)> = types
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, k)| {
+                let label = k.label.to_lowercase();
+                let prefix = label.starts_with(&query)
+                    || label.split_whitespace().any(|w| w.starts_with(&query))
+                    || k.extension.starts_with(&query);
+                // One letter matches word starts only; more also match inside a word.
+                let inside = query.chars().count() > 1 && label.contains(&query);
+                (prefix || inside).then_some((!prefix, ix))
+            })
+            .collect();
+        hits.sort();
+        return hits
+            .into_iter()
+            .map(|(_, ix)| (Entry::Type(ix), false))
+            .collect();
+    }
+    let has = |group| types.iter().any(|k| k.group == Some(group));
+    let mut out = Vec::new();
+    for (ix, kind) in types.iter().enumerate() {
+        if kind.group.is_some() {
+            continue;
+        }
+        // The code languages come after Plain text, as one row with a submenu.
+        let after_code = ix > 0 && types[ix - 1].group == Some(CODE_GROUP);
+        out.push((Entry::Type(ix), after_code));
+        if kind.extension == "txt" && has(CODE_GROUP) {
+            out.push((Entry::Group(CODE_GROUP), false));
+        }
+    }
+    // Types of extensions that are not installed yet come last, under "More".
+    if has(MORE_GROUP) {
+        out.push((Entry::Group(MORE_GROUP), true));
+    }
+    // Last, opening an existing file, as File › Open does.
+    out.push((Entry::Open, true));
+    out
 }
 
 impl MarginWindow {
@@ -145,6 +207,141 @@ impl MarginWindow {
             None => self.focus.focus(window, cx),
         }
         cx.notify();
+    }
+
+    /// The pointer moved onto a row: highlight it, so the keys go on from there.
+    fn hover_new_file_row(&mut self, row: Option<usize>, ix: usize, cx: &mut Context<Self>) {
+        let Some(menu) = &mut self.new_file_menu else {
+            return;
+        };
+        match row {
+            Some(row) => {
+                menu.highlight = row;
+                menu.sub_highlight = None;
+                if menu.query.is_empty() {
+                    menu.open_group = None;
+                }
+            }
+            // A submenu row: its index is offset by the group's first id (100 or 200).
+            None => menu.sub_highlight = Some(ix % 100),
+        }
+        cx.notify();
+    }
+
+    /// Arrows move, Return chooses, → and ← enter and leave a submenu, typing filters, and
+    /// Escape clears the filter, then closes.
+    fn new_file_menu_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let types = new_file_types(cx);
+        let Some(menu) = &mut self.new_file_menu else {
+            return;
+        };
+        let list = entries(&types, &menu.query);
+        let sub: Vec<usize> = menu
+            .open_group
+            .map(|g| {
+                (0..types.len())
+                    .filter(|&i| types[i].group == Some(g))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let keys = &event.keystroke;
+        let step = |at: usize, len: usize, down: bool| match (len, down) {
+            (0, _) => 0,
+            (_, true) => (at + 1) % len,
+            (_, false) => (at + len - 1) % len,
+        };
+        let mut choose: Option<Entry> = None;
+        match keys.key.as_str() {
+            "down" | "up" => {
+                let down = keys.key == "down";
+                match menu.sub_highlight {
+                    Some(at) => menu.sub_highlight = Some(step(at, sub.len(), down)),
+                    None => {
+                        menu.highlight = step(menu.highlight, list.len(), down);
+                        menu.open_group = None;
+                    }
+                }
+            }
+            "right" => {
+                if menu.sub_highlight.is_none()
+                    && let Some((Entry::Group(g), _)) = list.get(menu.highlight)
+                {
+                    menu.open_group = Some(g);
+                    menu.sub_highlight = Some(0);
+                }
+            }
+            "left" => {
+                if menu.sub_highlight.take().is_some() {
+                    menu.open_group = None;
+                }
+            }
+            "enter" => match menu.sub_highlight {
+                Some(at) => choose = sub.get(at).map(|&ix| Entry::Type(ix)),
+                None => match list.get(menu.highlight) {
+                    Some((Entry::Group(g), _)) => {
+                        menu.open_group = Some(g);
+                        menu.sub_highlight = Some(0);
+                    }
+                    Some((entry, _)) => choose = Some(entry.clone()),
+                    None => {}
+                },
+            },
+            "escape" => {
+                if menu.sub_highlight.take().is_some() {
+                    menu.open_group = None;
+                } else if !menu.query.is_empty() {
+                    menu.query.clear();
+                    menu.highlight = 0;
+                } else {
+                    self.close_new_file_menu(window, cx);
+                    return;
+                }
+            }
+            "backspace" => {
+                menu.query.pop();
+                menu.highlight = 0;
+                menu.sub_highlight = None;
+                menu.open_group = None;
+            }
+            _ => {
+                // A key with no character attached (as synthetic input sends) types its name
+                // when that is one character.
+                let fallback = (keys.key.chars().count() == 1).then_some(keys.key.as_str());
+                let typed = keys
+                    .key_char
+                    .as_deref()
+                    .or(fallback)
+                    .filter(|_| !keys.modifiers.platform && !keys.modifiers.control)
+                    .filter(|c| !c.chars().any(char::is_control));
+                match typed {
+                    Some(text) => {
+                        menu.query.push_str(text);
+                        menu.highlight = 0;
+                        menu.sub_highlight = None;
+                        menu.open_group = None;
+                    }
+                    None => return,
+                }
+            }
+        }
+        cx.stop_propagation();
+        match choose {
+            Some(Entry::Type(ix)) => {
+                if let Some(kind) = types.get(ix).cloned() {
+                    self.choose_new_file_type(kind, window, cx);
+                }
+            }
+            Some(Entry::Open) => {
+                self.close_new_file_menu(window, cx);
+                self.prompt_open(window, cx);
+            }
+            _ => cx.notify(),
+        }
     }
 
     /// The person chose `kind`: ask where to put it with the Save panel.
@@ -389,37 +586,60 @@ impl MarginWindow {
                 .cloned()
                 .collect()
         };
-        let code = group(CODE_GROUP);
-        let more = group(MORE_GROUP);
+        let (query, highlight, sub_highlight) = self
+            .new_file_menu
+            .as_ref()
+            .map(|m| (m.query.clone(), m.highlight, m.sub_highlight))
+            .unwrap_or_default();
         let mut rows: Vec<AnyElement> = Vec::new();
-        for (ix, kind) in types.iter().enumerate() {
-            if kind.group.is_some() {
-                continue;
-            }
-            // The code languages come after Plain text, as one row with a submenu.
-            if ix > 0 && types[ix - 1].group == Some(CODE_GROUP) {
+        if !query.is_empty() {
+            rows.push(filter_row(&query, t));
+            rows.push(separator(t));
+        }
+        let list = entries(&types, &query);
+        if list.is_empty() {
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .h(px(28.))
+                    .flex()
+                    .items_center()
+                    .text_color(t.text_3)
+                    .child("No matching file type")
+                    .into_any_element(),
+            );
+        }
+        for (row, (entry, separated)) in list.iter().enumerate() {
+            if *separated {
                 rows.push(separator(t));
             }
-            rows.push(self.type_row(ix, kind, t, cx));
-            if kind.extension == "txt" && !code.is_empty() {
-                rows.push(self.group_row(CODE_GROUP, open_group, &code, 100, t, cx));
-            }
+            let lit = row == highlight && sub_highlight.is_none();
+            rows.push(match entry {
+                Entry::Type(ix) => self.type_row(*ix, row, &types[*ix], lit, t, cx),
+                Entry::Group(name) => {
+                    let first = if *name == CODE_GROUP { 100 } else { 200 };
+                    let open = open_group == Some(*name);
+                    self.group_row(
+                        name,
+                        open,
+                        row,
+                        &group(name),
+                        first,
+                        lit || open,
+                        sub_highlight.filter(|_| open),
+                        t,
+                        cx,
+                    )
+                }
+                Entry::Open => self.open_file_row(row, lit, t, cx),
+            });
         }
-        // Types of extensions that are not installed yet come last, under "More".
-        if !more.is_empty() {
-            rows.push(separator(t));
-            rows.push(self.group_row(MORE_GROUP, open_group, &more, 200, t, cx));
-        }
-        // Last, opening an existing file, as File › Open does.
-        rows.push(separator(t));
-        rows.push(self.open_file_row(t, cx));
         let panel = menu_panel("new-file-menu", t)
             .track_focus(&self.new_file_focus)
             .key_context("NewFileMenu")
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    this.close_new_file_menu(window, cx);
-                }
+                this.new_file_menu_key(event, window, cx)
             }))
             .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
                 this.new_file_closed_at = Some(event.position);
@@ -436,17 +656,27 @@ impl MarginWindow {
         .into_any_element()
     }
 
+    /// A file type's row. `row` is its place in the main list, or `None` in a submenu.
     fn type_row(
         &self,
         ix: usize,
+        row: impl Into<Option<usize>>,
         kind: &NewFileType,
+        lit: bool,
         t: &Tokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let chosen = kind.clone();
+        let row = row.into();
         // Chosen on the press: the Code file submenu sits outside the panel, so a press there
         // also closes the menu from outside, and a click would never finish on its row.
         menu_row(("new-file-type", ix), kind, t)
+            .when(lit, |this| this.bg(t.fill))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered {
+                    this.hover_new_file_row(row, ix, cx);
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
@@ -458,10 +688,22 @@ impl MarginWindow {
     }
 
     /// "Open file…" with its ⌘O hint: closes the menu and shows the Open panel.
-    fn open_file_row(&self, t: &Tokens, cx: &mut Context<Self>) -> AnyElement {
+    fn open_file_row(
+        &self,
+        row: usize,
+        lit: bool,
+        t: &Tokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let fill = t.fill;
         div()
             .id("new-file-open")
+            .when(lit, |this| this.bg(fill))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered {
+                    this.hover_new_file_row(Some(row), 0, cx);
+                }
+            }))
             .debug_selector(|| "new-file-open".into())
             .mx(px(4.))
             .px(px(8.))
@@ -487,22 +729,28 @@ impl MarginWindow {
     }
 
     /// A row that opens a submenu with `kinds`: "Code file" or "More".
+    #[allow(clippy::too_many_arguments)]
     fn group_row(
         &self,
         group: &'static str,
-        open_group: Option<&'static str>,
+        open: bool,
+        row: usize,
         kinds: &[NewFileType],
         first_ix: usize,
+        lit: bool,
+        sub_highlight: Option<usize>,
         t: &Tokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let fill = t.fill;
-        let open = open_group == Some(group);
         let submenu = open.then(|| {
             let rows: Vec<AnyElement> = kinds
                 .iter()
                 .enumerate()
-                .map(|(ix, kind)| self.type_row(first_ix + ix, kind, t, cx))
+                .map(|(ix, kind)| {
+                    let lit = sub_highlight == Some(ix);
+                    self.type_row(first_ix + ix, None, kind, lit, t, cx)
+                })
                 .collect();
             div()
                 .absolute()
@@ -522,7 +770,7 @@ impl MarginWindow {
             .gap(px(8.))
             .rounded(px(5.))
             .cursor_pointer()
-            .when(open, |this| this.bg(fill))
+            .when(lit, |this| this.bg(fill))
             .hover(move |s| s.bg(fill))
             .child(badge(icon, t.text_2, t))
             .child(div().flex_1().child(group))
@@ -532,6 +780,8 @@ impl MarginWindow {
                     && *hovered
                 {
                     menu.open_group = Some(group);
+                    menu.highlight = row;
+                    menu.sub_highlight = None;
                     cx.notify();
                 }
             }))
@@ -611,6 +861,20 @@ fn badge(letter: &'static str, color: gpui::Hsla, _: &Tokens) -> impl IntoElemen
         .text_size(px(9.5))
         .text_color(gpui::white())
         .child(letter)
+}
+
+/// What the person typed, with a caret, above the matching types.
+fn filter_row(query: &str, t: &Tokens) -> AnyElement {
+    div()
+        .mx(px(4.))
+        .px(px(8.))
+        .h(px(28.))
+        .flex()
+        .items_center()
+        .gap(px(2.))
+        .child(div().child(query.to_string()))
+        .child(div().w(px(1.)).h(px(15.)).bg(t.accent))
+        .into_any_element()
 }
 
 fn separator(t: &Tokens) -> AnyElement {
