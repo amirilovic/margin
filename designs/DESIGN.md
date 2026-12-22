@@ -9,7 +9,7 @@ The neutral colours come from the measured AppKit values in `~/Projects/band-ext
 The editor protocol, and what every editor must implement, is in `PROTOCOL.md`.
 
 
-One tab is one file, and one file has exactly one chat with one agent. There is no folder view, no file tree and no chat history. The tabs sit in the title bar next to the window controls. Below the tabs is the editor, with the file's chat in the right margin. Each tab has its own chat, so switching tabs switches the chat. There is no status bar. Extensions open as a dialog, because they are not a file.
+One tab is one file, and one file has exactly one chat with one agent. There is no folder view, no file tree and no chat history. The tabs sit in the title bar next to the window controls. Below the tabs is the editor, with the file's chat in the left margin by default; Settings › Chat can move it to the right. Each tab has its own chat, so switching tabs switches the chat. There is no status bar. Extensions open as a dialog, because they are not a file.
 
 Agent edits apply immediately. No editor shows a diff, a proposal or Accept and Reject buttons. Each edit becomes one step in the file's history. The chat shows what changed with an Undo button, and the history popover (clock icon in the title bar, ⌘Y) lists every step by the user or the agent, with Undo on the latest agent step and Restore on every earlier version, including the opened one. Restore records a new step, so no version is lost.
 
