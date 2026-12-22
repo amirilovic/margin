@@ -43,8 +43,9 @@ The vendored crate is a `[patch]`, not a member, so these gates leave it alone: 
 ## What the files do
 
 - `app/src/editor.rs` implements `margin_editor::Editor` for one presentation: one `SlideApp` per presentation, headless (`framework::install_headless`) and embedded (`SlideApp::set_embedded`), drawn by `margin-editor`. It is ported from Band's `editor.rs`, without Band's compact layout and HTML preview. Saving always encodes `.pptx`. `encode` keeps the last encoding while the presentation is unchanged, so history snapshots of an unchanged presentation are equal. Light and dark follow Margin through DeckCraft's `view.dark`. Dropped files never reach DeckCraft: Margin opens them as tabs.
-- The selection is the first selected shape, addressed as `slide<index>!<shape id>` (the slide index from 0, as `inspect_slide` takes it). The label is `Slide 2 · Title`: the slide number from 1, then `Title` or `Subtitle` for those placeholders, otherwise the shape's name. It carries the shape's bounds in slide points and in view points.
-- `app/src/mcp.rs` answers MCP with DeckCraft's own server (`deckcraft-mcp`), ported from Band's `mcp.rs`. It refuses `new_presentation`, `open_presentation`, `save_presentation`, `export` and `call_app`, and `run_command` or `batch` steps that run a `file.*` command other than `file.info` and `file.render`.
+- The selection is the first selected shape, addressed as `slide<index>!<shape id>` (the slide index from 0, as `inspect_slide` takes it). The label is `Slide 2 · Title`: the slide number from 1, then `Title` or `Subtitle` for those placeholders, otherwise the shape's name. It carries the shape's bounds in slide points, and in view points while Normal view shows the slide. A shape inside a group reports no bounds.
+- Slide shows play in Margin's presentation mode (`present` in `designs/PROTOCOL.md`). DeckCraft asks its window to go full screen when a show starts, `margin-editor` turns that into `present`, and Margin shows only this tab's surface, full screen. The editor reports one display, so the show plays without Presenter View, which DeckCraft would otherwise draw over the slides.
+- `app/src/mcp.rs` answers MCP with DeckCraft's own server (`deckcraft-mcp`), ported from Band's `mcp.rs`. It refuses `new_presentation`, `open_presentation`, `save_presentation`, `export` and `call_app`, `run_command` or `batch` steps that run a `file.*` command other than `file.info` and `file.render`, and steps that start a slide show (`show.start`, `show.fromStart`, `show.fromCurrent`, `show.presenter`, `view.reading`). A show that any other agent call starts is ended at once.
 - `app/src/tools_json.rs` prints `tools.json`, DeckCraft's `tools/list` with `"agent": false` on the tools above and on the window-driving `pointer`, `key`, `select_tool` and `screenshot`, and `"agent": true` on `inspect_document`, `inspect_slide` and `type_text`, which Margin's name rules would otherwise hide. Every tool sets `readOnlyHint`.
 
 ## The embedded editor patch
@@ -55,5 +56,6 @@ The vendored crate is a `[patch]`, not a member, so these gates leave it alone: 
 
 - Clipboard: copy and paste inside DeckCraft use egui's events, but nothing reaches the macOS pasteboard yet.
 - Save As is not offered for presentation tabs.
-- The selection rectangle of a shape inside a group is in the group's coordinates, so its outline can be off.
-- The slide show runs inside the tab, not full screen. Presenter View, which opens a second window, is refused.
+- A shape inside a group, or a rotated shape, has no exact rectangle: the group's shapes report none, and a rotated one reports its unrotated box.
+- Presenter View is not offered: it needs a second window.
+- Fonts. DeckCraft's release builds embed fonts from storytold's `craft-fonts` (`CRAFT_FONTS_DIR` at build time), including Inter, its default theme font. This build does not, so a deck in Inter is drawn with a similar font and DeckCraft says so in a notice.
