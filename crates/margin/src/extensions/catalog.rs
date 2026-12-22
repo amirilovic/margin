@@ -5,7 +5,8 @@
 //! extensions live in `<support dir>/extensions/<id>/<version>/`.
 //!
 //! Only the catalog's URL and the archive URLs in it are ever fetched. `file://` URLs are read
-//! from disk; `http(s)://` URLs go through `/usr/bin/curl`.
+//! from disk; `https://` URLs go through `/usr/bin/curl`. Plain `http://` is refused: the
+//! checksums come from the catalog, so a catalog anyone on the network can change proves nothing.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -103,8 +104,17 @@ impl Catalog {
         let mut catalog: Catalog = serde_json::from_slice(&bytes)
             .with_context(|| format!("parsing the catalog at {url}"))?;
         catalog.url = url.to_string();
-        // An extension without a build for this Mac can't be installed here.
-        catalog.extensions.retain(|e| e.archive().is_some());
+        // An extension without a build for this Mac can't be installed here, and one whose id
+        // or version can't be a folder name can't be installed at all.
+        catalog.extensions.retain(|e| {
+            let usable = e.archive().is_some()
+                && safe_component(&e.id).is_ok()
+                && safe_component(&e.version).is_ok();
+            if !usable && e.archive().is_some() {
+                log::warn!("the catalog's {:?} {:?} is skipped", e.id, e.version);
+            }
+            usable
+        });
         Ok(catalog)
     }
 
@@ -194,11 +204,12 @@ fn fetch(url: &str, to: Option<&Path>) -> Result<Vec<u8>> {
             None => Ok(bytes),
         };
     }
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        bail!("Margin reads only file://, http:// and https:// URLs, not {url}");
+    if !url.starts_with("https://") {
+        bail!("Margin reads only file:// and https:// URLs, not {url}");
     }
     let mut curl = Command::new("/usr/bin/curl");
     curl.args(["--fail", "--silent", "--show-error", "--location"])
+        .args(["--proto", "=https", "--proto-redir", "=https"])
         .args(["--max-time", "600", "--connect-timeout", "20"]);
     if let Some(to) = to {
         curl.arg("--output").arg(to);
@@ -313,6 +324,7 @@ pub fn install(catalog: &Catalog, entry: &CatalogEntry, dir: &Path) -> Result<In
     let archive = entry
         .archive()
         .with_context(|| format!("{} has no build for this Mac ({PLATFORM})", entry.name))?;
+    safe_component(&entry.id)?;
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let staging = tempfile::Builder::new()
         .prefix(&format!(".install-{}-", entry.id))
@@ -361,7 +373,9 @@ pub fn install(catalog: &Catalog, entry: &CatalogEntry, dir: &Path) -> Result<In
         bail!("The extension in the archive has no editors.");
     }
 
-    let target = dir.join(&id).join(safe_component(&version)?);
+    let target = dir
+        .join(safe_component(&id)?)
+        .join(safe_component(&version)?);
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -379,24 +393,21 @@ pub fn install(catalog: &Catalog, entry: &CatalogEntry, dir: &Path) -> Result<In
     })
 }
 
-/// A version is used as a folder name, so it must be one plain path component.
-fn safe_component(version: &str) -> Result<&str> {
-    if version.is_empty()
-        || version.starts_with('.')
-        || version.contains(['/', '\\', '\0'])
-        || version.len() > 64
-    {
-        bail!("The extension's version {version:?} can't be a folder name.");
+/// An id or version is used as a folder name, so it must be one plain path component: letters,
+/// digits, `.`, `-`, `_` and `+`, not starting with a dot.
+fn safe_component(name: &str) -> Result<&str> {
+    let plain = name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'));
+    if name.is_empty() || name.starts_with('.') || !plain || name.len() > 64 {
+        bail!("{name:?} can't be the name of an extension's folder.");
     }
-    Ok(version)
+    Ok(name)
 }
 
 /// Removes every installed version of `id` from `dir`.
 pub fn remove(dir: &Path, id: &str) -> Result<()> {
-    if id.is_empty() || id.starts_with('.') || id.contains(['/', '\\']) {
-        bail!("{id:?} is not an extension id");
-    }
-    let folder = dir.join(id);
+    let folder = dir.join(safe_component(id)?);
     if folder.exists() {
         std::fs::remove_dir_all(&folder)
             .with_context(|| format!("removing {}", folder.display()))?;
@@ -578,6 +589,19 @@ mod tests {
         let found = installed(&installs);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].version, "0.10.0");
+    }
+
+    #[test]
+    fn ids_and_versions_must_be_plain_folder_names() {
+        for bad in ["", "..", ".hidden", "a/b", "a\\b", "x y", "é"] {
+            assert!(safe_component(bad).is_err(), "{bad:?}");
+        }
+        for good in ["figcraft", "0.21.0", "1.0.0-beta+3", "word_craft"] {
+            assert!(safe_component(good).is_ok(), "{good:?}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        assert!(remove(dir.path(), "..").is_err());
+        assert!(fetch("http://example.com/index.json", None).is_err());
     }
 
     #[test]

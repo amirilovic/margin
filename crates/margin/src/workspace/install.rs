@@ -210,14 +210,17 @@ impl MarginWindow {
                 TabEditor::Extension(view) => view.read(cx).editor().extension == id,
                 _ => false,
             })
-            .filter(|tab| tab.is_dirty(cx))
+            .filter(|tab| {
+                tab.is_dirty(cx) || !tab.pending_saves.is_empty() || tab.chat.read(cx).is_running()
+            })
             .map(|tab| tab.name())
             .collect();
         let result = if dirty.is_empty() {
             ExtensionHost::remove(id, cx)
         } else {
             Err(anyhow::anyhow!(
-                "{} has unsaved changes. Save or close it first.",
+                "{} has unsaved changes or an agent turn running. Save it, or wait for the turn \
+                 to end, and try again.",
                 dirty.join(", ")
             ))
         };

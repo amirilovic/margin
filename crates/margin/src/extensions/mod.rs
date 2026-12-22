@@ -322,6 +322,8 @@ impl ExtensionHost {
         if !host.installed.iter().any(|i| i.id == id) {
             bail!("{id} is not installed.");
         }
+        // The files go first: if that fails, the extension stays loaded and installed.
+        catalog::remove(&host.install_dir, id)?;
         for slot in &mut host.slots {
             if slot.as_ref().is_some_and(|e| e.extension == id)
                 && let Some(editor) = slot.take()
@@ -333,7 +335,6 @@ impl ExtensionHost {
         host.status.remove(id);
         host.running_installs.remove(id);
         host.generation += 1;
-        catalog::remove(&host.install_dir, id)?;
         log::info!("removed extension {id}");
         Ok(())
     }

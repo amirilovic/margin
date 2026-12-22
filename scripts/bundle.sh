@@ -54,22 +54,29 @@ cp "$BIN" "$APP/Contents/MacOS/margin"
 cp "$ICON" "$APP/Contents/Resources/Margin.icns"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
+# Text for the plist, with &, < and > escaped.
+xml() {
+  printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
+}
+
 # One document type: name, then its file extensions.
 doc_type() {
-  local name=$1
+  local name
+  name=$(xml "$1")
   shift
   printf '    <dict>\n      <key>CFBundleTypeName</key><string>%s</string>\n' "$name"
   printf '      <key>CFBundleTypeRole</key><string>Editor</string>\n'
   printf '      <key>LSHandlerRank</key><string>Alternate</string>\n'
   printf '      <key>CFBundleTypeExtensions</key>\n      <array>\n'
   local ext
-  for ext in "$@"; do printf '        <string>%s</string>\n' "$ext"; done
+  for ext in "$@"; do printf '        <string>%s</string>\n' "$(xml "$ext")"; done
   printf '      </array>\n    </dict>\n'
 }
 
 # name<TAB>extensions, one extension per catalog or manifest entry.
 extension_types() {
   if [ -f "$CATALOG" ]; then
+    jq -e '.extensions | type == "array"' "$CATALOG" >/dev/null || die "$CATALOG has no extensions list"
     jq -r '.extensions[] | [.name, ([.selector[] | select(startswith("*.")) | ltrimstr("*.")] | join(" "))] | @tsv' "$CATALOG"
   else
     for manifest in "$ROOT"/extensions/*/margin-extension.json; do
@@ -78,6 +85,7 @@ extension_types() {
   fi
 }
 
+extension_types > /dev/null || die "cannot read the extensions' file types"
 types=$(
   doc_type "Markdown" md markdown
   doc_type "Plain text" txt text

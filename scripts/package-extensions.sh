@@ -62,11 +62,16 @@ for name in "${names[@]}"; do
   src=$ROOT/extensions/$name
   manifest=$src/margin-extension.json
   [ -f "$manifest" ] || die "$src has no margin-extension.json"
+  jq -e '(.id | type == "string") and (.version | type == "string") and (.contributes.fileEditors | type == "array")' \
+    "$manifest" >/dev/null || die "$manifest needs an id, a version and contributes.fileEditors"
   id=$(jq -r .id "$manifest")
   version=$(jq -r .version "$manifest")
-  case $id$version in
-    */* | .* | *' '*) die "$manifest has an id or version that can't be a file name" ;;
-  esac
+  # Both become folder names in Margin (extensions/<id>/<version>), with the same rule it checks.
+  for part in "$id" "$version"; do
+    case $part in
+      '' | .* | *[!A-Za-z0-9._+-]*) die "$manifest: \"$part\" can't be a folder name" ;;
+    esac
+  done
   echo "== $id $version ($src)"
 
   pkg=$STAGE/$id
@@ -102,7 +107,7 @@ for name in "${names[@]}"; do
 
   archive=$id-$version-$PLATFORM.tar.gz
   # Older archives of this extension go; the catalog lists only the new one.
-  for old in "${OUT:?}/${id:?}"-*-"${PLATFORM:?}".tar.gz; do
+  for old in "${OUT:?}/${id:?}"-[0-9]*-"${PLATFORM:?}".tar.gz; do
     rm -f -- "$old"
   done
   COPYFILE_DISABLE=1 tar -czf "$OUT/$archive" -C "$pkg" .

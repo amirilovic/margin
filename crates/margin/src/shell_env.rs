@@ -7,7 +7,9 @@
 
 use std::ffi::OsString;
 use std::io::Read as _;
+use std::os::unix::process::CommandExt as _;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
@@ -16,6 +18,10 @@ const MARKER: &str = "_MARGIN_SHELL_ENV_";
 
 /// Variables the shell sets about itself, which say nothing about Margin's environment.
 const SKIP: &[&str] = &["PWD", "OLDPWD", "SHLVL", "_"];
+
+/// Margin's own variables keep the values Margin started with, so a `.zshrc` that exports
+/// `MARGIN_EXTENSIONS_DIR` for development does not change an app started from Finder.
+const KEEP_PREFIX: &str = "MARGIN_";
 
 /// How long the shell may take before Margin starts without it.
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -29,14 +35,16 @@ pub fn started_from_terminal() -> bool {
 /// Reads the login shell's environment and sets it on this process.
 ///
 /// Call it first thing in `main`, before any other thread starts: setting environment
-/// variables while another thread reads them is undefined behaviour.
+/// variables while another thread reads them is undefined behaviour. The only other thread this
+/// may leave behind reads a pipe and never touches the environment.
 pub fn import_login_shell_env() {
     let started = Instant::now();
     match login_shell_env() {
         Ok(vars) => {
             let count = vars.len();
             for (key, value) in vars {
-                // SAFETY: main calls this before it starts any thread.
+                // SAFETY: main calls this before it starts any thread. A reader thread left behind
+                // by a shell whose background job holds the pipe only reads that pipe.
                 unsafe { std::env::set_var(&key, &value) };
             }
             log::info!(
@@ -55,44 +63,64 @@ fn login_shell_env() -> Result<Vec<(OsString, OsString)>> {
         .filter(|s| !s.is_empty())
         .or_else(passwd_shell)
         .unwrap_or_else(|| "/bin/zsh".into());
+    shell_env(&shell, TIMEOUT)
+}
+
+/// The environment `shell` prints as a login shell, given at most `timeout`.
+fn shell_env(shell: &std::ffi::OsStr, timeout: Duration) -> Result<Vec<(OsString, OsString)>> {
     let home = std::env::var_os("HOME").unwrap_or_else(|| "/".into());
     let script = format!("cd ~; printf '%s' '{MARKER}'; /usr/bin/env -0");
-    let mut child = Command::new(&shell)
+    // Its own process group, so a timeout can stop the shell and everything it started.
+    let mut child = Command::new(shell)
         .args(["-l", "-i", "-c", &script])
         .current_dir(&home)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
+        .process_group(0)
         .spawn()
         .with_context(|| format!("starting {}", shell.to_string_lossy()))?;
     let mut stdout = child.stdout.take().context("no stdout from the shell")?;
-    // Read on another thread, so a shell that hangs can be stopped after the timeout. The
-    // environment is set only after this thread ends.
-    let reader = std::thread::spawn(move || {
-        let mut out = Vec::new();
-        let _ = stdout.read_to_end(&mut out);
-        out
+    // Read on another thread and pass the output on in chunks. A job the rc files start in the
+    // background can keep the pipe open after the shell exits, so the end of the output is the
+    // shell's exit, not the pipe's end.
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 16 * 1024];
+        while let Ok(n) = stdout.read(&mut buf) {
+            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                break;
+            }
+        }
     });
-    let deadline = Instant::now() + TIMEOUT;
+    let deadline = Instant::now() + timeout;
+    let mut out = Vec::new();
+    let mut exited_at: Option<Instant> = None;
     loop {
-        if child.try_wait()?.is_some() {
+        match rx.recv_timeout(Duration::from_millis(10)) {
+            Ok(chunk) => out.extend_from_slice(&chunk),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if exited_at.is_none() && child.try_wait()?.is_some() {
+            exited_at = Some(Instant::now());
+        }
+        // The shell is gone and has written everything; whatever holds the pipe is not it.
+        if exited_at.is_some_and(|at| at.elapsed() > Duration::from_millis(200)) {
             break;
         }
         if Instant::now() > deadline {
-            let _ = child.kill();
+            let pid = child.id() as libc::pid_t;
+            // SAFETY: killpg only sends a signal to the group the shell leads.
+            unsafe { libc::killpg(pid, libc::SIGKILL) };
             let _ = child.wait();
-            let _ = reader.join();
             bail!(
-                "{} took more than {} s",
+                "{} took more than {} ms",
                 shell.to_string_lossy(),
-                TIMEOUT.as_secs()
+                timeout.as_millis()
             );
         }
-        std::thread::sleep(Duration::from_millis(10));
     }
-    let out = reader
-        .join()
-        .map_err(|_| anyhow::anyhow!("reading the shell's output failed"))?;
     parse(&out)
 }
 
@@ -110,7 +138,10 @@ fn parse(out: &[u8]) -> Result<Vec<(OsString, OsString)>> {
         .filter_map(|pair| {
             let eq = pair.iter().position(|b| *b == b'=')?;
             let key = &pair[..eq];
-            if key.is_empty() || SKIP.iter().any(|s| s.as_bytes() == key) {
+            if key.is_empty()
+                || SKIP.iter().any(|s| s.as_bytes() == key)
+                || key.starts_with(KEEP_PREFIX.as_bytes())
+            {
                 return None;
             }
             Some((
@@ -149,7 +180,7 @@ mod tests {
     fn takes_the_variables_after_the_marker() {
         let out = format!(
             "Welcome to zsh {MARKER} garbage\n{MARKER}PATH=/opt/homebrew/bin:/usr/bin\0PWD=/x\0\
-             A=b=c\0SHLVL=2\0MULTI=line1\nline2\0"
+             A=b=c\0SHLVL=2\0MULTI=line1\nline2\0MARGIN_EXTENSIONS_DIR=/dev\0"
         );
         let vars = parse(out.as_bytes()).unwrap();
         let get = |k: &str| {
@@ -162,6 +193,47 @@ mod tests {
         assert_eq!(get("MULTI").as_deref(), Some("line1\nline2"));
         assert_eq!(get("PWD"), None);
         assert_eq!(get("SHLVL"), None);
+        assert_eq!(get("MARGIN_EXTENSIONS_DIR"), None);
+    }
+
+    /// A fake shell: a script that ignores the shell's arguments and runs `body`.
+    fn fake_shell(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = dir.join("fake-shell");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_background_job_holding_the_output_does_not_hang_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        // As a .zshrc that starts an agent daemon without redirecting its output.
+        let shell = fake_shell(
+            dir.path(),
+            &format!("sleep 30 &\nprintf '%s' '{MARKER}'; PATH=/from/shell /usr/bin/env -0"),
+        );
+        let started = Instant::now();
+        let vars = shell_env(shell.as_os_str(), Duration::from_secs(5)).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(vars.iter().any(|(k, v)| k == "PATH" && v == "/from/shell"));
+    }
+
+    #[test]
+    fn a_shell_that_never_ends_is_stopped_at_the_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = fake_shell(dir.path(), "sleep 30");
+        let started = Instant::now();
+        assert!(shell_env(shell.as_os_str(), Duration::from_millis(300)).is_err());
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

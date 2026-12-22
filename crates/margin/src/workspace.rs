@@ -2784,12 +2784,10 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(editor_kinds(&view, cx), ["install gridcraft"]);
         let status = cx.update(|_, cx| ExtensionHost::install_status("gridcraft", cx));
-        match status {
-            Some(crate::extensions::InstallStatus::Failed(message)) => {
-                assert!(message.contains("checksum"), "{message}")
-            }
-            other => panic!("expected a failed install, got {other:?}"),
-        }
+        assert!(
+            matches!(&status, Some(crate::extensions::InstallStatus::Failed(m)) if m.contains("checksum")),
+            "expected a failed install, got {status:?}"
+        );
         assert!(cx.update(|_, cx| ExtensionHost::installed(cx)).is_empty());
         assert_eq!(std::fs::read_dir(&installs).unwrap().count(), 0);
     }

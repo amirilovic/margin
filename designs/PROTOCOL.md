@@ -149,7 +149,7 @@ Choosing an entry shows the macOS Save panel with `Untitled.<extension>`, writes
 
 ## Catalog
 
-Margin installs extensions from a catalog: one `index.json` at a URL. The URL is `catalog_url` in Margin's `settings.json`. Without one, Margin reads `catalog/index.json` next to `Margin.app`, or else the source tree's `dist/catalog/index.json`. `file://`, `http://` and `https://` URLs work. Margin fetches nothing but this URL and the archive URLs in it.
+Margin installs extensions from a catalog: one `index.json` at a URL. The URL is `catalog_url` in Margin's `settings.json`. Without one, Margin reads `catalog/index.json` next to `Margin.app`, or else the source tree's `dist/catalog/index.json`. `file://` and `https://` URLs work; plain `http://` is refused, because the checksums come from the catalog itself. Margin fetches nothing but this URL and the archive URLs in it.
 
 ```json
 {
@@ -173,6 +173,7 @@ Margin installs extensions from a catalog: one `index.json` at a URL. The URL is
 ```
 
 - `selector` is every selector of the extension's file editors, and `create` their `create` entries without the template. Margin shows them before the extension is installed: the install card for a file it opens, and "More" in the "+" menu.
+- `id` and `version` become folder names, so they may hold only letters, digits, `.`, `-`, `_` and `+`, and must not start with a dot. An entry with another id or version is skipped.
 - `platforms` has one archive per platform key, the same keys as the manifest's `executable`. An extension with no archive for this Mac is left out. `url` is absolute or relative to the catalog's URL. `size` is the archive's size in bytes, shown on the install card.
 - The archive is a `.tar.gz` of the extension folder: `margin-extension.json` at its root, `tools.json`, the templates the `create` entries name, and the executables the manifest names for that platform.
 
