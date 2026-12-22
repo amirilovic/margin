@@ -113,6 +113,12 @@ impl PdfCraftApp {
         after: impl FnOnce(&mut Self, &egui::Context) + 'static,
         failed: impl FnOnce(&mut Self, &egui::Context) + 'static,
     ) -> bool {
+        // Margin's patch: embedded, the host saves the file; the app's own save flow never runs.
+        if self.embedded {
+            self.notify(crate::embedded::refusal("file.save"));
+            failed(self, ctx);
+            return false;
+        }
         // What's typed in a field is part of what's saved (#166).
         if let Some(id) = self.views.get(index).map(|v| v.id)
             && !self.commit_typing_in(ctx, id)

@@ -20,11 +20,11 @@ use crate::{Mode, PdfCraftApp};
 const MODES: [(Mode, &str); 4] = [(Mode::AllTools, "All tools"), (Mode::Edit, "Edit"), (Mode::Convert, "Convert"), (Mode::Sign, "E-Sign")];
 
 /// The mode labels, keyed by position.
-struct ModeTabs;
+struct ModeTabs<'a>(&'a [(Mode, &'static str)]);
 
-impl DisplayOrder<usize> for ModeTabs {
+impl DisplayOrder<usize> for ModeTabs<'_> {
     fn len(&self) -> usize {
-        MODES.len()
+        self.0.len()
     }
 
     fn key(&self, at: usize) -> usize {
@@ -32,21 +32,22 @@ impl DisplayOrder<usize> for ModeTabs {
     }
 
     fn index_of(&self, key: &usize) -> Option<usize> {
-        (*key < MODES.len()).then_some(*key)
+        (*key < self.0.len()).then_some(*key)
     }
 
     fn text(&self, at: usize) -> Option<Cow<'_, str>> {
-        MODES.get(at).map(|(_, label)| Cow::Borrowed(tl!(*label)))
+        self.0.get(at).map(|(_, label)| Cow::Borrowed(tl!(*label)))
     }
 }
 
-impl ItemSource<usize> for ModeTabs {}
+impl ItemSource<usize> for ModeTabs<'_> {}
 
 /// Draw the menus, the mode strip and the buttons after it, then the command palette over them.
 pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let hidden = app.hidden_interface();
     // Margin's patch: embedded, the host's menu bar is the app's (macOS shows PdfCraft's in the menu bar too).
-    let menus = app.native_menu.is_none() && !hidden.menubar && !app.embedded;
+    let embedded = app.embedded;
+    let menus = app.native_menu.is_none() && !hidden.menubar && !embedded;
     Row::new().show(ui, |ui, _| {
         if menus {
             // The mode bar insets its controls by the control pad. Give the menu titles the same inset.
@@ -57,10 +58,11 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         // Below room for the current mode, the search icon and the three document buttons, the buttons give way
         // (their commands stay in the menus and on their shortcuts) so the search never lands on the strip.
         let document_buttons = ui.available_width() >= 200.0;
-        let embedded = app.embedded;
         // A tab shows its tools panel. With the panel closed, no tab is selected, so the
         // framework can select the same workspace again by pointer, keyboard, or accessibility.
-        let shown = MODES.iter().position(|(mode, _)| app.left_open() && *mode == app.mode);
+        // Margin's patch: embedded, there is no Convert (its tools export to other files).
+        let modes: Vec<(Mode, &'static str)> = MODES.iter().copied().filter(|(mode, _)| !(embedded && *mode == Mode::Convert)).collect();
+        let shown = modes.iter().position(|(mode, _)| app.left_open() && *mode == app.mode);
         Bar::new(tl!("Modes"), BarKind::Tool)
             .trailing(|ui, _| {
                 if hidden.toolbar {
@@ -92,10 +94,12 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     None => strip,
                 };
                 let out = strip
-                    .show_items(ui, &ModeTabs, &mut |key, _| Tab::new(tl!(MODES[*key % MODES.len()].1)).text_role(craft::theme::TypeRole::Label));
+                    .show_items(ui, &ModeTabs(&modes), &mut |key, _| {
+                        Tab::new(tl!(modes[*key % modes.len().max(1)].1)).text_role(craft::theme::TypeRole::Label)
+                    });
                 for event in out.response.events {
                     if let CollectionEvent::Selection(SelectionChange::Set(keys)) = event
-                        && let Some((mode, _)) = keys.last().and_then(|at| MODES.get(*at))
+                        && let Some((mode, _)) = keys.last().and_then(|at| modes.get(*at))
                     {
                         app.switch_mode(ui.ctx(), *mode, true);
                     }

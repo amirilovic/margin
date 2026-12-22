@@ -54,8 +54,9 @@ const BLOCKED: &[&str] = &[
     "ocr.recognize_batch",
 ];
 
-/// Tool groups an embedded app does not list: the AI assistant, which the host's agent replaces.
-const HIDDEN_GROUPS: &[&str] = &["ai"];
+/// Tool groups an embedded app does not list: the AI assistant, which the host's agent replaces,
+/// and the groups whose every command makes, combines, compares or exports other files.
+const HIDDEN_GROUPS: &[&str] = &["ai", "create", "combine", "export", "compare", "actions"];
 
 /// Set once an embedded app is made: a process is either embedded or not, and code with no app at
 /// hand (the tool lists) reads it here.
@@ -67,6 +68,11 @@ pub fn blocked(id: &str) -> bool {
         return !FILE_ALLOWED.contains(&id);
     }
     BLOCKED_PREFIXES.iter().any(|p| id.starts_with(p)) || BLOCKED.contains(&id)
+}
+
+/// Whether this process runs an embedded app, for code with no app at hand.
+pub fn active() -> bool {
+    EMBEDDED.load(Ordering::Relaxed)
 }
 
 /// Whether tool group `id` is left out of the lists, in an embedded app.

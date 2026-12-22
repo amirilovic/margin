@@ -8,6 +8,9 @@
 //! count, each page's size, rotation and first line of text, its comments and its form fields'
 //! values, for checking what a save wrote. A `--password <pw>` after the file opens an encrypted
 //! one.
+//!
+//! `pdfcraft-margin --protect <in.pdf> <out.pdf> <password>` writes a copy that needs `password`
+//! to open, for the password test fixture.
 
 mod editor;
 mod mcp;
@@ -30,6 +33,10 @@ fn main() -> ExitCode {
         Some("--inspect") => match args.get(1) {
             Some(file) => inspect(file, args.get(3).filter(|_| args.get(2).map(String::as_str) == Some("--password"))),
             None => Err(anyhow::anyhow!("usage: pdfcraft-margin --inspect <file> [--password <pw>]")),
+        },
+        Some("--protect") => match (args.get(1), args.get(2), args.get(3)) {
+            (Some(input), Some(out), Some(password)) => protect(input, out, password),
+            _ => Err(anyhow::anyhow!("usage: pdfcraft-margin --protect <in.pdf> <out.pdf> <password>")),
         },
         _ => Err(anyhow::anyhow!(
             "pdfcraft-margin runs inside Margin (`{}`), or checks a file with --inspect",
@@ -88,5 +95,24 @@ fn inspect(file: &str, password: Option<&String>) -> anyhow::Result<()> {
             .as_array().map(|f| f.iter().map(|f| json!({"name": f.get("name"), "value": f.get("value")})).collect::<Vec<_>>()),
     });
     println!("{}", serde_json::to_string_pretty(&summary)?);
+    Ok(())
+}
+
+/// Writes `input` to `out` encrypted with the open password `password`.
+fn protect(input: &str, out: &str, password: &str) -> anyhow::Result<()> {
+    let mut tools = Automation::new();
+    let first = |r: Vec<Content>| r.into_iter().find_map(|c| match c {
+        Content::Json(v) => Some(v),
+        Content::Png { .. } => None,
+    });
+    let opened = first(tools.call("doc_open", &json!({"path": input})).map_err(|e| anyhow::anyhow!("doc_open: {e}"))?);
+    let doc = opened.and_then(|o| o.get("doc").cloned()).unwrap_or(json!(1));
+    tools
+        .call("doc_protect", &json!({"doc": doc, "open_password": password}))
+        .map_err(|e| anyhow::anyhow!("doc_protect: {e}"))?;
+    tools
+        .call("doc_save", &json!({"doc": doc, "path": out}))
+        .map_err(|e| anyhow::anyhow!("doc_save: {e}"))?;
+    log::info!("wrote {out}");
     Ok(())
 }

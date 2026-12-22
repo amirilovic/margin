@@ -528,6 +528,13 @@ impl PdfCraftApp {
             self.insert_dropped(ctx, files, at);
         }
         match self.views.get_mut(i).and_then(|v| v.pending_action.take()) {
+            // Margin's patch: embedded, the grid's Save pages, Extract and Split write no files.
+            Some(
+                crate::canvas::ViewAction::Save
+                | crate::canvas::ViewAction::Extract
+                | crate::canvas::ViewAction::Split
+                | crate::canvas::ViewAction::SplitBeforeSelected,
+            ) if self.embedded => self.notify(crate::embedded::refusal("file.save")),
             Some(crate::canvas::ViewAction::InsertFromFile) => self.insert_from_file_dialog(),
             Some(crate::canvas::ViewAction::InsertFromFileAt(at)) => self.insert_from_file_at(Some(at)),
             Some(crate::canvas::ViewAction::ReplacePages) => self.replace_pages_dialog(),
