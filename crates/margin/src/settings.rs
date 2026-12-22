@@ -155,9 +155,7 @@ impl Settings {
     /// The text size, clamped to the steps and rounded to a whole point.
     pub fn text_size(&self) -> f32 {
         if self.text_size.is_finite() {
-            self.text_size
-                .round()
-                .clamp(TEXT_SIZE_MIN, TEXT_SIZE_MAX)
+            self.text_size.round().clamp(TEXT_SIZE_MIN, TEXT_SIZE_MAX)
         } else {
             TEXT_SIZE_DEFAULT
         }
@@ -299,22 +297,21 @@ fn watch(dir: &Path, cx: &mut App) -> Option<notify::RecommendedWatcher> {
         return None;
     }
     let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
-    let mut watcher =
-        notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-            let Ok(event) = event else { return };
-            if matches!(event.kind, EventKind::Access(_)) {
-                return;
-            }
-            if event
-                .paths
-                .iter()
-                .any(|p| p.file_name().is_some_and(|n| n == FILE_NAME))
-            {
-                let _ = tx.unbounded_send(());
-            }
-        })
-        .inspect_err(|err| log::warn!("settings are not watched: {err}"))
-        .ok()?;
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        let Ok(event) = event else { return };
+        if matches!(event.kind, EventKind::Access(_)) {
+            return;
+        }
+        if event
+            .paths
+            .iter()
+            .any(|p| p.file_name().is_some_and(|n| n == FILE_NAME))
+        {
+            let _ = tx.unbounded_send(());
+        }
+    })
+    .inspect_err(|err| log::warn!("settings are not watched: {err}"))
+    .ok()?;
     if let Err(err) = watcher.watch(dir, RecursiveMode::NonRecursive) {
         log::warn!("settings are not watched: {err}");
         return None;

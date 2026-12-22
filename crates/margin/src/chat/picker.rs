@@ -277,32 +277,33 @@ impl ChatPanel {
         for (ix, item) in items.iter().enumerate() {
             let highlighted = ix == picker.highlighted;
             let chosen = item.clone();
-            let row = match item {
-                PickerItem::Agent { id, name } => {
-                    let badge = badge_for(id);
-                    let checked = self.agent.as_deref() == Some(id.as_str());
-                    menu_row(("picker-agent", ix), checked, highlighted, &t)
-                        .child(agent_tile(badge.glyph, badge.color, 16.))
-                        .child(name.clone())
-                }
-                PickerItem::Model { id, name } => {
-                    let checked = current_model.as_deref() == Some(id.as_str());
-                    menu_row(("picker-model", ix), checked, highlighted, &t).child(name.clone())
-                }
-                PickerItem::Settings => continue,
-            }
-            .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                if this.picker.as_ref().is_some_and(|p| p.highlighted != ix) {
-                    if let Some(p) = &mut this.picker {
-                        p.highlighted = ix;
+            let row =
+                match item {
+                    PickerItem::Agent { id, name } => {
+                        let badge = badge_for(id);
+                        let checked = self.agent.as_deref() == Some(id.as_str());
+                        menu_row(("picker-agent", ix), checked, highlighted, &t)
+                            .child(agent_tile(badge.glyph, badge.color, 16.))
+                            .child(name.clone())
                     }
-                    cx.notify();
+                    PickerItem::Model { id, name } => {
+                        let checked = current_model.as_deref() == Some(id.as_str());
+                        menu_row(("picker-model", ix), checked, highlighted, &t).child(name.clone())
+                    }
+                    PickerItem::Settings => continue,
                 }
-            }))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.choose(Some(chosen.clone()), window, cx)
-            }))
-            .into_any_element();
+                .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                    if this.picker.as_ref().is_some_and(|p| p.highlighted != ix) {
+                        if let Some(p) = &mut this.picker {
+                            p.highlighted = ix;
+                        }
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.choose(Some(chosen.clone()), window, cx)
+                }))
+                .into_any_element();
             match item {
                 PickerItem::Agent { .. } => agent_rows.push(row),
                 _ => model_rows.push(row),
@@ -484,9 +485,7 @@ fn filter_field(filter: &str, t: &Tokens) -> gpui::Div {
         .text_size(px(12.))
         .child(div().text_color(t.text_3).child("⌕"))
         .child(if empty {
-            div()
-                .text_color(t.text_3)
-                .child("Type to filter models")
+            div().text_color(t.text_3).child("Type to filter models")
         } else {
             div().text_color(t.text).child(filter.to_string())
         })

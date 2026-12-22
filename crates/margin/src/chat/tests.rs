@@ -1313,7 +1313,9 @@ fn new_files_start_with_the_default_agent_and_model(cx: &mut TestAppContext) {
         .unwrap();
     let chat_b = chat(&view, cx);
     assert_eq!(
-        chat_b.read_with(cx, |c, _| c.agent().map(str::to_string)).as_deref(),
+        chat_b
+            .read_with(cx, |c, _| c.agent().map(str::to_string))
+            .as_deref(),
         Some("fake2")
     );
     send(&chat_b, "which model", cx);
@@ -1355,7 +1357,10 @@ fn add_agent_checks_initialize_before_saving(cx: &mut TestAppContext) {
         Some(SheetStatus::Failed(m)) => m.clone(),
         _ => String::new(),
     });
-    assert!(message.contains("did not answer the ACP initialize"), "{message}");
+    assert!(
+        message.contains("did not answer the ACP initialize"),
+        "{message}"
+    );
     assert!(message.contains("nothing was saved"), "{message}");
     assert_eq!(std::fs::read(f.home.join("agents.json")).unwrap(), before);
 
@@ -1425,10 +1430,31 @@ fn the_agent_menu_lists_agents_and_models_and_opens_settings(cx: &mut TestAppCon
     assert_eq!(models.len(), 2);
     assert_eq!(items.last(), Some(&PickerItem::Settings));
 
+    // Typing narrows the models; the agents stay.
+    let models_named = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            chat.read(cx)
+                .picker_items(cx)
+                .into_iter()
+                .filter(|i| matches!(i, PickerItem::Model { .. }))
+                .count()
+        })
+    };
+    cx.update(|_, cx| chat.update(cx, |c, cx| c.set_picker_filter("smart", cx)));
+    assert_eq!(models_named(cx), 1);
+    cx.update(|_, cx| chat.update(cx, |c, cx| c.set_picker_filter("", cx)));
+    assert_eq!(models_named(cx), 2);
+    cx.update(|window, cx| chat.update(cx, |c, cx| c.close_picker(window, cx)));
+    cx.update(|window, cx| chat.update(cx, |c, cx| c.toggle_picker(window, cx)));
+
     // Hidden agents leave the menu.
     cx.update(|_, cx| crate::settings::update(cx, |s| s.hidden_agents = vec!["fake2".into()]));
     let items = cx.update(|_, cx| chat.read(cx).picker_items(cx));
-    assert!(!items.iter().any(|i| matches!(i, PickerItem::Agent { id, .. } if id == "fake2")));
+    assert!(
+        !items
+            .iter()
+            .any(|i| matches!(i, PickerItem::Agent { id, .. } if id == "fake2"))
+    );
     cx.update(|_, cx| crate::settings::update(cx, |s| s.hidden_agents.clear()));
 
     // Arrows and Return pick the second model.

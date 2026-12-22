@@ -1132,6 +1132,11 @@ impl ChatPanel {
             .update(cx, |composer, cx| composer.set_value(text, window, cx));
     }
 
+    pub fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer
+            .update(cx, |composer, cx| composer.focus(window, cx));
+    }
+
     /// Sends the composer's text as a prompt.
     /// Whether the composer holds something to send: text or an attachment.
     pub fn has_message(&self, cx: &App) -> bool {

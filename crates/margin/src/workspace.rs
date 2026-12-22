@@ -338,13 +338,14 @@ impl MarginWindow {
             }));
         // Settings changed in the dialog or in settings.json: theme, accent and text size apply
         // to every view, and the chat moves to its side.
-        this._subscriptions.push(cx.observe_global_in::<crate::settings::SettingsStore>(
-            window,
-            |_, window, cx| {
-                theme::apply_for_window(window.appearance(), cx);
-                cx.notify();
-            },
-        ));
+        this._subscriptions
+            .push(cx.observe_global_in::<crate::settings::SettingsStore>(
+                window,
+                |_, window, cx| {
+                    theme::apply_for_window(window.appearance(), cx);
+                    cx.notify();
+                },
+            ));
         // macOS has no notification GPUI passes on for the accent colour: read it again when the
         // person comes back from System Settings.
         this._subscriptions
@@ -2225,20 +2226,16 @@ impl MarginWindow {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .capture_action(cx.listener(
-                        |this, _: &gpui_component::input::Undo, _, cx| {
-                            if this.undo_last_turn(cx) {
-                                cx.stop_propagation();
-                            }
-                        },
-                    ))
-                    .capture_action(cx.listener(
-                        |this, _: &gpui_component::input::Redo, _, cx| {
-                            if this.redo_last_turn(cx) {
-                                cx.stop_propagation();
-                            }
-                        },
-                    ))
+                    .capture_action(cx.listener(|this, _: &gpui_component::input::Undo, _, cx| {
+                        if this.undo_last_turn(cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .capture_action(cx.listener(|this, _: &gpui_component::input::Redo, _, cx| {
+                        if this.redo_last_turn(cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
                     .child(editor),
             )
             .into_any_element();
@@ -2397,9 +2394,11 @@ impl Render for MarginWindow {
             .on_action(cx.listener(|this, _: &menus::OpenSettings, window, cx| {
                 this.open_settings(Section::Appearance, window, cx)
             }))
-            .on_action(cx.listener(|this, _: &menus::OpenAgentSettings, window, cx| {
-                this.open_settings(Section::Chat, window, cx)
-            }))
+            .on_action(
+                cx.listener(|this, _: &menus::OpenAgentSettings, window, cx| {
+                    this.open_settings(Section::Chat, window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, action: &menus::OpenRecent, window, cx| {
                 this.open_paths(vec![action.path.clone()], window, cx)
             }))

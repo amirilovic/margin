@@ -19,6 +19,7 @@
 //! - `addagent:<name>|<command>|<args>|<env>` opens Add agent, fills it and presses Check and
 //!   add; `sheetwait` waits until the check ended (at most 20 s).
 //! - `menufilter:<text>` types into the agent menu's model filter.
+//! - `draft:<text>` puts text in the active chat's composer and focuses it.
 //!
 //! Board (extension editor) steps act on the active tab's extension view and go through the
 //! same GPUI handlers real input takes (`Window::dispatch_event` and the input handler):
@@ -278,7 +279,10 @@ async fn run(
                 let (name, command, args, env) = (field(0), field(1), field(2), field(3));
                 let view = view.clone();
                 cx.update_window(window, move |_, window, cx| {
-                    let dialog = view.read_with(cx, |this, _| this.settings_dialog()).ok().flatten();
+                    let dialog = view
+                        .read_with(cx, |this, _| this.settings_dialog())
+                        .ok()
+                        .flatten();
                     if let Some(dialog) = dialog {
                         dialog.update(cx, |d, cx| {
                             d.open_sheet(None, window, cx);
@@ -309,11 +313,30 @@ async fn run(
                         .await;
                 }
             }
+            "draft" => {
+                let text = arg.to_string();
+                let view = view.clone();
+                cx.update_window(window, move |_, window, cx| {
+                    let chat = view
+                        .read_with(cx, |this, _| this.active_chat())
+                        .ok()
+                        .flatten();
+                    if let Some(chat) = chat {
+                        chat.update(cx, |chat, cx| {
+                            chat.set_draft(&text, window, cx);
+                            chat.focus_composer(window, cx);
+                        });
+                    }
+                })?;
+            }
             "menufilter" => {
                 let text = arg.to_string();
                 let view = view.clone();
                 cx.update_window(window, move |_, _, cx| {
-                    let chat = view.read_with(cx, |this, _| this.active_chat()).ok().flatten();
+                    let chat = view
+                        .read_with(cx, |this, _| this.active_chat())
+                        .ok()
+                        .flatten();
                     if let Some(chat) = chat {
                         chat.update(cx, |chat, cx| chat.set_picker_filter(&text, cx));
                     }

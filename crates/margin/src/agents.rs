@@ -358,7 +358,11 @@ impl CustomAgent {
             }
         }
         let base = base.trim_end_matches('-').to_string();
-        let base = if base.is_empty() { "agent".to_string() } else { base };
+        let base = if base.is_empty() {
+            "agent".to_string()
+        } else {
+            base
+        };
         let mut id = base.clone();
         let mut n = 2;
         while taken.iter().any(|t| t == &id) {

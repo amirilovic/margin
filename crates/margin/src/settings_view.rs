@@ -10,9 +10,9 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    MouseMoveEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Task, Window, div, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, rgb,
+    FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseMoveEvent,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div,
+    linear_color_stop, linear_gradient, prelude::FluentBuilder, px, rgb,
 };
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
 use margin_agent::registry::{DetectedAgent, ResolvedLaunch, find_program};
@@ -234,13 +234,14 @@ impl SettingsDialog {
             ),
             None => Default::default(),
         };
-        let input = |value: String, placeholder: &'static str, window: &mut Window, cx: &mut App| {
-            cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(placeholder)
-                    .default_value(value)
-            })
-        };
+        let input =
+            |value: String, placeholder: &'static str, window: &mut Window, cx: &mut App| {
+                cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(placeholder)
+                        .default_value(value)
+                })
+            };
         let name = input(name, "My agent", window, cx);
         let command = input(command, "my-agent or /path/to/agent", window, cx);
         let args = input(args, "--acp", window, cx);
@@ -514,7 +515,13 @@ fn probe_reason(error: &str) -> String {
     {
         "It exited before answering.".to_string()
     } else {
-        sentence(error.lines().next().unwrap_or(error).trim_end_matches([':', '{', ' ']))
+        sentence(
+            error
+                .lines()
+                .next()
+                .unwrap_or(error)
+                .trim_end_matches([':', '{', ' ']),
+        )
     }
 }
 
@@ -680,11 +687,7 @@ impl SettingsDialog {
                             .child("✕")
                             .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                     )
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Settings"),
-                    ),
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Settings")),
             )
             .child(nav(
                 "nav-appearance",
@@ -723,7 +726,11 @@ impl SettingsDialog {
                         .p(px(2.))
                         .rounded(px(9.))
                         .border_2()
-                        .border_color(if on { t.accent } else { gpui::transparent_black() })
+                        .border_color(if on {
+                            t.accent
+                        } else {
+                            gpui::transparent_black()
+                        })
                         .child(
                             div()
                                 .w(px(84.))
@@ -843,45 +850,52 @@ impl SettingsDialog {
             );
         }
         let at_default = (size - TEXT_SIZE_DEFAULT).abs() < f32::EPSILON;
-        let swatches = AccentChoice::ALL.iter().map(|&choice| {
-            let on = s.accent == choice;
-            let fill = match choice {
-                AccentChoice::System => None,
-                other => Some(Hsla::from(rgb(Accent::resolve(other).hex(t.is_dark())))),
-            };
-            div()
-                .id(choice.label())
-                .size(px(24.))
-                .rounded_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .border_1()
-                .border_color(if on { t.text_3 } else { gpui::transparent_black() })
-                .cursor_pointer()
-                .child(
-                    div()
-                        .size(px(18.))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(gpui::black().opacity(0.15))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .map(|this| match fill {
-                            Some(color) => this.bg(color),
-                            None => this.bg(linear_gradient(
-                                135.,
-                                linear_color_stop(rgb(0xff9500), 0.),
-                                linear_color_stop(rgb(0xaf52de), 1.),
-                            )),
-                        })
-                        .when(on, |this| {
-                            this.child(div().size(px(6.)).rounded_full().bg(gpui::white()))
-                        }),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.set_accent(choice, cx)))
-        }).collect::<Vec<_>>();
+        let swatches = AccentChoice::ALL
+            .iter()
+            .map(|&choice| {
+                let on = s.accent == choice;
+                let fill = match choice {
+                    AccentChoice::System => None,
+                    other => Some(Hsla::from(rgb(Accent::resolve(other).hex(t.is_dark())))),
+                };
+                div()
+                    .id(choice.label())
+                    .size(px(24.))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .border_1()
+                    .border_color(if on {
+                        t.text_3
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .size(px(18.))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(gpui::black().opacity(0.15))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .map(|this| match fill {
+                                Some(color) => this.bg(color),
+                                None => this.bg(linear_gradient(
+                                    135.,
+                                    linear_color_stop(rgb(0xff9500), 0.),
+                                    linear_color_stop(rgb(0xaf52de), 1.),
+                                )),
+                            })
+                            .when(on, |this| {
+                                this.child(div().size(px(6.)).rounded_full().bg(gpui::white()))
+                            }),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_accent(choice, cx)))
+            })
+            .collect::<Vec<_>>();
         div()
             .flex()
             .flex_col()
@@ -1024,8 +1038,13 @@ impl SettingsDialog {
         };
         let agent_button = dropdown_button(
             "default-agent",
-            default_agent.as_deref().map(badge_for).map(|b| (b.glyph, b.color)),
-            default_name.unwrap_or_else(|| "No agent installed".into()).into(),
+            default_agent
+                .as_deref()
+                .map(badge_for)
+                .map(|b| (b.glyph, b.color)),
+            default_name
+                .unwrap_or_else(|| "No agent installed".into())
+                .into(),
             self.dropdown == Some(Dropdown::Agent),
             t,
         )
@@ -1064,9 +1083,9 @@ impl SettingsDialog {
                         menu_item(("default-agent-item", ix), checked, t)
                             .child(agent_tile(badge.glyph, badge.color, 16.))
                             .child(name.clone())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.set_default_agent(&id, cx)
-                            }))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.set_default_agent(&id, cx)),
+                            )
                             .into_any_element()
                     })
                     .collect(),
@@ -1512,7 +1531,10 @@ fn small_button(
         .font_weight(FontWeight::MEDIUM)
         .bg(t.fill_strong)
         .text_color(if enabled { t.text } else { t.text_3 })
-        .when(enabled, |this| this.cursor_pointer().hover(|s| s.bg(t.fill_strong.opacity(1.5))))
+        .when(enabled, |this| {
+            this.cursor_pointer()
+                .hover(|s| s.bg(t.fill_strong.opacity(1.5)))
+        })
         .child(label)
 }
 
@@ -1648,14 +1670,19 @@ mod tests {
     #[test]
     fn probe_failures_read_plainly() {
         assert_eq!(
-            probe_reason("initialize: Incoming transport closed: {\n \"reason\": \"incoming_transport_closed\"\n}"),
+            probe_reason(
+                "initialize: Incoming transport closed: {\n \"reason\": \"incoming_transport_closed\"\n}"
+            ),
             "It exited before answering."
         );
         assert_eq!(
             probe_reason("agent probe did not answer initialize within 10 seconds"),
             "It gave no answer within 10 seconds."
         );
-        assert_eq!(probe_reason("spawn failed: no such file"), "Spawn failed: no such file.");
+        assert_eq!(
+            probe_reason("spawn failed: no such file"),
+            "Spawn failed: no such file."
+        );
     }
 
     #[test]
