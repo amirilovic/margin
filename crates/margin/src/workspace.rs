@@ -130,8 +130,10 @@ struct Tab {
     /// An extension tab's file as Margin last read or wrote it, to tell its own saves from
     /// changes by others.
     known_bytes: Option<Vec<u8>>,
-    /// Person saves of an extension tab waiting for the editor's bytes, oldest first.
-    pending_saves: VecDeque<oneshot::Sender<Result<bool>>>,
+    /// Saves Margin asked an extension editor for, oldest first, which the editor answers in
+    /// order: a person's save with its waiter, or `None` for a draft's autosave. Only a save's
+    /// own answer settles it, so it holds the bytes as of the moment it was asked for.
+    pending_saves: VecDeque<Option<oneshot::Sender<Result<bool>>>>,
     _subscription: Option<Subscription>,
     _chat_subscription: Subscription,
 }
@@ -969,7 +971,7 @@ impl MarginWindow {
                 return Task::ready(Err(anyhow::anyhow!("the editor is not running")));
             }
             let (tx, rx) = oneshot::channel();
-            self.tabs[ix].pending_saves.push_back(tx);
+            self.tabs[ix].pending_saves.push_back(Some(tx));
             return cx.spawn(async move |_, _| rx.await.unwrap_or(Ok(false)));
         }
         let TabEditor::Text(editor) = &self.tabs[ix].editor else {
@@ -1385,7 +1387,7 @@ impl MarginWindow {
                     && let TabEditor::Extension(view) = &self.tabs[ix].editor
                     && !matches!(view.read(cx).status(), Status::Running | Status::Failed(_))
                 {
-                    for waiter in self.tabs[ix].pending_saves.drain(..) {
+                    for waiter in self.tabs[ix].pending_saves.drain(..).flatten() {
                         let _ = waiter.send(Err(anyhow::anyhow!("the editor stopped")));
                     }
                 }
@@ -1546,7 +1548,7 @@ impl MarginWindow {
         cx: &mut Context<Self>,
     ) {
         let Some(ix) = self.index_of(id) else { return };
-        let waiter = self.tabs[ix].pending_saves.pop_front();
+        let waiter = self.tabs[ix].pending_saves.pop_front().flatten();
         let settle = |waiter: Option<oneshot::Sender<Result<bool>>>, result: Result<bool>| {
             if let Some(waiter) = waiter {
                 let _ = waiter.send(result);
@@ -4336,6 +4338,49 @@ mod tests {
             this.choose_new_file_type(board, window, cx)
         });
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_save_during_an_autosave_writes_the_bytes_of_its_own_request(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        board_editor(&f, cx);
+        let (view, cx, _tx) = open(cx, &f.home, vec![]);
+        new_board(&view, cx);
+        let ext = view
+            .read_with(cx, |this, _| this.extension_view_at(0))
+            .unwrap();
+        ext.update(cx, |view, _| view.set_running_for_tests());
+        let id = view.read_with(cx, |this, _| this.tabs[0].id);
+        let draft = view.read_with(cx, |this, _| this.tab_path(0)).unwrap();
+
+        // An autosave is asked for, then the person edits and presses ⌘S before it is answered.
+        view.update(cx, |this, cx| this.request_draft_autosave(id, cx));
+        let typed = f.dir.path().join("plan");
+        cx.simulate_keystrokes("cmd-s");
+        cx.simulate_new_path_selection(move |_| Some(typed));
+        cx.run_until_parked();
+        let target = f.dir.path().join("plan.board");
+        let pending = view.read_with(cx, |this, _| this.tabs[0].pending_saves.len());
+        assert_eq!(pending, 2, "the autosave and the save are both waiting");
+
+        // The autosave's answer, from before the edit, goes to the draft and settles nothing.
+        view.update_in(cx, |this, window, cx| {
+            this.write_extension_save(id, Ok(b"before the edit".to_vec()), window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&draft).unwrap(), b"before the edit");
+        assert!(!target.exists());
+        assert_eq!(untitled(&view, cx), [true]);
+
+        // The save's own answer holds the edit, and that is what the saved file holds.
+        view.update_in(cx, |this, window, cx| {
+            this.write_extension_save(id, Ok(b"after the edit".to_vec()), window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&target).unwrap(), b"after the edit");
+        assert_eq!(tab_names(&view, cx), ["plan.board"]);
+        assert_eq!(untitled(&view, cx), [false]);
     }
 
     #[gpui::test]

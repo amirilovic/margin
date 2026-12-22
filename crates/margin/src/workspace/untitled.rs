@@ -324,11 +324,23 @@ impl MarginWindow {
                     && view.read(cx).is_dirty()
                     && !tab.chat.read(cx).is_running()
                 {
-                    view.read(cx).request_save();
+                    this.request_draft_autosave(id, cx);
                 }
             })
             .ok();
         }));
+    }
+
+    /// Asks the extension editor of tab `id` for its bytes for the draft. Its answer settles no
+    /// person's save: those wait for the answer to their own request.
+    pub(super) fn request_draft_autosave(&mut self, id: TabId, cx: &mut Context<Self>) {
+        let Some(ix) = self.index_of(id) else { return };
+        let tab = &mut self.tabs[ix];
+        if let TabEditor::Extension(view) = &tab.editor
+            && view.read(cx).request_save()
+        {
+            tab.pending_saves.push_back(None);
+        }
     }
 
     /// The first save of an untitled tab: the Save panel, then [`Self::draft_save_chosen`].
@@ -480,7 +492,7 @@ impl MarginWindow {
         }
         match &tab.editor {
             TabEditor::Extension(view) if view.read(cx).request_save() => {
-                tab.pending_saves.push_back(tx);
+                tab.pending_saves.push_back(Some(tx));
             }
             _ => {
                 let _ = tx.send(Ok(true));
