@@ -62,6 +62,8 @@ pub(crate) struct Doc {
 }
 
 impl Doc {
+    // One argument per piece of state the doc owns; a parameter struct would only move the list.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         id: String,
         ctx: egui::Context,

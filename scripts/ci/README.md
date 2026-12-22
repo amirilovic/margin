@@ -1,0 +1,64 @@
+# CI scripts
+
+Every pull request and every push to `main` runs `.github/workflows/ci.yml` on the self-hosted runner on the Mac mini. The `changes` job decides which parts the change affects. Only those parts are formatted, linted, tested and built. The last job, `ci`, always runs and is the only required check on `main`.
+
+## Scripts
+
+- `affected.sh` prints `{"core":bool,"editor":bool,"extensions":[...]}` for a change. It takes `--base <sha> --head <sha>`, `--before <sha> --after <sha>` for a push, or `--paths` with one path per line on stdin. With `GITHUB_OUTPUT` set it also writes `core=`, `editor=`, `extensions=` and `any=` lines.
+- `affected-test.sh` tests `affected.sh` and `verdict.sh`. The `changes` job runs it before deciding anything.
+- `verdict.sh` reads `toJSON(needs)` on stdin. It exits 1 if any job result is not `success` or `skipped` (for example `failure` or `cancelled`), and 0 otherwise.
+- `env.sh <part>` sets the Cargo home, target folder and flags. Every job script sources it.
+- `core.sh` checks the root workspace: `cargo fmt --check`, clippy with `-D warnings`, tests, and a build of the `margin` binary.
+- `margin-editor.sh` checks `editors/margin-editor` through the FigCraft workspace, because the crate has no lockfile of its own. It runs rustfmt, clippy through clippy-driver, and its tests.
+- `extension.sh <name>` checks one extension: `cargo fmt --check` (without `--all`, so vendored crates and margin-editor stay out), clippy, tests, then `scripts/package-extensions.sh` with `PROFILE=debug` into a temporary catalog folder.
+- `trim-cache.sh <dir> <limit-GB>` runs `scripts/sweep-build.sh` on a folder over its limit, and deletes it if it is still over.
+- `install-runner.sh` installs the runner as a LaunchAgent. It skips steps that are already done.
+
+All heavy commands run through `buildslot --`.
+
+## Which parts a change affects
+
+The first matching row wins for each path. The results of all paths are combined.
+
+| Path | Core | margin-editor | Extensions |
+|---|---|---|---|
+| `*.md` anywhere, `designs/**` | no | no | none |
+| `extensions/<name>/**` | no | no | `<name>` |
+| `editors/margin-editor/**` | no | yes | all |
+| `crates/margin-editor-protocol/**` | yes | yes | all |
+| `crates/margin/**`, `crates/margin-agent/**`, `crates/margin-agent-cli/**`, `spikes/**`, `vendor/**`, root `Cargo.toml`, root `Cargo.lock` | yes | no | none |
+| `scripts/package-extensions.sh` | no | no | all |
+| `.github/**`, `scripts/ci/**`, `scripts/sweep-build.sh` | yes | yes | all |
+| anything else | yes | yes | all |
+
+A new crate or a new top-level folder falls under "anything else", so it runs everything. A push whose `before` is all zeros or is not an ancestor of `after` also runs everything. Extension names come from `extensions/*/margin-extension.json` at the head commit.
+
+## Run locally
+
+From the repo root:
+
+```sh
+scripts/ci/affected-test.sh
+git diff --name-only origin/main... | scripts/ci/affected.sh --paths
+scripts/ci/core.sh
+scripts/ci/margin-editor.sh
+scripts/ci/extension.sh figcraft
+```
+
+The job scripts use the CI Cargo home and target folders below, never `~/.cargo/registry`, `~/.cargo/git` or the checkout's `target/`. Two cargo processes on one Cargo home once broke a git dependency checkout.
+
+## Caches
+
+`CI_ROOT` defaults to `$HOME/ci/margin`.
+
+| Folder | Limit |
+|---|---|
+| `$CI_ROOT/target/core` | 40 GB |
+| `$CI_ROOT/target/ext-<name>` (margin-editor uses `ext-figcraft`) | 15 GB each |
+| `$CI_ROOT/cargo-home` | 10 GB |
+
+Each job trims its folders at the end, even when it failed. The first run clones the extensions' git dependencies into the CI Cargo home and is slow.
+
+## Runner
+
+There is one runner, named `mac-runner`, with the labels `self-hosted`, `macOS`, `ARM64` and `margin`. Jobs run one at a time. It runs as a LaunchAgent in the logged-in GUI session so pasteboard and window tests work. A second runner needs its own `CI_ROOT` (set it in that runner's `.env`), or the two would share Cargo homes and targets.

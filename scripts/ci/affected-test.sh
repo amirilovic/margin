@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# Tests for affected.sh and verdict.sh. Run from anywhere: scripts/ci/affected-test.sh
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+AFFECTED=$ROOT/scripts/ci/affected.sh
+VERDICT=$ROOT/scripts/ci/verdict.sh
+cd "$ROOT"
+unset GITHUB_OUTPUT
+
+fail=0
+pass=0
+ALL='["deckcraft","figcraft","gridcraft","pdfcraft","wordcraft"]'
+
+check() { # name expected actual
+  if [ "$2" = "$3" ]; then
+    pass=$((pass + 1))
+  else
+    fail=$((fail + 1))
+    echo "FAIL: $1"
+    diff <(echo "$2") <(echo "$3") || true
+  fi
+}
+
+# paths_case <name> <expected json> <path>...
+paths_case() {
+  local name=$1 expected=$2
+  shift 2
+  check "$name" "$expected" "$(printf '%s\n' "$@" | "$AFFECTED" --paths)"
+}
+
+NONE='{"core":false,"editor":false,"extensions":[]}'
+EVERYTHING="{\"core\":true,\"editor\":true,\"extensions\":$ALL}"
+
+# S1: one extension only.
+paths_case "S1 figcraft only" '{"core":false,"editor":false,"extensions":["figcraft"]}' extensions/figcraft/app/src/main.rs
+paths_case "two extensions, sorted" '{"core":false,"editor":false,"extensions":["figcraft","wordcraft"]}' extensions/wordcraft/Cargo.toml extensions/figcraft/Cargo.lock
+paths_case "extension vendor crate" '{"core":false,"editor":false,"extensions":["pdfcraft"]}' extensions/pdfcraft/vendor/x/src/lib.rs
+paths_case "extension markdown is ignored" "$NONE" extensions/figcraft/README.md
+# S2: core only.
+CORE='{"core":true,"editor":false,"extensions":[]}'
+paths_case "S2 crates/margin" "$CORE" crates/margin/src/main.rs
+paths_case "crates/margin-agent" "$CORE" crates/margin-agent/src/lib.rs
+paths_case "crates/margin-agent-cli" "$CORE" crates/margin-agent-cli/src/main.rs
+paths_case "spikes" "$CORE" spikes/foo/src/main.rs
+paths_case "vendor" "$CORE" vendor/foo/src/lib.rs
+paths_case "root Cargo.toml" "$CORE" Cargo.toml
+paths_case "root Cargo.lock" "$CORE" Cargo.lock
+# S3: margin-editor.
+paths_case "S3 margin-editor" "{\"core\":false,\"editor\":true,\"extensions\":$ALL}" editors/margin-editor/src/lib.rs
+# S4: protocol crate.
+paths_case "S4 protocol crate" "$EVERYTHING" crates/margin-editor-protocol/src/lib.rs
+# S5: docs only.
+paths_case "S5 designs" "$NONE" designs/PLAN.md designs/mock.png
+paths_case "S5 markdown anywhere" "$NONE" README.md crates/margin/HELP.md scripts/ci/README.md
+paths_case "no paths" "$NONE"
+# Packaging script.
+paths_case "package-extensions.sh" "{\"core\":false,\"editor\":false,\"extensions\":$ALL}" scripts/package-extensions.sh
+# Everything.
+paths_case ".github" "$EVERYTHING" .github/workflows/ci.yml
+paths_case "scripts/ci" "$EVERYTHING" scripts/ci/core.sh
+paths_case "sweep-build.sh" "$EVERYTHING" scripts/sweep-build.sh
+paths_case "other script" "$EVERYTHING" scripts/bundle.sh
+paths_case ".gitignore" "$EVERYTHING" .gitignore
+paths_case "new top-level folder" "$EVERYTHING" newdir/file.rs
+paths_case "new crate" "$EVERYTHING" crates/other/src/lib.rs
+paths_case "docs plus one extension" '{"core":false,"editor":false,"extensions":["gridcraft"]}' designs/PLAN.md extensions/gridcraft/tools.json
+paths_case "core plus extension" '{"core":true,"editor":false,"extensions":["gridcraft"]}' crates/margin/src/a.rs extensions/gridcraft/tools.json
+# A changed extension folder that does not exist at head is dropped.
+paths_case "removed extension folder" "$NONE" extensions/gone/src/main.rs
+
+# Git cases in a throwaway repo.
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+(
+  cd "$TMP"
+  git init -q .
+  git config user.email t@example.com
+  git config user.name t
+  git config commit.gpgsign false
+  mkdir -p extensions/figcraft extensions/wordcraft crates/margin designs
+  echo '{}' > extensions/figcraft/margin-extension.json
+  echo '{}' > extensions/wordcraft/margin-extension.json
+  echo a > crates/margin/a.rs
+  echo a > designs/a.md
+  echo a > extensions/figcraft/a.rs
+  echo a > extensions/wordcraft/a.rs
+  git add -A && git commit -qm base
+  git rev-parse HEAD > base.sha
+)
+G=(git -C "$TMP")
+git_affected() { (cd "$TMP" && "$AFFECTED" "$@"); }
+BASE=$(cat "$TMP/base.sha")
+rm "$TMP/base.sha"
+
+echo b > "$TMP/extensions/figcraft/a.rs" && "${G[@]}" commit -qam c1
+echo b > "$TMP/crates/margin/a.rs" && "${G[@]}" commit -qam c2
+echo b > "$TMP/designs/a.md" && "${G[@]}" commit -qam c3
+AFTER=$("${G[@]}" rev-parse HEAD)
+
+# S7: three commits, the range covers all of them.
+want='{"core":true,"editor":false,"extensions":["figcraft"]}'
+check "S7 push range" "$want" "$(git_affected --before "$BASE" --after "$AFTER")"
+check "range mode" "$want" "$(git_affected --base "$BASE" --head "$AFTER")"
+check "last commit alone is only designs" "$NONE" "$(git_affected --before "$("${G[@]}" rev-parse HEAD~1)" --after "$AFTER")"
+EVERY_TMP='{"core":true,"editor":true,"extensions":["figcraft","wordcraft"]}'
+check "zero before" "$EVERY_TMP" "$(git_affected --before 0000000000000000000000000000000000000000 --after "$AFTER")"
+check "empty before" "$EVERY_TMP" "$(git_affected --before "" --after "$AFTER")"
+check "unknown before" "$EVERY_TMP" "$(git_affected --before 1111111111111111111111111111111111111111 --after "$AFTER")"
+
+# Not an ancestor: a sibling commit on another branch.
+"${G[@]}" checkout -q -b other "$BASE"
+echo c > "$TMP/designs/b.md" && "${G[@]}" add -A && "${G[@]}" commit -qm side
+SIDE=$("${G[@]}" rev-parse HEAD)
+check "S7 not an ancestor" "$EVERY_TMP" "$(git_affected --before "$SIDE" --after "$AFTER")"
+
+# Deleted extension: dropped from the list, and its deletion selects nothing else.
+"${G[@]}" checkout -q -b del "$BASE"
+"${G[@]}" rm -rq extensions/wordcraft && "${G[@]}" commit -qm del
+check "deleted extension dropped" "$NONE" "$(git_affected --base "$BASE" --head "$("${G[@]}" rev-parse HEAD)")"
+# A rename counts both sides.
+"${G[@]}" checkout -q -b ren "$BASE"
+"${G[@]}" mv crates/margin/a.rs designs/moved.rs && "${G[@]}" commit -qm ren
+check "rename counts both sides" '{"core":true,"editor":false,"extensions":[]}' "$(git_affected --base "$BASE" --head "$("${G[@]}" rev-parse HEAD)")"
+
+# GITHUB_OUTPUT lines.
+out=$TMP/gh-output
+GITHUB_OUTPUT=$out git_affected --before "$BASE" --after "$AFTER" > /dev/null
+check "GITHUB_OUTPUT" $'core=true\neditor=false\nextensions=["figcraft"]\nany=true' "$(cat "$out")"
+: > "$out"
+printf 'designs/a.md\n' | GITHUB_OUTPUT=$out "$AFFECTED" --paths > /dev/null
+check "GITHUB_OUTPUT none" $'core=false\neditor=false\nextensions=[]\nany=false' "$(cat "$out")"
+
+# Verdict.
+verdict() { echo "$1" | "$VERDICT" > /dev/null 2>&1 && echo 0 || echo 1; }
+job() { echo "{\"result\":\"$1\"}"; }
+check "S5 verdict all skipped" 0 "$(verdict "{\"changes\":$(job success),\"core\":$(job skipped),\"margin-editor\":$(job skipped),\"extension\":$(job skipped)}")"
+check "verdict all success" 0 "$(verdict "{\"changes\":$(job success),\"core\":$(job success)}")"
+check "S6 verdict failure" 1 "$(verdict "{\"changes\":$(job success),\"core\":$(job failure)}")"
+check "S6 verdict cancelled" 1 "$(verdict "{\"changes\":$(job success),\"extension\":$(job cancelled)}")"
+check "verdict failed changes" 1 "$(verdict "{\"changes\":$(job failure),\"core\":$(job skipped)}")"
+
+echo "affected-test: $pass passed, $fail failed"
+[ "$fail" = 0 ]

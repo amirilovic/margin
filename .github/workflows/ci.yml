@@ -1,0 +1,113 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  changes:
+    runs-on: [self-hosted, macOS, ARM64, margin]
+    outputs:
+      core: ${{ steps.affected.outputs.core }}
+      editor: ${{ steps.affected.outputs.editor }}
+      extensions: ${{ steps.affected.outputs.extensions }}
+      any: ${{ steps.affected.outputs.any }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          clean: true
+      - name: Script tests
+        run: scripts/ci/affected-test.sh
+      - name: Decide what the change affects
+        id: affected
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            base=$(git merge-base "$PR_BASE_SHA" "$PR_HEAD_SHA")
+            scripts/ci/affected.sh --base "$base" --head "$PR_HEAD_SHA"
+          else
+            scripts/ci/affected.sh --before "$PUSH_BEFORE" --after "$PUSH_AFTER"
+          fi
+
+  core:
+    needs: changes
+    if: needs.changes.outputs.core == 'true'
+    runs-on: [self-hosted, macOS, ARM64, margin]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: true
+      - run: scripts/ci/core.sh
+      - name: Trim caches
+        if: always()
+        run: |
+          . scripts/ci/env.sh core
+          scripts/ci/trim-cache.sh "$CI_ROOT/target/core" 40
+          scripts/ci/trim-cache.sh "$CI_ROOT/cargo-home" 10
+
+  margin-editor:
+    needs: changes
+    if: needs.changes.outputs.editor == 'true'
+    runs-on: [self-hosted, macOS, ARM64, margin]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: true
+      - run: scripts/ci/margin-editor.sh
+      - name: Trim caches
+        if: always()
+        run: |
+          . scripts/ci/env.sh ext-figcraft
+          scripts/ci/trim-cache.sh "$CI_ROOT/target/ext-figcraft" 15
+          scripts/ci/trim-cache.sh "$CI_ROOT/cargo-home" 10
+
+  extension:
+    needs: changes
+    if: needs.changes.outputs.extensions != '[]'
+    runs-on: [self-hosted, macOS, ARM64, margin]
+    strategy:
+      fail-fast: false
+      matrix:
+        name: ${{ fromJSON(needs.changes.outputs.extensions) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: true
+      - run: scripts/ci/extension.sh "${{ matrix.name }}"
+      - name: Trim caches
+        if: always()
+        run: |
+          . scripts/ci/env.sh "ext-${{ matrix.name }}"
+          scripts/ci/trim-cache.sh "$CI_ROOT/target/ext-${{ matrix.name }}" 15
+          scripts/ci/trim-cache.sh "$CI_ROOT/cargo-home" 10
+
+  ci:
+    needs: [changes, core, margin-editor, extension]
+    if: always()
+    runs-on: [self-hosted, macOS, ARM64, margin]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: true
+      - name: Verdict
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: printf '%s' "$NEEDS" | scripts/ci/verdict.sh
