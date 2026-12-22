@@ -132,7 +132,11 @@ impl Services for MarginServices {
             log::info!("refused a download of {name}: Margin keeps only the open file");
             return false;
         }
-        let exts: Vec<&str> = if ext.is_empty() { Vec::new() } else { vec![ext.as_str()] };
+        let exts: Vec<&str> = if ext.is_empty() {
+            Vec::new()
+        } else {
+            vec![ext.as_str()]
+        };
         let mut request = Self::request(PickKind::Save, "", &exts);
         request.file_name = Some(name.to_string());
         let _ = self.files.save(request, bytes.to_vec());

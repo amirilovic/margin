@@ -8,8 +8,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result};
 use margin_editor_protocol::mach::ReceivedSurfaces;
 use margin_editor_protocol::protocol::{
-    CursorShape, EditorMessage, FileInfo, HostMessage, InputEvent, Rect, Selection, ThemeMode,
-    View,
+    CursorShape, EditorMessage, FileInfo, HostMessage, InputEvent, Rect, Selection, ThemeMode, View,
 };
 
 use crate::files::{DroppedPath, MarginFiles};

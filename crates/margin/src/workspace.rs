@@ -3018,7 +3018,9 @@ mod tests {
 
         // Files an editor that takes drops hands back (`dropRefused`) open the same way.
         ext.update(cx, |_, cx| {
-            cx.emit(crate::extensions::ExtensionViewEvent::OpenFiles(vec![photo]))
+            cx.emit(crate::extensions::ExtensionViewEvent::OpenFiles(vec![
+                photo,
+            ]))
         });
         cx.run_until_parked();
         assert_eq!(tab_names(&view, cx), ["plan.board", "notes.md", "photo.md"]);

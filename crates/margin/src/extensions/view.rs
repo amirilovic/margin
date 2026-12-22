@@ -21,10 +21,10 @@ use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, DragMoveEvent, ElementInputHandler,
-    EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle, Focusable, FontWeight, KeyDownEvent, KeyUpEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, Render, ScrollDelta,
-    ScrollEvent, SharedString, Task, TouchPhase, UTF16Selection, Window, actions, canvas, div,
-    prelude::*, px, surface,
+    EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle, Focusable, FontWeight,
+    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
+    Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString, Task, TouchPhase,
+    UTF16Selection, Window, actions, canvas, div, prelude::*, px, surface,
 };
 use margin_editor_protocol::protocol::{
     CAP_FILES, CAP_FILES_DROP, CursorShape, EditorMessage, FileInfo, HostMessage, InputEvent,

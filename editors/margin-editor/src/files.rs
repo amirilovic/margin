@@ -180,7 +180,11 @@ impl MarginFiles {
         if open.forgotten {
             return false;
         }
-        let paths: Vec<PathBuf> = paths.unwrap_or_default().into_iter().map(PathBuf::from).collect();
+        let paths: Vec<PathBuf> = paths
+            .unwrap_or_default()
+            .into_iter()
+            .map(PathBuf::from)
+            .collect();
         let picked = if paths.is_empty() {
             Picked::Cancelled
         } else {
@@ -273,7 +277,10 @@ mod tests {
         let (sent, request) = files.next_request().unwrap();
         assert_eq!((sent, request.kind), (id, PickKind::Save));
         files.answered(id, Some(vec![path.to_string_lossy().into_owned()]));
-        assert_eq!(files.take_answer(id), Some(Picked::Paths(vec![path.clone()])));
+        assert_eq!(
+            files.take_answer(id),
+            Some(Picked::Paths(vec![path.clone()]))
+        );
         assert_eq!(std::fs::read(&path).unwrap(), b"png");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -292,6 +299,9 @@ mod tests {
         files.forget(waiting);
         assert!(!files.answered(shown, Some(vec!["/nowhere/x".into()])));
         assert_eq!(files.take_answer(shown), None);
-        assert!(files.next_request().is_none(), "the forgotten request never shows");
+        assert!(
+            files.next_request().is_none(),
+            "the forgotten request never shows"
+        );
     }
 }

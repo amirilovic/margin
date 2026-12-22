@@ -228,11 +228,7 @@ impl Host {
     }
 
     /// Returns true when the host closed the channel.
-    fn handle_wake(
-        &mut self,
-        wake: Wake,
-        new_editor: &mut impl NewEditor,
-    ) -> Result<bool> {
+    fn handle_wake(&mut self, wake: Wake, new_editor: &mut impl NewEditor) -> Result<bool> {
         match wake {
             Wake::Closed => return Ok(true),
             Wake::Repaint { doc, delay } => {

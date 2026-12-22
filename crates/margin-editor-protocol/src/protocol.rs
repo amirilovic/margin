@@ -684,9 +684,7 @@ mod tests {
             cancelled
         );
         assert_eq!(
-            serde_json::from_str::<HostMessage>(
-                &serde_json::to_string(&cancelled)?
-            )?,
+            serde_json::from_str::<HostMessage>(&serde_json::to_string(&cancelled)?)?,
             cancelled
         );
         Ok(())
@@ -716,7 +714,10 @@ mod tests {
             paths: vec!["/b.pdf".into()],
         };
         let json = serde_json::to_string(&refused)?;
-        assert_eq!(json, r#"{"type":"dropRefused","doc":"d1","paths":["/b.pdf"]}"#);
+        assert_eq!(
+            json,
+            r#"{"type":"dropRefused","doc":"d1","paths":["/b.pdf"]}"#
+        );
         assert_eq!(serde_json::from_str::<EditorMessage>(&json)?, refused);
         Ok(())
     }

@@ -50,12 +50,13 @@ impl CraftFiles {
             .clone()
             .or_else(|| self.last_folder(&request.purpose))
             .or_else(|| request.default_directory.clone());
-        let file_name = request.file_name.clone().map(|name| {
-            match &request.suggested_extension {
+        let file_name = request
+            .file_name
+            .clone()
+            .map(|name| match &request.suggested_extension {
                 Some(ext) if Path::new(&name).extension().is_none() => format!("{name}.{ext}"),
                 _ => name,
-            }
-        });
+            });
         margin_editor::PickRequest {
             kind: match request.kind {
                 PickKind::Open => margin_editor::PickKind::Open,

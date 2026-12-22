@@ -47,15 +47,15 @@ impl Picks {
     /// pick leaves its dialog as it was. Call before each pass.
     pub fn poll(&self) {
         let mut answered = Vec::new();
-        self.waiting.borrow_mut().retain(|(id, inbox)| {
-            match self.files.take_answer(*id) {
+        self.waiting
+            .borrow_mut()
+            .retain(|(id, inbox)| match self.files.take_answer(*id) {
                 Some(picked) => {
                     answered.push((picked, inbox.clone()));
                     false
                 }
                 None => true,
-            }
-        });
+            });
         for (picked, inbox) in answered {
             let Picked::Paths(paths) = picked else {
                 continue;

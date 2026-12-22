@@ -55,7 +55,8 @@
 //!   paths instead of showing AppKit's (a script cannot click inside a real panel without
 //!   accessibility access); `panelanswer:` with nothing shows real panels again.
 //! - `sheetok:<name>` ends the file panel shown as a sheet on the window as its default button
-//!   does, after typing `<name>` into a save panel's name field.
+//!   does, after typing `<name>` into a save panel's name field. `sheetcancel` ends it as
+//!   Cancel does.
 //! - `install:<id>` presses Install on the card for extension `id`; `remove:<id>` removes it, as
 //!   "Remove extension…" does once its alert is answered; `iwait` waits until no install runs.
 //! - `menus:<json>` writes the menu bar and which of its items the focused view enables.
@@ -746,10 +747,11 @@ async fn run(
                     }
                 });
             }
-            "sheetok" => {
+            "sheetok" | "sheetcancel" => {
                 let name = arg.to_string();
+                let ok = verb == "sheetok";
                 cx.update_window(window, move |_, window, _| -> Result<()> {
-                    press_sheet_ok(ns_view(window)?, &name)
+                    end_sheet(ns_view(window)?, &name, ok)
                 })??;
             }
             "nsclick" | "nsdrag" => {
@@ -1135,9 +1137,9 @@ impl crate::extensions::panels::FilePanels for AnswerPanels {
     }
 }
 
-/// Presses OK on the panel attached to the view's window as a sheet, after typing `name` into a
-/// save panel's name field.
-fn press_sheet_ok(view: std::ptr::NonNull<std::ffi::c_void>, name: &str) -> Result<()> {
+/// Ends the panel attached to the view's window as a sheet, as OK (after typing `name` into a
+/// save panel's name field) or Cancel does.
+fn end_sheet(view: std::ptr::NonNull<std::ffi::c_void>, name: &str, ok: bool) -> Result<()> {
     use objc2::msg_send;
     use objc2::runtime::{AnyObject, Bool};
     // SAFETY: `view` is the live content view of Margin's window, on the main thread, and the
@@ -1162,8 +1164,8 @@ fn press_sheet_ok(view: std::ptr::NonNull<std::ffi::c_void>, name: &str) -> Resu
         }
         // The panel's own `ok:` is not implemented on current macOS: ending the sheet with the
         // OK response is what its default button does.
-        const OK: isize = 1;
-        let _: () = msg_send![ns_window, endSheet: sheet, returnCode: OK];
+        let code: isize = if ok { 1 } else { 0 };
+        let _: () = msg_send![ns_window, endSheet: sheet, returnCode: code];
     }
     Ok(())
 }

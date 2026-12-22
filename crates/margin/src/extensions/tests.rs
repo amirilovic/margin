@@ -165,7 +165,11 @@ fn an_open_panel_answers_with_the_chosen_photo(cx: &mut TestAppContext) {
             file_name: None,
         }]
     );
-    assert_eq!(sent(&f, cx), Vec::new(), "nothing is answered while it shows");
+    assert_eq!(
+        sent(&f, cx),
+        Vec::new(),
+        "nothing is answered while it shows"
+    );
 
     let photo = f.folder.join("signature.jpg");
     f.panels.answer(Some(vec![photo.clone()]));
@@ -244,9 +248,7 @@ fn picks_without_the_capability_or_after_a_restart_get_no_panel(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn refused_drops_open_as_tabs_and_drops_reach_an_editor_that_takes_them(
-    cx: &mut TestAppContext,
-) {
+fn refused_drops_open_as_tabs_and_drops_reach_an_editor_that_takes_them(cx: &mut TestAppContext) {
     let (f, cx) = fixture(&[CAP_FILES_DROP], cx);
     let photo = f.folder.join("photo.jpg");
     let events = Rc::new(RefCell::new(Vec::new()));
@@ -273,7 +275,10 @@ fn refused_drops_open_as_tabs_and_drops_reach_an_editor_that_takes_them(
     f.view.update(cx, |view, _| view.run_for_tests());
     f.view.update(cx, |view, _| {
         assert!(view.takes_drops());
-        view.drop_files(std::slice::from_ref(&photo), gpui::point(gpui::px(40.), gpui::px(30.)));
+        view.drop_files(
+            std::slice::from_ref(&photo),
+            gpui::point(gpui::px(40.), gpui::px(30.)),
+        );
     });
     let sent = sent(&f, cx);
     assert!(

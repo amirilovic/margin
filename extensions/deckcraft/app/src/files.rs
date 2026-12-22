@@ -23,7 +23,9 @@ fn filter(purpose: &str) -> Option<FileFilter> {
     let (name, extensions): (&str, &[&str]) = match purpose {
         "picture" => (
             "Pictures",
-            &["png", "jpg", "jpeg", "gif", "svg", "webp", "bmp", "tif", "tiff"],
+            &[
+                "png", "jpg", "jpeg", "gif", "svg", "webp", "bmp", "tif", "tiff",
+            ],
         ),
         "audio" => ("Audio", &["mp3", "wav", "m4a", "aac", "ogg", "flac"]),
         "video" => ("Video", &["mp4", "mov", "m4v", "webm"]),
@@ -86,15 +88,15 @@ impl Picks {
     /// pass.
     pub fn poll(&self) {
         let mut answered = Vec::new();
-        self.waiting.borrow_mut().retain(|&(pick, id)| {
-            match self.files.take_answer(pick) {
+        self.waiting
+            .borrow_mut()
+            .retain(|&(pick, id)| match self.files.take_answer(pick) {
                 Some(picked) => {
                     answered.push((id, picked));
                     false
                 }
                 None => true,
-            }
-        });
+            });
         for (id, picked) in answered {
             let event = match picked {
                 Picked::Paths(paths) if !paths.is_empty() => {
