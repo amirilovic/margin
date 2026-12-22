@@ -25,6 +25,9 @@ pub struct Session {
     pub active: Option<usize>,
     /// Chat margin width in points.
     pub chat_width: Option<f32>,
+    /// Files opened lately, most recent first, for File › Open Recent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent: Vec<PathBuf>,
 }
 
 impl Session {
@@ -66,6 +69,7 @@ mod tests {
             tabs: vec![PathBuf::from("/tmp/a.md"), PathBuf::from("/tmp/b.rs")],
             active: Some(1),
             chat_width: Some(420.),
+            recent: vec![PathBuf::from("/tmp/b.rs")],
         };
         session.save(dir.path())?;
         assert_eq!(Session::load(dir.path()), session);

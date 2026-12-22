@@ -37,7 +37,9 @@ use super::ExtensionHost;
 use super::agent::DocLink;
 use super::manifest::FileEditor;
 use super::process::{DocEvent, ExtensionProcess};
+use crate::menus;
 use crate::theme::{self, Appearance};
+use gpui_component::input;
 
 /// The key context of an extension editor. Tab and Shift+Tab are bound in it, so they reach the
 /// editor instead of the window's focus cycling (gpui-base's Root binds them window-wide).
@@ -52,6 +54,19 @@ pub fn key_bindings() -> [gpui::KeyBinding; 2] {
         gpui::KeyBinding::new("shift-tab", ForwardShiftTab, Some(KEY_CONTEXT)),
     ]
 }
+
+const NONE: Modifiers = Modifiers {
+    shift: false,
+    ctrl: false,
+    alt: false,
+    cmd: false,
+};
+const CMD: Modifiers = Modifiers { cmd: true, ..NONE };
+const CMD_SHIFT: Modifiers = Modifiers {
+    cmd: true,
+    shift: true,
+    ..NONE
+};
 
 /// Work to run once a replaced surface is no longer read ([`ExtensionView::after_present`]).
 type AfterPresent = Box<dyn FnOnce(&mut ExtensionView, &mut Context<ExtensionView>)>;
@@ -978,6 +993,22 @@ impl Render for ExtensionView {
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(|this, _: &ForwardTab, _, _| this.forward_tab(false)))
             .on_action(cx.listener(|this, _: &ForwardShiftTab, _, _| this.forward_tab(true)))
+            // Menu items arrive as actions; the editor gets the key it already handles for them.
+            .on_action(cx.listener(|this, _: &input::Undo, _, _| this.press("z", CMD)))
+            .on_action(cx.listener(|this, _: &input::Redo, _, _| this.press("z", CMD_SHIFT)))
+            .on_action(cx.listener(|this, _: &input::Cut, _, _| this.press("x", CMD)))
+            .on_action(cx.listener(|this, _: &input::Copy, _, _| this.press("c", CMD)))
+            .on_action(cx.listener(|this, _: &input::Paste, _, _| this.press("v", CMD)))
+            .on_action(cx.listener(|this, _: &input::Delete, _, _| this.press("delete", NONE)))
+            .on_action(cx.listener(|this, _: &input::SelectAll, _, _| this.press("a", CMD)))
+            .on_action(cx.listener(|this, _: &input::Search, _, _| this.press("f", CMD)))
+            .on_action(cx.listener(|this, _: &menus::FindNext, _, _| this.press("g", CMD)))
+            .on_action(
+                cx.listener(|this, _: &menus::FindPrevious, _, _| this.press("g", CMD_SHIFT)),
+            )
+            .on_action(cx.listener(|this, _: &menus::ZoomIn, _, _| this.press("=", CMD)))
+            .on_action(cx.listener(|this, _: &menus::ZoomOut, _, _| this.press("-", CMD)))
+            .on_action(cx.listener(|this, _: &menus::ActualSize, _, _| this.press("0", CMD)))
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up));
 
@@ -1111,6 +1142,19 @@ impl ExtensionView {
                 ..Modifiers::default()
             },
             repeat: false,
+        });
+    }
+
+    /// A key pressed and released, as a menu item's key equivalent.
+    fn press(&mut self, key: &str, mods: Modifiers) {
+        self.forward_key(InputEvent::KeyDown {
+            key: key.into(),
+            mods,
+            repeat: false,
+        });
+        self.forward_key(InputEvent::KeyUp {
+            key: key.into(),
+            mods,
         });
     }
 

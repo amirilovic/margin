@@ -1,6 +1,7 @@
 //! The "+" after the last tab and ⌘N: a menu of every file type Margin can create. Choosing one
 //! shows the Save panel, writes the new file (empty, or the extension's template) and opens it in
-//! a tab of its own, so a tab is always a file on disk.
+//! a tab of its own, so a tab is always a file on disk. Types of catalog extensions that are not
+//! installed yet sit under "More"; choosing one installs the extension first.
 
 use std::path::{Path, PathBuf};
 
@@ -19,6 +20,9 @@ use crate::theme::{self, TITLEBAR_HEIGHT, Tokens};
 /// The submenu the built-in code languages sit in.
 const CODE_GROUP: &str = "Code file";
 
+/// The submenu with the types of catalog extensions that are not installed.
+pub const MORE_GROUP: &str = "More";
+
 /// One file type the menu offers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewFileType {
@@ -29,6 +33,8 @@ pub struct NewFileType {
     pub template: Option<PathBuf>,
     /// The submenu it is in, if any.
     pub group: Option<&'static str>,
+    /// The catalog extension to install before the file can be made, by id.
+    pub install: Option<String>,
 }
 
 impl NewFileType {
@@ -38,6 +44,7 @@ impl NewFileType {
             extension: extension.into(),
             template: None,
             group,
+            install: None,
         }
     }
 
@@ -51,8 +58,8 @@ impl NewFileType {
     }
 }
 
-/// Every type the menu offers, in its order: the built-in ones, then each extension's `create`
-/// entries.
+/// Every type the menu offers, in its order: the built-in ones, each loaded extension's `create`
+/// entries, then under "More" those of catalog extensions not installed yet.
 pub fn new_file_types(cx: &App) -> Vec<NewFileType> {
     let code = Some(CODE_GROUP);
     let mut types = vec![
@@ -66,13 +73,25 @@ pub fn new_file_types(cx: &App) -> Vec<NewFileType> {
         NewFileType::builtin("Python", "py", code),
         NewFileType::builtin("Shell", "sh", code),
     ];
-    for editor in ExtensionHost::editors(cx) {
+    for (_, editor) in ExtensionHost::editors(cx) {
         for entry in &editor.create {
             types.push(NewFileType {
                 label: entry.label.clone().into(),
                 extension: entry.extension.clone(),
                 template: entry.template.clone(),
                 group: None,
+                install: None,
+            });
+        }
+    }
+    for extension in ExtensionHost::not_installed(cx) {
+        for entry in &extension.create {
+            types.push(NewFileType {
+                label: entry.label.clone().into(),
+                extension: entry.extension.trim_start_matches('.').to_ascii_lowercase(),
+                template: None,
+                group: Some(MORE_GROUP),
+                install: Some(extension.id.clone()),
             });
         }
     }
@@ -82,8 +101,8 @@ pub fn new_file_types(cx: &App) -> Vec<NewFileType> {
 /// The open menu.
 #[derive(Default)]
 pub(super) struct NewFileMenu {
-    /// The "Code file" submenu is open.
-    code_open: bool,
+    /// The submenu that is open: "Code file" or "More".
+    open_group: Option<&'static str>,
 }
 
 impl MarginWindow {
@@ -104,8 +123,17 @@ impl MarginWindow {
 
     /// Opens the "Code file" submenu of the open menu, as hovering its row does.
     pub fn open_code_submenu(&mut self, cx: &mut Context<Self>) {
+        self.open_submenu(CODE_GROUP, cx);
+    }
+
+    /// Opens the "More" submenu of the open menu, as hovering its row does.
+    pub fn open_more_submenu(&mut self, cx: &mut Context<Self>) {
+        self.open_submenu(MORE_GROUP, cx);
+    }
+
+    fn open_submenu(&mut self, group: &'static str, cx: &mut Context<Self>) {
         if let Some(menu) = &mut self.new_file_menu {
-            menu.code_open = true;
+            menu.open_group = Some(group);
             cx.notify();
         }
     }
@@ -127,6 +155,12 @@ impl MarginWindow {
         cx: &mut Context<Self>,
     ) {
         self.close_new_file_menu(window, cx);
+        if kind.install.is_some() {
+            self.install_for_new_file(kind, window, cx, |this, kind, window, cx| {
+                this.choose_new_file_type(kind, window, cx)
+            });
+            return;
+        }
         let directory = self
             .active
             .and_then(|ix| self.tabs[ix].path.as_ref())
@@ -158,12 +192,73 @@ impl MarginWindow {
         cx: &mut Context<Self>,
     ) {
         let Some(path) = path else { return };
+        if kind.install.is_some() {
+            self.install_for_new_file(kind.clone(), window, cx, move |this, kind, window, cx| {
+                this.new_file_chosen(&kind, Some(path), window, cx)
+            });
+            return;
+        }
         if let Err(err) = self.create_file(kind, &path, window, cx) {
             log::warn!("cannot create {}: {err:#}", path.display());
             let message = format!("Margin can't create {}.", file_name(&path));
             let detail = format!("{err:#}");
             drop(window.prompt(PromptLevel::Warning, &message, Some(&detail), &["OK"], cx));
         }
+    }
+
+    /// Installs the extension `kind` comes from, then calls `then` with the installed
+    /// extension's own entry for the type. A failure shows in an alert.
+    fn install_for_new_file(
+        &mut self,
+        kind: NewFileType,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, NewFileType, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let Some(id) = kind.install.clone() else {
+            then(self, kind, window, cx);
+            return;
+        };
+        let name = ExtensionHost::catalog(cx)
+            .and_then(|c| c.get(&id).map(|e| e.name.clone()))
+            .unwrap_or_else(|| id.clone());
+        self.installing_for_new_file = Some(name.clone());
+        cx.notify();
+        let task = ExtensionHost::install(&id, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update_in(cx, |this, window, cx| {
+                this.installing_for_new_file = None;
+                cx.notify();
+                let installed = result.map(|()| {
+                    new_file_types(cx).into_iter().find(|k| {
+                        k.install.is_none()
+                            && k.label == kind.label
+                            && k.extension == kind.extension
+                    })
+                });
+                let (message, detail) = match installed {
+                    Ok(Some(kind)) => return then(this, kind, window, cx),
+                    Ok(None) => (
+                        format!(
+                            "{name} is installed, but it doesn't create {} files.",
+                            kind.label
+                        ),
+                        None,
+                    ),
+                    Err(err) => (format!("Margin can't install {name}."), Some(err)),
+                };
+                drop(window.prompt(
+                    PromptLevel::Warning,
+                    &message,
+                    detail.as_deref(),
+                    &["OK"],
+                    cx,
+                ));
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn create_file(
@@ -243,6 +338,13 @@ impl MarginWindow {
                     ),
             )
             .children(menu)
+            .children(self.installing_for_new_file.as_ref().map(|name| {
+                div()
+                    .ml(px(4.))
+                    .text_size(px(12.))
+                    .text_color(t.text_2)
+                    .child(format!("Installing {name}…"))
+            }))
             .into_any_element()
     }
 
@@ -268,23 +370,27 @@ impl MarginWindow {
         t: &Tokens,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let code_open = self.new_file_menu.as_ref()?.code_open;
-        Some(self.render_new_file_menu(code_open, top, t, cx))
+        let open_group = self.new_file_menu.as_ref()?.open_group;
+        Some(self.render_new_file_menu(open_group, top, t, cx))
     }
 
     fn render_new_file_menu(
         &self,
-        code_open: bool,
+        open_group: Option<&'static str>,
         top: gpui::Pixels,
         t: &Tokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let types = new_file_types(cx);
-        let code: Vec<NewFileType> = types
-            .iter()
-            .filter(|k| k.group == Some(CODE_GROUP))
-            .cloned()
-            .collect();
+        let group = |name: &str| -> Vec<NewFileType> {
+            types
+                .iter()
+                .filter(|k| k.group == Some(name))
+                .cloned()
+                .collect()
+        };
+        let code = group(CODE_GROUP);
+        let more = group(MORE_GROUP);
         let mut rows: Vec<AnyElement> = Vec::new();
         for (ix, kind) in types.iter().enumerate() {
             if kind.group.is_some() {
@@ -296,8 +402,13 @@ impl MarginWindow {
             }
             rows.push(self.type_row(ix, kind, t, cx));
             if kind.extension == "txt" && !code.is_empty() {
-                rows.push(self.code_row(code_open, &code, t, cx));
+                rows.push(self.group_row(CODE_GROUP, open_group, &code, 100, t, cx));
             }
+        }
+        // Types of extensions that are not installed yet come last, under "More".
+        if !more.is_empty() {
+            rows.push(separator(t));
+            rows.push(self.group_row(MORE_GROUP, open_group, &more, 200, t, cx));
         }
         let panel = menu_panel("new-file-menu", t)
             .track_focus(&self.new_file_focus)
@@ -343,28 +454,33 @@ impl MarginWindow {
             .into_any_element()
     }
 
-    fn code_row(
+    /// A row that opens a submenu with `kinds`: "Code file" or "More".
+    fn group_row(
         &self,
-        open: bool,
-        code: &[NewFileType],
+        group: &'static str,
+        open_group: Option<&'static str>,
+        kinds: &[NewFileType],
+        first_ix: usize,
         t: &Tokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let fill = t.fill;
+        let open = open_group == Some(group);
         let submenu = open.then(|| {
-            let rows: Vec<AnyElement> = code
+            let rows: Vec<AnyElement> = kinds
                 .iter()
                 .enumerate()
-                .map(|(ix, kind)| self.type_row(100 + ix, kind, t, cx))
+                .map(|(ix, kind)| self.type_row(first_ix + ix, kind, t, cx))
                 .collect();
             div()
                 .absolute()
                 .left(px(MENU_WIDTH - 8.))
                 .top(px(-5.))
-                .child(menu_panel("new-file-code-menu", t).children(rows))
+                .child(menu_panel(("new-file-submenu", first_ix), t).children(rows))
         });
+        let icon = if group == CODE_GROUP { "{}" } else { "…" };
         div()
-            .id("new-file-code")
+            .id(("new-file-group", first_ix))
             .relative()
             .mx(px(4.))
             .px(px(8.))
@@ -376,21 +492,25 @@ impl MarginWindow {
             .cursor_pointer()
             .when(open, |this| this.bg(fill))
             .hover(move |s| s.bg(fill))
-            .child(badge("{}", t.text_2, t))
-            .child(div().flex_1().child(CODE_GROUP))
+            .child(badge(icon, t.text_2, t))
+            .child(div().flex_1().child(group))
             .child(div().text_color(t.text_3).child("›"))
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 if let Some(menu) = &mut this.new_file_menu
                     && *hovered
                 {
-                    menu.code_open = true;
+                    menu.open_group = Some(group);
                     cx.notify();
                 }
             }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(menu) = &mut this.new_file_menu {
-                    menu.code_open = !menu.code_open;
+                    menu.open_group = if menu.open_group == Some(group) {
+                        None
+                    } else {
+                        Some(group)
+                    };
                     cx.notify();
                 }
             }))
@@ -401,7 +521,7 @@ impl MarginWindow {
 
 const MENU_WIDTH: f32 = 230.;
 
-fn menu_panel(id: &'static str, t: &Tokens) -> gpui::Stateful<gpui::Div> {
+fn menu_panel(id: impl Into<gpui::ElementId>, t: &Tokens) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .occlude()

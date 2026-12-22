@@ -29,6 +29,9 @@ pub enum EditorKind {
     Text(TextKind),
     /// An extension editor, by its index in [`crate::extensions::ExtensionHost::editors`].
     Extension(usize),
+    /// No loaded editor handles this file, but the catalog has an extension that does. The
+    /// spec's `id` is the extension's id, and the tab shows its install card.
+    Install,
     /// No editor handles this file yet.
     Unsupported,
 }
@@ -97,14 +100,15 @@ impl EditorRegistry {
         }
     }
 
-    /// Registers extension editors after the built-in ones, so they win for their types.
-    pub fn with_extensions(mut self, editors: &[Arc<FileEditor>]) -> Self {
-        for (index, editor) in editors.iter().enumerate() {
+    /// Registers extension editors, each with its index in the extension host, after the
+    /// built-in ones, so they win for their types. A later one wins over an earlier one.
+    pub fn with_extensions(mut self, editors: &[(usize, Arc<FileEditor>)]) -> Self {
+        for (index, editor) in editors {
             self.entries.push(Entry {
                 id: editor.id.clone().into(),
                 extensions: editor.extensions.clone(),
                 file_names: editor.file_names.clone(),
-                kind: EditorKind::Extension(index),
+                kind: EditorKind::Extension(*index),
             });
         }
         self
@@ -113,6 +117,22 @@ impl EditorRegistry {
     /// Picks the editor for `path`. `bytes` is the file content when known;
     /// a file no entry claims opens as plain text when it is valid UTF-8.
     pub fn resolve(&self, path: &Path, bytes: Option<&[u8]>) -> EditorSpec {
+        self.resolve_claimed(path, bytes)
+            .unwrap_or_else(|| match bytes {
+                Some(bytes) if is_text(bytes) => EditorSpec {
+                    id: "plain".into(),
+                    kind: EditorKind::Text(TextKind::Plain),
+                },
+                _ => EditorSpec {
+                    id: "none".into(),
+                    kind: EditorKind::Unsupported,
+                },
+            })
+    }
+
+    /// The editor an entry names for `path`, or `None` when no entry claims it (and
+    /// [`Self::resolve`] falls back to plain text or no editor).
+    pub fn resolve_claimed(&self, path: &Path, bytes: Option<&[u8]>) -> Option<EditorSpec> {
         let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let extension = path
             .extension()
@@ -128,22 +148,13 @@ impl EditorRegistry {
             // A built-in text editor cannot show binary content.
             let is_text_editor = matches!(entry.kind, EditorKind::Text(_));
             if !is_text_editor || bytes.is_none_or(is_text) {
-                return EditorSpec {
+                return Some(EditorSpec {
                     id: entry.id.clone(),
                     kind: entry.kind,
-                };
+                });
             }
         }
-        match bytes {
-            Some(bytes) if is_text(bytes) => EditorSpec {
-                id: "plain".into(),
-                kind: EditorKind::Text(TextKind::Plain),
-            },
-            _ => EditorSpec {
-                id: "none".into(),
-                kind: EditorKind::Unsupported,
-            },
-        }
+        None
     }
 }
 
@@ -244,13 +255,13 @@ mod tests {
             tools: Vec::new(),
             create: Vec::new(),
         });
-        let registry = EditorRegistry::builtin().with_extensions(&[board]);
+        let registry = EditorRegistry::builtin().with_extensions(&[(3, board)]);
         let spec = registry.resolve(Path::new("retro.FIGCRAFT"), Some(b"PK\x03\x04\0"));
-        assert_eq!(spec.kind, EditorKind::Extension(0));
+        assert_eq!(spec.kind, EditorKind::Extension(3));
         assert_eq!(spec.id, "figcraft.board");
         assert_eq!(
             registry.resolve(Path::new("retro.jam"), None).kind,
-            EditorKind::Extension(0)
+            EditorKind::Extension(3)
         );
         assert_eq!(
             registry.resolve(Path::new("a.md"), None).kind,

@@ -176,6 +176,13 @@ pub struct PickerState {
     pub focus: FocusHandle,
 }
 
+/// A whole agent turn undone with ⌘Z or put back with ⇧⌘Z; `after` is the text the turn left.
+#[derive(Clone, Debug)]
+enum TurnOp {
+    Undo { after: String },
+    Redo { after: String },
+}
+
 pub struct ChatPanel {
     path: Option<PathBuf>,
     file_name: SharedString,
@@ -199,6 +206,10 @@ pub struct ChatPanel {
     history_message: Option<String>,
     /// The last agent turn's history entry and the text it left, for ⌘Z.
     undo_turn: Option<(String, String)>,
+    /// After ⌘Z undid a turn: the text the turn left and the text the undo left, for ⇧⌘Z.
+    redo_turn: Option<(String, String)>,
+    /// A ⌘Z or ⇧⌘Z of a whole turn waiting for its history step.
+    pending_turn_op: Option<TurnOp>,
     /// The file as it was when the tab opened, for Restore.
     opened: Option<(Vec<u8>, SystemTime)>,
     scroll: ScrollHandle,
@@ -296,6 +307,8 @@ impl ChatPanel {
             history_open: false,
             history_message: None,
             undo_turn: None,
+            redo_turn: None,
+            pending_turn_op: None,
             opened,
             scroll: ScrollHandle::new(),
             actor: None,
@@ -361,6 +374,8 @@ impl ChatPanel {
         self.running = false;
         self.connecting = false;
         self.undo_turn = None;
+        self.redo_turn = None;
+        self.pending_turn_op = None;
         self.items.clear();
         self.attachments.clear();
         self.open_groups.clear();
@@ -588,6 +603,7 @@ impl ChatPanel {
                             self.editor.as_ref().and_then(PanelEditor::text),
                         ) {
                             self.undo_turn = Some((entry.id, editor.read(cx).text(cx)));
+                            self.redo_turn = None;
                         }
                         if outcome.stop_reason == "cancelled" {
                             self.items.push(ChatItem::Notice {
@@ -611,6 +627,23 @@ impl ChatPanel {
             Update::Undone(result) | Update::Restored(result) => match result {
                 Ok(entry) => {
                     self.undo_turn = None;
+                    self.redo_turn = None;
+                    let text = self
+                        .editor
+                        .as_ref()
+                        .and_then(PanelEditor::text)
+                        .map(|editor| editor.read(cx).text(cx));
+                    match (self.pending_turn_op.take(), text) {
+                        // ⇧⌘Z now puts the turn back, until the next edit.
+                        (Some(TurnOp::Undo { after }), Some(text)) => {
+                            self.redo_turn = Some((after, text))
+                        }
+                        // The turn is back; ⌘Z undoes it again.
+                        (Some(TurnOp::Redo { after }), Some(_)) => {
+                            self.undo_turn = Some((entry.id.clone(), after))
+                        }
+                        _ => {}
+                    }
                     self.history_message = None;
                     self.items.push(ChatItem::Step {
                         text: step_text(&entry),
@@ -618,6 +651,7 @@ impl ChatPanel {
                     cx.emit(ChatPanelEvent::FileSaved);
                 }
                 Err(err) => {
+                    self.pending_turn_op = None;
                     let text = format!("Can't do that: {}.", err.trim_end_matches('.'));
                     if self.history_open {
                         self.history_message = Some(text.clone());
@@ -927,6 +961,11 @@ impl ChatPanel {
         cx.notify();
     }
 
+    /// The composer's text field, for tests and captures.
+    pub fn composer(&self) -> &Entity<TextareaState> {
+        &self.composer
+    }
+
     /// The attachments waiting in the composer.
     pub fn attachments(&self) -> &[Attachment] {
         &self.attachments
@@ -1148,6 +1187,7 @@ impl ChatPanel {
         }
         self.running = true;
         self.undo_turn = None;
+        self.redo_turn = None;
         self.attachments.clear();
         self.composer
             .update(cx, |composer, cx| composer.clean(window, cx));
@@ -1193,18 +1233,54 @@ impl ChatPanel {
     /// ⌘Z right after an agent turn: undo that turn when the editor has had
     /// no edit since. Returns whether it did.
     pub fn undo_last_turn(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some((id, after)) = &self.undo_turn else {
-            return false;
-        };
-        let Some(editor) = self.editor.as_ref().and_then(PanelEditor::text) else {
-            return false;
-        };
-        if self.running || editor.read(cx).text(cx) != *after {
+        if !self.can_undo_turn(cx) || self.commands.is_none() {
             return false;
         }
-        let id = id.clone();
-        self.undo_turn = None;
+        let Some((id, after)) = self.undo_turn.take() else {
+            return false;
+        };
+        self.pending_turn_op = Some(TurnOp::Undo { after });
         self.undo(Some(id), cx);
+        true
+    }
+
+    /// Whether ⌘Z would undo the last agent turn: right after it, with no edit since.
+    pub fn can_undo_turn(&self, cx: &App) -> bool {
+        self.turn_text_is(self.undo_turn.as_ref().map(|(_, after)| after), cx)
+    }
+
+    /// Whether ⇧⌘Z would put back the turn ⌘Z just undid: with no edit since.
+    pub fn can_redo_turn(&self, cx: &App) -> bool {
+        self.turn_text_is(self.redo_turn.as_ref().map(|(_, undone)| undone), cx)
+    }
+
+    fn turn_text_is(&self, expected: Option<&String>, cx: &App) -> bool {
+        let (Some(expected), Some(editor)) =
+            (expected, self.editor.as_ref().and_then(PanelEditor::text))
+        else {
+            return false;
+        };
+        !self.running && self.pending_turn_op.is_none() && editor.read(cx).text(cx) == *expected
+    }
+
+    /// ⇧⌘Z right after ⌘Z undid a turn: put the turn's text back, as a step of its own.
+    /// Returns whether it did.
+    pub fn redo_last_turn(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(commands) = &self.commands else {
+            return false;
+        };
+        if !self.can_redo_turn(cx) {
+            return false;
+        }
+        let Some((after, _)) = self.redo_turn.take() else {
+            return false;
+        };
+        let _ = commands.send(Command::Restore {
+            bytes: after.clone().into_bytes(),
+            summary: "Redid the agent's edit".into(),
+        });
+        self.pending_turn_op = Some(TurnOp::Redo { after });
+        cx.notify();
         true
     }
 

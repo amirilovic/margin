@@ -5,8 +5,8 @@ use std::ops::Range;
 
 use anyhow::{Result, bail};
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    ParentElement, Render, Styled, Subscription, Window, div, px,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, ParentElement, Render, Styled, Subscription, Window, div, px,
 };
 use gpui_component::input::{Editor, EditorState, InputEvent, TabSize};
 
@@ -172,7 +172,7 @@ impl Render for TextEditor {
             .bordered(false)
             .appearance(false)
             .h_full();
-        match self.kind {
+        let view = match self.kind {
             // Prose in a centred column at a readable width.
             TextKind::Markdown | TextKind::Plain => div()
                 .size_full()
@@ -197,7 +197,21 @@ impl Render for TextEditor {
                 .bg(t.bg_editor)
                 .pt(px(8.))
                 .child(editor.text_size(px(12.5)).line_height(px(20.))),
-        }
+        };
+        div()
+            .size_full()
+            // Edit › Find Next and Find Previous, and ⌘G and ⇧⌘G.
+            .on_action(cx.listener(|this, _: &crate::menus::FindNext, _, cx| {
+                this.state.update(cx, |state, cx| {
+                    state.next_search_match(cx);
+                })
+            }))
+            .on_action(cx.listener(|this, _: &crate::menus::FindPrevious, _, cx| {
+                this.state.update(cx, |state, cx| {
+                    state.previous_search_match(cx);
+                })
+            }))
+            .child(view)
     }
 }
 

@@ -19,7 +19,7 @@ The messages are the Rust types in `crates/margin-editor-protocol/src/protocol.r
 - New: `present { doc, on }`, presentation mode, for a slide show or a prototype. The editor sends `present { on: true }` when it starts one and `present { on: false }` when it ends. Margin puts the window into macOS full screen (unless it already is) and shows only that document's surface, filling the display: no tabs, title bar or chat. Input goes to the editor as usual, and the surface is resized to the display at its full backing scale. When the editor leaves, Margin restores the window as it was. Margin also leaves on its own, on a second Esc within 600 ms or when the window leaves full screen (the green button, Ctrl+Cmd+F), and then sends the editor `present { on: false }`. An egui editor gets this from `margin-editor`: `ViewportCommand::Fullscreen(true)` and `(false)` become `present`, and Margin's own exit calls `Editor::present_ended`.
 - `cursor` has the shape `hidden`: Margin hides the pointer until the mouse moves (a slide show hides it while the pointer is still).
 
-Margin's development extensions folder is `MARGIN_EXTENSIONS_DIR`. Each folder in it with a `margin-extension.json` is an extension; there is no install step yet.
+Margin's development extensions folder is `MARGIN_EXTENSIONS_DIR`. Each folder in it with a `margin-extension.json` is an extension. Installed extensions come from the catalog (see "Catalog"); an extension in the development folder wins over an installed one with the same id.
 
 Margin hosts each file-type editor as a native child process. The protocol is Band's editor protocol (extension API 1, `band-extensions/crates/band-editor`) with Margin's additions. An editor built for Band keeps its `Editor` trait implementation and its MCP server. What changes is the transport, plus a few messages for drawing, input, history and highlighting.
 
@@ -152,11 +152,45 @@ The editor draws the outline because only it knows how document units such as ce
 
 Choosing an entry shows the macOS Save panel with `Untitled.<extension>`, writes the new file there and opens it in a new tab with its own chat. A name typed without the extension gets it. Cancel creates nothing. A tab is always a file on disk, so auto-save and history work from the first agent turn.
 
+## Catalog
+
+Margin installs extensions from a catalog: one `index.json` at a URL. The URL is `catalog_url` in Margin's `settings.json`. Without one, Margin reads `catalog/index.json` next to `Margin.app`, or else the source tree's `dist/catalog/index.json`. `file://` and `https://` URLs work; plain `http://` is refused, because the checksums come from the catalog itself. Margin fetches nothing but this URL and the archive URLs in it.
+
+```json
+{
+  "catalogVersion": 1,
+  "extensions": [{
+    "id": "gridcraft",
+    "name": "GridCraft",
+    "version": "0.20.0",
+    "description": "Spreadsheets with formulas, charts and pivot tables.",
+    "selector": ["*.csv", "*.xlsx"],
+    "create": [{ "label": "Spreadsheet", "extension": "xlsx" }],
+    "platforms": {
+      "macos-arm64": {
+        "url": "gridcraft-0.20.0-macos-arm64.tar.gz",
+        "sha256": "9f2c…",
+        "size": 48213077
+      }
+    }
+  }]
+}
+```
+
+- `selector` is every selector of the extension's file editors, and `create` their `create` entries without the template. Margin shows them before the extension is installed: the install card for a file it opens, and "More" in the "+" menu.
+- `id` and `version` become folder names, so they may hold only letters, digits, `.`, `-`, `_` and `+`, and must not start with a dot. An entry with another id or version is skipped.
+- `platforms` has one archive per platform key, the same keys as the manifest's `executable`. An extension with no archive for this Mac is left out. `url` is absolute or relative to the catalog's URL. `size` is the archive's size in bytes, shown on the install card.
+- The archive is a `.tar.gz` of the extension folder: `margin-extension.json` at its root, `tools.json`, the templates the `create` entries name, and the executables the manifest names for that platform.
+
+Installing checks the archive's sha256 against the catalog, unpacks it into a temporary folder inside the install folder, loads the manifest and checks that the id matches and the executable is there, and only then moves the folder to `~/Library/Application Support/Margin/extensions/<id>/<version>/`. A failure at any step leaves nothing installed. At start Margin loads the highest version of each installed extension.
+
+`scripts/package-extensions.sh` builds every extension in `extensions/` and writes the archives and `index.json` to `dist/catalog/`.
+
 ## One file per tab
 
 A tab is an editor for one file, and Margin owns the tabs, files and the agent. An editor shows that file and nothing of the app around it: no document tabs, home or start screen, file menus, title bar, or built-in AI agent. It must not create, open, switch or close documents of its own, however that is asked for (menus, shortcuts, start screen, templates, drops, commands from input). FigCraft does this with an embedded editor option carried as a patch (`extensions/figcraft/vendor/PATCHES.md`): its commands for files, tabs and windows are refused, and the chrome is not drawn.
 
-Margin keeps its own shortcuts. A key bound to a window-wide Margin action (⌘S, ⇧⌘S, ⌘N, ⌘O, ⌘W, ⌘Q, ⌘Y, ⌘1 to ⌘9, and any later one without a key context) is handled by Margin and never sent to the editor, neither its `keyDown` nor its `keyUp` (`margin_owns` in `crates/margin/src/extensions/view.rs`). Every other key goes to the editor, including keys a Margin text field binds in its own context. Tab and Shift+Tab go to the editor too: the editor view has the key context `ExtensionEditor`, where they are bound to actions that forward them, so the window's focus cycling (gpui-component's `Root`) never takes them. The File menu runs Margin's actions directly.
+Margin keeps its own shortcuts. A key bound to a window-wide Margin action (⌘S, ⇧⌘S, ⌘N, ⌘O, ⌘W, ⌘Q, ⌘Y, ⌘1 to ⌘9, and any later one without a key context) is handled by Margin and never sent to the editor, neither its `keyDown` nor its `keyUp` (`margin_owns` in `crates/margin/src/extensions/view.rs`). Every other key goes to the editor, including keys a Margin text field binds in its own context. Tab and Shift+Tab go to the editor too: the editor view has the key context `ExtensionEditor`, where they are bound to actions that forward them, so the window's focus cycling (gpui-component's `Root`) never takes them. The File menu runs Margin's actions directly. Edit and View items (Undo, Redo, Cut, Copy, Paste, Delete, Select All, Find, Find Next, Find Previous, Zoom In, Zoom Out, Actual Size) reach an extension editor as the key events it already handles (⌘Z, ⇧⌘Z, ⌘X, ⌘C, ⌘V, Delete, ⌘A, ⌘F, ⌘G, ⇧⌘G, ⌘=, ⌘-, ⌘0), so a menu item and its key do the same thing. Those keys are bound only inside editors, never window-wide, so `margin_owns` does not take them.
 
 Every write of the file has a history step. The person's saves, the agent's turns and the unsaved edits a turn's save writes all record one, and `History::breaks` lists any write that has none.
 

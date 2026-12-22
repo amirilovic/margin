@@ -5,14 +5,14 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use gpui::{
-    App, AppContext, Bounds, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, point,
-    px, size,
+    App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
 };
 use gpui_component::Root;
 
+use margin::agents::Settings;
 use margin::agents::{AgentHub, SHIM_ARG};
-use margin::workspace::{self, MarginWindow, NewFile, OpenFile, Quit, Save, SaveAs};
-use margin::{ipc, session, theme};
+use margin::workspace::{self, MarginWindow, Quit};
+use margin::{ipc, menus, session, shell_env, theme};
 
 struct StderrLogger;
 
@@ -98,6 +98,11 @@ fn main() -> std::process::ExitCode {
     START.get_or_init(Instant::now);
     let _ = log::set_logger(&LOGGER);
     log::set_max_level(log::LevelFilter::Info);
+    // Started from Finder, Margin has launchd's short PATH and would find no agents. No other
+    // thread runs yet, which setting the environment needs.
+    if !shell_env::started_from_terminal() {
+        shell_env::import_login_shell_env();
+    }
 
     let cwd = std::env::current_dir().unwrap_or_default();
     let paths: Vec<PathBuf> = std::env::args_os()
@@ -137,6 +142,8 @@ fn main() -> std::process::ExitCode {
         }
     });
 
+    let catalog_url = Settings::load(&support_dir).catalog_url();
+    let extensions_dir = support_dir.clone();
     let hub = AgentHub::own_shim().and_then(|shim| AgentHub::new(&support_dir, shim));
     app.run(move |cx: &mut App| {
         gpui_component::init(cx);
@@ -145,20 +152,13 @@ fn main() -> std::process::ExitCode {
             Err(err) => log::error!("agents are off: {err:#}"),
         }
         theme::apply(theme::Appearance::from_window(cx.window_appearance()), cx);
-        margin::extensions::ExtensionHost::init(cx);
+        margin::extensions::ExtensionHost::init(&extensions_dir, &catalog_url, cx);
         workspace::bind_keys(cx);
+        menus::bind_keys(cx);
+        menus::register_global_actions(cx);
         cx.on_action(|_: &Quit, cx| workspace::quit_app(cx));
-        cx.set_menus(vec![
-            Menu::new("Margin").items([MenuItem::action("Quit Margin", Quit)]),
-            Menu::new("File").items([
-                MenuItem::action("New File…", NewFile),
-                MenuItem::action("Open file…", OpenFile),
-                MenuItem::separator(),
-                MenuItem::action("Save", Save),
-                MenuItem::action("Save as…", SaveAs),
-                MenuItem::action("Close tab", workspace::CloseTab),
-            ]),
-        ]);
+        // The window sets the menus again whenever its tabs or recent files change.
+        cx.set_menus(menus::app_menus(&menus::MenuState::default()));
 
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
         let options = WindowOptions {

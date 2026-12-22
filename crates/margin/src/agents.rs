@@ -30,6 +30,20 @@ pub struct Settings {
     /// Registry id of the agent new files start with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_agent: Option<String>,
+    /// Where the extension catalog's `index.json` is: a `file://` or `https://` URL. Unset means
+    /// [`crate::extensions::catalog::default_url`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_url: Option<String>,
+}
+
+impl Settings {
+    /// The catalog URL to read.
+    pub fn catalog_url(&self) -> String {
+        self.catalog_url
+            .clone()
+            .filter(|url| !url.trim().is_empty())
+            .unwrap_or_else(crate::extensions::catalog::default_url)
+    }
 }
 
 impl Settings {
@@ -340,6 +354,7 @@ mod tests {
         assert_eq!(Settings::load(dir.path()), Settings::default());
         let settings = Settings {
             default_agent: Some("codex".into()),
+            catalog_url: Some("https://example.com/catalog/index.json".into()),
         };
         settings.save(dir.path())?;
         assert_eq!(Settings::load(dir.path()), settings);
