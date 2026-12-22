@@ -159,6 +159,11 @@ impl HtmlView {
         self.selection.as_ref()
     }
 
+    /// Whether a load is under way.
+    pub fn is_loading(&self) -> bool {
+        self.loading || self.reload.is_some()
+    }
+
     pub fn bounds(&self) -> Option<Bounds<Pixels>> {
         self.bounds
     }

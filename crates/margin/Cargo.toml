@@ -58,7 +58,7 @@ objc2 = "0.6"
 # The HTML editor's rendered mode: the system web view, through wry (see `webview`).
 [target.'cfg(target_os = "macos")'.dependencies]
 wry = { version = "0.58", default-features = false, features = ["os-webview"] }
-objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "objc2-app-kit", "block2", "WKWebView", "WKSnapshotConfiguration", "WKNavigation"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "objc2-app-kit", "block2", "WKWebView", "WKSnapshotConfiguration", "WKNavigation", "WKUserContentController", "WKScriptMessage", "WKScriptMessageHandler"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSError", "NSDictionary", "NSData", "NSGeometry", "NSValue", "NSObject"] }
 block2 = "0.6"
 

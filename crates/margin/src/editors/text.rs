@@ -98,7 +98,7 @@ impl TextEditor {
         }
         // An existing page opens rendered; an empty file opens in Source to be written.
         let rendered = html.as_ref().is_some_and(|h| h.read(cx).available())
-            && !text.trim().is_empty();
+            && super::html::source::HtmlSource::parse(&text).is_some_and(|s| s.has_body_content());
         Self {
             kind,
             state,

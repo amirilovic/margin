@@ -40,7 +40,8 @@ pub struct WebView {
 
 impl WebView {
     /// Creates a web view in `window`. `init_script` runs at the start of every document the
-    /// view loads; it is the only script Margin adds. Fails where the platform cannot show a
+    /// view loads; it is the only script Margin adds. It posts a message to Margin with
+    /// `__marginPost(text)`, which arrives as [`WebEvent::Message`]. Fails where the platform cannot show a
     /// native view, as in GPUI's test platform.
     pub fn new(
         init_script: &str,
@@ -63,7 +64,10 @@ impl WebView {
         };
         #[cfg(target_os = "macos")]
         {
-            let (inner, native) = macos::Inner::new(init_script, Box::new(allow), events, window, cx)?;
+            // The script gets the platform's way to post a message as `__marginPost`, so it
+            // runs unchanged on every back end.
+            let script = format!("(function(__marginPost){{{init_script}\n}})({});", macos::POST_JS);
+            let (inner, native) = macos::Inner::new(&script, Box::new(allow), events, window, cx)?;
             Ok(Self {
                 inner,
                 native,

@@ -118,6 +118,38 @@ impl<'a> HtmlSource<'a> {
     }
 }
 
+impl HtmlSource<'_> {
+    /// Whether the page shows anything: its body (written out or implied) has an element or
+    /// text. A new page's skeleton has none, so it opens in Source.
+    pub fn has_body_content(&self) -> bool {
+        self.shows_content(self.tree.root_node())
+    }
+
+    fn shows_content(&self, node: Node<'_>) -> bool {
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            match child.kind() {
+                "text" | "entity" => {
+                    if self.text.get(child.byte_range()).is_some_and(|t| !t.trim().is_empty()) {
+                        return true;
+                    }
+                }
+                "element" => match self.tag_name(child).map(str::to_ascii_lowercase).as_deref() {
+                    Some("html" | "body") => {
+                        if self.shows_content(child) {
+                            return true;
+                        }
+                    }
+                    Some("head" | "title" | "meta" | "link" | "base") => {}
+                    _ => return true,
+                },
+                _ => {}
+            }
+        }
+        false
+    }
+}
+
 fn is_element(node: Node<'_>) -> bool {
     matches!(node.kind(), "element" | "script_element" | "style_element")
 }
@@ -421,6 +453,17 @@ mod tests {
         assert!(apply(PAGE, range, &with).contains("<h2>Choose a plan now</h2>"));
         let (range, with) = text_edit(PAGE, &h2, "Choose a plan", "").unwrap().unwrap();
         assert!(apply(PAGE, range, &with).contains("<h2></h2>"));
+    }
+
+    #[test]
+    fn a_skeleton_has_no_body_content() {
+        let has = |t: &str| HtmlSource::parse(t).unwrap().has_body_content();
+        assert!(!has("<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <title>Untitled</title>\n</head>\n<body>\n\n</body>\n</html>\n"));
+        assert!(!has(""));
+        assert!(has(PAGE));
+        assert!(has("<h1>Hi</h1>"));
+        assert!(has("Just text"));
+        assert!(has("<html><body><p>x</p></body></html>"));
     }
 
     #[test]

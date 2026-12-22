@@ -14,11 +14,9 @@
   var hovered = null, selected = null, editing = null, editingOld = "";
   var scrollTimer = 0, pendingSelect = null;
 
+  // `__marginPost` comes from Margin's web view, which wraps this script.
   function post(message) {
-    try {
-      var ipc = window.ipc || (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ipc);
-      if (ipc) ipc.postMessage(JSON.stringify(message));
-    } catch (e) { /* the page went away */ }
+    try { __marginPost(JSON.stringify(message)); } catch (e) { /* the page went away */ }
   }
 
   function isOurs(node) { return node === host || (host && host.contains(node)); }

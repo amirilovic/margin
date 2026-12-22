@@ -10,19 +10,81 @@ use anyhow::{Context as _, Result, anyhow};
 use block2::RcBlock;
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{App, NativeView, Window};
-use objc2::MainThreadMarker;
 use objc2::rc::Retained;
+use objc2::runtime::{NSObject, ProtocolObject};
+use objc2::{DeclaredClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
-use objc2_foundation::{NSDictionary, NSError, NSString, NSURL};
-use objc2_web_kit::{WKSnapshotConfiguration, WKWebView};
+use objc2_foundation::{NSDictionary, NSError, NSObjectProtocol, NSString, NSURL};
+use objc2_web_kit::{
+    WKScriptMessage, WKScriptMessageHandler, WKSnapshotConfiguration, WKUserContentController,
+    WKWebView,
+};
 use wry::{NewWindowResponse, PageLoadEvent, WebViewBuilder, WebViewExtMacOS as _};
 
 use super::WebEvent;
+
+/// The name of Margin's message handler: the page posts with
+/// `window.webkit.messageHandlers.margin.postMessage(text)`. wry's own `ipc` handler is not
+/// used, because it drops messages from `file://` pages (it parses the page URL with `http`,
+/// which refuses a URL without a host).
+const HANDLER: &str = "margin";
+
+/// The function the init script gets to post a message with.
+pub(super) const POST_JS: &str =
+    "function(m){window.webkit.messageHandlers.margin.postMessage(String(m))}";
+
+struct HandlerIvars {
+    events: UnboundedSender<WebEvent>,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "MarginWebMessageHandler"]
+    #[ivars = HandlerIvars]
+    struct MessageHandler;
+
+    unsafe impl NSObjectProtocol for MessageHandler {}
+
+    unsafe impl WKScriptMessageHandler for MessageHandler {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        fn did_receive(&self, _controller: &WKUserContentController, message: &WKScriptMessage) {
+            // SAFETY: WebKit calls this on the main thread with a live message.
+            let body = unsafe { message.body() };
+            if let Ok(text) = body.downcast::<NSString>() {
+                let _ = self
+                    .ivars()
+                    .events
+                    .unbounded_send(WebEvent::Message(text.to_string()));
+            }
+        }
+    }
+);
+
+impl MessageHandler {
+    fn new(events: UnboundedSender<WebEvent>, mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(HandlerIvars { events });
+        // SAFETY: NSObject's init on a freshly allocated object.
+        unsafe { msg_send![super(this), init] }
+    }
+}
 
 pub(super) struct Inner {
     /// Owns the web view and its handlers; dropping it removes the view.
     _wry: wry::WebView,
     web: Retained<WKWebView>,
+    /// Holds Margin's message handler, which it retains until it is removed on drop.
+    controller: Retained<WKUserContentController>,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        // SAFETY: main thread (the web view is main-thread only); the name was added in `new`.
+        unsafe {
+            self.controller
+                .removeScriptMessageHandlerForName(&NSString::from_str(HANDLER));
+        }
+    }
 }
 
 impl Inner {
@@ -33,6 +95,7 @@ impl Inner {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<(Self, NativeView)> {
+        let mtm = MainThreadMarker::new().context("the web view needs the main thread")?;
         let allow: std::rc::Rc<dyn Fn(&str) -> bool> = allow.into();
         let messages = events.clone();
         let loads = events;
@@ -40,9 +103,6 @@ impl Inner {
         let on_new_window = allow;
         let built = WebViewBuilder::new()
             .with_initialization_script(init_script)
-            .with_ipc_handler(move |request| {
-                let _ = messages.unbounded_send(WebEvent::Message(request.into_body()));
-            })
             .with_navigation_handler(move |url| on_navigate(&url))
             .with_new_window_req_handler(move |url, _| {
                 // A `target="_blank"` link never opens a second web view: Margin decides.
@@ -60,12 +120,28 @@ impl Inner {
             .build_as_child(&*window)
             .map_err(|err| anyhow!("creating the web view: {err}"))?;
         let web: Retained<WKWebView> = Retained::into_super(built.webview());
+        let controller = built.manager();
+        let handler = MessageHandler::new(messages, mtm);
+        // SAFETY: main thread; the controller retains the handler until `Drop` removes it.
+        unsafe {
+            controller.addScriptMessageHandler_name(
+                ProtocolObject::from_ref(&*handler),
+                &NSString::from_str(HANDLER),
+            );
+        }
         // GPUI's native view takes the web view out of the view wry put it in and composites it
         // beneath GPUI's content.
         let view = NonNull::from(&*web).cast();
         // SAFETY: `view` is a live NSView, kept alive by `web` for as long as the native view.
         let native = unsafe { NativeView::new(view, window, cx) }?;
-        Ok((Self { _wry: built, web }, native))
+        Ok((
+            Self {
+                _wry: built,
+                web,
+                controller,
+            },
+            native,
+        ))
     }
 
     pub(super) fn load_file(&self, path: &Path) {
