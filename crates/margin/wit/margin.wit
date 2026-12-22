@@ -1,0 +1,476 @@
+/// Margin extension interface, version 0 (spike).
+///
+/// Nothing here names a file format's editor, an operating system or a decoder. Text is
+/// addressed in UTF-8 byte offsets of the document the core keeps.
+package margin:ext@0.1.0;
+
+interface text {
+    record range {
+        start: u32,
+        end: u32,
+    }
+
+    /// Replace the bytes in `range` with `text`. The core sends these, never the whole file.
+    record change {
+        range: range,
+        text: string,
+    }
+}
+
+/// Document blocks for a rich text view. The shape follows what the core's block view draws.
+interface blocks {
+    use text.{range, change};
+
+    record style {
+        bold: bool,
+        italic: bool,
+        strike: bool,
+        code: bool,
+        link: bool,
+        quiet: bool,
+    }
+
+    record span {
+        range: range,
+        style: style,
+        url: option<string>,
+    }
+
+    record seg {
+        display: range,
+        source: range,
+        verbatim: bool,
+    }
+
+    enum wrap-kind {
+        bold,
+        italic,
+        strike,
+        code,
+        link,
+        image,
+    }
+
+    record wrap {
+        kind: wrap-kind,
+        display: range,
+        source: range,
+    }
+
+    record field {
+        text: string,
+        segs: list<seg>,
+        spans: list<span>,
+        wraps: list<wrap>,
+        empty-at: u32,
+    }
+
+    enum align {
+        left,
+        center,
+        right,
+    }
+
+    record task {
+        checked: bool,
+        source: range,
+    }
+
+    variant kind {
+        paragraph,
+        heading(u8),
+        item(item),
+        code(code),
+        table(table),
+        rule,
+        image(image),
+        raw(string),
+        empty,
+    }
+
+    record item {
+        ordered: bool,
+        marker: string,
+        task: option<task>,
+    }
+
+    record code {
+        fenced: bool,
+        lang: string,
+    }
+
+    record table {
+        aligns: list<align>,
+        rows: list<u32>,
+    }
+
+    record image {
+        src: string,
+        alt: string,
+    }
+
+    record block {
+        kind: kind,
+        range: range,
+        quote: u32,
+        indent: u32,
+        fields: list<field>,
+        gap-before: bool,
+    }
+
+    /// Blocks `first .. first + removed` of the old list become `blocks`. `shift` is how many
+    /// bytes every later block moved.
+    record splice {
+        first: u32,
+        removed: u32,
+        blocks: list<block>,
+        shift: s32,
+    }
+
+    /// A caret position the core remembers: the source offset where the field it is in starts.
+    /// It tells two fields apart that a caret offset fits, such as the cells of an empty row.
+    record hint {
+        field-start: u32,
+    }
+
+    record selection {
+        anchor: u32,
+        head: u32,
+        /// The field the head is in, when the core knows it.
+        hint: option<hint>,
+    }
+
+    variant table-op {
+        /// A new empty row that becomes row `n` (1 is the first body row).
+        insert-row(u32),
+        /// A new empty column that becomes column `n`.
+        insert-column(u32),
+        delete-row(u32),
+        delete-column(u32),
+        align(table-align),
+    }
+
+    record table-align {
+        column: u32,
+        align: align,
+    }
+
+    record table-request {
+        /// A source offset inside the table.
+        at: u32,
+        op: table-op,
+        /// The cell the person acted from, as (row, column).
+        row: u32,
+        column: u32,
+    }
+
+    /// Format the selection, or the word at the caret. The link address is empty to remove a
+    /// link.
+    record wrap-request {
+        kind: wrap-kind,
+        url: string,
+    }
+
+    record move-request {
+        /// A source offset inside the block to move (`source`), and one inside the block it goes before or
+        /// after (`after`) as `target`.
+        source: u32,
+        target: u32,
+        after: bool,
+    }
+
+    record paste-request {
+        /// The clipboard's plain text.
+        plain: option<string>,
+        /// The clipboard's HTML flavour, when it has one.
+        html: option<string>,
+        /// Paste the plain text only ("Paste and Match Style").
+        match-style: bool,
+        /// A picture on the clipboard that the core saved next to the document, as a path
+        /// relative to it.
+        image: option<string>,
+    }
+
+    /// What the person did. Each is a call on the worker after the core applied its default
+    /// edit (see `input`).
+    variant action {
+        /// Text typed or composed at the selection.
+        typed(string),
+        enter,
+        backspace,
+        delete,
+        /// Delete the word before the caret (alt-backspace).
+        delete-word,
+        /// Tab (`false`) and shift-tab (`true`) outside a table.
+        tab(bool),
+        wrap(wrap-request),
+        /// Flip the task box of the block at a source offset.
+        toggle-task(u32),
+        move-block(move-request),
+        table(table-request),
+        /// Make an empty text block after the block at a source offset, and put the caret in it.
+        insert-after(u32),
+        paste(paste-request),
+        /// An item of the popover the guest described, with the file the core picked when the
+        /// item asked for one.
+        choose(choice),
+    }
+
+    record choice {
+        id: string,
+        /// The popover's anchor, where the slash command starts, and the source offset the caret
+        /// is at.
+        anchor: u32,
+        caret: u32,
+        file: option<string>,
+    }
+
+    /// What the core already did to the text for the action, so the guest can tell the answer
+    /// apart from the default: `range` of the text before became `text`.
+    record applied {
+        range: range,
+        text: string,
+    }
+
+    record input {
+        action: action,
+        default: option<applied>,
+        /// The selection before the default edit.
+        before: selection,
+        /// The selection the core left after it.
+        after: selection,
+    }
+
+    record edit-result {
+        /// Replacements in the text as it is after the default edit. They do not overlap.
+        changes: list<change>,
+        caret: u32,
+        /// Select this many bytes before the caret.
+        select-back: u32,
+        /// The start of the field the caret is in, when the offset fits more than one.
+        hint: option<hint>,
+        /// Leave the selection as it was and ignore `caret` and `select-back`.
+        keep-selection: bool,
+        /// End the typing group first, so that one undo step reverts this edit alone.
+        own-step: bool,
+    }
+
+    /// Where a key moves the caret without a change: a source offset, and the start of the
+    /// field it is in, when the offset fits more than one.
+    record caret-move {
+        offset: u32,
+        hint: option<hint>,
+    }
+
+    record popover-item {
+        id: string,
+        label: string,
+        /// What the item makes in the document's own notation, shown beside the label.
+        hint: string,
+        /// A short glyph for the item's tile.
+        icon: string,
+        /// Words the core matches what the person types against, besides the label.
+        keywords: list<string>,
+        /// The item needs a file: the core shows its Open panel and sends the choice with it.
+        wants-image: bool,
+    }
+
+    /// A menu the core draws at a source offset and filters by what is typed after `anchor`.
+    record popover {
+        anchor: u32,
+        items: list<popover-item>,
+    }
+
+    record input-result {
+        edit: option<edit-result>,
+        caret-to: option<caret-move>,
+        popover: option<popover>,
+        /// What a single undo does next, right after it reverts the default edit: for an inline
+        /// conversion, it shows the typed signs again.
+        on-undo: option<edit-result>,
+    }
+
+    /// The answer to `input`: the blocks the default edit changed, and the result.
+    record input-reply {
+        splice: splice,
+        outcome: input-result,
+    }
+
+    resource session {
+        /// The document opened with this text. Returns every block.
+        constructor(text: string);
+        /// Every block of the text the session was opened with.
+        parse: func() -> list<block>;
+        /// The core applied `change` to its text. Returns the blocks that changed.
+        edit: func(change: change) -> splice;
+        /// The person did `input.action`. The core already applied `input.default` to its text,
+        /// which the guest applies to its own copy too. The result is for the text after that.
+        input: func(input: input) -> input-reply;
+    }
+}
+
+/// What the core knows about text as it draws it.
+interface metrics {
+    /// The width in pixels of one line of `text` in font `family` at `size`, with `weight` and
+    /// `style` as in CSS. None when the core cannot measure it.
+    measure: func(text: string, family: string, size: f64, weight: string, style: string) -> option<f64>;
+}
+
+/// Renders a diagram's source as SVG. The core loads this module on its own, apart from the
+/// editor, the first time a diagram needs drawing, and gives each render a store of its own.
+interface diagram {
+    /// `theme` is the diagram theme as JSON: the colours and fonts of the app, as hex colours
+    /// and font stacks. The error is the parser's message.
+    render: func(source: string, theme: string) -> result<string, string>;
+}
+
+interface media {
+    enum kind {
+        image,
+        video,
+        audio,
+    }
+
+    variant status {
+        loading,
+        ready,
+        /// The core shows its own card for a file it cannot decode, so a guest only needs this
+        /// to disable its controls.
+        failed(string),
+    }
+
+    /// What the core tells the guest. The core sends it at most `max-hz` times a second while
+    /// playing, and at once when a command's result changes it.
+    record state {
+        kind: kind,
+        status: status,
+        playing: bool,
+        muted: bool,
+        /// Seconds. 0 for an image.
+        position: f64,
+        duration: option<f64>,
+        /// Image scale as a fraction (1.0 is 100%). 1.0 for audio and video.
+        zoom: f32,
+        /// Whether the image is fitted to the stage.
+        fits: bool,
+        natural-width: u32,
+        natural-height: u32,
+        /// The width in points of the bar the controls are laid out in.
+        width: f32,
+        /// The file's size in bytes.
+        file-size: u64,
+        /// The file's type as its extension says, uppercase, for example "PNG".
+        format: string,
+    }
+
+    variant command {
+        play,
+        pause,
+        stop,
+        /// Seconds from the start.
+        seek(f64),
+        toggle-mute,
+        zoom-in,
+        zoom-out,
+        zoom-fit,
+        zoom-actual,
+    }
+
+    enum icon {
+        play,
+        pause,
+        volume,
+        volume-off,
+    }
+
+    /// How the core draws a button. `fill` is a rounded square on the fill colour, `accent` a
+    /// round button in the accent colour, `quiet` only the icon and a hover fill.
+    enum look {
+        fill,
+        accent,
+        quiet,
+    }
+
+    /// How the core draws a label. `secondary` is the 12 point secondary text, `mono` the same
+    /// in the monospace face, `chip` a small filled tag, `key` a keycap outline.
+    enum tone {
+        secondary,
+        mono,
+        chip,
+        key,
+    }
+
+    enum align {
+        start,
+        center,
+        end,
+    }
+
+    record rect {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    }
+
+    record button {
+        icon: icon,
+        look: look,
+    }
+
+    record label {
+        text: string,
+        tone: tone,
+        align: align,
+    }
+
+    record slider {
+        value: f64,
+        max: f64,
+    }
+
+    variant widget {
+        button(button),
+        /// A bar from 0 to `max` with a thumb at `value`. A press sends the position under the
+        /// pointer, and a drag sends at most one press for each frame.
+        slider(slider),
+        label(label),
+        /// A one point line across the rect, in the border colour.
+        rule,
+    }
+
+    record control {
+        id: u32,
+        rect: rect,
+        widget: widget,
+        enabled: bool,
+    }
+
+    /// The controls, in a bar of `width` points (the state's) by `bar-height`.
+    record layout {
+        controls: list<control>,
+        bar-height: f32,
+        /// How often the core should send `state` while playing.
+        max-hz: u32,
+    }
+
+    resource view {
+        constructor(state: state);
+        layout: func(state: state) -> layout;
+        /// A control was pressed. `value` is the slider position, and 0 for other controls.
+        press: func(id: u32, value: f64) -> list<command>;
+    }
+}
+
+world blocks-editor {
+    export blocks;
+}
+
+world figure {
+    import metrics;
+    export diagram;
+}
+
+world media-view {
+    export media;
+}

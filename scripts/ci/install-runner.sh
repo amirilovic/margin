@@ -28,6 +28,13 @@ if [ ! -f .runner ]; then
     --name "$NAME" --labels "$LABELS" --work _work --replace
 fi
 
+# The tree-sitter CLI that extensions/*/build.sh uses to build grammars to wasm. It needs cmake,
+# which is installed with Homebrew and not here.
+TS_VERSION=0.27.3
+if ! "$HOME/.local/bin/tree-sitter" --version 2>/dev/null | grep -q "tree-sitter $TS_VERSION"; then
+  cargo install tree-sitter-cli --version "$TS_VERSION" --locked --root "$HOME/.local"
+fi
+
 # The service reads this file for its PATH.
 cat > .path <<PATHS
 $HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin

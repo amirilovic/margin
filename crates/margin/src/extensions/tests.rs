@@ -75,6 +75,8 @@ fn fixture<'a>(
         executable: folder.join("missing"),
         tools: Vec::new(),
         create: Vec::new(),
+
+        ..Default::default()
     });
     let panels = Rc::new(StubPanels::default());
     let stub = panels.clone();

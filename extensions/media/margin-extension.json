@@ -1,0 +1,29 @@
+{
+  "id": "media",
+  "name": "Media preview",
+  "version": "1.0.0",
+  "type": "component",
+  "marginApi": 2,
+  "bundled": true,
+  "description": "Images, video and audio with Margin's own players. The extension lays out the controls.",
+  "permissions": [],
+  "contributes": {
+    "fileEditors": [
+      {
+        "id": "viewer",
+        "label": "Media preview",
+        "selector": [
+          "*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.bmp", "*.tif", "*.tiff", "*.ico", "*.svg",
+          "*.heic", "*.heif", "*.mp4", "*.m4v", "*.mov", "*.m4a", "*.mp3", "*.aac", "*.wav",
+          "*.aif", "*.aiff", "*.aifc", "*.flac", "*.caf"
+        ],
+        "default": true
+      }
+    ]
+  },
+  "component": {
+    "module": "media.wasm",
+    "world": "margin:ext/media-view@0.1.0",
+    "limits": { "memoryMb": 64 }
+  }
+}

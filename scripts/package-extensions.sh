@@ -1,8 +1,12 @@
 #!/bin/bash
-# Packs every extension in extensions/* into dist/catalog: one <id>-<version>-macos-arm64.tar.gz per
-# extension with its manifest, tools.json, the templates its `create` entries name and the
-# executable for this Mac, plus the catalog index.json that lists them (designs/PROTOCOL.md,
-# "Catalog").
+# Packs every extension in extensions/* into dist/catalog, plus the catalog index.json that lists
+# them (designs/PROTOCOL.md, "Catalog"; designs/EXTENSIONS.md, "Catalog entry").
+#
+# A surface extension (no "type" in its manifest) is one <id>-<version>-macos-arm64.tar.gz with
+# its manifest, tools.json, the templates its `create` entries name and the executable for this
+# Mac. A component or web extension is one <id>-<version>-any.tar.gz with its manifest and every
+# file it ships, the same on every platform. If it has a build.sh, that runs first (it builds
+# the .wasm files, which are never committed).
 #
 # Usage: scripts/package-extensions.sh [--no-build] [extension ...]
 #
@@ -68,49 +72,75 @@ for name in "${names[@]}"; do
     "$manifest" >/dev/null || die "$manifest needs an id, a version and contributes.fileEditors"
   id=$(jq -r .id "$manifest")
   version=$(jq -r .version "$manifest")
+  type=$(jq -r '.type // "surface"' "$manifest")
+  case $type in
+    surface | component | web) ;;
+    *) die "$manifest: type is surface, component or web, not $type" ;;
+  esac
   # Both become folder names in Margin (extensions/<id>/<version>), with the same rule it checks.
   for part in "$id" "$version"; do
     case $part in
       '' | .* | *[!A-Za-z0-9._+-]*) die "$manifest: \"$part\" can't be a folder name" ;;
     esac
   done
-  echo "== $id $version ($src)"
+  echo "== $id $version $type ($src)"
 
-  TARGET=${CARGO_TARGET_DIR:-$src/target}
   pkg=$STAGE/$id
   mkdir -p "$pkg"
-  cp "$manifest" "$pkg/"
-  # tools.json and the templates the create entries name.
-  while IFS= read -r file; do
-    [ -n "$file" ] || continue
-    [ -f "$src/$file" ] || die "$id names $file, which is missing"
-    mkdir -p "$pkg/$(dirname "$file")"
-    cp "$src/$file" "$pkg/$file"
-  done < <(jq -r '[.contributes.fileEditors[] | (.tools // empty), (.create // [] | .[].template // empty)] | unique | .[]' "$manifest")
+  if [ "$type" = surface ]; then
+    platform=$PLATFORM
+    TARGET=${CARGO_TARGET_DIR:-$src/target}
+    cp "$manifest" "$pkg/"
+    # tools.json and the templates the create entries name.
+    while IFS= read -r file; do
+      [ -n "$file" ] || continue
+      [ -f "$src/$file" ] || die "$id names $file, which is missing"
+      mkdir -p "$pkg/$(dirname "$file")"
+      cp "$src/$file" "$pkg/$file"
+    done < <(jq -r '[.contributes.fileEditors[] | (.tools // empty), (.create // [] | .[].template // empty)] | unique | .[]' "$manifest")
 
-  # The executables for this Mac, as the manifest names them (for example bin/figcraft-margin).
-  exes=0
-  while IFS= read -r exe; do
-    [ -n "$exe" ] || continue
-    exes=$((exes + 1))
-    bin=$(basename "$exe")
-    if [ $BUILD = 1 ]; then
-      cargo build --manifest-path "$src/Cargo.toml" --target-dir "$TARGET" $PROFILE_FLAG --bin "$bin"
+    # The executables for this Mac, as the manifest names them (for example bin/figcraft-margin).
+    exes=0
+    while IFS= read -r exe; do
+      [ -n "$exe" ] || continue
+      exes=$((exes + 1))
+      bin=$(basename "$exe")
+      if [ $BUILD = 1 ]; then
+        cargo build --manifest-path "$src/Cargo.toml" --target-dir "$TARGET" $PROFILE_FLAG --bin "$bin"
+      fi
+      built=$TARGET/$PROFILE_DIR/$bin
+      [ -x "$built" ] || die "$built is not built"
+      mkdir -p "$pkg/$(dirname "$exe")"
+      cp "$built" "$pkg/$exe"
+      # Symbols and debug info are a large part of the size. Stripping breaks the linker's ad-hoc
+      # signature, so sign again: Apple silicon runs no unsigned code.
+      strip -S -x "$pkg/$exe"
+      codesign --force --sign - "$pkg/$exe" 2>/dev/null
+    done < <(jq -r --arg p "$PLATFORM" '[.contributes.fileEditors[].executable[$p] // empty] | unique | .[]' "$manifest")
+    [ $exes -gt 0 ] || die "$id has no $PLATFORM executable"
+
+  else
+    platform=any
+    [ "$(jq -r '.marginApi' "$manifest")" = 2 ] || die "$id: a $type extension needs marginApi 2"
+    if [ $BUILD = 1 ] && [ -x "$src/build.sh" ]; then
+      (cd "$src" && ./build.sh)
     fi
-    built=$TARGET/$PROFILE_DIR/$bin
-    [ -x "$built" ] || die "$built is not built"
-    mkdir -p "$pkg/$(dirname "$exe")"
-    cp "$built" "$pkg/$exe"
-    # Symbols and debug info are a large part of the size. Stripping breaks the linker's ad-hoc
-    # signature, so sign again: Apple silicon runs no unsigned code.
-    strip -S -x "$pkg/$exe"
-    codesign --force --sign - "$pkg/$exe" 2>/dev/null
-  done < <(jq -r --arg p "$PLATFORM" '[.contributes.fileEditors[].executable[$p] // empty] | unique | .[]' "$manifest")
-  [ $exes -gt 0 ] || die "$id has no $PLATFORM executable"
+    # Everything the extension ships, except what only builds it.
+    (cd "$src" && COPYFILE_DISABLE=1 tar -cf - --exclude ./target --exclude ./src --exclude ./Cargo.toml --exclude ./Cargo.lock --exclude ./build.sh \
+      --exclude ./check.sh --exclude ./node_modules --exclude ./scripts --exclude .DS_Store \
+      --exclude .gitignore --exclude grammars.lock --exclude "grammars/.stamp*" --exclude "*.test.js" --exclude package.json .) | tar -xf - -C "$pkg"
+    # The files the manifest names must be there: the module, the extra modules, the entry
+    # page and the language contributions.
+    while IFS= read -r file; do
+      [ -n "$file" ] || continue
+      [ -f "$pkg/$file" ] || die "$id names $file, which is missing (does build.sh make it?)"
+    done < <(jq -r '[.component.module // empty, (.component.modules // {} | .[].module), .web.entry // empty,
+      (.contributes.languages // [] | .[] | (.grammar // empty), (.highlights // empty), (.injections // empty), (.locals // empty))] | .[]' "$manifest")
+  fi
 
-  archive=$id-$version-$PLATFORM.tar.gz
+  archive=$id-$version-$platform.tar.gz
   # Older archives of this extension go; the catalog lists only the new one.
-  for old in "${OUT:?}/${id:?}"-[0-9]*-"${PLATFORM:?}".tar.gz; do
+  for old in "${OUT:?}/${id:?}"-[0-9]*-"${platform:?}".tar.gz; do
     rm -f -- "$old"
   done
   COPYFILE_DISABLE=1 tar -czf "$OUT/$archive" -C "$pkg" .
@@ -118,8 +148,11 @@ for name in "${names[@]}"; do
   size=$(stat -f%z "$OUT/$archive")
   echo "   $archive  $size bytes  sha256 $sha"
 
-  entry=$(jq --arg url "$archive" --arg sha "$sha" --argjson size "$size" --arg p "$PLATFORM" '{
+  entry=$(jq --arg url "$archive" --arg sha "$sha" --argjson size "$size" --arg p "$platform" '{
       id, name, version,
+      type: (.type // "surface"),
+      marginApi: (.marginApi // 1),
+      bundled: (.bundled // false),
       description: (.description // ""),
       selector: ([.contributes.fileEditors[].selector[]] | unique),
       create: [.contributes.fileEditors[].create // [] | .[] | {label, extension}],

@@ -1,0 +1,13 @@
+[package]
+name = "margin-blocks"
+description = "The block document model of Margin's blocks view: blocks, fields, and the map from shown text back to source bytes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+unicode-segmentation = "1"
+
+[lints]
+workspace = true

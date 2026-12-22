@@ -62,12 +62,14 @@ pub struct ExtensionRow {
     pub dev: bool,
     /// The catalog's newer version, when there is one.
     pub update: Option<String>,
-}
-
-/// A built-in editor: a name and the file types it opens.
-pub struct BuiltIn {
-    pub name: &'static str,
-    pub types: Vec<String>,
+    /// A default extension: it ships in the app, so Remove is not offered.
+    pub included: bool,
+    /// An editor still built into the core, listed until it moves to an extension. It has no
+    /// actions.
+    pub core: bool,
+    /// Why the newer version in the support folder did not load, when the version in the app
+    /// runs instead.
+    pub error: Option<String>,
 }
 
 /// One editor that can open a file type, for "Opens with".
@@ -118,12 +120,15 @@ pub fn extension_rows(cx: &App) -> Vec<ExtensionRow> {
         rows.push(ExtensionRow {
             types: types_of(&ext.id),
             dev: ExtensionHost::is_dev(&ext.id, cx),
+            error: ExtensionHost::load_error(&ext.id, cx),
             id: ext.id,
             name: ext.name,
             version: ext.version,
             size: Some(ext.size),
             installed: true,
             update,
+            included: ext.bundled,
+            core: false,
         });
     }
     // Extensions from the development folder, which are not installed but run.
@@ -146,10 +151,32 @@ pub fn extension_rows(cx: &App) -> Vec<ExtensionRow> {
             installed: true,
             dev: true,
             update: None,
+            included: false,
+            core: false,
+            error: None,
             id,
         });
     }
     rows.sort_by_key(|r| r.name.to_lowercase());
+    // Editors that have not moved out of the core yet, listed as included until they do.
+    for (id, name, types) in core_editors() {
+        if rows.iter().any(|r| r.id == id) || ExtensionHost::has_extension(id, cx) {
+            continue;
+        }
+        rows.push(ExtensionRow {
+            id: id.to_string(),
+            name: name.to_string(),
+            version: String::new(),
+            types,
+            size: None,
+            installed: true,
+            dev: false,
+            update: None,
+            included: true,
+            core: true,
+            error: None,
+        });
+    }
     if let Some(catalog) = &catalog {
         for entry in &catalog.extensions {
             if rows.iter().any(|r| r.id == entry.id) {
@@ -164,46 +191,46 @@ pub fn extension_rows(cx: &App) -> Vec<ExtensionRow> {
                 installed: false,
                 dev: false,
                 update: None,
+                included: false,
+                core: false,
+                error: None,
             });
         }
     }
     rows
 }
 
-/// The built-in editors, in the order the section lists them.
-pub fn built_in_editors() -> Vec<BuiltIn> {
+/// The editors that are still built into the core: id, name and the file types. The id is the
+/// id of the extension that replaces the editor, so the row goes once that extension loads.
+/// Plain text stays: it is the core's fallback for any text file.
+fn core_editors() -> Vec<(&'static str, &'static str, Vec<String>)> {
     let mut markdown = Vec::new();
     let mut html = Vec::new();
-    let mut code = Vec::new();
     for (_, exts, kind) in EditorRegistry::builtin().claims() {
         match kind {
             EditorKind::Text(TextKind::Markdown) => markdown.extend(exts),
             EditorKind::Text(TextKind::Html) => html.extend(exts),
-            EditorKind::Text(_) => code.extend(exts),
             _ => {}
         }
     }
+    // The file types of the Code extension, for the row that shows until it loads.
+    let code = [
+        "rs", "toml", "json", "jsonc", "js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx", "py",
+        "pyi", "css", "sh", "bash", "zsh",
+    ]
+    .iter()
+    .map(|e| e.to_string())
+    .collect();
     vec![
-        BuiltIn {
-            name: "Markdown",
-            types: markdown,
-        },
-        BuiltIn {
-            name: "HTML",
-            types: html,
-        },
-        BuiltIn {
-            name: "Code",
-            types: code,
-        },
-        BuiltIn {
-            name: "Plain text",
-            types: vec!["txt".into()],
-        },
-        BuiltIn {
-            name: "Media preview",
-            types: PREVIEW_EXTENSIONS.iter().map(|e| e.to_string()).collect(),
-        },
+        ("markdown", "Markdown", markdown),
+        ("html", "HTML", html),
+        ("code", "Code", code),
+        ("plain", "Plain text", vec!["txt".to_string()]),
+        (
+            "media",
+            "Media preview",
+            PREVIEW_EXTENSIONS.iter().map(|e| e.to_string()).collect(),
+        ),
     ]
 }
 
@@ -268,8 +295,13 @@ pub fn opens_with_rows(cx: &App) -> Vec<OpensWithRow> {
                 .map_or_else(|| "preview".to_string(), |s| s.id.to_string());
             let current = saved
                 .opens_with(&ext)
-                .filter(|chosen| choices.iter().any(|c| c.editor == *chosen))
-                .map_or(default, str::to_string);
+                .and_then(|chosen| {
+                    choices
+                        .iter()
+                        .find(|c| crate::editors::same_editor(&c.editor, chosen))
+                        .map(|c| c.editor.clone())
+                })
+                .unwrap_or(default);
             OpensWithRow {
                 ext,
                 choices,
@@ -427,11 +459,6 @@ impl SettingsDialog {
             .map(|(ix, row)| self.render_extension_row(ix, row, t, cx))
             .collect();
         let empty = row_elements.is_empty();
-        let built_in: Vec<AnyElement> = built_in_editors()
-            .into_iter()
-            .enumerate()
-            .map(|(ix, b)| built_in_row(ix, b, t))
-            .collect();
         let opens_with = opens_with_rows(cx);
         let view = cx.entity().downgrade();
         let opens_with_rows: Vec<AnyElement> = opens_with
@@ -544,24 +571,6 @@ impl SettingsDialog {
                     })
                     .children(row_elements),
             )
-            .child(
-                div()
-                    .pt(px(16.))
-                    .pb(px(8.))
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(t.text_2)
-                    .child("Built in"),
-            )
-            .child(
-                div()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(t.border)
-                    .bg(t.bg_editor)
-                    .overflow_hidden()
-                    .children(built_in),
-            )
             .when(!opens_with_rows.is_empty(), |this| {
                 this.child(
                     div()
@@ -609,7 +618,11 @@ impl SettingsDialog {
         let progress = ExtensionHost::install_progress(&row.id, cx);
         let error = match &status {
             Some(InstallStatus::Failed(message)) => Some(message.clone()),
-            _ => self.extensions.errors.get(&row.id).cloned(),
+            _ => self.extensions.errors.get(&row.id).cloned().or_else(|| {
+                row.error.as_ref().map(|e| {
+                    format!("The newer version did not load, so the included one runs: {e}")
+                })
+            }),
         };
         let types = row
             .types
@@ -619,6 +632,10 @@ impl SettingsDialog {
             .join(" ");
         let detail = match (row.dev, row.installed, row.size) {
             (true, _, _) => format!("{types} · development folder"),
+            (false, true, _) if row.core && row.id == "plain" => {
+                format!("{types} and any other text file")
+            }
+            (false, true, _) if row.core => types,
             (false, true, Some(size)) => format!("{types} · {} on disk", human_size(size)),
             (false, false, Some(size)) => format!("{types} · {} download", human_size(size)),
             _ => types,
@@ -637,7 +654,7 @@ impl SettingsDialog {
                 .on_click(cx.listener(move |this, _, _, cx| this.cancel_extension_install(&id, cx)))
                 .into_any_element(),
             );
-        } else if !row.dev {
+        } else if !row.dev && !row.core {
             if !row.installed {
                 let id = row.id.clone();
                 let tip = if error.is_some() {
@@ -671,7 +688,7 @@ impl SettingsDialog {
                     .into_any_element(),
                 );
             }
-            if row.installed {
+            if row.installed && !row.included {
                 let id = row.id.clone();
                 actions.push(
                     icon_button(
@@ -735,6 +752,8 @@ impl SettingsDialog {
                                         this.child(tag(
                                             if row.update.is_some() {
                                                 "Update"
+                                            } else if row.included {
+                                                "Included"
                                             } else {
                                                 "Installed"
                                             },
@@ -881,50 +900,6 @@ impl SettingsDialog {
     }
 }
 
-fn built_in_row(ix: usize, built_in: BuiltIn, t: &Tokens) -> AnyElement {
-    let first = built_in.types.first().cloned().unwrap_or_default();
-    let badge = icons::badge_for(Path::new(&format!("x.{first}")));
-    let types = built_in
-        .types
-        .iter()
-        .map(|e| format!(".{e}"))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let types = if built_in.name == "Plain text" {
-        format!("{types} and any other text file")
-    } else {
-        types
-    };
-    div()
-        .id(("builtin-row", ix))
-        .h(px(44.))
-        .px(px(10.))
-        .flex()
-        .items_center()
-        .gap(px(10.))
-        .when(ix > 0, |this| this.border_t_1().border_color(t.border))
-        .child(type_tile(badge.letter, badge.color, 26.))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(div().font_weight(FontWeight::MEDIUM).child(built_in.name))
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .line_height(px(16.))
-                        .text_color(t.text_2)
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(types),
-                ),
-        )
-        .into_any_element()
-}
-
 /// A file-type tile: the badge letter on its colour.
 fn type_tile(letter: &'static str, color: Hsla, size: f32) -> impl IntoElement {
     div()
@@ -992,15 +967,12 @@ mod tests {
     }
 
     #[test]
-    fn built_ins_list_their_types() {
-        let built_in = built_in_editors();
-        let names: Vec<&str> = built_in.iter().map(|b| b.name).collect();
-        assert_eq!(
-            names,
-            ["Markdown", "HTML", "Code", "Plain text", "Media preview"]
-        );
-        assert!(built_in[0].types.contains(&"md".to_string()));
-        assert!(built_in[2].types.contains(&"rs".to_string()));
-        assert!(built_in[4].types.contains(&"png".to_string()));
+    fn core_editors_list_their_types() {
+        let core = core_editors();
+        let ids: Vec<&str> = core.iter().map(|c| c.0).collect();
+        assert_eq!(ids, ["markdown", "html", "code", "plain", "media"]);
+        assert!(core[0].2.contains(&"md".to_string()));
+        assert!(core[2].2.contains(&"rs".to_string()));
+        assert!(core[4].2.contains(&"png".to_string()));
     }
 }

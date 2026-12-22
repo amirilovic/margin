@@ -10,9 +10,12 @@ use gpui::{
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 
 use super::MarkdownView;
+use crate::component::blocks::wit;
 use crate::editors::markdown::doc::{Align, Block, Kind, Spot};
 use crate::editors::markdown::edit::Caret;
-use crate::editors::markdown::table::{self, TableOp};
+use crate::editors::markdown::table;
+
+use super::link::Intent;
 use crate::theme::Tokens;
 
 actions!(
@@ -118,9 +121,7 @@ impl MarkdownView {
             }
             field_ix += count;
         }
-        let explicit: Vec<Option<Align>> = (0..cols)
-            .map(|col| table::column_align(&self.doc, ix, col))
-            .collect();
+        let explicit: Vec<Option<Align>> = (0..cols).map(|col| aligns.get(col).copied()).collect();
         let base = font(t.ui_font.clone());
         let mut bold = base.clone();
         bold.weight = FontWeight::SEMIBOLD;
@@ -132,7 +133,7 @@ impl MarkdownView {
             .border_color(t.border);
         let mut field_ix = 0;
         for (row_ix, &count) in rows.iter().enumerate() {
-            let offer = table::offer(&self.doc, ix, row_ix);
+            let offer = table::offer(&block.kind, row_ix);
             let mut row = div().flex().flex_row();
             for col in 0..cols {
                 let width = widths.get(col).copied().unwrap_or(60.);
@@ -302,14 +303,21 @@ impl MarkdownView {
             return;
         };
         let op = match command {
-            Command::RowBelow => TableOp::InsertRow { at: row + 1 },
+            Command::RowBelow => wit::TableOp::InsertRow(row as u32 + 1),
             Command::RowAbove if row == 0 => return,
-            Command::RowAbove => TableOp::InsertRow { at: row },
-            Command::ColumnRight => TableOp::InsertColumn { at: col + 1 },
-            Command::ColumnLeft => TableOp::InsertColumn { at: col },
-            Command::DeleteRow => TableOp::DeleteRow { row },
-            Command::DeleteColumn => TableOp::DeleteColumn { col },
-            Command::Align(align) => TableOp::Align { col, align },
+            Command::RowAbove => wit::TableOp::InsertRow(row as u32),
+            Command::ColumnRight => wit::TableOp::InsertColumn(col as u32 + 1),
+            Command::ColumnLeft => wit::TableOp::InsertColumn(col as u32),
+            Command::DeleteRow => wit::TableOp::DeleteRow(row as u32),
+            Command::DeleteColumn => wit::TableOp::DeleteColumn(col as u32),
+            Command::Align(align) => wit::TableOp::Align(wit::TableAlign {
+                column: col as u32,
+                align: match align {
+                    Align::Left => wit::Align::Left,
+                    Align::Center => wit::Align::Center,
+                    Align::Right => wit::Align::Right,
+                },
+            }),
         };
         self.run_table_op(ix, op, (row, col), window, cx);
     }
@@ -320,7 +328,7 @@ impl MarkdownView {
             return;
         };
         let at = rows.len();
-        self.run_table_op(ix, TableOp::InsertRow { at }, (at, 0), window, cx);
+        self.run_table_op(ix, wit::TableOp::InsertRow(at as u32), (at, 0), window, cx);
     }
 
     /// The right `+`: an empty column at the end, with the caret in its header cell.
@@ -329,7 +337,13 @@ impl MarkdownView {
             return;
         };
         let at = aligns.len().max(rows.first().copied().unwrap_or(0));
-        self.run_table_op(ix, TableOp::InsertColumn { at }, (0, at), window, cx);
+        self.run_table_op(
+            ix,
+            wit::TableOp::InsertColumn(at as u32),
+            (0, at),
+            window,
+            cx,
+        );
     }
 
     /// Applies `op` to the table in block `ix` as one undo step and puts the caret in the cell
@@ -337,42 +351,26 @@ impl MarkdownView {
     pub(super) fn run_table_op(
         &mut self,
         ix: usize,
-        op: TableOp,
+        op: wit::TableOp,
         from: (usize, usize),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
-        let Some(edit) = table::edit(&self.doc, ix, op, from) else {
-            return;
-        };
         let Some(start) = self.doc.blocks.get(ix).map(|b| b.range.start) else {
             return;
         };
-        self.end_typing(cx);
         self.slash = None;
-        self.apply(edit.edit, window, cx);
-        self.focus_cell(start, edit.cell, cx);
-    }
-
-    /// Puts the caret at the start of cell (row, column) of the table starting at `start`.
-    fn focus_cell(&mut self, start: usize, (row, col): (usize, usize), cx: &mut Context<Self>) {
-        let Some(ix) = self.doc.block_at(start) else {
-            return;
-        };
-        let Some(block) = self.doc.blocks.get(ix) else {
-            return;
-        };
-        let Kind::Table { rows, .. } = &block.kind else {
-            return;
-        };
-        let Some(field) = table::field_of(rows, row, col) else {
-            return;
-        };
-        let Some(offset) = block.fields.get(field).map(|f| f.start()) else {
-            return;
-        };
-        self.set_head(offset, Some(Spot { block: ix, field }), false, cx);
+        self.submit(
+            Intent::Table {
+                at: start,
+                op,
+                row: from.0,
+                column: from.1,
+            },
+            window,
+            cx,
+        );
     }
 
     /// Tab and Shift+Tab in a table: the next or previous cell, its text selected. Tab in the
@@ -395,7 +393,7 @@ impl MarkdownView {
             let at = rows.len();
             self.run_table_op(
                 caret.spot.block,
-                TableOp::InsertRow { at },
+                wit::TableOp::InsertRow(at as u32),
                 (at, 0),
                 window,
                 cx,
@@ -454,7 +452,7 @@ impl MarkdownView {
                 let at = rows.len();
                 self.run_table_op(
                     caret.spot.block,
-                    TableOp::InsertRow { at },
+                    wit::TableOp::InsertRow(at as u32),
                     (at, col),
                     window,
                     cx,
@@ -462,212 +460,5 @@ impl MarkdownView {
             }
         }
         true
-    }
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::panic)]
-mod tests {
-    use gpui::{AppContext as _, TestAppContext, VisualTestContext};
-    use gpui_component::input::{self, EditorState};
-
-    use super::*;
-    use crate::theme;
-
-    /// Holds the rendered view and, out of sight, the code editor, as the text editor does,
-    /// so undo reaches the code editor.
-    struct Host {
-        state: gpui::Entity<EditorState>,
-        md: gpui::Entity<MarkdownView>,
-    }
-
-    impl gpui::Render for Host {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().size_full().relative().child(self.md.clone()).child(
-                div()
-                    .absolute()
-                    .size_0()
-                    .overflow_hidden()
-                    .child(input::Editor::new(&self.state)),
-            )
-        }
-    }
-
-    fn open<'a>(
-        text: &str,
-        cx: &'a mut TestAppContext,
-    ) -> (gpui::Entity<MarkdownView>, &'a mut VisualTestContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            theme::apply(theme::Appearance::Light, cx);
-            super::super::bind_keys(cx);
-        });
-        let text = text.to_string();
-        let (host, cx) = cx.add_window_view(move |window, cx| {
-            let state = cx.new(|cx| EditorState::new(window, cx).default_value(text));
-            let md = cx.new(|cx| MarkdownView::new(state.clone(), None, window, cx));
-            Host { state, md }
-        });
-        let md = host.read_with(cx, |h, _| h.md.clone());
-        cx.run_until_parked();
-        (md, cx)
-    }
-
-    fn source(view: &gpui::Entity<MarkdownView>, cx: &mut VisualTestContext) -> String {
-        view.read_with(cx, |md, _| md.doc().src.clone())
-    }
-
-    fn table_ix(view: &gpui::Entity<MarkdownView>, cx: &mut VisualTestContext) -> usize {
-        view.read_with(cx, |md, _| {
-            md.doc()
-                .blocks
-                .iter()
-                .position(|b| matches!(b.kind, Kind::Table { .. }))
-                .unwrap()
-        })
-    }
-
-    /// The caret's cell as (row, column).
-    fn caret_cell(view: &gpui::Entity<MarkdownView>, cx: &mut VisualTestContext) -> (usize, usize) {
-        view.read_with(cx, |md, _| {
-            let caret = md.caret().unwrap();
-            let Kind::Table { rows, .. } = &md.doc().blocks[caret.spot.block].kind else {
-                panic!("the caret is not in a table");
-            };
-            table::cell_of(rows, caret.spot.field).unwrap()
-        })
-    }
-
-    fn dispatch(action: impl gpui::Action, cx: &mut VisualTestContext) {
-        cx.update(|window, cx| window.dispatch_action(Box::new(action), cx));
-        cx.run_until_parked();
-    }
-
-    const SRC: &str = "Intro\n\n| a | b |\n|---|---|\n| 1 | 2 |\n";
-
-    #[gpui::test]
-    fn the_bottom_bar_adds_a_row_and_undo_takes_it_back(cx: &mut TestAppContext) {
-        let (view, cx) = open(SRC, cx);
-        cx.run_until_parked();
-        let ix = table_ix(&view, cx);
-        view.update_in(cx, |md, window, cx| md.add_table_row(ix, window, cx));
-        cx.run_until_parked();
-        assert_eq!(source(&view, cx), format!("{SRC}|  |  |\n"));
-        assert_eq!(caret_cell(&view, cx), (2, 0));
-        // Typing goes into the new cell, with a space either side.
-        view.update_in(cx, |md, window, cx| md.type_for_capture("x", window, cx));
-        cx.run_until_parked();
-        assert_eq!(source(&view, cx), format!("{SRC}| x |  |\n"));
-        // One undo step for the typing, one for the row.
-        view.update_in(cx, |md, _, cx| md.end_typing(cx));
-        dispatch(input::Undo, cx);
-        assert_eq!(source(&view, cx), format!("{SRC}|  |  |\n"));
-        dispatch(input::Undo, cx);
-        assert_eq!(source(&view, cx), SRC);
-    }
-
-    #[gpui::test]
-    fn tab_in_the_last_cell_and_return_in_the_last_row_add_rows(cx: &mut TestAppContext) {
-        let (view, cx) = open(SRC, cx);
-        cx.run_until_parked();
-        let at = SRC.find("2 |").unwrap() + 1;
-        view.update_in(cx, |md, window, cx| md.select_source(at, at, window, cx));
-        cx.simulate_keystrokes("tab");
-        assert_eq!(source(&view, cx), format!("{SRC}|  |  |\n"));
-        assert_eq!(caret_cell(&view, cx), (2, 0));
-        // Tab moves to the next cell; Return in the last row adds a row below, same column.
-        cx.simulate_keystrokes("tab");
-        assert_eq!(caret_cell(&view, cx), (2, 1));
-        cx.simulate_keystrokes("enter");
-        assert_eq!(source(&view, cx), format!("{SRC}|  |  |\n|  |  |\n"));
-        assert_eq!(caret_cell(&view, cx), (3, 1));
-        // Return above the last row moves down without an edit.
-        let at = SRC.find("a |").unwrap() + 1;
-        view.update_in(cx, |md, window, cx| md.select_source(at, at, window, cx));
-        cx.simulate_keystrokes("enter");
-        assert_eq!(caret_cell(&view, cx), (1, 0));
-        assert_eq!(source(&view, cx), format!("{SRC}|  |  |\n|  |  |\n"));
-    }
-
-    #[gpui::test]
-    fn shortcuts_add_and_remove_rows_and_columns(cx: &mut TestAppContext) {
-        let (view, cx) = open(SRC, cx);
-        let at = SRC.find("1 |").unwrap();
-        view.update_in(cx, |md, window, cx| md.select_source(at, at, window, cx));
-        // ⌘↩: a row below, the caret in it in the same column.
-        cx.simulate_keystrokes("cmd-enter");
-        assert_eq!(source(&view, cx), format!("{SRC}|  |  |\n"));
-        assert_eq!(caret_cell(&view, cx), (2, 0));
-        // ⇧⌘⌫ deletes it again; ⇧⌘↩ adds one above.
-        cx.simulate_keystrokes("cmd-shift-backspace");
-        assert_eq!(source(&view, cx), SRC);
-        assert_eq!(caret_cell(&view, cx), (1, 0));
-        cx.simulate_keystrokes("cmd-shift-enter");
-        assert_eq!(
-            source(&view, cx),
-            "Intro\n\n| a | b |\n|---|---|\n|  |  |\n| 1 | 2 |\n"
-        );
-        assert_eq!(caret_cell(&view, cx), (1, 0));
-        dispatch(input::Undo, cx);
-        assert_eq!(source(&view, cx), SRC);
-        // ⌥⌘→ and ⌥⌘←: columns right and left of the caret's, the caret in its row.
-        let at = SRC.find("2 |").unwrap();
-        view.update_in(cx, |md, window, cx| md.select_source(at, at, window, cx));
-        cx.simulate_keystrokes("alt-cmd-right");
-        assert_eq!(
-            source(&view, cx),
-            "Intro\n\n| a | b |  |\n|---|---|---|\n| 1 | 2 |  |\n"
-        );
-        assert_eq!(caret_cell(&view, cx), (1, 2));
-        cx.simulate_keystrokes("alt-cmd-left");
-        assert_eq!(
-            source(&view, cx),
-            "Intro\n\n| a | b |  |  |\n|---|---|---|---|\n| 1 | 2 |  |  |\n"
-        );
-        assert_eq!(caret_cell(&view, cx), (1, 2));
-        // ⌥⇧⌘⌫ deletes the caret's column.
-        cx.simulate_keystrokes("alt-cmd-shift-backspace");
-        assert_eq!(
-            source(&view, cx),
-            "Intro\n\n| a | b |  |\n|---|---|---|\n| 1 | 2 |  |\n"
-        );
-        dispatch(AlignColumnCenter, cx);
-        assert_eq!(
-            source(&view, cx),
-            "Intro\n\n| a | b |  |\n|---|---|:-:|\n| 1 | 2 |  |\n"
-        );
-        // Each change is one undo step.
-        for _ in 0..4 {
-            dispatch(input::Undo, cx);
-        }
-        assert_eq!(source(&view, cx), SRC);
-    }
-
-    #[gpui::test]
-    fn outside_a_table_the_keys_do_nothing(cx: &mut TestAppContext) {
-        let (view, cx) = open(SRC, cx);
-        view.update_in(cx, |md, window, cx| md.select_source(2, 2, window, cx));
-        cx.simulate_keystrokes("cmd-enter alt-cmd-right cmd-shift-backspace");
-        assert_eq!(source(&view, cx), SRC);
-    }
-
-    #[gpui::test]
-    fn a_right_click_puts_the_caret_in_the_cell(cx: &mut TestAppContext) {
-        let (view, cx) = open(SRC, cx);
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
-        let ix = table_ix(&view, cx);
-        let spot = Spot {
-            block: ix,
-            field: 3,
-        };
-        let bounds = view
-            .read_with(cx, |md, _| md.painted_for(spot).map(|p| p.bounds))
-            .unwrap();
-        cx.simulate_mouse_down(bounds.center(), MouseButton::Right, Default::default());
-        cx.simulate_mouse_up(bounds.center(), MouseButton::Right, Default::default());
-        cx.run_until_parked();
-        assert_eq!(caret_cell(&view, cx), (1, 1));
     }
 }

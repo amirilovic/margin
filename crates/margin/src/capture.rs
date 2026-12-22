@@ -77,10 +77,11 @@
 //!
 //! HTML editor steps act on the active tab's rendered page:
 //!
-//! - `web:<json>` runs the inspector command `json` in the page, for example
+//! - `web:<json>` runs the inspector command `json` in the user's frame, for example
 //!   `web:{"click":"h2"}`, `web:{"click":"p.lede","double":true}`, `web:{"type":"New text"}` or
 //!   `web:{"key":"Delete"}`. It goes through the same messages a real click sends.
-//! - `webjs:<js>` runs `js` in the page.
+//! - `webjs:<js>` runs `js` in the extension's page; `webframejs:<js>` runs it in the user's
+//!   frame, in the inspector's world.
 //! - `webwait` waits until the page finished loading (at most 10 s).
 //! - `mode:<rendered|source>` switches the tab's mode, as the title bar's switch does.
 //! - `shot` pastes WebKit's snapshot of the page where GPUI leaves it a hole: the page is a
@@ -288,14 +289,17 @@ async fn run(
                     }
                 })?;
             }
-            "web" | "webjs" => {
-                let js = if verb == "web" {
-                    format!("window.__marginInspector&&__marginInspector({arg})")
-                } else {
-                    arg.to_string()
-                };
+            "web" | "webjs" | "webframejs" => {
                 let html = active_html(view, window, cx)?.context("no rendered page")?;
-                cx.update(|cx| html.read(cx).eval(&js));
+                match verb {
+                    "web" => cx.update(|cx| {
+                        html.read(cx).eval_frame(&format!(
+                            "window.__marginConfigure&&__marginConfigure({arg})"
+                        ))
+                    }),
+                    "webframejs" => cx.update(|cx| html.read(cx).eval_frame(arg)),
+                    _ => cx.update(|cx| html.read(cx).eval(arg)),
+                }
             }
             "webwait" => {
                 let started = std::time::Instant::now();
@@ -1367,7 +1371,7 @@ fn active_html(
     view: &WeakEntity<MarginWindow>,
     window: AnyWindowHandle,
     cx: &mut AsyncApp,
-) -> Result<Option<gpui::Entity<crate::editors::html::HtmlView>>> {
+) -> Result<Option<gpui::Entity<crate::webext::WebExtView>>> {
     let view = view.clone();
     cx.update_window(window, move |_, _, cx| {
         let editor = view

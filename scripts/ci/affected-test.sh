@@ -9,7 +9,7 @@ unset GITHUB_OUTPUT
 
 fail=0
 pass=0
-ALL='["deckcraft","figcraft","gridcraft","pdfcraft","wordcraft"]'
+ALL='["code","deckcraft","figcraft","gridcraft","html","markdown","media","pdfcraft","wordcraft"]'
 
 check() { # name expected actual
   if [ "$2" = "$3" ]; then
@@ -35,6 +35,23 @@ EVERYTHING="{\"core\":true,\"editor\":true,\"extensions\":$ALL}"
 paths_case "S1 figcraft only" '{"core":false,"editor":false,"extensions":["figcraft"]}' extensions/figcraft/app/src/main.rs
 paths_case "two extensions, sorted" '{"core":false,"editor":false,"extensions":["figcraft","wordcraft"]}' extensions/wordcraft/Cargo.toml extensions/figcraft/Cargo.lock
 paths_case "extension vendor crate" '{"core":false,"editor":false,"extensions":["pdfcraft"]}' extensions/pdfcraft/vendor/x/src/lib.rs
+# A web extension is one folder like the others: its own change runs its own checks only.
+paths_case "html only" '{"core":false,"editor":false,"extensions":["html"]}' extensions/html/page.js
+paths_case "html page and script together" '{"core":false,"editor":false,"extensions":["html"]}' extensions/html/model.js extensions/html/margin-extension.json
+paths_case "html with figcraft" '{"core":false,"editor":false,"extensions":["figcraft","html"]}' extensions/html/inspector.js extensions/figcraft/tools.json
+paths_case "code only" '{"core":false,"editor":false,"extensions":["code"]}' extensions/code/grammars.lock
+paths_case "code queries" '{"core":false,"editor":false,"extensions":["code"]}' extensions/code/queries/rust/highlights.scm
+paths_case "code with html" '{"core":false,"editor":false,"extensions":["code","html"]}' extensions/code/margin-extension.json extensions/html/build.sh
+paths_case "media only" '{"core":false,"editor":false,"extensions":["media"]}' extensions/media/src/lib.rs
+paths_case "media manifest" '{"core":false,"editor":false,"extensions":["media"]}' extensions/media/margin-extension.json
+paths_case "media with code" '{"core":false,"editor":false,"extensions":["code","media"]}' extensions/media/Cargo.lock extensions/code/build.sh
+paths_case "html only" '{"core":false,"editor":false,"extensions":["html"]}' extensions/html/page.js extensions/html/queries/css/highlights.scm
+# The Markdown extension is one folder like the others: its own change runs its own checks only.
+paths_case "markdown only" '{"core":false,"editor":false,"extensions":["markdown"]}' extensions/markdown/src/session.rs extensions/markdown/margin-extension.json
+paths_case "markdown with media" '{"core":false,"editor":false,"extensions":["markdown","media"]}' extensions/markdown/Cargo.lock extensions/media/src/lib.rs
+# The block model is shared by path: the core and the Markdown extension both build it.
+paths_case "margin-blocks" '{"core":true,"editor":false,"extensions":["markdown"]}' crates/margin-blocks/src/lib.rs
+paths_case "html readme is ignored" "$NONE" extensions/html/README.md
 paths_case "extension markdown is ignored" "$NONE" extensions/figcraft/README.md
 # S2: core only.
 CORE='{"core":true,"editor":false,"extensions":[]}'

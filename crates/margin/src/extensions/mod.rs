@@ -33,6 +33,72 @@ use manifest::FileEditor;
 use process::ExtensionProcess;
 pub use view::{ExtensionView, ExtensionViewEvent};
 
+/// `Margin.app/Contents/Resources/extensions` for the running app, or the folder
+/// `MARGIN_BUNDLED_EXTENSIONS_DIR` names. `None` outside an app bundle.
+pub fn bundled_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("MARGIN_BUNDLED_EXTENSIONS_DIR") {
+        return Some(PathBuf::from(dir));
+    }
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?.parent()?.join("Resources").join("extensions");
+    dir.is_dir().then_some(dir)
+}
+
+/// The editors of every extension in `install_dir` and `bundled_dir`, the highest version of
+/// each id. When the highest does not load, the next one does, and the error is returned for
+/// the row. Extensions in `dev` are skipped.
+#[allow(clippy::type_complexity)]
+fn load_all(
+    install_dir: &Path,
+    bundled_dir: Option<&Path>,
+    dev: &HashSet<String>,
+) -> (
+    Vec<Option<Arc<FileEditor>>>,
+    Vec<Installed>,
+    HashMap<String, String>,
+) {
+    let mut candidates = catalog::all_versions(install_dir, false);
+    if let Some(dir) = bundled_dir {
+        candidates.extend(catalog::all_versions(dir, true));
+    }
+    // Highest version first, the bundled one before an equal one in the support folder.
+    candidates.sort_by(|a, b| {
+        a.id.cmp(&b.id)
+            .then_with(|| catalog::compare_versions(&b.version, &a.version))
+            .then_with(|| b.bundled.cmp(&a.bundled))
+    });
+    let mut slots = Vec::new();
+    let mut installed: Vec<Installed> = Vec::new();
+    let mut errors = HashMap::new();
+    for ext in candidates {
+        if installed.iter().any(|i| i.id == ext.id) {
+            continue;
+        }
+        if dev.contains(&ext.id) {
+            log::info!(
+                "{} {} is installed, but the development folder has it too and wins",
+                ext.id,
+                ext.version
+            );
+            continue;
+        }
+        match manifest::load_extension(&ext.folder) {
+            Ok(editors) => {
+                log::info!("installed extension {} {}", ext.id, ext.version);
+                slots.extend(editors.into_iter().map(|e| Some(Arc::new(e))));
+                installed.push(ext);
+            }
+            Err(err) => {
+                log::warn!("skipping {}: {err:#}", ext.folder.display());
+                errors.insert(ext.id.clone(), format!("{err:#}"));
+            }
+        }
+    }
+    // An error counts only when a lower version took over.
+    errors.retain(|id, _| installed.iter().any(|i| &i.id == id));
+    (slots, installed, errors)
+}
+
 /// An install in progress, which every caller can wait on. Fails with the message to show.
 pub type InstallTask = Shared<Task<Result<(), String>>>;
 
@@ -58,6 +124,11 @@ pub struct ExtensionHost {
     installed: Vec<Installed>,
     /// `<support dir>/extensions`.
     install_dir: PathBuf,
+    /// `Margin.app/Contents/Resources/extensions`: the default extensions that ship in the app.
+    bundled_dir: Option<PathBuf>,
+    /// Why a newer version in the support folder did not load, by extension id. The bundled
+    /// version runs instead.
+    load_errors: HashMap<String, String>,
     catalog: Option<Arc<Catalog>>,
     /// Where the catalog is read from.
     catalog_url: String,
@@ -83,41 +154,37 @@ pub struct ExtensionHost {
 impl Global for ExtensionHost {}
 
 impl ExtensionHost {
-    /// Loads the extensions installed in `<support_dir>/extensions` and those in
-    /// `MARGIN_EXTENSIONS_DIR`, which win, then reads the catalog at `catalog_url`.
+    /// Loads the extensions installed in `<support_dir>/extensions`, the default extensions in
+    /// the app and those in `MARGIN_EXTENSIONS_DIR`, which win, then reads the catalog at
+    /// `catalog_url`.
     pub fn init(support_dir: &Path, catalog_url: &str, cx: &mut App) {
+        Self::init_with_bundled(support_dir, bundled_dir().as_deref(), catalog_url, cx);
+    }
+
+    /// [`Self::init`] with the folder of default extensions given.
+    pub fn init_with_bundled(
+        support_dir: &Path,
+        bundled_dir: Option<&Path>,
+        catalog_url: &str,
+        cx: &mut App,
+    ) {
         let install_dir = support_dir.join(catalog::INSTALL_DIR);
         let dev_editors = manifest::from_env();
         let dev: HashSet<String> = dev_editors.iter().map(|e| e.extension.clone()).collect();
-        let mut slots = Vec::new();
-        let mut installed = Vec::new();
-        for ext in catalog::installed(&install_dir) {
-            if dev.contains(&ext.id) {
-                log::info!(
-                    "{} {} is installed, but the development folder has it too and wins",
-                    ext.id,
-                    ext.version
-                );
-                continue;
-            }
-            match manifest::load_extension(&ext.folder) {
-                Ok(editors) => {
-                    log::info!("installed extension {} {}", ext.id, ext.version);
-                    slots.extend(editors.into_iter().map(|e| Some(Arc::new(e))));
-                    installed.push(ext);
-                }
-                Err(err) => log::warn!("skipping {}: {err:#}", ext.folder.display()),
-            }
-        }
+        let (mut slots, installed, load_errors) = load_all(&install_dir, bundled_dir, &dev);
         slots.extend(dev_editors.into_iter().map(|e| Some(Arc::new(e))));
+        crate::component::warm(slots.iter().flatten().cloned().collect());
         cx.set_global(Self {
             slots,
             dev,
             installed,
             install_dir,
+            bundled_dir: bundled_dir.map(Path::to_path_buf),
+            load_errors,
             catalog_url: catalog_url.to_string(),
             ..Self::default()
         });
+        crate::languages::sync(cx);
         Self::load_catalog(catalog_url.to_string(), cx);
         // Read the catalog again once a day, so Settings › Extensions shows updates. Nothing is
         // updated without the person asking.
@@ -164,6 +231,7 @@ impl ExtensionHost {
             slots: editors.into_iter().map(|e| Some(Arc::new(e))).collect(),
             ..Self::default()
         });
+        crate::languages::sync(cx);
     }
 
     /// Uses `catalog` and installs into `install_dir`. For tests: the catalog is not read again
@@ -176,24 +244,31 @@ impl ExtensionHost {
         host.generation += 1;
     }
 
-    /// Loads the extensions installed in `install_dir`, as [`Self::init`] does at start, and
-    /// uses `catalog`. For tests.
+    /// Loads the extensions installed in `install_dir` and the default ones in `bundled_dir`, as
+    /// [`Self::init`] does at start, and uses `catalog`. For tests.
     pub fn init_installed_for_tests(catalog: Catalog, install_dir: PathBuf, cx: &mut App) {
-        let mut slots = Vec::new();
-        let mut installed = Vec::new();
-        for ext in catalog::installed(&install_dir) {
-            if let Ok(editors) = manifest::load_extension(&ext.folder) {
-                slots.extend(editors.into_iter().map(|e| Some(Arc::new(e))));
-                installed.push(ext);
-            }
-        }
+        Self::init_installed_with_bundled_for_tests(catalog, install_dir, None, cx);
+    }
+
+    /// [`Self::init_installed_for_tests`] with a folder of default extensions.
+    pub fn init_installed_with_bundled_for_tests(
+        catalog: Catalog,
+        install_dir: PathBuf,
+        bundled_dir: Option<PathBuf>,
+        cx: &mut App,
+    ) {
+        let (slots, installed, load_errors) =
+            load_all(&install_dir, bundled_dir.as_deref(), &HashSet::new());
         cx.set_global(Self {
             slots,
             installed,
             install_dir,
+            bundled_dir,
+            load_errors,
             ..Self::default()
         });
         Self::set_catalog_for_tests(catalog, Self::host(cx).install_dir.clone(), cx);
+        crate::languages::sync(cx);
     }
 
     /// Downloads go no faster than `bytes_per_second`, so a test or capture sees one running.
@@ -283,6 +358,62 @@ impl ExtensionHost {
         cx.try_global::<Self>()?.slots.get(index)?.clone()
     }
 
+    /// The web editor loaded for files like `path`, which shows a rendered page over the text.
+    pub fn web_editor_for(path: &Path, cx: &App) -> Option<Arc<FileEditor>> {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)?;
+        let host = cx.try_global::<Self>()?;
+        host.slots
+            .iter()
+            .flatten()
+            .rev()
+            .find(|e| {
+                e.kind == manifest::ExtensionType::Web && e.text && e.extensions.contains(&ext)
+            })
+            .cloned()
+    }
+
+    /// The loaded component editor that parses and edits the blocks of text files like `path`:
+    /// the one whose world is `blocks-editor`.
+    pub fn blocks_editor_for(path: &Path, cx: &App) -> Option<Arc<FileEditor>> {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)?;
+        let host = cx.try_global::<Self>()?;
+        host.slots
+            .iter()
+            .flatten()
+            .rev()
+            .find(|e| {
+                e.kind == manifest::ExtensionType::Component
+                    && e.extensions.contains(&ext)
+                    && e.component
+                        .as_ref()
+                        .is_some_and(|c| c.world.starts_with("margin:ext/blocks-editor@"))
+            })
+            .cloned()
+    }
+
+    /// The loaded component editor that lays out the controls of the media preview: the one
+    /// whose world is `media-view`.
+    pub fn media_editor(cx: &App) -> Option<Arc<FileEditor>> {
+        let host = cx.try_global::<Self>()?;
+        host.slots
+            .iter()
+            .flatten()
+            .rev()
+            .find(|e| {
+                e.kind == manifest::ExtensionType::Component
+                    && e.component
+                        .as_ref()
+                        .is_some_and(|c| c.world.starts_with("margin:ext/media-view@"))
+            })
+            .cloned()
+    }
+
     /// Whether the editor `id` is still loaded (its extension was not removed).
     pub fn is_live(editor_id: &str, cx: &App) -> bool {
         cx.try_global::<Self>().is_some_and(|host| {
@@ -345,7 +476,14 @@ impl ExtensionHost {
             .is_some_and(|host| host.slots.iter().flatten().any(|e| e.extension == id))
     }
 
-    /// The extensions installed in the support folder (not those from the development folder).
+    /// Why the newer version of extension `id` in the support folder did not load, when the
+    /// bundled one runs instead.
+    pub fn load_error(id: &str, cx: &App) -> Option<String> {
+        cx.try_global::<Self>()?.load_errors.get(id).cloned()
+    }
+
+    /// The extensions that are installed or ship in the app (not those from the development
+    /// folder).
     pub fn installed(cx: &App) -> Vec<Installed> {
         cx.try_global::<Self>()
             .map(|host| host.installed.clone())
@@ -493,9 +631,11 @@ impl ExtensionHost {
                     Err(err) => log::warn!("removing old versions of {}: {err:#}", ext.id),
                 }
                 host.installed.retain(|i| i.id != ext.id);
+                host.load_errors.remove(&ext.id);
                 host.installed.push(ext);
                 host.slots
                     .extend(editors.into_iter().map(|e| Some(Arc::new(e))));
+                crate::languages::sync(cx);
                 Ok(())
             }
             Err(err) if catalog::is_cancelled(&err) => {
@@ -523,8 +663,11 @@ impl ExtensionHost {
                 "{id} comes from the development folder (MARGIN_EXTENSIONS_DIR), so Margin can't remove it."
             );
         }
-        if !host.installed.iter().any(|i| i.id == id) {
+        let Some(current) = host.installed.iter().find(|i| i.id == id) else {
             bail!("{id} is not installed.");
+        };
+        if current.bundled {
+            bail!("{id} is a default extension that ships with Margin, so it can't be removed.");
         }
         // The files go first: if that fails, the extension stays loaded and installed.
         catalog::remove(&host.install_dir, id)?;
@@ -536,13 +679,24 @@ impl ExtensionHost {
             }
         }
         host.installed.retain(|i| i.id != id);
+        host.load_errors.remove(id);
         host.status.remove(id);
         host.running_installs.remove(id);
         if let Some(progress) = host.progress.remove(id) {
             progress.cancel();
         }
+        // Removing an update returns to the default version that ships in the app.
+        if let Some(dir) = host.bundled_dir.clone()
+            && let Some(ext) = catalog::bundled(&dir).into_iter().find(|i| i.id == id)
+            && let Ok(editors) = manifest::load_extension(&ext.folder)
+        {
+            host.slots
+                .extend(editors.into_iter().map(|e| Some(Arc::new(e))));
+            host.installed.push(ext);
+        }
         host.generation += 1;
         log::info!("removed extension {id}");
+        crate::languages::sync(cx);
         Ok(())
     }
 
@@ -588,5 +742,84 @@ impl ExtensionHost {
         {
             cx.global_mut::<Self>().processes.remove(editor_id);
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod bundled_tests {
+    use super::*;
+
+    /// A web extension `id` at `version` in `<dir>/<id>/<version>`, which opens `*.<ext>`.
+    fn web_extension(dir: &Path, id: &str, version: &str, ext: &str, broken: bool) {
+        let folder = dir.join(id).join(version);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("index.html"), b"<html></html>").unwrap();
+        let entry = if broken { "missing.html" } else { "index.html" };
+        std::fs::write(
+            folder.join(manifest::MANIFEST),
+            format!(
+                r#"{{"id":"{id}","name":"{id}","version":"{version}","type":"web","marginApi":2,
+                "web":{{"entry":"{entry}"}},
+                "contributes":{{"fileEditors":[{{"id":"editor","label":"E","selector":["*.{ext}"],"text":true}}]}}}}"#
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn the_highest_version_of_each_id_loads_from_either_folder() {
+        let support = tempfile::tempdir().unwrap();
+        let app = tempfile::tempdir().unwrap();
+        web_extension(app.path(), "html", "1.0.0", "html", false);
+        web_extension(app.path(), "notes", "1.0.0", "note", false);
+        web_extension(support.path(), "html", "1.2.0", "html", false);
+        let (slots, installed, errors) =
+            load_all(support.path(), Some(app.path()), &HashSet::new());
+        let mut found: Vec<(String, String, bool)> = installed
+            .iter()
+            .map(|i| (i.id.clone(), i.version.clone(), i.bundled))
+            .collect();
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                ("html".to_string(), "1.2.0".to_string(), false),
+                ("notes".to_string(), "1.0.0".to_string(), true),
+            ]
+        );
+        assert_eq!(slots.len(), 2);
+        assert!(errors.is_empty());
+        let editor = slots[0].as_ref().unwrap();
+        assert_eq!(editor.kind, manifest::ExtensionType::Web);
+        assert!(editor.text && editor.executable.as_os_str().is_empty());
+    }
+
+    #[test]
+    fn a_support_version_that_fails_to_load_falls_back_to_the_bundled_one() {
+        let support = tempfile::tempdir().unwrap();
+        let app = tempfile::tempdir().unwrap();
+        web_extension(app.path(), "html", "1.0.0", "html", false);
+        web_extension(support.path(), "html", "1.1.0", "html", true);
+        let (slots, installed, errors) =
+            load_all(support.path(), Some(app.path()), &HashSet::new());
+        assert_eq!(installed.len(), 1);
+        assert!(installed[0].bundled && installed[0].version == "1.0.0");
+        assert_eq!(slots.len(), 1);
+        assert!(errors["html"].contains("missing.html"));
+    }
+
+    #[test]
+    fn with_no_support_folder_and_no_network_the_bundled_extensions_load() {
+        let support = tempfile::tempdir().unwrap();
+        let app = tempfile::tempdir().unwrap();
+        web_extension(app.path(), "html", "1.0.0", "html", false);
+        let (slots, installed, _) = load_all(
+            &support.path().join("never-created"),
+            Some(app.path()),
+            &HashSet::new(),
+        );
+        assert_eq!(slots.len(), 1);
+        assert!(installed[0].bundled);
     }
 }

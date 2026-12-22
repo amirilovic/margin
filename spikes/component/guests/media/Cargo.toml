@@ -1,0 +1,18 @@
+[package]
+name = "media-guest"
+description = "Spike guest: layout and controls for the core's image and video elements"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.57"
+
+[profile.release]
+opt-level = 2
+strip = true

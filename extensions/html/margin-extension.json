@@ -1,0 +1,78 @@
+{
+  "id": "html",
+  "name": "HTML",
+  "version": "1.0.0",
+  "type": "web",
+  "marginApi": 2,
+  "bundled": true,
+  "description": "A rendered page you can click, edit in place and ask the agent about.",
+  "web": {
+    "entry": "index.html",
+    "inspector": "inspector.js"
+  },
+  "permissions": [],
+  "contributes": {
+    "fileEditors": [
+      {
+        "id": "editor",
+        "label": "HTML",
+        "selector": [
+          "*.html",
+          "*.htm"
+        ],
+        "default": true,
+        "text": true,
+        "tools": "tools.json",
+        "create": []
+      }
+    ],
+    "languages": [
+      {
+        "id": "html",
+        "label": "HTML",
+        "selector": [
+          "*.html",
+          "*.htm"
+        ],
+        "grammar": "grammars/html.wasm",
+        "highlights": "queries/html/highlights.scm",
+        "injections": "queries/html/injections.scm",
+        "injects": [
+          "javascript",
+          "css"
+        ]
+      },
+      {
+        "id": "css",
+        "label": "CSS",
+        "selector": [
+          "*.css"
+        ],
+        "grammar": "grammars/css.wasm",
+        "highlights": "queries/css/highlights.scm"
+      },
+      {
+        "id": "javascript",
+        "label": "JavaScript",
+        "selector": [
+          "*.js",
+          "*.mjs",
+          "*.cjs",
+          "*.jsx"
+        ],
+        "grammar": "grammars/javascript.wasm",
+        "highlights": "queries/javascript/highlights.scm",
+        "injections": "queries/javascript/injections.scm",
+        "locals": "queries/javascript/locals.scm",
+        "injects": [
+          "json",
+          "css",
+          "html",
+          "typescript",
+          "javascript",
+          "tsx"
+        ]
+      }
+    ]
+  }
+}

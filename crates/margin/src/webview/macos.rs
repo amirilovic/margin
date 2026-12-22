@@ -3,8 +3,8 @@
 //! folder, snapshots, page zoom) go to WebKit directly.
 
 use std::cell::RefCell;
-use std::path::Path;
 use std::ptr::NonNull;
+use std::rc::Rc;
 
 use anyhow::{Context as _, Result, anyhow};
 use block2::RcBlock;
@@ -14,34 +14,69 @@ use objc2::rc::Retained;
 use objc2::runtime::{NSObject, ProtocolObject};
 use objc2::{DeclaredClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
-use objc2_foundation::{NSDictionary, NSError, NSObjectProtocol, NSString, NSURL};
+use objc2_foundation::{NSDictionary, NSError, NSObjectProtocol, NSString};
 use objc2_web_kit::{
-    WKContentWorld, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
+    WKContentWorld, WKFrameInfo, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
     WKNavigationDelegate, WKNavigationType, WKScriptMessage, WKScriptMessageHandler,
     WKSnapshotConfiguration, WKUserContentController, WKUserScript, WKUserScriptInjectionTime,
     WKWebView,
 };
 use wry::{NewWindowResponse, WebViewBuilder, WebViewExtMacOS as _};
 
-use super::{Navigation, Target, WebEvent};
+use super::{Navigation, Target, WebEvent, WebViewConfig};
 
-/// The name of Margin's message handler: Margin's script posts with
+/// The name of Margin's message handler: scripts post with
 /// `window.webkit.messageHandlers.margin.postMessage(text)`. wry's own `ipc` handler is not
-/// used, because it drops messages from `file://` pages (it parses the page URL with `http`,
-/// which refuses a URL without a host).
+/// used, because it drops messages from custom-scheme pages and does not say which frame a
+/// message came from. The handler exists in two content worlds, and each checks the frame:
+///
+/// - In the page's world a message counts only from the main frame, from the extension's
+///   scheme and host. The user's frame is in the same world and can see the handler, and its
+///   posts are dropped.
+/// - In the inspector's world a message counts only from a frame that is not the main frame
+///   and was loaded from the user scheme.
 const HANDLER: &str = "margin";
 
-/// Margin's script and its message handler live in a content world of their own. It shares the
-/// page's DOM but not its JavaScript, so the page's scripts see neither the handler nor the
-/// script's functions and cannot post to Margin.
-const WORLD: &str = "margin";
+/// The inspector's content world. It shares the frame's DOM but not its JavaScript, so the
+/// user's scripts see neither the handler nor the inspector's functions.
+const WORLD: &str = "margin-inspector";
 
-/// The function the init script gets to post a message with.
-pub(super) const POST_JS: &str =
-    "function(m){window.webkit.messageHandlers.margin.postMessage(String(m))}";
+/// The function the scripts get to post a message with.
+const POST_JS: &str = "function(m){window.webkit.messageHandlers.margin.postMessage(String(m))}";
+
+/// Which frames a message handler accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Accept {
+    /// The main frame, served by the extension's scheme and this host.
+    PageFrom,
+    /// A subframe served by the user scheme.
+    UserFrame,
+}
+
+/// What a frame is, as far as the bridge cares.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Origin {
+    pub main_frame: bool,
+    pub scheme: String,
+    pub host: String,
+}
+
+/// Whether a message from `origin` may reach Margin through a handler of kind `accept`.
+fn accepts(accept: Accept, host: &str, origin: &Origin) -> bool {
+    match accept {
+        Accept::PageFrom => {
+            origin.main_frame && origin.scheme == super::EXT_SCHEME && origin.host == host
+        }
+        Accept::UserFrame => !origin.main_frame && origin.scheme == super::USER_SCHEME,
+    }
+}
 
 struct HandlerIvars {
     events: UnboundedSender<WebEvent>,
+    accept: Accept,
+    host: String,
+    /// Where the inspector's frame is kept, so Margin can run script in it.
+    frame: Rc<RefCell<Option<Retained<WKFrameInfo>>>>,
 }
 
 define_class!(
@@ -57,20 +92,67 @@ define_class!(
         #[unsafe(method(userContentController:didReceiveScriptMessage:))]
         fn did_receive(&self, _controller: &WKUserContentController, message: &WKScriptMessage) {
             // SAFETY: WebKit calls this on the main thread with a live message.
-            let body = unsafe { message.body() };
+            let (body, frame) = unsafe { (message.body(), message.frameInfo()) };
+            let origin = origin_of(&frame);
+            let ivars = self.ivars();
+            if !accepts(ivars.accept, &ivars.host, &origin) {
+                log::warn!(
+                    "a bridge message from {}://{} (main frame: {}) was dropped",
+                    origin.scheme,
+                    origin.host,
+                    origin.main_frame
+                );
+                return;
+            }
             if let Ok(text) = body.downcast::<NSString>() {
-                let _ = self
-                    .ivars()
-                    .events
-                    .unbounded_send(WebEvent::Message(text.to_string()));
+                let event = match ivars.accept {
+                    Accept::PageFrom => WebEvent::Page(text.to_string()),
+                    Accept::UserFrame => {
+                        *ivars.frame.borrow_mut() = Some(frame);
+                        WebEvent::Inspector(text.to_string())
+                    }
+                };
+                let _ = ivars.events.unbounded_send(event);
             }
         }
     }
 );
 
+/// The frame's scheme and host from the URL it was loaded from.
+fn origin_of(frame: &WKFrameInfo) -> Origin {
+    // SAFETY: called on the main thread with a live frame.
+    unsafe {
+        let url = frame.request().URL();
+        Origin {
+            main_frame: frame.isMainFrame(),
+            scheme: url
+                .as_ref()
+                .and_then(|u| u.scheme())
+                .map(|s| s.to_string().to_ascii_lowercase())
+                .unwrap_or_default(),
+            host: url
+                .as_ref()
+                .and_then(|u| u.host())
+                .map(|h| h.to_string().to_ascii_lowercase())
+                .unwrap_or_default(),
+        }
+    }
+}
+
 impl MessageHandler {
-    fn new(events: UnboundedSender<WebEvent>, mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(HandlerIvars { events });
+    fn new(
+        events: UnboundedSender<WebEvent>,
+        accept: Accept,
+        host: String,
+        frame: Rc<RefCell<Option<Retained<WKFrameInfo>>>>,
+        mtm: MainThreadMarker,
+    ) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(HandlerIvars {
+            events,
+            accept,
+            host,
+            frame,
+        });
         // SAFETY: NSObject's init on a freshly allocated object.
         unsafe { msg_send![super(this), init] }
     }
@@ -125,6 +207,11 @@ define_class!(
             } else {
                 WKNavigationActionPolicy::Cancel
             },));
+        }
+
+        #[unsafe(method(webViewWebContentProcessDidTerminate:))]
+        fn content_process_terminated(&self, _web_view: &WKWebView) {
+            let _ = self.ivars().events.unbounded_send(WebEvent::Crashed);
         }
 
         #[unsafe(method(webView:didCommitNavigation:))]
@@ -184,23 +271,31 @@ impl NavigationDelegate {
 
 pub(super) struct Inner {
     /// Owns the web view and its handlers; dropping it removes the view.
-    _wry: wry::WebView,
+    wry: wry::WebView,
     web: Retained<WKWebView>,
-    /// Holds Margin's message handler, which it retains until it is removed on drop.
+    /// Holds Margin's message handlers, which it retains until they are removed on drop.
     controller: Retained<WKUserContentController>,
     world: Retained<WKContentWorld>,
+    page_world: Retained<WKContentWorld>,
+    /// The user's frame the inspector last posted from.
+    user_frame: Rc<RefCell<Option<Retained<WKFrameInfo>>>>,
     /// The web view holds its navigation delegate weakly; this keeps it alive.
     _navigation: Retained<NavigationDelegate>,
 }
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        // SAFETY: main thread (the web view is main-thread only); the name was added in `new`.
+        // SAFETY: main thread (the web view is main-thread only); the names were added in `new`.
         unsafe {
             self.controller
                 .removeScriptMessageHandlerForName_contentWorld(
                     &NSString::from_str(HANDLER),
                     &self.world,
+                );
+            self.controller
+                .removeScriptMessageHandlerForName_contentWorld(
+                    &NSString::from_str(HANDLER),
+                    &self.page_world,
                 );
         }
     }
@@ -208,15 +303,22 @@ impl Drop for Inner {
 
 impl Inner {
     pub(super) fn new(
-        init_script: &str,
+        config: WebViewConfig,
         decide: Box<dyn Fn(&Navigation) -> bool>,
         events: UnboundedSender<WebEvent>,
         window: &mut Window,
         cx: &mut App,
     ) -> Result<(Self, NativeView)> {
         let mtm = MainThreadMarker::new().context("the web view needs the main thread")?;
-        let messages = events.clone();
+        let ext = config.ext.clone();
+        let user = config.user.clone();
         let built = WebViewBuilder::new()
+            .with_custom_protocol(super::EXT_SCHEME.to_string(), move |_, request| {
+                ext(&request)
+            })
+            .with_custom_protocol(super::USER_SCHEME.to_string(), move |_, request| {
+                user(&request)
+            })
             // The navigation delegate below already refused it; never a second web view.
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
             .with_accept_first_mouse(true)
@@ -225,29 +327,62 @@ impl Inner {
             .build_as_child(&*window)
             .map_err(|err| anyhow!("creating the web view: {err}"))?;
         let web: Retained<WKWebView> = Retained::into_super(built.webview());
-        let navigation = NavigationDelegate::new(decide, events, mtm);
+        let navigation = NavigationDelegate::new(decide, events.clone(), mtm);
         // SAFETY: main thread; `navigation` lives as long as `Inner`, which owns the web view.
         unsafe { web.setNavigationDelegate(Some(ProtocolObject::from_ref(&*navigation))) };
         let controller = built.manager();
-        let handler = MessageHandler::new(messages, mtm);
-        // SAFETY: main thread; the controller retains the handler until `Drop` removes it, and
-        // the script and the handler are in the same world.
-        let world = unsafe {
+        let user_frame: Rc<RefCell<Option<Retained<WKFrameInfo>>>> = Rc::default();
+        let page_handler = MessageHandler::new(
+            events.clone(),
+            Accept::PageFrom,
+            config.host.clone(),
+            Rc::default(),
+            mtm,
+        );
+        let inspector_handler = MessageHandler::new(
+            events,
+            Accept::UserFrame,
+            config.host.clone(),
+            user_frame.clone(),
+            mtm,
+        );
+        // SAFETY: main thread; the controller retains the handlers until `Drop` removes them,
+        // and each script and its handler are in the same world.
+        let (world, page_world) = unsafe {
             let world = WKContentWorld::worldWithName(&NSString::from_str(WORLD), mtm);
-            let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
-                WKUserScript::alloc(mtm),
-                &NSString::from_str(init_script),
-                WKUserScriptInjectionTime::AtDocumentStart,
-                true,
-                &world,
+            let page_world = WKContentWorld::pageWorld(mtm);
+            let page_script = format!(
+                "(function(__marginPost){{{}\n}})({POST_JS});",
+                config.page_script
             );
-            controller.addUserScript(&script);
+            let inspector_script = format!(
+                "(function(__marginPost){{{}\n}})({POST_JS});",
+                config.inspector_script
+            );
+            let add = |source: &str, main_only: bool, world: &WKContentWorld| {
+                let script =
+                    WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+                        WKUserScript::alloc(mtm),
+                        &NSString::from_str(source),
+                        WKUserScriptInjectionTime::AtDocumentStart,
+                        main_only,
+                        world,
+                    );
+                controller.addUserScript(&script);
+            };
+            add(&page_script, true, &page_world);
+            add(&inspector_script, false, &world);
             controller.addScriptMessageHandler_contentWorld_name(
-                ProtocolObject::from_ref(&*handler),
+                ProtocolObject::from_ref(&*page_handler),
+                &page_world,
+                &NSString::from_str(HANDLER),
+            );
+            controller.addScriptMessageHandler_contentWorld_name(
+                ProtocolObject::from_ref(&*inspector_handler),
                 &world,
                 &NSString::from_str(HANDLER),
             );
-            world
+            (world, page_world)
         };
         // GPUI's native view takes the web view out of the view wry put it in and composites it
         // beneath GPUI's content.
@@ -256,42 +391,46 @@ impl Inner {
         let native = unsafe { NativeView::new(view, window, cx) }?;
         Ok((
             Self {
-                _wry: built,
+                wry: built,
                 web,
                 controller,
                 world,
+                page_world,
+                user_frame,
                 _navigation: navigation,
             },
             native,
         ))
     }
 
-    pub(super) fn load_file(&self, path: &Path) {
-        let (url, folder) = urls(path);
-        // SAFETY: both URLs are file URLs, and this runs on the main thread.
-        unsafe {
-            self.web.loadFileURL_allowingReadAccessToURL(&url, &folder);
+    pub(super) fn load_url(&self, url: &str) {
+        if let Err(err) = self.wry.load_url(url) {
+            log::warn!("loading {url}: {err}");
         }
     }
 
-    pub(super) fn load_html(&self, html: &str, path: Option<&Path>) {
-        let url = path.map(|path| urls(path).0);
-        // WebKit grants read access to a file base URL's folder for an HTML string.
-        // SAFETY: main thread; the string and URL are live.
-        unsafe {
-            self.web
-                .loadHTMLString_baseURL(&NSString::from_str(html), url.as_deref());
-        }
-    }
-
-    pub(super) fn eval(&self, js: &str) {
-        // In Margin's own world, where its script is; the page's scripts are not.
-        // SAFETY: main thread; no completion handler.
+    pub(super) fn eval_page(&self, js: &str) {
+        // SAFETY: main thread; the main frame (no frame given), no completion handler.
         unsafe {
             self.web
                 .evaluateJavaScript_inFrame_inContentWorld_completionHandler(
                     &NSString::from_str(js),
                     None,
+                    &self.page_world,
+                    None,
+                );
+        }
+    }
+
+    pub(super) fn eval_inspector(&self, js: &str) {
+        let frame = self.user_frame.borrow();
+        let Some(frame) = frame.as_ref() else { return };
+        // SAFETY: main thread; the frame came from a message of the inspector's world.
+        unsafe {
+            self.web
+                .evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                    &NSString::from_str(js),
+                    Some(frame),
                     &self.world,
                     None,
                 );
@@ -338,14 +477,6 @@ impl Inner {
     }
 }
 
-fn urls(path: &Path) -> (Retained<NSURL>, Retained<NSURL>) {
-    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
-    let folder = path.parent().unwrap_or(Path::new("/"));
-    let folder =
-        NSURL::fileURLWithPath_isDirectory(&NSString::from_str(&folder.to_string_lossy()), true);
-    (url, folder)
-}
-
 fn png_of(image: &NSImage) -> Result<Vec<u8>> {
     let tiff = image
         .TIFFRepresentation()
@@ -357,4 +488,79 @@ fn png_of(image: &NSImage) -> Result<Vec<u8>> {
     }
     .context("the snapshot could not be encoded as PNG")?;
     Ok(png.to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn origin(main_frame: bool, scheme: &str, host: &str) -> Origin {
+        Origin {
+            main_frame,
+            scheme: scheme.into(),
+            host: host.into(),
+        }
+    }
+
+    #[test]
+    fn the_page_bridge_takes_only_the_main_frame_of_the_extension() {
+        let ok = origin(true, "margin-ext", "html");
+        assert!(accepts(Accept::PageFrom, "html", &ok));
+        // The user's frame sees the same handler in the page's world, and is refused.
+        assert!(!accepts(
+            Accept::PageFrom,
+            "html",
+            &origin(false, "margin-user", "d")
+        ));
+        assert!(!accepts(
+            Accept::PageFrom,
+            "html",
+            &origin(false, "margin-ext", "html")
+        ));
+        // Another extension's page, a web page and a file are not this extension.
+        assert!(!accepts(
+            Accept::PageFrom,
+            "html",
+            &origin(true, "margin-ext", "other")
+        ));
+        assert!(!accepts(
+            Accept::PageFrom,
+            "html",
+            &origin(true, "https", "html")
+        ));
+        assert!(!accepts(
+            Accept::PageFrom,
+            "html",
+            &origin(true, "file", "")
+        ));
+        assert!(!accepts(
+            Accept::PageFrom,
+            "html",
+            &origin(true, "margin-user", "html")
+        ));
+    }
+
+    #[test]
+    fn the_inspector_bridge_takes_only_the_users_frame() {
+        assert!(accepts(
+            Accept::UserFrame,
+            "html",
+            &origin(false, "margin-user", "d")
+        ));
+        assert!(!accepts(
+            Accept::UserFrame,
+            "html",
+            &origin(true, "margin-user", "d")
+        ));
+        assert!(!accepts(
+            Accept::UserFrame,
+            "html",
+            &origin(false, "margin-ext", "html")
+        ));
+        assert!(!accepts(
+            Accept::UserFrame,
+            "html",
+            &origin(false, "https", "x")
+        ));
+    }
 }

@@ -44,6 +44,25 @@ impl MarginWindow {
     pub(super) fn restart_outdated_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for ix in 0..self.tabs.len() {
             let tab = &self.tabs[ix];
+            // A Markdown tab runs its guest in the text editor. The core holds the text, the
+            // selection and the undo history, so a new version starts on them at once.
+            if let TabEditor::Text(editor) = &tab.editor {
+                let Some(markdown) = editor.read(cx).markdown_view().cloned() else {
+                    continue;
+                };
+                let Some(path) = tab.path.clone() else {
+                    continue;
+                };
+                let running = markdown.read(cx).guest_version().map(str::to_string);
+                let current = ExtensionHost::blocks_editor_for(&path, cx)
+                    .and_then(|e| crate::editors::markdown::BlocksEnv::from_editor(&e));
+                if let Some(env) = current
+                    && running.as_deref() != Some(env.env.version.as_str())
+                {
+                    markdown.update(cx, |md, cx| md.set_guest(env, window, cx));
+                }
+                continue;
+            }
             let TabEditor::Extension(view) = &tab.editor else {
                 continue;
             };

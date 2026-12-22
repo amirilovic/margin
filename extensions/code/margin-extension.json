@@ -1,0 +1,158 @@
+{
+  "id": "code",
+  "name": "Code",
+  "version": "1.0.0",
+  "type": "component",
+  "marginApi": 2,
+  "bundled": true,
+  "description": "Source files with syntax highlighting for Rust, TOML, JSON, TypeScript, Python and shell.",
+  "permissions": [],
+  "contributes": {
+    "fileEditors": [
+      {
+        "id": "editor",
+        "label": "Code",
+        "selector": [
+          "*.rs",
+          "*.toml",
+          "Cargo.lock",
+          "*.json",
+          "*.jsonc",
+          "*.js",
+          "*.mjs",
+          "*.cjs",
+          "*.jsx",
+          "*.ts",
+          "*.mts",
+          "*.cts",
+          "*.tsx",
+          "*.py",
+          "*.pyi",
+          "*.css",
+          "*.sh",
+          "*.bash",
+          "*.zsh",
+          ".bashrc",
+          ".zshrc",
+          ".profile",
+          ".bash_profile"
+        ],
+        "default": true,
+        "text": true
+      }
+    ],
+    "languages": [
+      {
+        "id": "rust",
+        "label": "Rust",
+        "selector": [
+          "*.rs"
+        ],
+        "grammar": "grammars/rust.wasm",
+        "highlights": "queries/rust/highlights.scm",
+        "injections": "queries/rust/injections.scm",
+        "injects": [
+          "rust"
+        ]
+      },
+      {
+        "id": "toml",
+        "label": "TOML",
+        "selector": [
+          "*.toml",
+          "Cargo.lock"
+        ],
+        "grammar": "grammars/toml.wasm",
+        "highlights": "queries/toml/highlights.scm"
+      },
+      {
+        "id": "json",
+        "label": "JSON",
+        "selector": [
+          "*.json",
+          "*.jsonc"
+        ]
+      },
+      {
+        "id": "typescript",
+        "label": "TypeScript",
+        "selector": [
+          "*.ts",
+          "*.mts",
+          "*.cts"
+        ],
+        "grammar": "grammars/typescript.wasm",
+        "highlights": "queries/typescript/highlights.scm",
+        "injections": "queries/typescript/injections.scm",
+        "locals": "queries/typescript/locals.scm",
+        "injects": [
+          "json",
+          "css",
+          "html",
+          "typescript",
+          "javascript",
+          "tsx"
+        ]
+      },
+      {
+        "id": "tsx",
+        "label": "TSX",
+        "selector": [
+          "*.tsx"
+        ],
+        "grammar": "grammars/tsx.wasm",
+        "highlights": "queries/tsx/highlights.scm",
+        "injections": "queries/tsx/injections.scm",
+        "locals": "queries/tsx/locals.scm"
+      },
+      {
+        "id": "python",
+        "label": "Python",
+        "selector": [
+          "*.py",
+          "*.pyi"
+        ],
+        "grammar": "grammars/python.wasm",
+        "highlights": "queries/python/highlights.scm"
+      },
+      {
+        "id": "bash",
+        "label": "Shell",
+        "selector": [
+          "*.sh",
+          "*.bash",
+          "*.zsh",
+          ".bashrc",
+          ".zshrc",
+          ".profile",
+          ".bash_profile"
+        ],
+        "grammar": "grammars/bash.wasm",
+        "highlights": "queries/bash/highlights.scm"
+      },
+      {
+        "id": "markdown",
+        "label": "Markdown",
+        "selector": [
+          "*.md",
+          "*.markdown"
+        ],
+        "grammar": "grammars/markdown.wasm",
+        "highlights": "queries/markdown/highlights.scm",
+        "injections": "queries/markdown/injections.scm",
+        "injects": [
+          "markdown_inline",
+          "html",
+          "toml"
+        ]
+      },
+      {
+        "id": "markdown_inline",
+        "label": "Markdown inline",
+        "selector": [],
+        "grammar": "grammars/markdown_inline.wasm",
+        "highlights": "queries/markdown_inline/highlights.scm"
+      }
+    ]
+  }
+}

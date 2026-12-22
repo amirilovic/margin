@@ -1,0 +1,10 @@
+{
+  "tools": [
+    {
+      "name": "render_page",
+      "description": "A PNG of the page as it renders now, with the text as it is.",
+      "annotations": { "readOnlyHint": true, "margin": { "snapshot": true } },
+      "inputSchema": { "type": "object", "properties": {} }
+    }
+  ]
+}

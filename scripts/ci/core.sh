@@ -8,4 +8,12 @@ cd "$ROOT"
 buildslot -- cargo fmt --check
 buildslot -- cargo clippy --locked --workspace --all-targets -- -D warnings
 buildslot -- cargo test --locked --workspace
+# The real bundled extensions against the host: build each one's files, then run the contract
+# target on it. The core's own tests never read extensions/.
+for manifest in extensions/*/margin-extension.json; do
+  dir=$(dirname "$manifest")
+  [ "$(jq -r '.bundled // false' "$manifest")" = true ] || continue
+  [ -x "$dir/build.sh" ] && "$dir/build.sh"
+  MARGIN_EXTENSION_DIR="$ROOT/$dir" buildslot -- cargo test --locked -p margin --test extension_contract
+done
 buildslot -- cargo build --locked -p margin --bin margin

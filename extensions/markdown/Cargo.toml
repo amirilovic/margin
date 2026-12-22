@@ -1,0 +1,34 @@
+[package]
+name = "markdown-guest"
+description = "The Markdown extension: block parser, in-place editing rules, tables and paste, behind the margin:ext blocks interface"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+# Its own workspace and lock, like every extension.
+[workspace]
+
+[dependencies]
+margin-blocks = { path = "../../crates/margin-blocks" }
+pulldown-cmark = { version = "0.13", default-features = false }
+unicode-segmentation = "1"
+html5ever = "0.27"
+markup5ever_rcdom = "0.3"
+merman = { version = "0.13.1", default-features = false, features = ["core-diagrams", "svg", "layout-shoal", "native-compact", "parity-svg"], optional = true }
+
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+
+# Only the WebAssembly build has bindings.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wit-bindgen = "0.57"
+
+[features]
+# The diagram renderer, built as its own module (`mermaid.wasm`) apart from the editor.
+mermaid = ["dep:merman", "dep:serde", "dep:serde_json"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

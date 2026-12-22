@@ -49,7 +49,9 @@ fn dialog(
 }
 
 #[gpui::test]
-fn installed_extensions_come_first_then_the_catalog_then_built_ins(cx: &mut TestAppContext) {
+fn installed_extensions_come_first_then_the_included_editors_then_the_catalog(
+    cx: &mut TestAppContext,
+) {
     let f = Fixture::new();
     setup(cx, &f);
     let installs = f.home.join("extensions");
@@ -78,6 +80,11 @@ fn installed_extensions_come_first_then_the_catalog_then_built_ins(cx: &mut Test
         [
             ("figcraft".to_string(), true),
             ("wordcraft".to_string(), true),
+            ("markdown".to_string(), true),
+            ("html".to_string(), true),
+            ("code".to_string(), true),
+            ("plain".to_string(), true),
+            ("media".to_string(), true),
             ("deckcraft".to_string(), false),
             ("gridcraft".to_string(), false),
             ("pdfcraft".to_string(), false),
@@ -85,8 +92,18 @@ fn installed_extensions_come_first_then_the_catalog_then_built_ins(cx: &mut Test
     );
     // Installed rows show their size on disk, the others their download size, and each its
     // file types.
-    assert!(rows.iter().all(|r| r.size.is_some_and(|s| s > 0)));
+    assert!(
+        rows.iter()
+            .filter(|r| !r.core)
+            .all(|r| r.size.is_some_and(|s| s > 0))
+    );
     assert_eq!(rows[1].types, ["docx"]);
+    // The editors still in the core are listed as included, with no actions.
+    assert!(
+        rows.iter()
+            .filter(|r| r.core)
+            .all(|r| r.included && r.update.is_none())
+    );
     assert!(rows.iter().all(|r| r.update.is_none()));
 }
 
@@ -258,7 +275,7 @@ fn removing_an_extension_a_tab_uses_asks_first(cx: &mut TestAppContext) {
     assert!(!installs.join("gridcraft").exists());
     assert_eq!(editor_kinds(&view, cx), ["install gridcraft"]);
     let rows = cx.update(|_, cx| crate::settings_view::extension_rows(cx));
-    assert!(!rows[0].installed);
+    assert!(rows.iter().any(|r| r.id == "gridcraft" && !r.installed));
 }
 
 #[gpui::test]
@@ -327,4 +344,65 @@ fn opens_with_chooses_the_editor_for_new_tabs(cx: &mut TestAppContext) {
             .any(|r| r.ext == "docx")
     });
     assert!(!docx);
+}
+
+/// A web extension that ships in the app, laid out as `<dir>/<id>/<version>`.
+fn bundled_extension(dir: &Path, id: &str, version: &str, ext: &str) {
+    let folder = dir.join(id).join(version);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("index.html"), b"<html></html>").unwrap();
+    std::fs::write(
+        folder.join(crate::extensions::manifest::MANIFEST),
+        format!(
+            r#"{{"id":"{id}","name":"Notes","version":"{version}","type":"web","marginApi":2,
+            "web":{{"entry":"index.html"}},
+            "contributes":{{"fileEditors":[{{"id":"editor","label":"Notes","selector":["*.{ext}"],"text":true}}]}}}}"#
+        ),
+    )
+    .unwrap();
+}
+
+#[gpui::test]
+fn a_bundled_default_shows_as_included_with_no_remove_and_replaces_the_core_row(
+    cx: &mut TestAppContext,
+) {
+    let f = Fixture::new();
+    setup(cx, &f);
+    let installs = f.home.join("extensions");
+    let app = f.dir.path().join("app-extensions");
+    // The id of an editor that is still in the core, so the core row gives way to it.
+    bundled_extension(&app, "html", "1.0.0", "html");
+    // No catalog, as with no network.
+    cx.update(|cx| {
+        ExtensionHost::init_installed_with_bundled_for_tests(
+            Catalog::default(),
+            installs.clone(),
+            Some(app.clone()),
+            cx,
+        )
+    });
+    let (view, cx, _tx) = open(cx, &f.home, Vec::new());
+    let _dialog = dialog(&view, cx);
+    let rows = cx.update(|_, cx| crate::settings_view::extension_rows(cx));
+    let html: Vec<_> = rows.iter().filter(|r| r.id == "html").collect();
+    assert_eq!(
+        html.len(),
+        1,
+        "one row for html, not a core row and an extension row"
+    );
+    assert!(html[0].included && html[0].installed && !html[0].core);
+    assert_eq!(html[0].version, "1.0.0");
+    // Remove is refused for a bundled version.
+    let removed = cx.update(|_, cx| ExtensionHost::remove("html", cx));
+    assert!(
+        removed
+            .unwrap_err()
+            .to_string()
+            .contains("can't be removed")
+    );
+    // No separate "Built in" list: every row is in the one list.
+    assert!(
+        rows.iter()
+            .any(|r| r.id == "markdown" && r.core && r.included)
+    );
 }

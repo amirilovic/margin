@@ -660,8 +660,17 @@ impl MarginWindow {
                     .as_ref()
                     .and_then(|p| p.parent())
                     .map(Path::to_path_buf);
+                let web = path
+                    .as_ref()
+                    .filter(|_| kind == TextKind::Html)
+                    .and_then(|p| ExtensionHost::web_editor_for(p, cx));
+                // A new untitled Markdown tab has no path yet; it is a `.md` file in waiting.
+                let blocks = (kind == TextKind::Markdown)
+                    .then(|| path.clone().unwrap_or_else(|| PathBuf::from("untitled.md")))
+                    .and_then(|p| ExtensionHost::blocks_editor_for(&p, cx));
                 let editor = cx.new(|cx| {
-                    let mut editor = TextEditor::new(kind, text, window, cx);
+                    let mut editor =
+                        TextEditor::with_extensions(kind, text, web, blocks, window, cx);
                     editor.set_dir(dir, cx);
                     editor.set_path(path.clone(), cx);
                     if source {
@@ -711,6 +720,7 @@ impl MarginWindow {
                 Some(file) => {
                     let file = file.clone();
                     let preview = cx.new(|cx| MediaPreview::new(file, kind, cx));
+                    crate::preview::bar::attach(&preview, cx);
                     (TabEditor::Preview(preview), None)
                 }
                 None => (TabEditor::Unsupported, None),
@@ -2926,6 +2936,8 @@ mod tests {
             executable: f.dir.path().join("missing"),
             tools: Vec::new(),
             create: Vec::new(),
+
+            ..Default::default()
         };
         cx.update(|cx| ExtensionHost::init_with(vec![editor], cx));
         let home = f.home.clone();
@@ -2991,6 +3003,8 @@ mod tests {
             executable: f.dir.path().join("missing"),
             tools: Vec::new(),
             create: Vec::new(),
+
+            ..Default::default()
         };
         cx.update(|cx| ExtensionHost::init_with(vec![editor], cx));
         let (view, cx, _tx) = open(cx, &f.home, vec![board]);
@@ -3101,6 +3115,12 @@ mod tests {
     #[gpui::test]
     fn picks_editors_and_focuses_open_files(cx: &mut TestAppContext) {
         init(cx);
+        // A Code extension gives .rs its language.
+        let code = crate::extensions::manifest::load_extension(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/extensions/code"),
+        )
+        .unwrap();
+        cx.update(|cx| ExtensionHost::init_with(code, cx));
         let f = Fixture::new();
         let md = f.file("notes.md", b"# Notes\n");
         let rs = f.file("lib.rs", b"fn main() {}\n");
@@ -3145,9 +3165,30 @@ mod tests {
     }
 
     #[gpui::test]
-    fn html_opens_in_the_html_editor_and_edits_only_the_element(cx: &mut TestAppContext) {
+    fn html_opens_in_its_web_extension_and_the_core_applies_only_the_pages_bytes(
+        cx: &mut TestAppContext,
+    ) {
         init(cx);
         let f = Fixture::new();
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/extensions/html");
+        let app = f.dir.path().join("app-extensions");
+        let target = app.join("html/1.0.0");
+        std::fs::create_dir_all(&target).unwrap();
+        for entry in std::fs::read_dir(&source).unwrap() {
+            let entry = entry.unwrap();
+            if entry.path().is_file() {
+                std::fs::copy(entry.path(), target.join(entry.file_name())).unwrap();
+            }
+        }
+        let installs = f.home.join("extensions");
+        cx.update(|cx| {
+            ExtensionHost::init_installed_with_bundled_for_tests(
+                crate::extensions::catalog::Catalog::default(),
+                installs,
+                Some(app),
+                cx,
+            )
+        });
         let page = "\u{feff}<!doctype html>\r\n<html>\r\n<body>\r\n  <h1>Coffee</h1>\r\n  <p class=\"lede\">Pause or cancel\r\n    whenever you like.</p>\r\n  <p>Gone</p>\r\n</body>\r\n</html>\r\n";
         let html = f.file("index.html", page.as_bytes());
         let (view, cx, _tx) = open(cx, &f.home, vec![html]);
@@ -3161,36 +3202,43 @@ mod tests {
             assert!(!editor.can_render(cx));
             assert!(!editor.is_rendered());
         });
-        let html_view = editor.read_with(cx, |e, _| e.html().cloned()).unwrap();
+        let page_view = editor
+            .read_with(cx, |e, _| e.html().cloned())
+            .expect("the bundled html extension is the page");
         let text = |cx: &mut VisualTestContext| editor.read_with(cx, |e, cx| e.text(cx));
+        let send = |json: String, cx: &mut VisualTestContext| {
+            page_view.update_in(cx, |h, window, cx| h.receive(&json, window, cx))
+        };
+        let version = |cx: &mut VisualTestContext| page_view.read_with(cx, |h, _| h.version());
 
-        // A click on the paragraph selects its bytes in the source.
-        let lede = r#"[["html",1],["body",1],["p",1]]"#;
-        html_view.update_in(cx, |h, window, cx| {
-            h.receive(
-                &format!(
-                    r#"{{"t":"select","path":{lede},"label":"body > p.lede","selector":"p.lede"}}"#
-                ),
-                window,
-                cx,
-            )
-        });
+        // A selection in the page selects its bytes in the source.
         let start = page.find("<p class").unwrap();
         let end = page.find("</p>").unwrap() + 4;
-        html_view.read_with(cx, |h, _| {
-            assert_eq!(h.selection().unwrap().range, Some(start..end));
+        send(
+            format!(
+                r#"{{"t":"selection","range":[{start},{end}],"label":"body > p.lede","address":"p.lede"}}"#
+            ),
+            cx,
+        );
+        page_view.read_with(cx, |h, _| {
+            let selection = h.selection().unwrap();
+            assert_eq!(selection.range, Some(start..end));
+            assert_eq!(selection.address.as_deref(), Some("p.lede"));
+        });
+        editor.read_with(cx, |e, cx| {
+            assert_eq!(e.state().read(cx).selected_range(), start..end);
         });
 
-        // An in-place edit changes only that word; everything else stays byte for byte.
-        html_view.update_in(cx, |h, window, cx| {
-            h.receive(
-                &format!(r#"{{"t":"edit","path":{lede},"old":"Pause or cancel whenever you like.","new":"Pause, skip or cancel whenever you like."}}"#),
-                window,
-                cx,
-            )
-        });
+        // An in-place edit changes only those bytes; everything else stays byte for byte.
+        let from = page.find("Pause or").unwrap() + "Pause".len();
+        let v = version(cx);
+        send(
+            format!(r#"{{"t":"replace","base":{v},"range":[{from},{from}],"text":", skip"}}"#),
+            cx,
+        );
         assert_eq!(text(cx), page.replace("Pause or", "Pause, skip or"));
         assert!(active_dirty(&view, cx));
+        assert_eq!(version(cx), v + 1, "the page hears of its own edit");
 
         // ⌘Z puts it back as one step of the source's history, and ⇧⌘Z does it again.
         let undo = |redo: bool, cx: &mut VisualTestContext| {
@@ -3208,34 +3256,38 @@ mod tests {
         undo(true, cx);
         assert_eq!(text(cx), page.replace("Pause or", "Pause, skip or"));
 
-        // A delete whose element does not match the source (a script shifted the positions)
-        // changes nothing.
+        // An edit computed from an older text is refused: the page is handed the text again.
         let before = text(cx);
-        html_view.update_in(cx, |h, window, cx| {
-            h.receive(
-                r#"{"t":"delete","path":[["html",1],["body",1],["p",2]],"sig":{"tag":"div","id":"","class":""}}"#,
-                window,
-                cx,
-            )
-        });
+        send(
+            format!(r#"{{"t":"replace","base":{},"range":[0,3],"text":""}}"#, v),
+            cx,
+        );
+        assert_eq!(text(cx), before);
+        // So is one outside the text, or inside a character.
+        let v = version(cx);
+        send(
+            format!(r#"{{"t":"replace","base":{v},"range":[0,99999],"text":""}}"#),
+            cx,
+        );
+        send(
+            format!(r#"{{"t":"replace","base":{v},"range":[1,2],"text":""}}"#),
+            cx,
+        );
         assert_eq!(text(cx), before);
 
-        // Delete removes the second paragraph's whole line.
-        html_view.update_in(cx, |h, window, cx| {
-            h.receive(
-                r#"{"t":"delete","path":[["html",1],["body",1],["p",2]]}"#,
-                window,
-                cx,
-            )
-        });
-        let deleted = page
-            .replace("Pause or", "Pause, skip or")
-            .replace("  <p>Gone</p>\r\n", "");
-        assert_eq!(text(cx), deleted);
-
-        // The delete is one step too.
+        // A delete removes the second paragraph's whole line, as one step.
+        let line = "  <p>Gone</p>\r\n";
+        let at = before.find(line).unwrap();
+        send(
+            format!(
+                r#"{{"t":"replace","base":{v},"range":[{at},{}],"text":""}}"#,
+                at + line.len()
+            ),
+            cx,
+        );
+        assert_eq!(text(cx), before.replace(line, ""));
         undo(false, cx);
-        assert_eq!(text(cx), page.replace("Pause or", "Pause, skip or"));
+        assert_eq!(text(cx), before);
     }
 
     #[gpui::test]
@@ -3579,10 +3631,22 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// The Markdown extension of the core's tests: its manifest and a guest in plain Rust.
+    fn markdown_extension(cx: &mut TestAppContext) {
+        // The guest answers on a thread of its own.
+        cx.executor().allow_parking();
+        let md = crate::extensions::manifest::load_extension(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/extensions/markdown"),
+        )
+        .unwrap();
+        cx.update(|cx| ExtensionHost::init_with(md, cx));
+    }
+
     #[gpui::test]
-    fn markdown_opens_rendered_and_edits_in_place(cx: &mut TestAppContext) {
+    fn markdown_opens_rendered_and_toggles_to_the_source(cx: &mut TestAppContext) {
         use gpui_component::input;
         init(cx);
+        markdown_extension(cx);
         let f = Fixture::new();
         let md = f.file("notes.md", b"# Notes\n\nFirst.\n");
         let (view, cx, _tx) = open(cx, &f.home, vec![md.clone()]);
@@ -3597,43 +3661,30 @@ mod tests {
             .read_with(cx, |e, _| e.markdown_view().cloned())
             .unwrap();
         let text = |cx: &mut VisualTestContext| editor.read_with(cx, |e, cx| e.text(cx));
+        cx.run_until_parked();
+        // The guest read the text: the view has its blocks.
+        assert_eq!(markdown.read_with(cx, |md, _| md.doc().blocks.len()), 2);
 
-        // `### ` at the start of an empty paragraph makes a heading.
+        // Typing goes into the text at once, and undo takes it back.
         let end = text(cx).len();
         cx.update(|window, cx| {
             markdown.update(cx, |md, cx| {
                 md.select_source(end, end, window, cx);
-                md.type_for_capture("### Plan", window, cx);
+                md.type_for_capture("Plan", window, cx);
             })
         });
+        assert_eq!(text(cx), "# Notes\n\nFirst.\nPlan");
         cx.run_until_parked();
-        assert_eq!(text(cx), "# Notes\n\nFirst.\n\n### Plan");
-        let kinds: Vec<_> = markdown.read_with(cx, |md, _| {
-            md.doc().blocks.iter().map(|b| b.kind.clone()).collect()
-        });
-        assert_eq!(kinds[2], crate::editors::markdown::doc::Kind::Heading(3));
-
-        // ⌘Z takes back the typed word, then the sign's space.
         dispatch(input::Undo, cx);
-        assert_eq!(text(cx), "# Notes\n\nFirst.\n\n### ");
-        dispatch(input::Undo, cx);
-        assert_eq!(text(cx), "# Notes\n\nFirst.\n\n###");
+        assert_eq!(text(cx), "# Notes\n\nFirst.\n");
 
-        // Copy gives Markdown and Paste of Markdown gives blocks.
+        // Copy gives the text and Paste puts it back in.
         dispatch(input::SelectAll, cx);
         dispatch(crate::menus::Copy, cx);
         dispatch(input::MoveToEnd, cx);
         dispatch(input::Paste, cx);
-        let pasted = text(cx);
-        assert_eq!(pasted.matches("# Notes").count(), 2, "{pasted:?}");
-        let headings = markdown.read_with(cx, |md, _| {
-            md.doc()
-                .blocks
-                .iter()
-                .filter(|b| b.kind == crate::editors::markdown::doc::Kind::Heading(1))
-                .count()
-        });
-        assert_eq!(headings, 2);
+        cx.run_until_parked();
+        assert_eq!(text(cx).matches("# Notes").count(), 2, "{:?}", text(cx));
 
         // ⌥⌘U shows the source, and the choice is remembered for the file.
         assert!(available(&ToggleMarkdownSource, cx));
@@ -3652,199 +3703,69 @@ mod tests {
     }
 
     #[gpui::test]
-    fn mermaid_block_draws_and_edits_its_code(cx: &mut TestAppContext) {
-        use crate::editors::markdown::diagram::Outcome;
-        use gpui_component::input;
+    fn a_new_markdown_version_takes_over_an_open_tab_and_keeps_its_text(cx: &mut TestAppContext) {
         init(cx);
+        cx.executor().allow_parking();
         let f = Fixture::new();
-        let er = include_str!("editors/markdown/fixtures/mermaid-er.mmd");
-        let original = format!("Intro.\n\n```mermaid\n{er}```\n\nAfter.\n");
-        let md = f.file("model.md", original.as_bytes());
-        let (view, cx, _tx) = open(cx, &f.home, vec![md.clone()]);
-        let editor = view
-            .read_with(cx, |this, _| this.active_text_editor())
-            .unwrap();
-        let markdown = editor
-            .read_with(cx, |e, _| e.markdown_view().cloned())
-            .unwrap();
-        let text = |cx: &mut VisualTestContext| editor.read_with(cx, |e, cx| e.text(cx));
-        let result =
-            |cx: &mut VisualTestContext| cx.update(|_, cx| markdown.read(cx).diagram_result(1, cx));
-        let settle = |cx: &mut VisualTestContext| {
-            cx.executor()
-                .advance_clock(crate::editors::markdown::diagram::DEBOUNCE * 2);
-            cx.run_until_parked();
-            cx.update(|window, _| window.refresh());
-            cx.run_until_parked();
-        };
-        settle(cx);
-        assert!(matches!(result(cx), Some(Outcome::Drawn(_))));
-
-        // Code shows the source; changing `title` to `name` changes only that word.
-        cx.update(|window, cx| markdown.update(cx, |md, cx| md.toggle_diagram_code(1, window, cx)));
-        assert_eq!(
-            markdown.read_with(cx, |md, _| md.open_diagram_block()),
-            Some(1)
-        );
-        let at = original.find("varchar title").unwrap() + "varchar ".len();
-        cx.update(|window, cx| {
-            markdown.update(cx, |md, cx| {
-                md.select_source(at, at + "title".len(), window, cx);
-                md.type_for_capture("name", window, cx);
-            })
-        });
-        settle(cx);
-        let edited = original.replacen("varchar title", "varchar name", 1);
-        assert_eq!(text(cx), edited);
-        assert!(matches!(result(cx), Some(Outcome::Drawn(_))));
-        assert_eq!(
-            markdown.read_with(cx, |md, _| md.open_diagram_block()),
-            Some(1)
-        );
-
-        // An error keeps the source open and reports the parser's message.
-        let line = edited.find("erDiagram\n").unwrap() + "erDiagram\n".len();
-        cx.update(|window, cx| {
-            markdown.update(cx, |md, cx| {
-                md.select_source(line, line, window, cx);
-                md.type_for_capture("a ||--o{ : broken", window, cx);
-            })
-        });
-        settle(cx);
-        assert!(matches!(result(cx), Some(Outcome::Error(_))));
-
-        // Esc hides the source and selects the whole block.
-        dispatch(crate::editors::markdown::view::Escape, cx);
-        assert_eq!(
-            markdown.read_with(cx, |md, _| md.open_diagram_block()),
-            None
-        );
-        let block = markdown.read_with(cx, |md, _| md.doc().blocks[1].range.clone());
-        let selected = editor.read_with(cx, |e, cx| e.state().read(cx).selected_range());
-        assert_eq!(selected, block);
-
-        // Undo takes back the error word by word, then the edit: the exact bytes come back.
-        for _ in 0..6 {
-            if text(cx) == edited {
-                break;
+        // The same extension in two versions, as two installed folders.
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/extensions/markdown");
+        let load = |version: &str| {
+            let dir = f.dir.path().join("markdown").join(version);
+            std::fs::create_dir_all(&dir).unwrap();
+            for entry in std::fs::read_dir(&source).unwrap() {
+                let entry = entry.unwrap();
+                std::fs::copy(entry.path(), dir.join(entry.file_name())).unwrap();
             }
-            dispatch(input::Undo, cx);
-        }
-        assert_eq!(text(cx), edited);
-        dispatch(input::Undo, cx);
-        assert_eq!(text(cx), original);
-        settle(cx);
-        assert!(matches!(result(cx), Some(Outcome::Drawn(_))));
-
-        // Clicking elsewhere hides an open source.
-        cx.update(|window, cx| markdown.update(cx, |md, cx| md.toggle_diagram_code(1, window, cx)));
-        assert_eq!(
-            markdown.read_with(cx, |md, _| md.open_diagram_block()),
-            Some(1)
-        );
-        let end = original.len() - 1;
-        cx.update(|window, cx| {
-            markdown.update(cx, |md, cx| md.select_source(end, end, window, cx))
-        });
-        assert_eq!(
-            markdown.read_with(cx, |md, _| md.open_diagram_block()),
-            None
-        );
-    }
-
-    #[gpui::test]
-    fn mermaid_diagram_expands_into_a_dialog_with_zoom(cx: &mut TestAppContext) {
-        init(cx);
-        let f = Fixture::new();
-        let er = include_str!("editors/markdown/fixtures/mermaid-er.mmd");
-        let md = f.file(
-            "model.md",
-            format!("Intro.\n\n```mermaid\n{er}```\n").as_bytes(),
-        );
-        let (view, cx, _tx) = open(cx, &f.home, vec![md]);
-        let markdown = view
-            .read_with(cx, |this, _| this.active_text_editor())
-            .and_then(|e| e.read_with(cx, |e, _| e.markdown_view().cloned()))
-            .unwrap();
-        let settle = |cx: &mut VisualTestContext| {
-            cx.executor()
-                .advance_clock(std::time::Duration::from_millis(600));
-            cx.run_until_parked();
-            cx.update(|window, _| window.refresh());
-            cx.run_until_parked();
+            crate::extensions::manifest::load_extension(&dir).unwrap()
         };
-        settle(cx);
-        cx.update(|window, cx| markdown.update(cx, |md, cx| md.expand_diagram(1, window, cx)));
-        settle(cx);
-        let dialog = markdown
-            .read_with(cx, |md, _| md.diagram_dialog().cloned())
-            .unwrap();
-        let zoom = |cx: &mut VisualTestContext| dialog.read_with(cx, |d, _| d.zoom().unwrap());
-        let fit = zoom(cx);
-        assert!(fit > 0.1 && fit <= 8., "{fit}");
-        assert!(dialog.read_with(cx, |d, _| d.is_sharp()));
-
-        // ⌘+ three times zooms the dialog, not the window, and draws sharp again.
-        let window_zoom = cx.update(|_, cx| crate::zoom::Zoom::percent(cx));
-        cx.simulate_keystrokes("cmd-= cmd-= cmd-=");
-        settle(cx);
-        assert!((zoom(cx) - fit * 1.25f32.powi(3)).abs() < 0.001);
-        assert_eq!(
-            cx.update(|_, cx| crate::zoom::Zoom::percent(cx)),
-            window_zoom
-        );
-        assert!(dialog.read_with(cx, |d, _| d.is_sharp()));
-
-        // ⌘0 fits again, and Esc closes the dialog.
-        cx.simulate_keystrokes("cmd-0");
-        assert_eq!(zoom(cx), fit);
-        cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-        assert!(markdown.read_with(cx, |md, _| md.diagram_dialog().is_none()));
-    }
-
-    #[gpui::test]
-    fn slash_menu_makes_a_todo_and_an_image(cx: &mut TestAppContext) {
-        init(cx);
-        let f = Fixture::new();
-        let md = f.file("notes.md", b"Intro.\n\n");
-        std::fs::create_dir_all(f.dir.path().join("pics")).unwrap();
-        let image = f.file("pics/harbour.png", b"not really a png");
-        let (view, cx, _tx) = open(cx, &f.home, vec![md.clone()]);
+        let (v1, v2) = (load("1.0.0"), load("1.1.0"));
+        cx.update(|cx| ExtensionHost::init_with(v1, cx));
+        let md = f.file("notes.md", b"# Notes\n\nFirst.\n");
+        let (view, cx, _tx) = open(cx, &f.home, vec![md]);
         let editor = view
             .read_with(cx, |this, _| this.active_text_editor())
             .unwrap();
         let markdown = editor
             .read_with(cx, |e, _| e.markdown_view().cloned())
             .unwrap();
-        let text = |cx: &mut VisualTestContext| editor.read_with(cx, |e, cx| e.text(cx));
-        let end = text(cx).len();
-        // `/to` and Return: a to-do item.
+        cx.run_until_parked();
+        let version = |cx: &mut VisualTestContext| {
+            markdown.read_with(cx, |md, _| md.guest_version().map(str::to_string))
+        };
+        assert_eq!(version(cx).as_deref(), Some("1.0.0"));
+        let end = editor.read_with(cx, |e, cx| e.text(cx)).len();
         cx.update(|window, cx| {
             markdown.update(cx, |md, cx| {
                 md.select_source(end, end, window, cx);
-                md.type_for_capture("/to\n", window, cx);
+                md.type_for_capture("more", window, cx);
             })
         });
         cx.run_until_parked();
-        assert_eq!(text(cx), "Intro.\n\n- [ ] ");
-        // `/image` and Return: the Open panel, then a relative path.
-        let end = text(cx).len();
-        cx.update(|window, cx| {
-            markdown.update(cx, |md, cx| {
-                md.select_source(end, end, window, cx);
-                md.type_for_capture("x\n\n/image\n", window, cx);
-            })
+        let typed = editor.read_with(cx, |e, cx| e.text(cx));
+        // 1.1.0 is installed: the open tab starts on it.
+        cx.update(|_, cx| ExtensionHost::init_with(v2, cx));
+        view.update_in(cx, |this, window, cx| {
+            this.restart_outdated_tabs(window, cx)
         });
         cx.run_until_parked();
-        assert!(cx.did_prompt_for_paths());
-        cx.simulate_path_prompt_response(|_| Some(vec![image.clone()]));
-        cx.run_until_parked();
-        assert!(
-            text(cx).ends_with("![](pics/harbour.png)"),
-            "{:?}",
-            text(cx)
-        );
+        assert_eq!(version(cx).as_deref(), Some("1.1.0"));
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), typed);
+        assert_eq!(markdown.read_with(cx, |md, _| md.caret_offset()), end + 4);
+        assert_eq!(markdown.read_with(cx, |md, _| md.doc().src.clone()), typed);
+    }
+
+    #[gpui::test]
+    fn without_the_markdown_extension_a_markdown_file_is_its_source(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        let md = f.file("notes.md", b"# Notes\n");
+        let (view, cx, _tx) = open(cx, &f.home, vec![md]);
+        let editor = view
+            .read_with(cx, |this, _| this.active_text_editor())
+            .unwrap();
+        assert_eq!(editor.read_with(cx, |e, _| e.markdown_mode()), None);
+        assert!(editor.read_with(cx, |e, _| e.markdown_view().is_none()));
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "# Notes\n");
     }
 
     #[gpui::test]
@@ -4151,6 +4072,8 @@ mod tests {
             executable: f.dir.path().join("missing"),
             tools: Vec::new(),
             create: Vec::new(),
+
+            ..Default::default()
         };
         cx.update(|cx| ExtensionHost::init_with(vec![editor], cx));
         let (view, cx, _tx) = open(cx, &f.home, vec![md, board]);
@@ -4377,6 +4300,8 @@ mod tests {
                 extension: "board".into(),
                 template: Some(template),
             }],
+
+            ..Default::default()
         };
         cx.update(|cx| ExtensionHost::init_with(vec![editor], cx));
     }

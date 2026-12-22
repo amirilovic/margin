@@ -1,0 +1,67 @@
+{
+  "id": "html",
+  "name": "HTML",
+  "version": "1.0.0",
+  "type": "web",
+  "marginApi": 2,
+  "bundled": true,
+  "description": "A rendered page you can click, edit in place and ask the agent about.",
+  "web": {
+    "entry": "index.html"
+  },
+  "permissions": [],
+  "contributes": {
+    "fileEditors": [
+      {
+        "id": "editor",
+        "label": "HTML",
+        "selector": [
+          "*.html",
+          "*.htm"
+        ],
+        "default": true,
+        "text": true,
+        "create": []
+      }
+    ],
+    "languages": [
+      {
+        "id": "html",
+        "label": "HTML",
+        "selector": [
+          "*.html",
+          "*.htm"
+        ],
+        "injects": [
+          "javascript",
+          "css"
+        ]
+      },
+      {
+        "id": "css",
+        "label": "CSS",
+        "selector": [
+          "*.css"
+        ]
+      },
+      {
+        "id": "javascript",
+        "label": "JavaScript",
+        "selector": [
+          "*.js",
+          "*.mjs",
+          "*.cjs",
+          "*.jsx"
+        ],
+        "injects": [
+          "json",
+          "css",
+          "html",
+          "typescript",
+          "javascript",
+          "tsx"
+        ]
+      }
+    ]
+  }
+}

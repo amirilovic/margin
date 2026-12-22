@@ -5,13 +5,16 @@
 
 pub mod agents;
 pub mod assets;
+pub mod banner;
 #[cfg(feature = "capture")]
 pub mod capture;
 pub mod chat;
+pub mod component;
 pub mod editors;
 pub mod extensions;
 pub mod icons;
 pub mod ipc;
+pub mod languages;
 pub mod menus;
 pub mod preview;
 pub mod session;
@@ -20,6 +23,7 @@ pub mod settings_view;
 pub mod shell_env;
 pub mod theme;
 pub mod watcher;
+pub mod webext;
 pub mod webview;
 pub mod workspace;
 pub mod zoom;

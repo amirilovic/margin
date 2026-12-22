@@ -1,0 +1,1240 @@
+//! The real extensions against the host. `MARGIN_EXTENSION_DIR` names one extension's folder,
+//! for example `extensions/media`, and the tests that apply to its manifest run: its manifest
+//! and the files it names, the grammars it builds, the guest it ships. `scripts/ci/extension.sh`
+//! runs this target for each component or web extension after its `build.sh`, and
+//! `scripts/ci/core.sh` runs it for every bundled default.
+//!
+//! The core's own tests never read `extensions/`. They use the small manifests in
+//! `fixtures/extensions`, so a change inside an extension's folder cannot change the core job.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use gpui::{
+    AppContext as _, Bounds, Modifiers, MouseButton, MouseMoveEvent, TestAppContext, point, px,
+};
+use margin::component::media::{Reply, wit};
+use margin::component::{GuestError, Update};
+use margin::editors::MediaKind;
+use margin::extensions::ExtensionHost;
+use margin::extensions::manifest::{FileEditor, load_extension};
+use margin::languages::WasmGrammar;
+use margin::preview::MediaPreview;
+use margin::preview::bar::{MediaBar, attach};
+use margin::theme;
+
+/// The extension under test, or `None` when the variable is not set. The target then has
+/// nothing to check and says so.
+fn folder() -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("MARGIN_EXTENSION_DIR")?);
+    Some(dir.canonicalize().unwrap_or(dir))
+}
+
+/// The compiled module cache of these tests, in a folder of their own: the library is not built
+/// with `cfg(test)` for an integration test, so it would use the person's support folder.
+fn isolate() {
+    static CACHE: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    let dir = CACHE.get_or_init(|| tempfile::tempdir().unwrap());
+    margin::component::shared_with(|| Some(dir.path().join("cache")));
+}
+
+fn extension() -> PathBuf {
+    folder().expect("MARGIN_EXTENSION_DIR is set")
+}
+
+fn editors() -> Option<Vec<FileEditor>> {
+    Some(load_extension(&folder()?).unwrap())
+}
+
+fn manifest_json() -> Option<serde_json::Value> {
+    let text = std::fs::read_to_string(folder()?.join("margin-extension.json")).unwrap();
+    Some(serde_json::from_str(&text).unwrap())
+}
+
+fn is_media() -> bool {
+    manifest_json().is_some_and(|m| m["id"] == "media")
+}
+
+#[test]
+fn the_manifest_loads_and_every_file_it_names_is_there() {
+    let Some(json) = manifest_json() else {
+        eprintln!("MARGIN_EXTENSION_DIR is not set; nothing to check");
+        return;
+    };
+    let folder = extension();
+    assert!(!editors().unwrap().is_empty(), "the manifest has no editor");
+    let mut named = Vec::new();
+    if let Some(module) = json["component"]["module"].as_str() {
+        named.push(module.to_string());
+    }
+    if let Some(modules) = json["component"]["modules"].as_object() {
+        named.extend(
+            modules
+                .values()
+                .filter_map(|m| m["module"].as_str().map(String::from)),
+        );
+    }
+    if let Some(entry) = json["web"]["entry"].as_str() {
+        named.push(entry.to_string());
+    }
+    for language in json["contributes"]["languages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        for key in ["grammar", "highlights", "injections", "locals"] {
+            if let Some(file) = language[key].as_str() {
+                named.push(file.to_string());
+            }
+        }
+    }
+    for file in named {
+        assert!(
+            folder.join(&file).is_file(),
+            "{} names {file}, which is missing (run the extension's build.sh)",
+            json["id"]
+        );
+    }
+}
+
+/// The Media extension claims exactly the types the core's elements decode, so a file that
+/// opens in the preview is one the extension's row lists, and the reverse.
+#[test]
+fn the_media_extension_claims_every_type_the_elements_decode() {
+    if !is_media() {
+        return;
+    }
+    let json = manifest_json().unwrap();
+    let mut claimed: Vec<String> = json["contributes"]["fileEditors"][0]["selector"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g.as_str().unwrap().trim_start_matches("*.").to_string())
+        .collect();
+    let mut decoded: Vec<String> = margin::editors::PREVIEW_EXTENSIONS
+        .iter()
+        .map(|e| e.to_string())
+        .collect();
+    claimed.sort();
+    decoded.sort();
+    assert_eq!(claimed, decoded);
+}
+
+/// The grammars the extension ships load, parse a sample without an error node, and its
+/// queries compile against them.
+#[test]
+fn the_grammars_load_parse_and_take_their_queries() {
+    let Some(editors) = editors() else { return };
+    let mut loaded = 0;
+    for editor in editors {
+        for language in &editor.languages {
+            let Some(grammar) = &language.grammar else {
+                continue;
+            };
+            assert!(
+                grammar.is_file(),
+                "{} is not built; run the extension's build.sh",
+                grammar.display()
+            );
+            let wasm = WasmGrammar::read(&language.id, grammar).unwrap();
+            let (mut parser, ts) = wasm
+                .parser()
+                .unwrap_or_else(|e| panic!("{}: {e:#}", language.id));
+            parser.set_language(&ts).unwrap();
+            let source =
+                sample(&language.id).unwrap_or_else(|| panic!("no sample for {}", language.id));
+            let tree = parser.parse(source, None).unwrap();
+            assert!(
+                !tree.root_node().has_error(),
+                "{} sample parses with an error: {}",
+                language.id,
+                tree.root_node().to_sexp()
+            );
+            for (what, path) in [
+                ("highlights", &language.highlights),
+                ("injections", &language.injections),
+                ("locals", &language.locals),
+            ] {
+                if let Some(path) = path {
+                    let text = std::fs::read_to_string(path).unwrap();
+                    tree_sitter::Query::new(&ts, &text)
+                        .unwrap_or_else(|e| panic!("{} {what} do not compile: {e}", language.id));
+                }
+            }
+            loaded += 1;
+        }
+    }
+    eprintln!("{loaded} grammars loaded");
+}
+
+/// A short, valid source for each language, parsed with the grammar as it ships.
+fn sample(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "rust" => "fn main() {\n    let x: u32 = 1;\n    println!(\"{x}\");\n}\n",
+        "toml" => "[package]\nname = \"margin\"\nversion = \"0.1.0\"\n",
+        "typescript" => "const x: number = 1;\ninterface A { b: string }\n",
+        "tsx" => "const a = <div className=\"x\">{1 + 1}</div>;\n",
+        "javascript" => "const f = (a) => a + 1;\nclass A { m() { return `x${1}`; } }\n",
+        "python" => "def f(x):\n    return [i for i in range(x)]\n",
+        "bash" => "if [ -f \"$1\" ]; then\n  echo \"$HOME\"\nfi\n",
+        "markdown" => "# Title\n\nSome *text* and `code`.\n\n- one\n- two\n",
+        "markdown_inline" => "Some *text* and `code` and [a link](https://example.com).",
+        "html" => "<!doctype html>\n<html><body><p class=\"a\">Hi</p></body></html>\n",
+        "css" => "body { margin: 0; color: #fff; }\n.a > b:hover { top: 1px; }\n",
+        _ => return None,
+    })
+}
+
+// The Media extension's guest, driven through the core's bar.
+
+const SEEK: u32 = 2;
+const MUTE: u32 = 3;
+
+fn png() -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, 40, 30);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&[200u8; 40 * 30 * 4]).unwrap();
+    writer.finish().unwrap();
+    out
+}
+
+fn setup(cx: &mut TestAppContext) {
+    // The worker is a thread, so the test waits on it in real time.
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        theme::apply(theme::Appearance::Light, cx);
+        ExtensionHost::init_with(load_extension(&extension()).unwrap(), cx);
+    });
+}
+
+/// Opens `bytes` as `name` with the real extension's controls.
+fn open(
+    cx: &mut TestAppContext,
+    name: &str,
+    bytes: &[u8],
+    kind: MediaKind,
+) -> (
+    gpui::Entity<MediaPreview>,
+    gpui::Entity<MediaBar>,
+    tempfile::TempDir,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(name);
+    std::fs::write(&file, bytes).unwrap();
+    let preview = cx.new(|cx| MediaPreview::new(file, kind, cx));
+    cx.update(|cx| attach(&preview, cx));
+    let bar = preview.read_with(cx, |p, _| p.bar().unwrap().clone());
+    (preview, bar, dir)
+}
+
+/// Runs the executor until `ready` holds. The worker is a thread, so this also waits.
+fn wait_until(cx: &mut TestAppContext, what: &str, ready: impl Fn(&mut TestAppContext) -> bool) {
+    for _ in 0..500 {
+        // The element's timers (loading, the throttle) run on the test clock.
+        cx.executor().advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+        if ready(cx) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("timed out waiting for {what}");
+}
+
+fn texts(bar: &MediaBar) -> Vec<String> {
+    bar.controls()
+        .iter()
+        .filter_map(|c| match &c.widget {
+            wit::Widget::Label(l) => Some(l.text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn the_guest_lays_out_the_image_footer(cx: &mut TestAppContext) {
+    if !is_media() {
+        return;
+    }
+    setup(cx);
+    let (_preview, bar, _dir) = open(cx, "a.png", &png(), MediaKind::Image);
+    wait_until(cx, "the first layout", |cx| {
+        bar.read_with(cx, |b, _| !b.controls().is_empty())
+    });
+    // The first layout may come from the state the element had before it decoded, so wait
+    // for the one that knows the picture.
+    wait_until(cx, "the picture's facts", |cx| {
+        bar.read_with(cx, |b, _| {
+            texts(b).iter().any(|t| t.starts_with("40 × 30 px"))
+        })
+    });
+    let texts = bar.read_with(cx, |b, _| texts(b));
+    assert!(texts.iter().any(|t| t.ends_with("· PNG")), "{texts:?}");
+    assert!(texts.iter().any(|t| t.starts_with("Fit")), "{texts:?}");
+    assert_eq!(bar.read_with(cx, |b, _| b.bar_height()), 28.);
+}
+
+/// A slider the way the guest draws the seek bar of a video, on a bar of an image. The
+/// audio player needs the main thread, which a test does not have, so the element is an
+/// image. The guest answers a seek press whatever the kind, once the element is ready.
+fn with_seek_bar(cx: &mut TestAppContext, bar: &gpui::Entity<MediaBar>) -> wit::Control {
+    let control = wit::Control {
+        id: SEEK,
+        rect: wit::Rect {
+            x: 94.,
+            y: 10.,
+            w: 200.,
+            h: 16.,
+        },
+        widget: wit::Widget::Slider(wit::Slider {
+            value: 0.,
+            max: 100.,
+        }),
+        enabled: true,
+    };
+    bar.update(cx, |b, _| {
+        b.place_for_tests(
+            Bounds::new(point(px(0.), px(0.)), gpui::size(px(404.), px(36.))),
+            vec![control.clone()],
+        );
+    });
+    control
+}
+
+#[gpui::test]
+fn a_drag_sends_one_press_for_each_frame_and_the_seek_arrives(cx: &mut TestAppContext) {
+    if !is_media() {
+        return;
+    }
+    setup(cx);
+    let (_preview, bar, _dir) = open(cx, "a.png", &png(), MediaKind::Image);
+    wait_until(cx, "the element to be ready for the guest", |cx| {
+        bar.read_with(cx, |b, _| {
+            texts(b).iter().any(|t| t.starts_with("40 × 30 px"))
+        })
+    });
+    let control = with_seek_bar(cx, &bar);
+    bar.update(cx, |b, cx| {
+        b.begin_drag(&control, px(control.rect.x + control.rect.w / 2.), cx)
+    });
+    // Fifty pointer moves inside one frame.
+    for i in 0..50 {
+        bar.update(cx, |b, cx| {
+            b.drag_move(
+                &MouseMoveEvent {
+                    position: point(
+                        px(control.rect.x + control.rect.w * (i as f32 / 100.)),
+                        px(0.),
+                    ),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::default(),
+                },
+                cx,
+            )
+        });
+    }
+    assert_eq!(
+        bar.read_with(cx, |b, _| b.sent().1),
+        0,
+        "no press before the frame"
+    );
+    // The frame: one press, with the newest value. The thumb is already there.
+    bar.update(cx, |b, _| b.flush_press());
+    assert_eq!(bar.read_with(cx, |b, _| b.sent().1), 1);
+    wait_until(cx, "the seek to come back", |cx| {
+        bar.read_with(cx, |b, _| !b.applied().is_empty())
+    });
+    let applied = bar.read_with(cx, |b, _| b.applied().to_vec());
+    // 49 of 100 points along a 200 point slider of 100 seconds.
+    assert!(
+        matches!(applied[..], [wit::Command::Seek(s)] if (s - 49.).abs() < 0.01),
+        "{applied:?}"
+    );
+    // Nothing else was pending, so the next frame sends nothing.
+    bar.update(cx, |b, _| b.flush_press());
+    assert_eq!(bar.read_with(cx, |b, _| b.sent().1), 1);
+}
+
+#[gpui::test]
+fn a_stale_layout_is_dropped_but_its_commands_still_apply(cx: &mut TestAppContext) {
+    if !is_media() {
+        return;
+    }
+    setup(cx);
+    let (_preview, bar, _dir) = open(cx, "a.png", &png(), MediaKind::Image);
+    wait_until(cx, "the first layout", |cx| {
+        bar.read_with(cx, |b, _| !b.controls().is_empty())
+    });
+    let before = bar.read_with(cx, |b, _| b.controls().len());
+    bar.update(cx, |b, cx| {
+        // An answer for a version the core has moved past.
+        b.skip_versions_for_tests(5);
+        let stale = Reply {
+            layout: wit::Layout {
+                controls: Vec::new(),
+                bar_height: 0.,
+                max_hz: 4,
+            },
+            commands: vec![wit::Command::ToggleMute],
+        };
+        b.on_update(
+            Update::Answer {
+                version: 1,
+                answer: stale,
+            },
+            cx,
+        );
+    });
+    assert_eq!(
+        bar.read_with(cx, |b, _| b.controls().len()),
+        before,
+        "layout kept"
+    );
+    assert!(
+        matches!(
+            bar.read_with(cx, |b, _| b.applied().to_vec())[..],
+            [wit::Command::ToggleMute]
+        ),
+        "command applied"
+    );
+}
+
+#[gpui::test]
+fn a_stopped_guest_shows_restart_and_restart_brings_the_controls_back(cx: &mut TestAppContext) {
+    if !is_media() {
+        return;
+    }
+    setup(cx);
+    let (_preview, bar, _dir) = open(cx, "a.png", &png(), MediaKind::Image);
+    wait_until(cx, "the first layout", |cx| {
+        bar.read_with(cx, |b, _| !b.controls().is_empty())
+    });
+    bar.update(cx, |b, cx| {
+        b.on_update(Update::Stopped(GuestError::Trapped("test".into())), cx)
+    });
+    assert!(bar.read_with(cx, |b, _| b.stopped().is_some()));
+    bar.update(cx, |b, cx| b.restart(cx));
+    assert!(bar.read_with(cx, |b, _| b.stopped().is_none()));
+    bar.update(cx, |b, _| b.clear_layout_for_tests());
+    wait_until(cx, "the controls again", |cx| {
+        bar.read_with(cx, |b, _| !b.controls().is_empty())
+    });
+    // A press after the restart reaches the new instance and comes back as a command.
+    bar.update(cx, |b, cx| b.press(MUTE, 0., cx));
+    bar.update(cx, |b, _| b.flush_press());
+    wait_until(cx, "the mute command", |cx| {
+        bar.read_with(cx, |b, _| !b.applied().is_empty())
+    });
+}
+
+// The Markdown extension's guest, driven through the core's blocks view.
+
+mod markdown {
+    use super::*;
+    use gpui::{Context, IntoElement, Render, VisualTestContext, Window, div};
+    use gpui::{ParentElement as _, Styled as _};
+    use gpui_component::input::{self, EditorState};
+    use margin::editors::markdown::{BlocksEnv, MarkdownView, doc::Kind};
+
+    fn is_markdown() -> bool {
+        manifest_json().is_some_and(|m| m["id"] == "markdown")
+    }
+
+    /// The rendered view with the code editor beside it, out of sight, as the text editor
+    /// holds them, so undo reaches the editor's history.
+    struct Host {
+        state: gpui::Entity<EditorState>,
+        md: gpui::Entity<MarkdownView>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().relative().child(self.md.clone()).child(
+                div()
+                    .absolute()
+                    .size_0()
+                    .overflow_hidden()
+                    .child(input::Editor::new(&self.state)),
+            )
+        }
+    }
+
+    fn env() -> BlocksEnv {
+        isolate();
+        let editors = editors().unwrap();
+        let mut env =
+            BlocksEnv::from_editor(&editors[0]).expect("a component editor with a module");
+        // One renderer for the whole run: compiling the 22 MB module takes a while in a debug
+        // build, and each test would do it again.
+        static FIGURE: std::sync::OnceLock<
+            Option<std::sync::Arc<margin::component::figure::Figure>>,
+        > = std::sync::OnceLock::new();
+        env.figure = FIGURE.get_or_init(|| env.figure.clone()).clone();
+        env
+    }
+
+    fn open<'a>(
+        text: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (gpui::Entity<MarkdownView>, &'a mut VisualTestContext) {
+        // The worker is a thread, so the test waits on it in real time.
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::apply(theme::Appearance::Light, cx);
+            margin::editors::markdown::bind_keys(cx);
+        });
+        let (text, env) = (text.to_string(), env());
+        let (host, cx) = cx.add_window_view(move |window, cx| {
+            let state = cx.new(|cx| EditorState::new(window, cx).default_value(text));
+            let md = cx.new(|cx| {
+                let mut md = MarkdownView::new(state.clone(), None, window, cx);
+                md.set_guest(env, window, cx);
+                md
+            });
+            Host { state, md }
+        });
+        let md = host.read_with(cx, |h, _| h.md.clone());
+        settle(&md, cx);
+        (md, cx)
+    }
+
+    /// Waits for the guest to read the text and answer every change.
+    fn settle(md: &gpui::Entity<MarkdownView>, cx: &mut VisualTestContext) {
+        for _ in 0..2000 {
+            cx.run_until_parked();
+            if md.read_with(cx, |md, _| md.is_idle()) {
+                return;
+            }
+            if let Some(why) = md.read_with(cx, |md, _| md.stopped().map(String::from)) {
+                panic!("the Markdown guest stopped: {why}");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("the Markdown guest did not answer");
+    }
+
+    fn source(md: &gpui::Entity<MarkdownView>, cx: &mut VisualTestContext) -> String {
+        md.read_with(cx, |md, _| md.doc().src.clone())
+    }
+
+    fn state_text(md: &gpui::Entity<MarkdownView>, cx: &mut VisualTestContext) -> String {
+        let text = source(md, cx);
+        md.read_with(cx, |md, cx| {
+            assert_eq!(md.editor_text(cx), text, "the view and the editor differ");
+        });
+        text
+    }
+
+    /// Types one character at a time and waits for the guest after each, as a person types:
+    /// keys come tens of milliseconds apart and the guest answers in a few.
+    fn type_text(md: &gpui::Entity<MarkdownView>, text: &str, cx: &mut VisualTestContext) {
+        for ch in text.chars() {
+            md.update_in(cx, |md, window, cx| {
+                md.type_for_capture(&ch.to_string(), window, cx)
+            });
+            settle(md, cx);
+        }
+    }
+
+    fn select(md: &gpui::Entity<MarkdownView>, at: usize, cx: &mut VisualTestContext) {
+        md.update_in(cx, |md, window, cx| md.select_source(at, at, window, cx));
+    }
+
+    fn undo(md: &gpui::Entity<MarkdownView>, cx: &mut VisualTestContext) {
+        dispatch(input::Undo, cx);
+        settle(md, cx);
+    }
+
+    fn dispatch(action: impl gpui::Action, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.dispatch_action(Box::new(action), cx));
+        cx.run_until_parked();
+    }
+
+    fn keys(md: &gpui::Entity<MarkdownView>, keys: &str, cx: &mut VisualTestContext) {
+        cx.simulate_keystrokes(keys);
+        settle(md, cx);
+    }
+
+    fn kinds(md: &gpui::Entity<MarkdownView>, cx: &mut VisualTestContext) -> Vec<Kind> {
+        md.read_with(cx, |md, _| {
+            md.doc().blocks.iter().map(|b| b.kind.clone()).collect()
+        })
+    }
+
+    #[gpui::test]
+    fn opening_and_saving_keeps_every_byte(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        let messy = "---\ntitle: x\n---\r\n\r\n#   Odd   heading  \r\n\r\n* a\n   * b\n\n\n\n| a|b |\n|--|--|\n|1| 2|\n\n<div>raw</div>\n\n[ref]: http://x\n\ttabbed code\nend";
+        let (md, cx) = open(messy, cx);
+        assert_eq!(state_text(&md, cx), messy);
+        assert!(md.read_with(cx, |md, _| md.doc().blocks.len() > 5));
+        // Moving about changes nothing either.
+        select(&md, 12, cx);
+        keys(&md, "down down right left", cx);
+        assert_eq!(state_text(&md, cx), messy);
+    }
+
+    #[gpui::test]
+    fn a_block_sign_makes_a_heading_and_undo_takes_the_typing_back(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        let (md, cx) = open("# Notes\n\nFirst.\n", cx);
+        let end = source(&md, cx).len();
+        select(&md, end, cx);
+        type_text(&md, "### Plan", cx);
+        assert_eq!(state_text(&md, cx), "# Notes\n\nFirst.\n\n### Plan");
+        assert_eq!(kinds(&md, cx)[2], Kind::Heading(3));
+        undo(&md, cx);
+        assert_eq!(state_text(&md, cx), "# Notes\n\nFirst.\n\n### ");
+        undo(&md, cx);
+        let text = state_text(&md, cx);
+        assert!(!text.contains("###"), "{text:?}");
+    }
+
+    #[gpui::test]
+    fn return_and_backspace_work_in_lists_and_quotes(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        let (md, cx) = open("- one\n", cx);
+        select(&md, 5, cx);
+        keys(&md, "enter", cx);
+        assert_eq!(state_text(&md, cx), "- one\n- \n");
+        type_text(&md, "two", cx);
+        assert_eq!(state_text(&md, cx), "- one\n- two\n");
+        // Return on an empty item ends the list.
+        keys(&md, "enter enter", cx);
+        let text = state_text(&md, cx);
+        assert!(text.starts_with("- one\n- two\n"), "{text:?}");
+        assert!(!text.ends_with("- "), "{text:?}");
+        // Backspace at the start of an item makes it a paragraph.
+        let (md, cx) = open("- one\n", cx);
+        select(&md, 2, cx);
+        keys(&md, "backspace", cx);
+        assert_eq!(state_text(&md, cx), "one\n");
+        // Return at the end of a quote starts a paragraph below it, outside the quote.
+        let (md, cx) = open("> said\n", cx);
+        select(&md, 6, cx);
+        keys(&md, "enter", cx);
+        assert_eq!(state_text(&md, cx), "> said\n\n");
+    }
+
+    #[gpui::test]
+    fn the_task_box_toggles_in_the_source(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        let (md, cx) = open("- [ ] buy milk\n", cx);
+        md.update_in(cx, |md, window, cx| md.toggle_task_for_tests(0, window, cx));
+        settle(&md, cx);
+        assert_eq!(state_text(&md, cx), "- [x] buy milk\n");
+        select(&md, 0, cx);
+        undo(&md, cx);
+        assert_eq!(state_text(&md, cx), "- [ ] buy milk\n");
+    }
+
+    #[gpui::test]
+    fn paste_of_several_lines_at_the_end_of_a_block_makes_blocks(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        let (md, cx) = open("Intro\n", cx);
+        select(&md, 5, cx);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("a\nb".into()));
+        dispatch(input::Paste, cx);
+        settle(&md, cx);
+        assert_eq!(state_text(&md, cx), "Intro\n\na\nb\n");
+        // Paste and Match Style gives the plain text.
+        select(&md, 0, cx);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("x".into()));
+        dispatch(input::Paste, cx);
+        settle(&md, cx);
+        assert_eq!(state_text(&md, cx), "xIntro\n\na\nb\n");
+    }
+
+    const SRC: &str = "Intro\n\n| a | b |\n|---|---|\n| 1 | 2 |\n";
+
+    fn table_ix(md: &gpui::Entity<MarkdownView>, cx: &mut VisualTestContext) -> usize {
+        md.read_with(cx, |md, _| {
+            md.doc()
+                .blocks
+                .iter()
+                .position(|b| matches!(b.kind, Kind::Table { .. }))
+                .unwrap()
+        })
+    }
+
+    fn caret_cell(md: &gpui::Entity<MarkdownView>, cx: &mut VisualTestContext) -> (usize, usize) {
+        md.read_with(cx, |md, _| {
+            md.caret_cell().expect("the caret is in a table")
+        })
+    }
+
+    #[gpui::test]
+    fn the_bottom_bar_adds_a_row_and_undo_takes_it_back(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        let (md, cx) = open(SRC, cx);
+        let ix = table_ix(&md, cx);
+        md.update_in(cx, |md, window, cx| md.add_table_row(ix, window, cx));
+        settle(&md, cx);
+        assert_eq!(state_text(&md, cx), format!("{SRC}|  |  |\n"));
+        assert_eq!(caret_cell(&md, cx), (2, 0));
+        // Typing goes into the new cell, with a space either side.
+        type_text(&md, "x", cx);
+        assert_eq!(state_text(&md, cx), format!("{SRC}| x |  |\n"));
+        // One undo step for the typing, one for the row.
+        md.update_in(cx, |md, _, cx| md.end_typing(cx));
+        undo(&md, cx);
+        assert_eq!(state_text(&md, cx), format!("{SRC}|  |  |\n"));
+        undo(&md, cx);
+        assert_eq!(state_text(&md, cx), SRC);
+    }
+
+    #[gpui::test]
+    fn tab_in_the_last_cell_and_return_in_the_last_row_add_rows(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        let (md, cx) = open(SRC, cx);
+        select(&md, SRC.find("2 |").unwrap() + 1, cx);
+        keys(&md, "tab", cx);
+        assert_eq!(state_text(&md, cx), format!("{SRC}|  |  |\n"));
+        assert_eq!(caret_cell(&md, cx), (2, 0));
+        // Tab moves to the next cell; Return in the last row adds a row below, same column.
+        keys(&md, "tab", cx);
+        assert_eq!(caret_cell(&md, cx), (2, 1));
+        keys(&md, "enter", cx);
+        assert_eq!(state_text(&md, cx), format!("{SRC}|  |  |\n|  |  |\n"));
+        assert_eq!(caret_cell(&md, cx), (3, 1));
+        // Return above the last row moves down without an edit.
+        select(&md, SRC.find("a |").unwrap() + 1, cx);
+        keys(&md, "enter", cx);
+        assert_eq!(caret_cell(&md, cx), (1, 0));
+        assert_eq!(state_text(&md, cx), format!("{SRC}|  |  |\n|  |  |\n"));
+    }
+
+    #[gpui::test]
+    fn shortcuts_add_and_remove_rows_and_columns(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        use margin::editors::markdown::view::AlignColumnCenter;
+        let (md, cx) = open(SRC, cx);
+        select(&md, SRC.find("1 |").unwrap(), cx);
+        // ⌘↩: a row below, the caret in it in the same column.
+        keys(&md, "cmd-enter", cx);
+        assert_eq!(state_text(&md, cx), format!("{SRC}|  |  |\n"));
+        assert_eq!(caret_cell(&md, cx), (2, 0));
+        // ⇧⌘⌫ deletes it again; ⇧⌘↩ adds one above.
+        keys(&md, "cmd-shift-backspace", cx);
+        assert_eq!(state_text(&md, cx), SRC);
+        assert_eq!(caret_cell(&md, cx), (1, 0));
+        keys(&md, "cmd-shift-enter", cx);
+        assert_eq!(
+            state_text(&md, cx),
+            "Intro\n\n| a | b |\n|---|---|\n|  |  |\n| 1 | 2 |\n"
+        );
+        assert_eq!(caret_cell(&md, cx), (1, 0));
+        undo(&md, cx);
+        assert_eq!(state_text(&md, cx), SRC);
+        // ⌥⌘→ and ⌥⌘←: columns right and left of the caret's, the caret in its row.
+        select(&md, SRC.find("2 |").unwrap(), cx);
+        keys(&md, "alt-cmd-right", cx);
+        assert_eq!(
+            state_text(&md, cx),
+            "Intro\n\n| a | b |  |\n|---|---|---|\n| 1 | 2 |  |\n"
+        );
+        assert_eq!(caret_cell(&md, cx), (1, 2));
+        keys(&md, "alt-cmd-left", cx);
+        assert_eq!(
+            state_text(&md, cx),
+            "Intro\n\n| a | b |  |  |\n|---|---|---|---|\n| 1 | 2 |  |  |\n"
+        );
+        assert_eq!(caret_cell(&md, cx), (1, 2));
+        // ⌥⇧⌘⌫ deletes the caret's column.
+        keys(&md, "alt-cmd-shift-backspace", cx);
+        assert_eq!(
+            state_text(&md, cx),
+            "Intro\n\n| a | b |  |\n|---|---|---|\n| 1 | 2 |  |\n"
+        );
+        dispatch(AlignColumnCenter, cx);
+        settle(&md, cx);
+        assert_eq!(
+            state_text(&md, cx),
+            "Intro\n\n| a | b |  |\n|---|---|:-:|\n| 1 | 2 |  |\n"
+        );
+        // Each change is one undo step.
+        for _ in 0..4 {
+            undo(&md, cx);
+        }
+        assert_eq!(state_text(&md, cx), SRC);
+    }
+
+    #[gpui::test]
+    fn outside_a_table_the_keys_do_nothing(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        let (md, cx) = open(SRC, cx);
+        select(&md, 2, cx);
+        keys(&md, "cmd-enter alt-cmd-right cmd-shift-backspace", cx);
+        assert_eq!(state_text(&md, cx), SRC);
+    }
+
+    #[gpui::test]
+    fn a_right_click_puts_the_caret_in_the_cell(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        let (md, cx) = open(SRC, cx);
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        let ix = table_ix(&md, cx);
+        let bounds = md
+            .read_with(cx, |md, _| md.painted_bounds(ix, 3))
+            .expect("the cell was drawn");
+        cx.simulate_mouse_down(bounds.center(), MouseButton::Right, Default::default());
+        cx.simulate_mouse_up(bounds.center(), MouseButton::Right, Default::default());
+        cx.run_until_parked();
+        assert_eq!(caret_cell(&md, cx), (1, 1));
+    }
+
+    #[gpui::test]
+    fn the_slash_menu_makes_a_todo_and_an_image(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("pics")).unwrap();
+        let image = dir.path().join("pics/harbour.png");
+        std::fs::write(&image, b"not really a png").unwrap();
+        let (md, cx) = open("Intro.\n\n", cx);
+        md.update_in(cx, |md, _, _| {
+            md.set_base_dir(Some(dir.path().to_path_buf()))
+        });
+        let end = source(&md, cx).len();
+        select(&md, end, cx);
+        // `/to` and Return: a to-do item.
+        type_text(&md, "/to\n", cx);
+        assert_eq!(state_text(&md, cx), "Intro.\n\n- [ ] ");
+        // `/image` and Return: the Open panel, then a relative path.
+        let end = source(&md, cx).len();
+        select(&md, end, cx);
+        type_text(&md, "x\n\n/image\n", cx);
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|_| Some(vec![image.clone()]));
+        settle(&md, cx);
+        let text = state_text(&md, cx);
+        assert!(text.ends_with("![](pics/harbour.png)"), "{text:?}");
+    }
+
+    #[gpui::test]
+    fn a_new_version_of_the_guest_keeps_the_text_the_selection_and_the_undo(
+        cx: &mut TestAppContext,
+    ) {
+        if !is_markdown() {
+            return;
+        }
+        let (md, cx) = open("# Title\n\nSome text.\n", cx);
+        select(&md, 12, cx);
+        type_text(&md, "more ", cx);
+        let before = state_text(&md, cx);
+        let selection = md.read_with(cx, |md, _| md.caret_offset());
+        // The extension was updated: a new instance reads the text as it is.
+        let again = env();
+        md.update_in(cx, |md, window, cx| md.set_guest(again, window, cx));
+        settle(&md, cx);
+        assert_eq!(state_text(&md, cx), before);
+        assert_eq!(md.read_with(cx, |md, _| md.caret_offset()), selection);
+        assert_eq!(kinds(&md, cx)[0], Kind::Heading(1));
+        // Typing and undo go on where they were.
+        type_text(&md, "x", cx);
+        undo(&md, cx);
+        assert_eq!(state_text(&md, cx), before);
+    }
+
+    // Mermaid, in the extension's second module.
+
+    const ER: &str = include_str!("../src/editors/markdown/fixtures/mermaid-er.mmd");
+
+    fn theme_for(dark: bool) -> margin::editors::markdown::diagram::DiagramTheme {
+        let tokens = if dark {
+            margin::theme::Tokens::dark()
+        } else {
+            margin::theme::Tokens::light()
+        };
+        margin::editors::markdown::diagram::DiagramTheme::from_tokens(&tokens, tokens.bg_panel)
+    }
+
+    fn figure() -> std::sync::Arc<margin::component::figure::Figure> {
+        env().figure.expect("the extension has a mermaid module")
+    }
+
+    #[test]
+    fn the_diagram_module_draws_the_er_fixture_in_margin_fonts() {
+        if !is_markdown() {
+            return;
+        }
+        let figure = figure();
+        for dark in [false, true] {
+            let svg =
+                margin::editors::markdown::diagram::render_svg(&figure, ER, &theme_for(dark), None)
+                    .unwrap_or_else(|e| panic!("the ER fixture failed: {e:?}"));
+            for table in [
+                "sources",
+                "sync_history",
+                "documents",
+                "chunks",
+                "embedding_jobs",
+                "config",
+            ] {
+                assert!(svg.contains(&format!(">{table}<")), "missing {table}");
+            }
+            for label in [
+                "has runs (cascade)",
+                "provides (set null)",
+                "split into (cascade)",
+                "lists IDs in JSONB (no FK)",
+                "unique with source_id",
+            ] {
+                assert!(svg.contains(label), "missing {label}");
+            }
+            assert!(svg.contains("System Font"), "labels use the prose font");
+            assert!(svg.contains("Menlo"), "types use the mono font");
+            assert!(!svg.contains("Georgia"), "no serif from the base theme");
+        }
+    }
+
+    #[test]
+    fn the_diagram_module_reports_errors_and_draws_every_supported_type() {
+        if !is_markdown() {
+            return;
+        }
+        use margin::editors::markdown::diagram::{is_supported, render_svg};
+        let figure = figure();
+        let theme = theme_for(false);
+        assert!(render_svg(&figure, "erDiagram\n  a ||--o{ : broken", &theme, None).is_err());
+        for sample in [
+            "flowchart LR\nA-->B",
+            "graph TD\nA-->B",
+            "sequenceDiagram\nA->>B: hi",
+            "classDiagram\nA <|-- B",
+            "stateDiagram-v2\n[*] --> A",
+            "erDiagram\nA ||--o{ B : has",
+            "gantt\ntitle Plan\nsection A\nTask :a1, 2024-01-01, 3d",
+            "pie\n\"A\" : 1\n\"B\" : 2",
+            "mindmap\n  root\n    child",
+            "xychart-beta\nx-axis [a, b]\nbar [1, 2]",
+            "block-beta\nA B",
+            "C4Context\nPerson(a, \"A\")",
+            "architecture-beta\nservice a(server)[A]",
+        ] {
+            assert_eq!(is_supported(sample), Some(true), "{sample}");
+            if let Err(e) = render_svg(&figure, sample, &theme, None) {
+                panic!("{sample:?} failed: {e:?}");
+            }
+        }
+    }
+
+    /// Waits for the diagram of block `ix`, which renders on a thread of its own.
+    fn diagram(
+        md: &gpui::Entity<MarkdownView>,
+        ix: usize,
+        cx: &mut VisualTestContext,
+    ) -> margin::editors::markdown::diagram::Outcome {
+        for _ in 0..2000 {
+            cx.executor()
+                .advance_clock(margin::editors::markdown::diagram::DEBOUNCE * 2);
+            cx.run_until_parked();
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            if let Some(outcome) = cx.update(|_, cx| md.read(cx).diagram_result(ix, cx)) {
+                return outcome;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("the diagram did not render");
+    }
+
+    #[gpui::test]
+    fn a_mermaid_block_draws_and_edits_its_code(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        use margin::editors::markdown::diagram::Outcome;
+        let original = format!("Intro.\n\n```mermaid\n{ER}```\n\nAfter.\n");
+        let (md, cx) = open(&original, cx);
+        assert!(matches!(diagram(&md, 1, cx), Outcome::Drawn(_)));
+        // Code shows the source; changing `title` to `name` changes only that word.
+        md.update_in(cx, |md, window, cx| md.toggle_diagram_code(1, window, cx));
+        assert_eq!(md.read_with(cx, |md, _| md.open_diagram_block()), Some(1));
+        let at = original.find("varchar title").unwrap() + "varchar ".len();
+        md.update_in(cx, |md, window, cx| {
+            md.select_source(at, at + "title".len(), window, cx)
+        });
+        type_text(&md, "name", cx);
+        let edited = original.replacen("varchar title", "varchar name", 1);
+        assert_eq!(state_text(&md, cx), edited);
+        assert!(matches!(diagram(&md, 1, cx), Outcome::Drawn(_)));
+        assert_eq!(md.read_with(cx, |md, _| md.open_diagram_block()), Some(1));
+        // An error keeps the source open and reports the parser's message.
+        let line = edited.find("erDiagram\n").unwrap() + "erDiagram\n".len();
+        select(&md, line, cx);
+        type_text(&md, "a ||--o{ : broken", cx);
+        assert!(matches!(diagram(&md, 1, cx), Outcome::Error(_)));
+        // Esc hides the source and selects the whole block.
+        dispatch(margin::editors::markdown::view::Escape, cx);
+        settle(&md, cx);
+        assert_eq!(md.read_with(cx, |md, _| md.open_diagram_block()), None);
+        // Undo takes the error back: the exact bytes come back.
+        for _ in 0..30 {
+            if state_text(&md, cx) == edited {
+                break;
+            }
+            undo(&md, cx);
+        }
+        assert_eq!(state_text(&md, cx), edited);
+        undo(&md, cx);
+        assert_eq!(state_text(&md, cx), original);
+        assert!(matches!(diagram(&md, 1, cx), Outcome::Drawn(_)));
+    }
+
+    #[gpui::test]
+    fn a_diagram_expands_into_a_dialog_with_zoom(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        use margin::editors::markdown::diagram::Outcome;
+        let (md, cx) = open(&format!("Intro.\n\n```mermaid\n{ER}```\n"), cx);
+        assert!(matches!(diagram(&md, 1, cx), Outcome::Drawn(_)));
+        md.update_in(cx, |md, window, cx| md.expand_diagram(1, window, cx));
+        diagram(&md, 1, cx);
+        let dialog = md
+            .read_with(cx, |md, _| md.diagram_dialog().cloned())
+            .expect("the dialog opened");
+        let zoom = |cx: &mut VisualTestContext| dialog.read_with(cx, |d, _| d.zoom().unwrap());
+        let fit = zoom(cx);
+        assert!(fit > 0.1 && fit <= 8., "{fit}");
+        // Escape closes it.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(md.read_with(cx, |md, _| md.diagram_dialog().is_none()));
+    }
+
+    /// This process's resident memory in MB.
+    fn rss() -> f64 {
+        let out = std::process::Command::new("ps")
+            .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse::<f64>()
+            .unwrap_or(0.)
+            / 1024.
+    }
+
+    // The key path of S4. The spike's window harness needs a display, so this runs the same
+    // steps without one: the core's handler for a key, a frame drawn at once, then the wait for
+    // the guest's answer and the frame it lands in. Run it on a release build:
+    //   MARGIN_EXTENSION_DIR=extensions/markdown MARGIN_S4_INPUT=large.md MARGIN_S4_OUT=out.json \
+    //     cargo test --release -p margin --test extension_contract -- --ignored s4_key_path
+    #[gpui::test]
+    #[ignore]
+    fn s4_key_path(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        let Some(input) = std::env::var_os("MARGIN_S4_INPUT") else {
+            return;
+        };
+        let text = std::fs::read_to_string(input).unwrap();
+        // A window and its fonts are set up by the first open of any kind: time it apart.
+        let started = std::time::Instant::now();
+        let (_tiny, cx) = open("x\n", cx);
+        let open_tiny_cold_ms = started.elapsed().as_secs_f64() * 1000.;
+        eprintln!("RSS tiny {:.0}", rss());
+        // The document as the first open sees it: the diagrams draw on threads of their own in
+        // the app, but this test waits for every task, so the open is timed on the text with
+        // the diagram fences turned into plain code.
+        let plain = text.replace("```mermaid", "```text");
+        let started = std::time::Instant::now();
+        let (_first, cx) = open(&plain, cx);
+        let open_ms = started.elapsed().as_secs_f64() * 1000.;
+        let started = std::time::Instant::now();
+        let (_with_diagrams, cx) = open(&text, cx);
+        let open_with_diagrams_ms = started.elapsed().as_secs_f64() * 1000.;
+        eprintln!("RSS 1mb open {:.0}", rss());
+        // Again with the compiled module in the cache.
+        let started = std::time::Instant::now();
+        let (_second, cx) = open(&text, cx);
+        let open_cached_ms = started.elapsed().as_secs_f64() * 1000.;
+        let (md, cx) = open(&text, cx);
+        // A paragraph near the middle, at the end of its line.
+        let mid = text.len() / 2;
+        let caret = text[mid..].find('\n').map_or(mid, |n| mid + n);
+        select(&md, caret, cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        eprintln!("RSS before typing {:.0}", rss());
+        let rss_before = rss();
+        let script = "The quick brown fox jumps over the lazy dog and keeps typing. ";
+        let keys: usize = std::env::var("MARGIN_S4_KEYS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(600);
+        // The guest's answer alone: the key handler returns, then the wait for the worker's
+        // answer with no frame drawn in between.
+        let mut guest_answer = vec![];
+        for ch in script.chars().cycle().take(200) {
+            md.update_in(cx, |md, window, cx| {
+                md.type_for_capture(&ch.to_string(), window, cx)
+            });
+            let handled = std::time::Instant::now();
+            loop {
+                cx.run_until_parked();
+                if md.read_with(cx, |md, _| md.is_idle()) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_micros(100));
+            }
+            guest_answer.push(handled.elapsed().as_secs_f64() * 1000.);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let (mut handler, mut frame, mut answer, mut landed) = (vec![], vec![], vec![], vec![]);
+        for ch in script.chars().cycle().take(keys) {
+            let key_at = std::time::Instant::now();
+            md.update_in(cx, |md, window, cx| {
+                md.type_for_capture(&ch.to_string(), window, cx)
+            });
+            handler.push(key_at.elapsed().as_secs_f64() * 1000.);
+            let drawn = std::time::Instant::now();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            frame.push(drawn.elapsed().as_secs_f64() * 1000.);
+            // The wait is real time: the worker is a thread.
+            loop {
+                cx.run_until_parked();
+                if md.read_with(cx, |md, _| md.is_idle()) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_micros(200));
+            }
+            answer.push(key_at.elapsed().as_secs_f64() * 1000.);
+            let drawn = std::time::Instant::now();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            landed.push(drawn.elapsed().as_secs_f64() * 1000.);
+            // A person types slower than this. The pause lets the worker and the heap settle.
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let typed = state_text(&md, cx);
+        assert_eq!(typed.len(), text.len() + keys + 200, "no key was lost");
+        let stat = |v: &[f64]| {
+            let mut v = v.to_vec();
+            v.sort_by(|a, b| a.total_cmp(b));
+            let at = |q: f64| v[(((v.len() - 1) as f64) * q).round() as usize];
+            serde_json::json!({
+                "n": v.len(), "p50": at(0.5), "p95": at(0.95), "p99": at(0.99), "max": v[v.len() - 1],
+            })
+        };
+        let key_to_frame: Vec<f64> = handler.iter().zip(&frame).map(|(h, f)| h + f).collect();
+        let report = serde_json::json!({
+            "scenario": "markdown key path, no display",
+            "bytes": text.len(),
+            "keys": keys,
+            "rss_mb": { "before_typing": rss_before, "after_typing": rss() },
+            "first_open_tiny_cold_compile_ms": open_tiny_cold_ms,
+            "first_open_1mb_ms": open_ms,
+            "open_1mb_waiting_for_its_diagrams_ms": open_with_diagrams_ms,
+            "open_cached_ms": open_cached_ms,
+            "handler_ms": stat(&handler),
+            "frame_cpu_after_key_ms": stat(&frame),
+            "handler_plus_frame_ms": stat(&key_to_frame),
+            "guest_answer_after_the_handler_ms": stat(&guest_answer),
+            "key_to_answer_ms": stat(&answer),
+            "frame_cpu_when_answer_lands_ms": stat(&landed),
+        });
+        eprintln!("{report:#}");
+        if let Some(out) = std::env::var_os("MARGIN_S4_OUT") {
+            std::fs::write(out, serde_json::to_string_pretty(&report).unwrap()).unwrap();
+        }
+    }
+
+    /// Where the first open of the module spends its time. Run on a release build:
+    ///   MARGIN_EXTENSION_DIR=extensions/markdown cargo test --release -p margin \
+    ///     --test extension_contract -- --ignored s4_first_open --nocapture
+    #[test]
+    #[ignore]
+    fn s4_first_open() {
+        if !is_markdown() {
+            return;
+        }
+        let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1000.;
+        let started = std::time::Instant::now();
+        let runtime = margin::component::runtime::Runtime::new(None).unwrap();
+        eprintln!("engine: {:.1} ms", ms(started));
+        let module = extension().join("markdown.wasm");
+        let bytes = std::fs::read(&module).unwrap();
+        eprintln!("module: {} bytes", bytes.len());
+        let started = std::time::Instant::now();
+        let component = runtime.compile(&bytes).unwrap();
+        eprintln!("compile: {:.1} ms", ms(started));
+        let started = std::time::Instant::now();
+        let serialized = component.serialize().unwrap();
+        eprintln!(
+            "serialize: {:.1} ms ({} bytes)",
+            ms(started),
+            serialized.len()
+        );
+        let mermaid = std::fs::read(extension().join("mermaid.wasm")).unwrap();
+        let started = std::time::Instant::now();
+        runtime.compile(&mermaid).unwrap();
+        eprintln!(
+            "mermaid compile: {:.1} ms ({} bytes)",
+            ms(started),
+            mermaid.len()
+        );
+        // The guest's own open of a document, twice, each in a store of its own.
+        use margin::component::Guest;
+        use margin::component::blocks::{BlocksGuest, Env};
+        let env = Env {
+            id: "markdown".into(),
+            version: "1.0.0".into(),
+            module,
+        };
+        let text = std::fs::read_to_string(std::env::var("MARGIN_S4_INPUT").unwrap()).unwrap();
+        let rss = || -> f64 {
+            let out = std::process::Command::new("ps")
+                .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout)
+                .trim()
+                .parse::<f64>()
+                .unwrap_or(0.)
+                / 1024.
+        };
+        eprintln!("rss before: {:.0} MB", rss());
+        let mut keep = Vec::new();
+        for round in 0..3 {
+            let mut store = runtime.store(Some(128));
+            store.set_epoch_deadline(margin::component::runtime::ticks(Duration::from_secs(5)));
+            let started = std::time::Instant::now();
+            let opened = BlocksGuest::open(&runtime, &env, &mut store, &text);
+            eprintln!("open {round}: {:.1} ms, ok={}", ms(started), opened.is_ok());
+            eprintln!("rss after open {round}: {:.0} MB", rss());
+            keep.push((store, opened));
+        }
+    }
+}

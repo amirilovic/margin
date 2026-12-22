@@ -466,6 +466,73 @@ fn reopening_shows_the_saved_transcript(cx: &mut TestAppContext) {
     assert!(agent_text(&chat, cx).contains("you said: add a summary heading"));
 }
 
+/// A home from before the move: chats and history saved by the agent core for a Markdown, an
+/// HTML, a Rust and an image file, and `opens_with` choices by the old editor ids. The agent
+/// core's formats did not change with the move, so these files are what the app made before.
+#[gpui::test]
+fn a_home_from_before_the_move_still_opens_with_its_chats_and_history(cx: &mut TestAppContext) {
+    use margin_agent::chat_store::{ChatRecord, TranscriptItem};
+    use margin_agent::history::{Author, EntryKind};
+    let f = Fixture::new();
+    let files = [
+        f.file("notes.md", NOTES),
+        f.file("page.html", "<h1>Hi</h1>\n"),
+        f.file("lib.rs", "fn main() {}\n"),
+        f.file("pic.png", "not really a png"),
+    ];
+    let data = margin_agent::data_dir::DataDir::new(&f.home);
+    for path in &files {
+        let path = canonical(path);
+        let bytes = std::fs::read(&path).unwrap();
+        let mut history = History::open(&data, &path).unwrap();
+        history
+            .record(
+                Author::Agent {
+                    agent: "fake".into(),
+                },
+                EntryKind::Change,
+                "Added a line",
+                &[bytes.as_slice(), b"old\n"].concat(),
+                &bytes,
+            )
+            .unwrap();
+        let mut record = ChatRecord::new(&path);
+        record.agent = Some("fake".into());
+        record.push_user(&format!("about {}", path.display()));
+        record.items.push(TranscriptItem::Agent {
+            text: "An answer from before the move.".into(),
+        });
+        ChatStore::new(&data).save(&record).unwrap();
+    }
+    Settings {
+        default_agent: Some("fake".into()),
+        opens_with: [
+            ("md", "markdown"),
+            ("html", "html.editor"),
+            ("rs", "rust"),
+            ("png", "preview"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect(),
+        ..Settings::default()
+    }
+    .save(&f.home)
+    .unwrap();
+    init(cx, &f.home);
+    let (view, cx) = open_window(cx, &f.home, files.to_vec());
+    for (ix, path) in files.iter().enumerate() {
+        let chat = view.read_with(cx, |this, _| this.chat_at(ix)).unwrap();
+        let items = chat.read_with(cx, |chat, _| format!("{:?}", chat.items()));
+        assert!(
+            items.contains("An answer from before the move."),
+            "{path:?}: {items}"
+        );
+        let entries = chat.read_with(cx, |chat, cx| chat.history_entries(cx));
+        assert_eq!(entries.len(), 1, "{path:?}: {entries:?}");
+    }
+}
+
 #[gpui::test]
 fn cmd_z_after_a_turn_undoes_it_and_otherwise_edits(cx: &mut TestAppContext) {
     let f = Fixture::new();

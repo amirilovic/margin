@@ -456,16 +456,6 @@ impl ImagePreview {
                 }),
             )
     }
-
-    /// The zoom as the footer shows it: "Fit · 54%" or "250%".
-    pub fn zoom_label(&self) -> String {
-        let percent = (self.zoom.scale() * 100.).round() as u32;
-        if self.zoom.is_fit() {
-            format!("Fit · {percent}%")
-        } else {
-            format!("{percent}%")
-        }
-    }
 }
 
 /// Squares of `dark` on `light`, painted only where the image is on screen.

@@ -20,7 +20,7 @@ use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
-use super::manifest::{self, MANIFEST, PLATFORM};
+use super::manifest::{self, ANY_PLATFORM, ExtensionType, MANIFEST, PLATFORM};
 
 /// The folder installed extensions live in, inside Margin's support folder.
 pub const INSTALL_DIR: &str = "extensions";
@@ -45,6 +45,15 @@ pub struct CatalogEntry {
     pub version: String,
     #[serde(default)]
     pub description: String,
+    /// `component`, `web` or `surface` (the default).
+    #[serde(default, rename = "type")]
+    pub kind: ExtensionType,
+    /// The host contract the extension needs. Margin skips an entry it does not speak.
+    #[serde(default)]
+    pub margin_api: Option<u32>,
+    /// One of the default extensions, which ship inside the app.
+    #[serde(default)]
+    pub bundled: bool,
     /// The selectors of every file editor in the extension, for example `*.xlsx`.
     #[serde(default)]
     pub selector: Vec<String>,
@@ -74,9 +83,22 @@ pub struct Archive {
 }
 
 impl CatalogEntry {
-    /// The archive for this Mac, if the catalog has one.
+    /// The archive for this Mac, if the catalog has one. A component or web extension has one
+    /// archive for every platform, under the key `any`.
     pub fn archive(&self) -> Option<&Archive> {
-        self.platforms.get(PLATFORM)
+        match self.kind {
+            ExtensionType::Surface => self.platforms.get(PLATFORM),
+            _ => self
+                .platforms
+                .get(ANY_PLATFORM)
+                .or_else(|| self.platforms.get(PLATFORM)),
+        }
+    }
+
+    /// Whether this Margin speaks the host contract the entry needs.
+    pub fn is_supported(&self) -> bool {
+        self.margin_api
+            .is_none_or(|api| manifest::MARGIN_API.contains(&api))
     }
 
     /// The file extensions it opens, lowercase, without the dot.
@@ -112,6 +134,7 @@ impl Catalog {
         // or version can't be a folder name can't be installed at all.
         catalog.extensions.retain(|e| {
             let usable = e.archive().is_some()
+                && e.is_supported()
                 && safe_component(&e.id).is_ok()
                 && safe_component(&e.version).is_ok();
             if !usable && e.archive().is_some() {
@@ -364,6 +387,8 @@ pub struct Installed {
     pub folder: PathBuf,
     /// Bytes the folder takes on disk.
     pub size: u64,
+    /// The folder is inside the app (`Contents/Resources/extensions`), not the support folder.
+    pub bundled: bool,
 }
 
 /// The bytes the files under `path` take, symlinks not followed.
@@ -388,6 +413,36 @@ pub fn folder_size(path: &Path) -> u64 {
 /// highest one there. Folders that are not a version with a manifest, such as an install still
 /// unpacking, are skipped.
 pub fn installed(dir: &Path) -> Vec<Installed> {
+    installed_in(dir, false)
+}
+
+/// [`installed`] for the folder of default extensions inside the app.
+pub fn bundled(dir: &Path) -> Vec<Installed> {
+    installed_in(dir, true)
+}
+
+fn installed_in(dir: &Path, bundled: bool) -> Vec<Installed> {
+    let mut best: Vec<Installed> = Vec::new();
+    for ext in all_versions(dir, bundled) {
+        match best
+            .iter_mut()
+            .find(|b| b.folder.parent() == ext.folder.parent())
+        {
+            Some(b) => {
+                if compare_versions(&ext.version, &b.version).is_gt() {
+                    *b = ext;
+                }
+            }
+            None => best.push(ext),
+        }
+    }
+    best
+}
+
+/// Every version of every extension in `dir`, one entry per `<id>/<version>` folder with a
+/// readable manifest. Folders that are not a version with a manifest, such as an install still
+/// unpacking, are skipped.
+pub fn all_versions(dir: &Path, bundled: bool) -> Vec<Installed> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -402,21 +457,24 @@ pub fn installed(dir: &Path) -> Vec<Installed> {
         let Ok(versions) = std::fs::read_dir(&id_dir) else {
             continue;
         };
-        let best = versions
+        let mut folders: Vec<PathBuf> = versions
             .filter_map(Result::ok)
             .map(|e| e.path())
             .filter(|p| !is_hidden(p) && p.join(MANIFEST).is_file())
-            .max_by(|a, b| compare_versions(&dir_name(a), &dir_name(b)));
-        let Some(folder) = best else { continue };
-        match read_header(&folder) {
-            Ok((id, name, version)) => found.push(Installed {
-                id,
-                name,
-                version,
-                size: folder_size(&folder),
-                folder,
-            }),
-            Err(err) => log::warn!("skipping {}: {err:#}", folder.display()),
+            .collect();
+        folders.sort_by(|a, b| compare_versions(&dir_name(a), &dir_name(b)));
+        for folder in folders {
+            match read_header(&folder) {
+                Ok((id, name, version)) => found.push(Installed {
+                    id,
+                    name,
+                    version,
+                    size: folder_size(&folder),
+                    folder,
+                    bundled,
+                }),
+                Err(err) => log::warn!("skipping {}: {err:#}", folder.display()),
+            }
         }
     }
     found
@@ -578,6 +636,7 @@ pub fn install_with(
         version,
         size: folder_size(&target),
         folder: target,
+        bundled: false,
     })
 }
 
@@ -895,5 +954,25 @@ mod tests {
         assert_eq!(file_path(&url).unwrap(), path);
         assert_eq!(human_size(4_800_000), "4.8 MB");
         assert_eq!(human_size(1_500), "2 KB");
+    }
+
+    #[test]
+    fn a_component_or_web_entry_uses_the_any_archive_and_needs_a_known_api() {
+        let entry: CatalogEntry = serde_json::from_str(
+            r#"{"id":"html","name":"HTML","version":"1.0.0","type":"web","marginApi":2,
+            "bundled":true,"selector":["*.html"],
+            "platforms":{"any":{"url":"html-1.0.0-any.tar.gz","sha256":"00"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(entry.kind, ExtensionType::Web);
+        assert!(entry.bundled && entry.is_supported());
+        assert_eq!(entry.archive().unwrap().url, "html-1.0.0-any.tar.gz");
+        // A surface entry has no `any` archive to use, and an unknown api is not supported.
+        let mut surface = entry.clone();
+        surface.kind = ExtensionType::Surface;
+        assert!(surface.archive().is_none());
+        let mut future = entry;
+        future.margin_api = Some(9);
+        assert!(!future.is_supported());
     }
 }

@@ -8,13 +8,17 @@ Every pull request and every push to `main` runs `.github/workflows/ci.yml` on t
 - `affected-test.sh` tests `affected.sh` and `verdict.sh`. The `changes` job runs it before deciding anything.
 - `verdict.sh` reads `toJSON(needs)` on stdin. It exits 1 if any job result is not `success` or `skipped` (for example `failure` or `cancelled`), and 0 otherwise.
 - `env.sh <part>` sets the Cargo home, target folder and flags. Every job script sources it.
-- `core.sh` checks the root workspace: `cargo fmt --check`, clippy with `-D warnings`, tests, and a build of the `margin` binary.
+- `core.sh` checks the root workspace: `cargo fmt --check`, clippy with `-D warnings`, tests, and a build of the `margin` binary. It then builds each bundled extension and runs the contract target on it. The core's own tests never read `extensions/`.
 - `margin-editor.sh` checks `editors/margin-editor` through the FigCraft workspace, because the crate has no lockfile of its own. It runs rustfmt, clippy through clippy-driver, and its tests.
-- `extension.sh <name>` checks one extension: `cargo fmt --check` (without `--all`, so vendored crates and margin-editor stay out), clippy, tests, then `scripts/package-extensions.sh` with `PROFILE=debug` into a temporary catalog folder.
+- `extension.sh <name>` checks one extension: `cargo fmt --check` (without `--all`, so vendored crates and margin-editor stay out), clippy, tests, then `check.sh` if the extension has one (for a component or web extension, without the `.wasm` files), then `scripts/package-extensions.sh` with `PROFILE=debug` into a temporary catalog folder. For a component or web extension it also runs `cargo test -p margin --test extension_contract` with `MARGIN_EXTENSION_DIR` set, in the core's target folder, after the package step has built the extension's files.
 - `trim-cache.sh <dir> <limit-GB>` runs `scripts/sweep-build.sh` on a folder over its limit, and deletes it if it is still over.
-- `install-runner.sh` installs the runner as a LaunchAgent. It skips steps that are already done.
+- `install-runner.sh` installs the runner as a LaunchAgent, and tree-sitter-cli 0.27.3 into `$HOME/.local`. It skips steps that are already done.
 
 All heavy commands run through `buildslot --`.
+
+The extensions that ship grammars (`code`, `html`) run `build.sh`, which needs the tree-sitter CLI 0.27.3 in `$HOME/.local/bin` (set `TREE_SITTER` to use another path) and `cmake` on the PATH. `install-runner.sh` installs the CLI, and `build.sh` installs it into `$HOME/.local` itself when it is missing. Install `cmake` with `brew install cmake`, which the script does not do.
+
+`media` has a Rust guest. Its `build.sh` adds the `wasm32-wasip2` target with rustup and builds `media.wasm` from the extension's own lock.
 
 ## Which parts a change affects
 

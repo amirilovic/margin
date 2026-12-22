@@ -1,0 +1,30 @@
+{
+  "id": "markdown",
+  "name": "Markdown",
+  "version": "1.0.0",
+  "type": "component",
+  "marginApi": 2,
+  "bundled": true,
+  "description": "A fixture: the Markdown extension's manifest without its module. The core's tests answer for the guest.",
+  "permissions": [],
+  "contributes": {
+    "fileEditors": [
+      {
+        "id": "editor",
+        "label": "Markdown",
+        "selector": ["*.md", "*.markdown"],
+        "default": true,
+        "text": true
+      }
+    ]
+  },
+  "component": {
+    "module": "fake.module",
+    "world": "margin:ext/blocks-editor@0.1.0",
+    "modules": {
+      "mermaid": { "module": "fake.module", "world": "margin:ext/figure@0.1.0" }
+    },
+    "limits": { "memoryMb": 128 },
+    "breaks": "*_~`)]"
+  }
+}

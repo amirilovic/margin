@@ -1,0 +1,5 @@
+# crate version sha256 subfolder output
+# The sha256 is the checksum of the .crate file in the root Cargo.lock. Use . for the crate root.
+tree-sitter-html 0.23.2 261b708e5d92061ede329babaaa427b819329a9d427a1d710abb0f67bbef63ee . html
+tree-sitter-css 0.23.2 5ad6489794d41350d12a7fbe520e5199f688618f43aace5443980d1ddcf1b29e . css
+tree-sitter-javascript 0.23.1 bf40bf599e0416c16c125c3cec10ee5ddc7d1bb8b0c60fa5c4de249ad34dc1b1 . javascript

@@ -10,7 +10,7 @@
 mod macos;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use anyhow::Result;
 use futures::channel::mpsc::UnboundedSender;
@@ -39,12 +39,48 @@ pub(crate) struct Navigation {
 /// What the page tells Margin. Sent from the web view's callbacks on the main thread.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WebEvent {
-    /// A message the page posted with `window.ipc.postMessage`.
-    Message(String),
+    /// A bridge message the extension's own page posted with `__marginPost`. Only the main
+    /// frame, from the extension's scheme and host, gets here.
+    Page(String),
+    /// A message from the inspector in the user's frame, in a content world of its own.
+    Inspector(String),
     /// A new document replaced the old one in the view; its scripts are starting.
     Committed,
     /// The document finished loading (or failed to).
     Loaded,
+    /// WebKit's content process for this view ended. The page is gone until it is loaded again.
+    Crashed,
+}
+
+/// Answers a request for a custom URL scheme. Runs on the main thread.
+pub type SchemeHandler = Arc<
+    dyn Fn(&http::Request<Vec<u8>>) -> http::Response<std::borrow::Cow<'static, [u8]>>
+        + Send
+        + Sync,
+>;
+
+pub use wry::http;
+
+/// The scheme that serves an extension's own bundle: `margin-ext://<id>/...`.
+pub const EXT_SCHEME: &str = "margin-ext";
+
+/// The scheme that serves the user's document and the files next to it to the sandboxed frame.
+pub const USER_SCHEME: &str = "margin-user";
+
+/// What a web extension's view is made of.
+pub struct WebViewConfig {
+    /// The host (the part after `margin-ext://`) the extension's page is served from. A bridge
+    /// message counts only when it comes from the main frame of this origin.
+    pub host: String,
+    /// Runs at the start of the main frame's document, in the page's world. It posts a bridge
+    /// message with `__marginPost(text)`. Frames never get it.
+    pub page_script: String,
+    /// Runs at the start of every frame's document, in a content world the page's scripts
+    /// cannot see. It posts to Margin with `__marginPost(text)`, which arrives as
+    /// [`WebEvent::Inspector`] only when the frame is a `margin-user` one.
+    pub inspector_script: String,
+    pub ext: SchemeHandler,
+    pub user: SchemeHandler,
 }
 
 /// A web view in one GPUI window.
@@ -52,39 +88,31 @@ pub struct WebView {
     #[cfg(target_os = "macos")]
     inner: macos::Inner,
     native: NativeView,
-    /// The document's `file://` URL. Navigation to it (a reload, a fragment) is allowed;
-    /// any other navigation the page starts is refused.
-    document: Arc<Mutex<Option<String>>>,
     /// Loads Margin started that the view has not asked about yet. Only those may replace the
     /// document; the page's own navigations (a script, a form, a meta refresh) may not.
     expected: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl WebView {
-    /// Creates a web view in `window`. `init_script` runs at the start of every document the
-    /// view loads; it is the only script Margin adds. It posts a message to Margin with
-    /// `__marginPost(text)`, which arrives as [`WebEvent::Message`]. Fails where the platform cannot show a
-    /// native view, as in GPUI's test platform.
+    /// Creates a web view in `window`. Fails where the platform cannot show a native view, as
+    /// in GPUI's test platform.
     pub fn new(
-        init_script: &str,
+        config: WebViewConfig,
         events: UnboundedSender<WebEvent>,
         window: &mut Window,
         cx: &mut App,
     ) -> Result<Self> {
-        let document: Arc<Mutex<Option<String>>> = Arc::default();
         let expected: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
         let decide = {
-            let document = document.clone();
             let expected = expected.clone();
             move |navigation: &Navigation| -> bool {
                 use std::sync::atomic::Ordering;
-                let current = document.lock().ok().and_then(|d| d.clone());
                 let ours = navigation.target == Target::Main
                     && !navigation.clicked
                     && expected
                         .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
                         .is_ok();
-                let allow = ours || decide(navigation, current.as_deref());
+                let allow = ours || decide(navigation);
                 if !allow && navigation.target != Target::Frame {
                     log::info!("the page's navigation to {} was refused", navigation.url);
                 }
@@ -93,23 +121,16 @@ impl WebView {
         };
         #[cfg(target_os = "macos")]
         {
-            // The script gets the platform's way to post a message as `__marginPost`, so it
-            // runs unchanged on every back end.
-            let script = format!(
-                "(function(__marginPost){{{init_script}\n}})({});",
-                macos::POST_JS
-            );
-            let (inner, native) = macos::Inner::new(&script, Box::new(decide), events, window, cx)?;
+            let (inner, native) = macos::Inner::new(config, Box::new(decide), events, window, cx)?;
             Ok(Self {
                 inner,
                 native,
-                document,
                 expected,
             })
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (init_script, decide, events, window, cx, document, expected);
+            let _ = (config, decide, events, window, cx, expected);
             anyhow::bail!("this platform has no web view back end yet")
         }
     }
@@ -119,47 +140,30 @@ impl WebView {
         self.native.clone()
     }
 
-    /// Loads the file at `path` from disk, with read access to its folder, so relative
-    /// stylesheets, scripts and images load.
-    pub fn load_file(&self, path: &Path) {
-        self.set_document(path);
-        self.expect_load();
-        #[cfg(target_os = "macos")]
-        self.inner.load_file(path);
-    }
-
-    /// Shows `html` as the document at `path`, which is not written to disk: unsaved edits.
-    /// Relative URLs resolve against `path`, with read access to its folder. Without a path
-    /// (an untitled file) relative URLs do not load.
-    pub fn load_html(&self, html: &str, path: Option<&Path>) {
-        match path {
-            Some(path) => self.set_document(path),
-            None => {
-                if let Ok(mut document) = self.document.lock() {
-                    *document = None;
-                }
-            }
-        }
-        self.expect_load();
-        #[cfg(target_os = "macos")]
-        self.inner.load_html(html, path);
-    }
-
-    fn expect_load(&self) {
+    /// Loads `url`, one of the schemes this view serves.
+    pub fn load_url(&self, url: &str) {
         self.expected
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    }
-
-    fn set_document(&self, path: &Path) {
-        if let Ok(mut document) = self.document.lock() {
-            *document = Some(file_url(path));
-        }
-    }
-
-    /// Runs `js` in the page. Its result is dropped.
-    pub fn eval(&self, js: &str) {
         #[cfg(target_os = "macos")]
-        self.inner.eval(js);
+        self.inner.load_url(url);
+        #[cfg(not(target_os = "macos"))]
+        let _ = url;
+    }
+
+    /// Runs `js` in the extension's page (the main frame, in the page's world). Its result is
+    /// dropped.
+    pub fn eval_page(&self, js: &str) {
+        #[cfg(target_os = "macos")]
+        self.inner.eval_page(js);
+        #[cfg(not(target_os = "macos"))]
+        let _ = js;
+    }
+
+    /// Runs `js` in the user's frame, in the inspector's world, once the inspector has said
+    /// hello from it.
+    pub fn eval_inspector(&self, js: &str) {
+        #[cfg(target_os = "macos")]
+        self.inner.eval_inspector(js);
         #[cfg(not(target_os = "macos"))]
         let _ = js;
     }
@@ -225,31 +229,26 @@ pub fn path_from_url(url: &str) -> Option<PathBuf> {
 }
 
 /// Whether to let a navigation the page started happen (Margin's own loads are let through
-/// before this). The page never leaves its document and never opens anything by navigating:
-/// links are reported by the inspector, on a real click only. An iframe loads what it likes,
-/// inside the page, and the page may scroll to a fragment of itself.
-fn decide(navigation: &Navigation, document: Option<&str>) -> bool {
+/// before this). The extension's page never leaves its document. A frame may load only what
+/// Margin serves it, the user's document and the files next to it, so a script in the user's page
+/// cannot send the frame to the network or to `file://`. Links are reported by the inspector, on
+/// a real click only.
+fn decide(navigation: &Navigation) -> bool {
     match navigation.target {
-        Target::Frame => true,
+        Target::Frame => is_user_url(&navigation.url),
         Target::NewWindow => false,
-        Target::Main => is_same_document(&navigation.url, document) && navigation.url.contains('#'),
+        Target::Main => false,
     }
 }
 
-/// Whether going to `url` keeps the web view on the document: the document itself, or a
-/// fragment of it, or the blank page a web view starts with.
-fn is_same_document(url: &str, document: Option<&str>) -> bool {
-    if url == "about:blank" {
-        return true;
-    }
-    let Some(document) = document else {
-        return false;
-    };
-    let strip = |u: &str| u.split('#').next().unwrap_or(u).to_string();
-    match (path_from_url(&strip(url)), path_from_url(document)) {
-        (Some(a), Some(b)) => a == b,
-        _ => strip(url) == strip(document),
-    }
+/// Whether `url` is one the user's frame may load: a `margin-user` URL, or the blank page a
+/// frame starts with.
+fn is_user_url(url: &str) -> bool {
+    url == "about:blank"
+        || url == "about:srcdoc"
+        || url
+            .strip_prefix(USER_SCHEME)
+            .is_some_and(|rest| rest.starts_with("://"))
 }
 
 #[cfg(test)]
@@ -270,43 +269,43 @@ mod tests {
     }
 
     #[test]
-    fn the_page_keeps_its_document() {
-        let doc = file_url(Path::new("/site/index.html"));
+    fn the_page_keeps_its_document_and_the_frame_loads_only_what_margin_serves() {
         let nav = |url: &str, target, clicked| Navigation {
             url: url.into(),
             target,
             clicked,
         };
         let away = "https://example.com/";
-        // A script, a form or a meta refresh: nowhere, not even the file itself from disk.
-        assert!(!decide(&nav(away, Target::Main, false), Some(&doc)));
-        assert!(!decide(&nav(&doc, Target::Main, false), Some(&doc)));
-        assert!(!decide(
-            &nav("file:///Applications/X.app", Target::Main, false),
-            Some(&doc)
-        ));
+        // A script, a form or a meta refresh in the main frame: nowhere.
+        assert!(!decide(&nav(away, Target::Main, false)));
+        assert!(!decide(&nav("file:///etc/passwd", Target::Main, false)));
+        assert!(!decide(&nav(
+            "margin-ext://html/1/index.html",
+            Target::Main,
+            false
+        )));
         // Clicks too: the inspector reports links; the view itself never follows one.
-        assert!(!decide(&nav(away, Target::Main, true), Some(&doc)));
-        assert!(!decide(&nav(away, Target::NewWindow, true), Some(&doc)));
-        // A fragment of the page scrolls; an iframe loads inside the page.
-        assert!(decide(
-            &nav(&format!("{doc}#pricing"), Target::Main, true),
-            Some(&doc)
-        ));
-        assert!(decide(&nav(away, Target::Frame, false), Some(&doc)));
-    }
-
-    #[test]
-    fn only_the_document_itself_stays_in_the_view() {
-        let doc = file_url(Path::new("/site/index.html"));
-        assert!(is_same_document("about:blank", Some(&doc)));
-        assert!(is_same_document("file:///site/index.html", Some(&doc)));
-        assert!(is_same_document(
-            "file:///site/index.html#pricing",
-            Some(&doc)
-        ));
-        assert!(!is_same_document("file:///site/other.html", Some(&doc)));
-        assert!(!is_same_document("https://example.com/", Some(&doc)));
-        assert!(!is_same_document("file:///site/index.html", None));
+        assert!(!decide(&nav(away, Target::Main, true)));
+        assert!(!decide(&nav(away, Target::NewWindow, true)));
+        // The frame loads the user's document and its files, and nothing else.
+        assert!(decide(&nav(
+            "margin-user://d/index.html",
+            Target::Frame,
+            false
+        )));
+        assert!(decide(&nav(
+            "margin-user://d/a/b.png?x=1",
+            Target::Frame,
+            false
+        )));
+        assert!(decide(&nav("about:blank", Target::Frame, false)));
+        assert!(!decide(&nav(away, Target::Frame, false)));
+        assert!(!decide(&nav("file:///etc/passwd", Target::Frame, false)));
+        assert!(!decide(&nav(
+            "margin-ext://html/1/index.html",
+            Target::Frame,
+            false
+        )));
+        assert!(!decide(&nav("margin-user-evil://d/", Target::Frame, false)));
     }
 }

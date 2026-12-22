@@ -1,0 +1,565 @@
+# Margin extensions
+
+Status: proposal for approval, 22 December 2026. Nothing in this file is built for the new types yet. The surface type is what `PROTOCOL.md` describes and what the five ArtCraft editors use today. The numbers come from the spike in `spikes/component/` (see its `README.md` for method and raw results).
+
+Issue: https://github.com/amirilovic/margin/issues/2
+
+## What this document decides
+
+Margin has three types of extension. Every editor built into the core today becomes an extension of one of them, ships inside the app, works offline on first launch and updates from the catalog without a new Margin.
+
+| Type | Runs | Who draws | For | Editors that use it |
+|---|---|---|---|---|
+| Component | WebAssembly inside Margin, through a versioned interface | Margin. The extension returns descriptions: blocks, decorations, menus, panels, commands for core elements | Text formats, light editors and views | Code and plain text, Markdown, media preview |
+| Web | HTML in the system web view, a component the core owns | The web view | HTML, web based editors, previews of web content | HTML |
+| Surface | Its own process | The extension, into a shared GPU surface | Heavy editors | FigCraft, WordCraft, GridCraft, DeckCraft, PdfCraft (unchanged) |
+
+The core owns tabs, chat, agent, history, the layout system, the UI components, the text editing component, the media elements and the web view. An extension never gets a private way into the core. When a move needs something the core lacks, the core gets a general capability, and this document lists it (see "General capabilities the moves add").
+
+### Decisions from the issue and where this document respects them
+
+| Decision | Where |
+|---|---|
+| The core owns tabs, chat, agent, history, layout, UI components, text editing component and web view | This section, "Text formats", "Core media elements" |
+| Component extensions send small changes for documents. Full trees with a keyed diff are for small UI only. The core draws a keystroke without waiting | "Component type", interface and "Measurements" |
+| User HTML runs in a sandboxed frame with no access to the bridge | "Web type", permissions |
+| System web view, never CEF | "Web type" |
+| No format-specific or macOS-specific parts in the interface, no private shortcuts, including for the default extensions | "Component type", interface, and "General capabilities the moves add" |
+| No dylib extensions | "Packaging", all three types |
+
+## Shared parts
+
+### Manifest
+
+Every extension has `margin-extension.json` at the root of its folder. Two fields are new. Every other field keeps its meaning from `PROTOCOL.md`.
+
+```json
+{
+  "id": "markdown",
+  "name": "Markdown",
+  "version": "1.0.0",
+  "type": "component",
+  "marginApi": 2,
+  "description": "Markdown with blocks edited in place, tables and Mermaid diagrams.",
+  "contributes": {
+    "fileEditors": [{
+      "id": "editor",
+      "label": "Markdown",
+      "selector": ["*.md", "*.markdown"],
+      "default": true,
+      "text": true,
+      "create": [{ "label": "Markdown", "extension": "md", "init": "empty" }]
+    }]
+  },
+  "component": {
+    "module": "markdown.wasm",
+    "world": "margin:ext/blocks-editor@0.1.0",
+    "modules": {
+      "mermaid": { "module": "mermaid.wasm", "world": "margin:ext/figure@0.1.0" }
+    },
+    "limits": { "memoryMb": 256 }
+  },
+  "permissions": []
+}
+```
+
+- `bundled: true` marks a default extension. `scripts/package-extensions.sh` copies it to the catalog entry, and `scripts/bundle.sh` unpacks every bundled entry into the app.
+- `type` is `component`, `web` or `surface`. A manifest without it is a surface extension, so every existing manifest stays valid.
+- `marginApi` names the generation of the host contract. `1` is the surface protocol as it is today. `2` adds the component and web runtimes. Margin loads an extension only when it knows its `marginApi`, and an older Margin shows "Needs a newer Margin" on the extension's row instead of failing.
+- `text: true` on a file editor says the file is UTF-8 text and the core keeps its bytes (see "Text formats"). Without it the extension owns the document, as surface extensions do.
+- `component` (component type) names the WebAssembly module and the interface world it implements, extra modules the core loads on demand (`modules`, each with its own world), and the memory it asks for. The core clamps `memoryMb` to its maximum (512). A component extension that only contributes languages, such as Code, has no `component` block. Deadlines are the core's and not the extension's to set.
+- `web` (web type) names the entry page, for example `{ "entry": "index.html" }`.
+- `permissions` lists capabilities beyond the type's defaults (see each type). Margin shows them on the extension's row before install.
+- `contributes.languages` declares a language contribution (see "Language contributions").
+- `contributes.keybindings` binds keys to action ids inside the extension's own key context (see "Focus and shortcuts" under each type).
+- `executable` exists for surface extensions only. A component or web extension that names one is refused, so there are no dylib or native code extensions outside the surface type's own process.
+
+### Catalog entry
+
+The catalog keeps the shape from `PROTOCOL.md`. Three additions.
+
+- `type` and `marginApi`, copied from the manifest, so Margin can decide before download whether it can run the extension.
+- Component and web archives are the same on every platform, so they sit under the platform key `any`. A surface extension keeps `macos-arm64`.
+- `bundled: true` on the entries of the four default extensions, so Settings can mark them as included and the packaging script knows to copy their latest version into `Margin.app`.
+
+```json
+{
+  "id": "markdown",
+  "name": "Markdown",
+  "version": "1.0.0",
+  "type": "component",
+  "marginApi": 2,
+  "bundled": true,
+  "selector": ["*.md", "*.markdown"],
+  "platforms": { "any": { "url": "markdown-1.0.0-any.tar.gz", "sha256": "…", "size": 412004 } }
+}
+```
+
+### Default extensions
+
+The four default extensions are Code, Markdown, HTML and Media preview. They are ordinary extensions with two differences. Their folder ships inside the app, and Margin treats that folder as an installed version.
+
+- `scripts/bundle.sh` copies each default extension's unpacked folder to `Margin.app/Contents/Resources/extensions/<id>/<version>/`. The version is the one `scripts/package-extensions.sh` just packed, so the bundle and the catalog agree.
+- At start Margin lists installed extensions from two places, the support folder and the bundled folder, and takes the highest version of each id. Nothing needs the network, so a fresh Margin with an empty `MARGIN_HOME` and no network opens `.md`, `.html`, `.rs`, image, video and audio files.
+- A higher version in the catalog updates a default extension through the same update path as any other (T21). The new version goes to the support folder, the old support folder version is deleted, and the bundled version stays in the app untouched. If a version in the support folder fails to load, Margin falls back to the bundled one and shows the failure on the row.
+- Remove is not offered for the bundled version. Updating and then removing the update returns to the bundled version.
+- Settings › Extensions lists the four in the same list as the others, marked "Included". The separate "Built in" list goes away. A row for an editor that has not moved yet shows as included with no actions, until its commit turns it into a real extension.
+- `opens_with` keeps its meaning. A default extension's editor ids are `markdown.editor`, `html.editor`, `code.editor` and `media.viewer`. The old built-in ids (`markdown`, `html`, `preview` and the code languages) map to them when read from `settings.json`, so a person's choice survives the move.
+
+### Text formats
+
+The core keeps the bytes of a text format. This is the decision that keeps the agent, history and the selection chip identical for every text extension.
+
+- The core holds the text in its text editing component (gpui-component's editor state, as today). An extension never holds the only copy.
+- An extension edits through small changes, "replace bytes `a..b` with this text". The core applies each change, records it for undo, and tells the extension about every change it did not make itself (the agent's edits, a reload from disk, undo), so the extension's own model follows.
+- The agent's text tools in `crates/margin-agent/src/tools.rs` (`read_document`, `replace_text`, `insert_text`, `get_selection`) work on the core's text, so they behave the same for every text extension. History records every write as it does now. The selection chip reads the core's selection.
+- Only the edited bytes change. A change the extension asks for is a byte range replacement, and the core refuses a range that cuts a UTF-8 character.
+- Binary formats keep today's model, where the extension owns the document and the agent uses the extension's own tools.
+
+### Language contributions
+
+A grammar is something any extension can ship, so the HTML extension carries its own HTML, CSS and JavaScript grammars and no extension depends on another.
+
+```json
+"contributes": {
+  "languages": [{
+    "id": "rust",
+    "label": "Rust",
+    "selector": ["*.rs"],
+    "grammar": "grammars/rust.wasm",
+    "highlights": "queries/rust/highlights.scm",
+    "injections": "queries/rust/injections.scm",
+    "locals": "queries/rust/locals.scm",
+    "injects": ["rust"]
+  }]
+}
+```
+
+- `injects` lists the ids of languages this one may contain, such as `css` in HTML. The ids resolve in the core's registry across extensions, so an injection works whichever extension ships the grammar. A language with no `grammar` is one the core's highlighter has built in (JSON), and the entry only says which files it covers.
+- `grammar` is a tree-sitter grammar compiled to WebAssembly. The core loads it through tree-sitter's own wasmtime store and registers it with gpui-component's highlighter by a parser factory (`LanguageRegistry::register_parser_factory`), a public API that needs no change to gpui-component. The spike proved this for Rust (see "Measurements").
+- A language contribution is data, not code the extension runs per keystroke. Highlighting stays in the core's text editing component, so the core can draw a keystroke at once and the highlight follows.
+- The code extension contributes the languages the core had built in, except HTML, CSS and JavaScript, which the HTML extension contributes. After that move `crates/margin/Cargo.toml` lists no `tree-sitter-<language>` feature (a core test checks it). The only grammar left in the build is JSON, which gpui-component's highlighter compiles in itself.
+- The `.wasm` files are not in git. Each extension's `build.sh` builds them with the tree-sitter CLI 0.27.3 from the crate sources pinned in `grammars.lock` (name, version, sha256 of the `.crate` file), and `scripts/package-extensions.sh` runs it. The CI runner installs the CLI (`scripts/ci/install-runner.sh`).
+- A file's language comes from the first extension (highest version) whose `selector` matches. `opens_with` chooses between extensions that both open a file type. The language contribution only says how the file's text is highlighted.
+
+### Plain text fallback
+
+The core's text editing component opens any UTF-8 file as plain text with no language when no extension claims it. A file always opens, even with no extension installed. This replaces the part of the built-in registry that falls back to plain text today (`EditorKind::Text(TextKind::Plain)`), and it is the editor the tab falls back to when a component extension stops (see "Crash behaviour").
+
+### General capabilities the moves add
+
+The moves need these in the core. Each is general, with no format named in it.
+
+| Capability | Why | Moves |
+|---|---|---|
+| A component runtime: wasmtime, one store per tab, a deadline per call, memory limits | Runs guests | Code, Markdown, media |
+| The block view as a core element over a document's blocks (today's `MarkdownView`, renamed in the interface to "blocks view") | Draws block documents and edits them in place | Markdown |
+| Decorations on the text editing component (`TextDecorationCollection`, line decorations, spacers), already present in gpui-component | Draws spans from an extension | Code |
+| Language contributions loaded from `.wasm` | Highlighting for any language | Code, HTML |
+| An input transform, a call that turns an action (Enter, Backspace, a typed sign, paste) and the selection into a list of changes | Behaviours specific to a format | Markdown |
+| Popover and panel descriptions drawn by the core | Slash menu, link bar, table bars | Markdown |
+| A figure element that draws SVG and offers pan and zoom | Mermaid | Markdown |
+| The media elements with commands and throttled state (see "Core media elements") | Controls in an extension | Media |
+| A web type host: custom URL scheme, sandboxed frame, frame checked bridge | Web extensions | HTML |
+| A set of core pub items that the media and block elements already have, exposed through the lib crate | The spike used them: `MediaPreview::render_stage`, `toggle_mute`, `is_muted`, `Doc::apply_splice`, `Block::shift`, `MarkdownView::set_parser` | Media, Markdown |
+
+## Component type
+
+A component extension is a WebAssembly component that implements one of the interface worlds in `margin:ext`. The spike's v0 interface is in `spikes/component/wit/margin.wit`. Margin runs the module in wasmtime with the component model. The extension never draws, never reads the file system and never gets a window. It answers calls with descriptions that the core draws.
+
+### Manifest
+
+Described under "Shared parts". A component extension has `type: "component"`, a `component` block, and file editors, languages or both. Its archive holds `margin-extension.json`, the `.wasm`, grammars and queries, and the templates its `create` entries name. The executable keys do not exist.
+
+### Lifecycle
+
+1. Install unpacks the archive as for any extension. The module is not compiled yet.
+2. The first open of a file the extension claims compiles the module. The result is cached in `~/Library/Application Support/Margin/cache/<id>/<version>/<module>-<engine>.cwasm` and loaded from there by every later open. A cache whose engine version does not match is compiled again.
+3. Each tab gets its own store and instance. The core calls the constructor with the text, then `parse` (a full answer), then `edit` for each later change.
+4. Closing the tab drops the store. Nothing persists in the guest between tabs.
+5. An update installs the new version next to the old one. A tab open in the old version restarts on the new one from the core's text, with the selection and the undo history kept, because the core holds both. No edit is lost.
+
+### Interface
+
+The interface is a WIT package, `margin:ext`, with one world per kind of view. The spike has two, plus a test world.
+
+| World | Core element | Calls the core makes | The extension returns |
+|---|---|---|---|
+| `blocks-editor` | The blocks view | `parse()`, `edit(change)` and `input(input)` | The blocks of the document, then splices of them, and for an input the outcome: follow-up changes, a caret, a popover |
+| `figure` | The diagram figure and dialog | `render(source, theme)`, in a module of its own that imports `metrics.measure` to ask the core how wide a line of text is | SVG |
+| `text-editor` (designed) | The text editing component | `edit(change)` | Decorations: ranges with a style id, line decorations, spacers. Highlighting by grammar needs no call at all |
+| `media-view` | The media elements | `layout(state)`, `press(control, value)` | Controls with positions, and commands for the element |
+
+Rules that hold for every world.
+
+- Text is addressed in UTF-8 byte offsets of the text the core keeps. A change is `{ range, text }`.
+- Every call has a deadline: 100 ms for `edit` and `input`, 5 s for open, `parse` and a diagram. The core fixes both. A guest never runs on the main thread. Each tab's store lives on its own worker thread, so the window keeps drawing while a guest works, and no call happens inside a key handler or any other input handler (a media press included).
+- An answer to `edit` is a splice. It names the first block, how many old blocks it replaces, the new blocks and the byte shift for every later block. The core applies it with `Doc::apply_splice`, which also moves the later blocks.
+- The core applies every edit first and tells the extension afterwards. A keystroke goes into the core's text and the core draws it in the same frame, in the text component and in the blocks view. No guest call sits in the key handler, and the core never waits for a guest. Formatting that depends on the guest (a heading's style, a table's cells, a decoration) can land a frame or more later. The spike measured a call at 0.2 ms and a splice at 0.6 ms (see "Measurements"), so a late answer is usually one frame behind.
+- Every change carries the text version it produces. The core numbers its text with a counter that grows with each change, including changes it makes for undo, the agent and reloads. The worker drains the changes that are waiting before it answers, so its answer is for the newest version it knows, and the answer names that version. The core applies an answer only when that version is still the current one. An answer for an older version is dropped and never applied to newer text, because its offsets refer to text that no longer exists. A guest slower than typing catches up when typing pauses, and one answer then covers every change.
+- The core keeps its own last good result between answers. In the blocks view it shifts the blocks after an edit by the length of the edit and re-flows only the edited field, as it does for a plain character today, and it replaces that result when an answer for the current version arrives. A guest that never answers leaves the document typed and saved in plain form until its deadline stops it (see "Crash behaviour").
+- Input transforms (Enter, Backspace, Tab, paste, a typed `/`) follow the same rule. The core applies its default edit (a newline, a deletion, the pasted text) and draws it. It then sends the guest an `input(action, selection, version)` call on the worker. The guest answers with follow-up changes and may return a popover description, such as the slash menu. The core applies the follow-up changes only if the version still matches, and in the same undo step as the triggering edit. If the version moved on, it keeps the default result and drops the answer. The text is never lost this way, and the feature's formatting can only be late. Table editing, paste and the slash menu must work as they do today before the Markdown extension counts as done. See the A5 map for what each needs.
+- Full trees with a keyed diff are for small UI only: menus, panels, the controls of a media view. A document is never sent as a tree.
+- Resources have no format names. Block kinds (paragraph, heading, item, code, table, rule, image, raw, empty) are the vocabulary of a rich text document that any lightweight markup shares, not Markdown's. Another format can use the same world.
+
+### Permissions
+
+- A guest gets no WASI capabilities beyond the clock and random numbers. It has no file system, no network, no environment and no process.
+- Memory is limited by `memoryMb` (default 256, maximum 512). A guest that grows past it traps.
+- CPU is limited by the call deadline. wasmtime epochs interrupt a guest that does not return (the spike's timer advances every millisecond).
+- Anything beyond that is a capability in `permissions`, granted per call and not per module. The capabilities the moves need are `files.read-sibling` (an image next to the document, read by the core on the guest's behalf, never by the guest) and `files.pick` (the core's Open and Save panels, as in `PROTOCOL.md` section 7). A guest asks, the core decides and does the work.
+
+### Versioning
+
+- The interface is versioned as `margin:ext@0.x.y` while it is unstable. A new function or a new field at the end of a record is a minor version. A change of an existing signature is a major one, and while the version is `0` the minor number is the breaking one.
+- The manifest names the world and version the module was built for. The core links the guest against exactly that version of the interface, and supports the versions it lists in `margin_api` for as long as the generation lasts. A function the guest does not export gets the core's default (for example, `input` without an answer means "apply the default behaviour").
+- A guest that names a newer interface than the core knows is not loaded, and its row says it needs a newer Margin.
+- An extension's own version is independent, and the catalog compares it number by number as today.
+
+### How it reaches the chat agent and history
+
+- For text formats everything goes through the core's text (see "Text formats"). The agent's tools read and write the core's buffer, and every change is also sent to the guest.
+- History records every write the core makes, exactly as now, because the core writes the file. Undo after an agent turn goes through the core's text, and the guest hears the undo as one more change.
+- A component extension can add tools of its own. It declares them in `tools.json` (the same MCP shapes as surface extensions) and implements `tool(name, args)` in its world. The four default extensions need none. The media extension offers the agent no editor tools, as the preview does today, so the agent reads and changes the file with its own tools.
+- The selection chip shows the core's selection. A guest may implement `describe(range)` to give the chip a better label, for example "Table, row 3".
+
+### Theme
+
+The core sends the theme tokens (colours, fonts, sizes from `crates/margin/src/theme.rs`) in `init` and again in `theme-changed`. A guest never returns colours. It returns style ids (`heading`, `code`, `link`, a highlight capture name) and the core maps them with the current theme, so light and dark, the accent colour and the text size setting apply with no extension release.
+
+### Focus and shortcuts
+
+- The core owns focus. A guest never sees a key it did not ask about.
+- Margin's window-wide keys (⌘S, ⇧⌘S, ⌘N, ⌘O, ⌘W, ⌘Q, ⌘Y, ⌘1 to ⌘9) are handled by Margin and never reach an extension, as for surface extensions.
+- Plain typing goes to the core's text component first. For the contexts the extension names in `contributes.inputContexts` (a typed sign, Enter, Backspace, Tab, paste) the core applies the plain action and sends the guest an `input` call afterwards, as described under "Interface". Everything else is the core's default and needs no call.
+- An extension binds its own keys with `contributes.keybindings`, an action id and a keystroke. The core binds them in a key context named after the extension, active only in its tabs, and sends the action to the guest as an `input` call.
+
+### Crash behaviour
+
+- A trap ends that tab's instance. A call that runs past its deadline is interrupted, and the worker opens a new instance from its own copy of the text and answers with that. A second miss in a row ends the instance. Nothing else is affected, because each tab has its own store.
+- The text is safe. The core holds it, and the core applied the change that caused the trap before it told the guest. The spike's tests check this for a guest that traps and for one that never returns.
+- The tab switches to the core's plain text component on the same text, with a banner "The Markdown editor stopped. Your text is safe." and a Restart button. Typing continues, saving works and the agent keeps its text tools. Restart opens a new instance from the core's text.
+- A hang is stopped at the call's deadline. The spike stops a looping guest at its 100 ms deadline, to within a millisecond (see "Measurements"). The deadline runs on the background thread, so a hanging guest never freezes the window, and the epoch stop frees its thread. Two missed deadlines in a row stop the instance.
+- A guest that fails to compile or instantiate shows the same banner on first open.
+
+### Packaging in the catalog
+
+- `type: "component"`, platform key `any`, archive `<id>-<version>-any.tar.gz` holding the manifest, the module, grammars, queries and templates.
+- Margin compiles on first use, not at install, so one archive serves every Mac. The compile happens once per version and engine.
+- The default extensions' archives are also copied into the app (see "Default extensions").
+- Size matters. The spike's Markdown guest is 369 KB without Mermaid. With the Mermaid renderer in it the module is 22 MB, and its first compile is slow (see "Measurements"). The Markdown extension therefore ships Mermaid as a separate module that the manifest names under `component.modules`. The core instantiates it lazily, on a background thread, under the 5 s deadline, the first time a diagram needs rendering, and caches the SVG by source and theme. A file without diagrams never pays for it. The core's diagram dialog uses the same module, so the dialog stays in the core and needs no panel description.
+
+## Web type
+
+A web extension is an HTML page, with its scripts and styles, that runs in the system web view. The core owns the web view (`crates/margin/src/webview`, wry over WKWebView on macOS, WebView2 and WebKitGTK later). The core never bundles a browser engine.
+
+### Manifest
+
+`type: "web"`, `web: { "entry": "index.html", "inspector": "inspector.js" }`, file editors or languages, `permissions`. `inspector` is optional: a script the core runs in every frame the page shows, in its own content world (see "User content"). The archive holds the manifest, the page, scripts, styles, assets, grammars and templates. There is no executable.
+
+### Lifecycle
+
+1. A tab opens a web view of its own and loads `margin-ext://<id>/<version>/<entry>`. A custom URL scheme handler serves the files of the extension's folder, read only. There is no `file://` URL, so the page cannot reach any file outside its bundle.
+2. The core sends `init` through the bridge with the file name, whether it is read only, the theme and the text (text formats), and waits for `ready` from the page.
+3. A tab that is hidden keeps its web view. The core draws a snapshot while a popover covers the view (the snapshot swap the HTML editor already has).
+4. Closing the tab destroys the web view. An update restarts the tab's page on the new version from the core's text.
+5. Every open web tab costs a web view and WebKit's content process, in memory and in start time. The spike did not measure it. This is why HTML is the only default web extension, and why previews of text and media are component extensions.
+
+### Protocol
+
+JSON messages over the bridge. The page posts with `margin.post(message)` (which calls `__marginPost`, and so `window.webkit.messageHandlers.margin.postMessage`). The core calls `window.__marginReceive(message)` with `evaluateJavaScript`, and the page sets `margin.receive` to take them. A message that arrives before the page set `margin.receive` waits for it. Every message is an object with a `t` field.
+
+| Direction | Message | Meaning |
+|---|---|---|
+| page → core | `ready` | The page's scripts ran and it can take `init`. The core answers with `init` |
+| core → page | `init { file, readOnly, version, text, frameUrl, theme }` | Open this text. `version` counts the text's changes. `frameUrl` is the `margin-user://` URL the page puts in its frame |
+| page → core | `mode { mode }` | `"source"` asks to open as text, for an empty page. Ignored once the person chose a mode |
+| core → page | `changed { version, changes }` | The core's text changed, whoever changed it (typing in Source, the agent, undo, a `replace` of the page itself). One small change of `{ range, text }`, in byte offsets of the text before it |
+| page → core | `replace { base, range, text }` | The page edits. `base` is the text version the range refers to. The core refuses a `base` that is not the current version, and a range outside the text or inside a character, and answers with `rebase`. It applies a good one as one step of the undo history |
+| core → page | `rebase { version, text }` | The page's edit was refused. This is the text as it is |
+| page → core | `selection { range, label, address }` | The selected element's bytes, a label for the chip and an address (a CSS selector) the agent can use to find it again. No range means a selection that is not in the source, for example an element a script made |
+| core → page | `theme { theme }` | Appearance changed. `theme.vars` are the values of the CSS variables, `theme.mode` is `light` or `dark` |
+| page → core | `open { url }` | A link was clicked. A local file opens in a tab, `http`, `https` and `mailto` open with the system, and anything else opens nothing |
+| page → core | `configure { command }` | A command for the inspector in the user's frame, run as `__marginConfigure(command)` in the inspector's world |
+| core → page | `inspect { message }` | What the inspector said, as the JSON string it posted. `{"t":"hello"}` comes at the start of every load of the user's frame, and the page answers with `configure` |
+| page → core | `log { message }` | A line for Margin's log |
+
+The core keeps the text and applies every edit itself. The page keeps a copy that it moves forward with `changed`, and it never sends a whole document back. It debounces its own reloads (120 ms), waits while the person types in the page, and restores the scroll position and the selected element after a load.
+
+A tool of the extension's `tools.json` with `annotations.margin.snapshot: true` (the HTML extension's `render_page`) is served by the core: it returns a PNG of the web view. The agent is offered it only while the page is showing.
+
+### User content
+
+The HTML extension shows a user's own page, which may contain any script. It runs in a frame the extension's page creates, with none of the bridge in it.
+
+- The frame is `<iframe sandbox="allow-scripts">` without `allow-same-origin`, so its origin is opaque. It cannot touch the parent's DOM, storage or cookies, and cross origin rules block `window.parent` access.
+- The frame loads from a second scheme, `margin-user://<doc>/…`, that serves the document and the files next to it, read only, from the document's folder and nowhere else. The page's `fetch('file:///etc/passwd')` fails, because `file:` is not loadable from an opaque origin and the scheme serves nothing outside the folder.
+- The page world's bridge accepts a message only from the main frame whose origin is `margin-ext://<id>`. A message from any other frame is dropped (and logged), so `webkit.messageHandlers.margin.postMessage` called from the sandboxed frame does nothing, although the handler object exists there. The script that defines `__marginPost` is injected into the main frame only, so it does not exist in the user's frame.
+- The inspector (hover and click to select an element, edit in place, delete) is a script injected into every frame in its own content world (`WKContentWorld`) with a handler of its own. That handler accepts a message only from a frame at `margin-user://<id>`, and the core hands it to the page as `inspect`. The script does nothing unless its frame is at that scheme. Scripts of the user's page run in the page world and cannot see the inspector's world.
+- The navigation delegate refuses every navigation of the main frame except the loads Margin started, and every frame navigation except to `margin-user://` and `about:blank`. A click on a link becomes `open`.
+- Scenario S7 checks this with a fixture page that tries `window.parent`, `webkit.messageHandlers`, `__marginPost`, `fetch('file:///etc/passwd')` and navigation.
+
+### Permissions
+
+- The page loads only its own bundle. The core sets a content security policy on it, `default-src margin-ext: ; connect-src 'none' ; frame-src margin-user:`. It has no network.
+- It has no file access except through the bridge, and the bridge offers text and `open` only.
+- A capability beyond that is declared in `permissions` and shown before install, as for the other types.
+
+### Versioning
+
+`marginApi` as for the component type, and `web: { "bridge": 1 }` names the generation of the message set above. A message that Margin does not know is ignored, and a page that needs a newer bridge is not loaded. The page can ask for a feature with a `capabilities` field in `ready`.
+
+### How it reaches the chat agent and history
+
+As for text formats. The core holds the text. The page edits with `replace`, every edit goes through the core's text (undo, history, the agent's tools and the selection chip stay the same). The HTML extension's own tools, `render_page` and the inspector's element selection, are declared in `tools.json` and called through `tool`.
+
+### Theme
+
+The theme is sent as CSS variables set on the page's root (`--margin-bg-editor`, `--margin-text`, and the rest of `theme.rs`'s tokens) in `init` and `theme`, so the page follows light and dark without code. The user's own page inside the frame keeps its own styles.
+
+### Focus and shortcuts
+
+The web view takes the keyboard when it has focus. Margin's window-wide keys are handled by Margin first, as for surface extensions (`margin_owns`). Popovers that cover the view use the snapshot swap, because a native web view draws above GPUI content otherwise.
+
+### Crash behaviour
+
+- WebKit's content process can die. The navigation delegate gets `webViewWebContentProcessDidTerminate`, and the tab switches to Source (the text component on the same text) with a banner "The page stopped. Your text is safe." and a Reload button. Only that tab is affected.
+- The core holds the text and applied every edit before the page heard about it, so nothing typed or saved is lost. Reload loads the page again from the core's text and shows it.
+- A page that does not send `ready` within 5 s shows the same banner. The core does not wait on the page for any edit.
+
+### Packaging in the catalog
+
+`type: "web"`, platform key `any`, archive `<id>-<version>-any.tar.gz` holding the manifest, page and assets. The HTML extension is bundled. Its HTML, CSS and JavaScript grammars join it in step 3 of phase B.
+
+## Surface type
+
+Surface extensions are what exist today. They run in their own process and draw into IOSurfaces that the core shows. `PROTOCOL.md` is the specification, and the points below say where each item is in it.
+
+- Manifest. `PROTOCOL.md`, "Manifest". `type: "surface"` is the default when the field is missing.
+- Lifecycle. `PROTOCOL.md`, section 1 and "Catalog": one process per editor type, serving every tab, started on first use, ended after the last document closes and saves.
+- Protocol. `PROTOCOL.md`, "What is built" and sections 1, 2 and 7: control channel, frames and input, file panels and drops.
+- Permissions. `PROTOCOL.md`, "Requirements for every editor", item 4: the editor reads only its bundle, makes no network connection, and gets file bytes only through the protocol.
+- Versioning. `marginApi` (1) in the manifest and the capabilities the editor declares in `hello`.
+- Agent and history. `PROTOCOL.md`, sections 3 and 4: the editor's own MCP tools, filtered by `tools.json` annotations, `requestSave` after each agent turn, marks and `revertTo` when the editor supports `history`.
+- Theme. `PROTOCOL.md`, section 6 and `theme { mode }`.
+- Focus and shortcuts. `PROTOCOL.md`, "One file per tab": Margin's window-wide keys never reach the editor.
+- Crash behaviour. A process that ends shows the tab's install card or a restart banner, and Margin keeps its own copy of the file's bytes before each agent turn (the history snapshots), so the saved file is the last save and the history has the rest. Open question 4 in `PROTOCOL.md` (one process per type, or one per tab) stays open and is not part of this work.
+- Packaging. `PROTOCOL.md`, "Catalog": one archive per platform key (`macos-arm64`), with the executable in it. Surface extensions stay optional and are not bundled.
+
+## Core media elements
+
+Media preview becomes a component extension that draws controls for elements the core owns. The core decodes, draws frames, plays sound and applies zoom and pan gestures. The extension decides what controls exist and where. No frame, sample or decoder object passes through WebAssembly, and the interface names no operating system type.
+
+### Why this shape
+
+The earlier idea was a web extension, using `<img>`, `<video>` and `<audio>`. That would depend on what the system web view decodes, and the preview today uses native decoding for formats such as HEIC, TIFF, FLAC and CAF. With core elements the formats are the core's, as they are today, and the extension still owns the layout and the controls. The spike built this on the real `MediaPreview` element (see "Measurements").
+
+### Elements
+
+| Element | Shows | The core applies itself |
+|---|---|---|
+| Image | A decoded picture at a zoom, fitted by default, with a checkerboard under transparency | ⌘-scroll and pinch zoom about the pointer, scroll and drag pan, click toggles fit and 100% at the point |
+| Video | The current frame, fitted with its aspect ratio kept | Click toggles playback |
+| Audio | The audio card, no frames | Nothing extra |
+
+### Commands
+
+The extension sends commands. The core applies them in order.
+
+| Command | Meaning |
+|---|---|
+| `play`, `pause`, `stop` | Playback. `stop` pauses and returns to the start |
+| `seek(seconds)` | Jump. The core shows the first frame at the new position and then continues if playing |
+| `toggle-mute` | Sound on or off |
+| `zoom-in`, `zoom-out`, `zoom-fit`, `zoom-actual` | Image zoom about the centre |
+
+### State
+
+The core tells the extension its state in a `state` record. It names no platform type. The fields are the kind, the status (loading, ready or failed with a message), whether it is playing or muted, the position and duration in seconds, the zoom as a fraction and whether the image fits the stage, the natural size in pixels, the width in points of the bar the controls fill, the file size and the file's type. A guest with a status that is not ready draws disabled controls. The core draws its own card for a file it cannot decode.
+
+### Layout
+
+The guest answers `layout(state)` with the controls, a `bar-height` and `max-hz`. A control has an id, a rect in points inside the bar (the bar is `state.width` wide), a widget and an `enabled` flag. The widgets are a button (an icon from play, pause, volume and volume-off, drawn as `fill`, `accent` or `quiet`), a slider (value and maximum), a label (text, a tone of secondary, mono, chip or key, and an alignment) and a rule. The core draws them with its own tokens and fonts, so the extension picks no colour. The video bar is a 44 point row and a 28 point footer, the image bar is the footer, and the audio bar sits inside the core's audio card. The extension's `margin-extension.json` claims the same file types as the core's decoders. A core test compares the two lists.
+
+If the guest traps or misses its deadline twice, the bar shows "The controls stopped. Your file is safe." with a Restart button. The element, its keys and its gestures keep working, because the core owns them.
+
+### Throttling
+
+- The extension gives `max-hz` in its layout, the most state updates per second it wants while playing. The shipped guest asks for 4.
+- The core sends a state update when something the guest shows changed and at most `max-hz` times a second. A change inside the interval is sent when the interval ends, so the guest always hears the last state and a state never sits unsent.
+- A command's result is sent at once, inside no interval, so a button the person pressed shows its new state in the next frame.
+- A press on the extension's control costs one guest call. The measured cost is in "Measurements".
+
+### Gestures
+
+The core applies gestures itself, the moment they arrive, and tells the extension afterwards. A pinch or ⌘-scroll changes the zoom inside the event handler. The guest hears the new zoom at the next throttled update and redraws its label. A host test in the spike (`tests/media_gesture.rs`) checks the order: the zoom has changed and the guest has not been called when the gesture handler returns, and the guest hears it after.
+
+A drag on the extension's seek bar is a gesture on a control. The core moves the thumb at once and keeps the newest position under the pointer. The frame that draws it hands one `press(control, value)` to the worker, so a drag sends at most one press for each frame whatever the pointer rate. The press is a message to the worker thread and is never a guest call in the mouse handler. The answer's commands apply whatever the version, because a press is the person's act. Only the layout in an answer is dropped when a newer state was sent since.
+
+### Keyboard
+
+The core binds the preview's keys (space toggles playback, `=`, `-`, `0` and `1` zoom) in the media key context, as it does today. They are the same commands as the extension's buttons.
+
+### The agent
+
+A media extension offers the agent no editor tools, as the preview does today (`crates/margin/src/preview/agent.rs`). The agent reads and changes the file on disk with its own tools. A later extension could add a tool such as `render_page` to a component or web media viewer, and the core has no way yet to snapshot a media element for the agent (not built, and not needed for the move).
+
+### How another platform adds a decoder
+
+The element is a core type with a decoding back end behind it. Today the back end is AVFoundation for audio and video (`preview/av.rs`) and ImageIO plus the `image` crate for pictures (`preview/image.rs`). A platform without them adds a back end that implements the same small interface: open a file, report duration and natural size, play, pause, seek, mute, deliver the current frame, deliver a decoded picture. Windows would use Media Foundation and WIC, and Linux GStreamer and the `image` crate. The extension is unchanged, because it only sees state and commands. A format a platform cannot decode shows the core's "Open with default app" card, as an unplayable file does today. The extension's `selector` lists the types it claims, and the core drops those the platform's back end does not decode.
+
+## Measurements
+
+The spike is `spikes/component/`. Its `README.md` has the method, every table and the raw numbers. The machine is an Apple M6 with 32 GB, release builds, a real window on a 60 Hz display, so a frame ends on a 16.7 ms boundary. "Handler" is the time spent inside the key event. "Key to frame" is the keystroke to the end of the first frame drawn after it, which is what a person feels.
+
+The media numbers below were measured again with the shipped guest and the core's bar (spike README, "A4 with the shipped guest"): 14.1 percent of a core while playing against 11.7 built in, 3.97 state updates a second, seeks to a new frame in 25 to 45 ms (about one frame more than the spike's direct call), and 20 of 20 zoom gestures applied before the guest was asked.
+
+### What was measured
+
+| Measure | Native (today) | Guest or wasm path |
+|---|---|---|
+| Markdown, 1 MB, 600 keys, handler p50 / p95 / max (the spike calls the guest inside the handler, the design does not) | 10.1 / 12.3 / 39.4 ms | 2.5 / 5.1 / 8.7 ms with the call and the splice both in the handler |
+| Markdown, key to frame p50 / p95 / max (spike path, guest in the handler) | 12.0 / 15.9 / 22.1 ms | 11.6 / 21.2 / 26.4 ms |
+| Markdown, guest call and conversion p50 / p95 / max (the cost that moves off the key path) | not applicable | 0.17 / 0.33 / 0.47 ms |
+| Markdown, applying the splice to the core's document p50 / p95 / max | not applicable | 0.62 / 1.44 / 1.69 ms |
+| Markdown, frame CPU p50 / p95 | 0.7 / 1.6 ms | 2.3 / 7.0 ms |
+| Markdown, scroll frame CPU p50 / p95 | 1.7 / 2.6 ms | 1.2 / 1.9 ms |
+| Markdown, resident memory open / after typing | 183 / 561 MB | 197 / 269 MB |
+| Markdown, open (compile or load, first parse) | 15 ms build | 17.7 ms cached, 60.8 ms cold compile |
+| Code, 444 KB Rust, 500 keys, handler p50 / p95 | 1.15 / 5.4 ms | 1.30 / 2.7 ms |
+| Code, key to frame p50 / p95 / max | 12.0 / 13.4 / 18.0 ms | 11.9 / 14.3 / 33.4 ms |
+| Code, 8,000 lines, key to frame p50 / p95 | 11.6 / 15.0 ms | 10.8 / 13.6 ms |
+| tree-sitter incremental parse p50 / p95 | 0.52 / 0.59 ms | 0.53 / 0.60 ms |
+| Grammar load (1.1 MB `.wasm`) | not applicable | 12.6 to 18.6 ms, once per language |
+| Mermaid render of a 5 node diagram | 0.03 to 0.06 ms | 0.05 to 0.08 ms, same SVG bytes |
+| Mermaid guest, size, cold compile, cached load | not applicable | 22.4 MB, 1,370 ms, 3.4 ms |
+| Binary size with and without `wasm` | 69.6 MB | 98.5 MB (28.9 MB more) |
+
+### Findings
+
+- Native Markdown typing is slower than the guest path today. The core parses all 1 MB on every key (10 ms), and its memory grows about 4 MB a key. A guest that reparses a window and returns a splice takes 2.5 ms. The frame itself still ends on the next refresh, so a person sees the same latency.
+- The spike ran the guest inside the key handler, to learn what a call costs. The design does not. The core applies each edit and draws it, and the guest answer lands later (see "Interface"). A call is 0.2 ms and the splice 0.6 ms at p50, so a late answer is about one frame behind. The spike's p95 of key to frame is 5 ms worse than native because the core resets its list state after a splice. With the design that cost leaves the key frame and falls on the frame the answer lands in. The new design's key to frame was not measured, and the 25 ms limit rests on the core drawing the keystroke itself, as it does today (p95 15.9 ms). Phase B measures it before the Markdown move counts as done.
+- A wasm grammar costs nothing per key. Only the lexer and external scanner run in the module. The same highlight code runs for both.
+- Highlighting above 256 KB lags in the core's highlighter, for native and wasm grammars alike. gpui-component edits the tree on each key and reparses in the background after 150 ms, so new text has no colour until then.
+- Two things cost real size. wasmtime adds 28.9 MB to the binary, and tree-sitter's own `wasm` feature brings a second wasmtime (version 48) and needs `cmake` to build. The Mermaid renderer makes a guest of 22.4 MB with a 1.4 s cold compile, so it must be a separate module that loads on the first diagram.
+- Epoch deadlines work. A looping guest is stopped at its 100 ms deadline and a trapping guest leaves the core's text intact (see the tests in the README).
+
+### Limits for scenario S4
+
+S4 passes when, in a release build on a machine like the one above, these hold for a Markdown file of 1 MB and a code file of 450 KB. They are set from the measured p95 and max with a margin of at least 1.2, and they apply to the default extensions with their guests. The key to frame limit is 25 ms, one refresh and a half, because the core draws the keystroke itself.
+
+| Measure | Limit |
+|---|---|
+| Key handler, p95 | 8 ms |
+| Key to frame, p95 | 25 ms |
+| Key to frame, max over 500 keys | 60 ms |
+| Frame CPU while typing, p95 | 10 ms |
+| Scroll, frame interval p50 | 17 ms, and frame CPU p95 of 8 ms |
+| Guest answer for the current version, p95 (from the change to a splice ready, off the key path) | 5 ms. The deadline of 100 ms is the hard stop, and a stale answer is dropped, not applied |
+| Open to first frame, cached | 150 ms |
+| First open after install or update, with a cold compile | 400 ms, and 3 s for a Mermaid module |
+| Resident growth over 600 keystrokes in 1 MB | 150 MB |
+| Colour for typed text in a code file over 256 KB | within 400 ms of the last key |
+
+The harness reports every one of these as JSON. The S4 check in phase B is a run of it on the shipped guests with this table as thresholds. The limits for a guest on a file with Mermaid diagrams are the same, because the diagram renders on a background thread and does not enter the key handler.
+
+### S4 as measured on the shipped extensions
+
+Release build, 1 MB Markdown file with 47 Mermaid fences, 600 keys, a real window in an Aqua session. The first-open rows use the Markdown module alone, because the diagrams draw afterwards on their own threads.
+
+| Measure | Limit | Result |
+|---|---|---|
+| Key handler, p95 | 8 ms | 3.8 ms |
+| Key to frame, p95 / max | 25 / 60 ms | 21.7 / 25.4 ms |
+| Frame CPU while typing, p95 | 10 ms | 6.8 ms |
+| Scroll, frame interval p50 / frame CPU p95 | 17 / 8 ms | 16.7 / 2.6 ms |
+| Guest answer after the handler, p95 | 5 ms | 3.0 ms |
+| Open, cached | 150 ms | 39 ms (35 to 39 over runs) |
+| First open, cold compile of `markdown.wasm` (1 MB) | 400 ms | 62 to 80 ms compile, 25 ms for the 1 MB parse, about 95 ms in all |
+| Mermaid module cold compile (22 MB) | 3 s | 1.4 s |
+| Resident growth over 600 keys | 150 MB | none measured |
+| Colour of typed text in a code file | 400 ms | in the same frame, since the incremental parse takes 0.6 ms |
+
+A document with 47 diagrams is about 940 MB resident once they are drawn, as it was with the native editor. The same text without diagrams is 205 MB. A test that waits for every diagram task, such as `s4_first_open` on this file, reads 1.4 s because it includes the Mermaid compile and the rendering, which the app does after the first frame.
+
+
+## Markdown on the component type (feature map)
+
+### What the core does and what the guest does
+
+The core's `MarkdownView` keeps drawing blocks and editing fields in place. The guest takes over what is Markdown: the parse of a change into blocks, and the rendering of Mermaid. The verdict from the spike is that the component type is fast enough for Markdown, and that it fits the parse and diagram parts well. It does not yet cover the interactive features, which need an `input` call and popover and panel descriptions. The spike did not build them. Nothing here needs a private shortcut. Each gap becomes a general capability in the list under "General capabilities the moves add".
+
+| Feature today | Interface pieces it uses | Status |
+|---|---|---|
+| T11 blocks edited in place | `blocks` resource: `parse`, `edit` returning a splice. The core's blocks view draws the fields and holds the selection. A field edit is a change `{ range, text }` applied to the core's text, then `edit` | Proven for the parse and splice path (equal to `Doc::parse` for 600 keys and the unit test). Editing a field through the extension's own input is not exercised |
+| T17 Mermaid | `mermaid(source, dark)` returns SVG. The core draws it in a figure element | Proven for the render, with the SVG equal to the native one. The figure element with pan and zoom is the core's existing one and is not driven by the guest yet. The module must be separate |
+| T19 table rows and columns | `input(action, selection)` returns a list of changes. The table bars are a popover description | Designed, unproven. Row and column edits are text rewrites of the table block, so the answer is a change list the core applies like any edit |
+| Paste | `input(paste, selection, text)` returns changes. The core already gets the clipboard text and, for images, the bytes with `files.read-sibling` for the write | Designed, unproven. Pasting an image needs the core to save the file and ask the guest for the link text |
+| Slash menu | `input(typed "/")` returns a popover description, a list of items with ids. The core draws it at the caret and sends the chosen id back to `input` | Designed, unproven. Needs the popover description and a caret position from the core |
+| Diagram dialog | A modal with a source editor and a live diagram | Does not fit as written. A dialog is a tree of controls around a text editing component and a figure element. The component type returns small trees for menus, panels and controls (the media guest proves that), but nothing yet lets a guest name a text editing component or a figure inside one. The proposal is a general `panel` description that can contain a text component bound to a range of the core's text and a figure bound to a `mermaid` call. Until the core has it the dialog stays a core feature that calls the Mermaid module, which is accepted. |
+
+What fits poorly is the dialog only. The other five fit with the three additions, `input`, popover descriptions and panels, and they use the call and deadline rules that the spike measured. If those additions were rejected, the fallback is a web extension for Markdown, with its own editor in the web view, but that gives up the native feel and costs a web view per tab. That is why this document does not recommend it.
+
+
+## Markdown as built
+
+The Markdown extension (`extensions/markdown`) is a component extension of the `blocks-editor` world. Its block model lives in the shared crate `crates/margin-blocks`, which both the core and the extension build by path. The crate has no Markdown parsing. It holds the document, block, field and span types, the splice and patch operations, and the text helpers the core needs to draw and move a caret.
+
+### What runs where
+
+- The extension parses Markdown into blocks (pulldown-cmark), and holds every rule for editing a block in place: Enter, Backspace, Delete, Tab, wrapping, task toggles, moving a block, the table operations, paste (HTML to Markdown with html5ever), the slash menu items and what each does.
+- The core keeps the text and the undo history. It draws the blocks, holds the selection, and handles the mouse. It never calls the guest on the main thread.
+- One worker thread per tab owns the instance. A key becomes an `input` call that the worker answers later.
+
+### The key path
+
+1. The person types. The core applies a default edit at once: the typed text replaces the selection, a Backspace or Delete in a field removes one grapheme, a paste without HTML inserts the plain text. It patches its own blocks without parsing (a character never changes the block count), draws, and sends the worker an `input` with the action, the default it applied, and the selection before and after.
+2. The guest runs its rules on the document as it was before the default. It answers with a splice (the blocks for the new text) and an outcome: one edit as a diff against the text after the default, a caret, a popover, and an undo hint.
+3. An action with no default (Enter, Tab, wrap, toggle task, move block, table operations, insert after, choose, delete word, paste with HTML or an image) waits for its answer. Later keys wait behind it, in order, so a fast typist never sees a key applied before the Enter before it.
+4. The core applies the outcome only if the text version is still the one the answer is for. A splice always applies, rebased over what was typed since by shifting block ranges, because it only describes blocks. Typed characters in the manifest's `component.breaks` (for example `*`, `` ` ``, `)`) close the typing undo step before they apply, so an inline conversion made after them undoes alone.
+
+When a splice does not fit the core's blocks (its first block is past the end), the core opens a new guest instance from its own text. The text is never touched.
+
+### Popovers, the dialog and images
+
+- The slash menu is a popover description: an anchor offset and items with an id, label, hint, icon, keywords and a flag for items that need an image. The core filters the items as the person types, and sends the chosen id back as `choose`. The image item opens the Open panel first, then sends the file with the choice.
+- A pasted image is written by the core next to the document as `image-<id>.<ext>`, and the guest gets the relative path to link.
+- The table bars and the row and column shortcuts are the core's controls. Each sends a `table` action that the guest turns into one text change, so each is one undo step.
+- The diagram dialog stays in the core. It draws from the same `figure` module as the block does.
+
+### Mermaid
+
+`mermaid.wasm` is a second module of the extension (about 22 MB, `component.modules.mermaid`). The core loads it the first time a diagram needs drawing, on a background thread, with its own store for each render and a deadline of 5 s. The renderer measures every label with `metrics.measure`, which calls the core's text measuring, so boxes fit the text as the core draws it. The core sends the theme as JSON (hex colours and font stacks). The core keeps the list of supported diagram types, to show "not supported" without loading the module.
+
+### Differences from the built-in editor
+
+- The sign and space that make a block (`# `, `- `, `[ ] `) and an inline closer (the last `*` of `**bold**`) are one undo step of their own, as before. The step boundary now comes from the answer, so a fast typist can get the two typing runs merged when the answer arrives after the next key. The text is the same.
+- A character typed on the empty last line of a document before the answer of the first character arrives starts the block without the blank line the answer would have added. This needs two keys inside one answer time, a few milliseconds.
+- The table column alignment menu shows the default Left as checked.
+- Without the extension a `.md` file opens as source.
+
+
+## Phase B plan
+
+Phase B turns the design into code. The order is the one in the brief of 22 December. Each step is a commit (or a few) that keeps `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` passing, and each has a scenario the commit proves. Nothing starts until the definition and the spike measurements are approved.
+
+1. Defaults mechanism and one Settings list.
+   - `type` and `marginApi` in the manifest and the catalog, the `any` platform key, `bundled`, and the bundled folder at `Contents/Resources/extensions/`.
+   - One list in Settings › Extensions, rows for installed, included and available extensions. The separate built-in list goes. `opens_with` reads the old ids.
+   - `scripts/bundle.sh` and `scripts/package-extensions.sh` learn the `any` platform and copy the defaults.
+   - Scenario: an empty `MARGIN_HOME` with a local catalog lists the defaults as included, and a higher version in the catalog updates one.
+2. HTML as a web extension.
+   - The web runtime: custom scheme, bridge with frame checks, sandboxed user frame, theme variables, snapshot swap for popovers.
+   - The HTML editor, inspector and `render_page` move to `extensions/html/` as web content, with its own HTML, CSS and JavaScript grammars as language contributions.
+   - Scenarios: S7 with the fixture page that tries to reach the bridge, S5 (a new version without a core update), S6 (the content process dies, the text survives).
+3. Code as a component extension.
+   - The component runtime (wasmtime store per tab, deadlines, `.cwasm` cache, crash banner and the plain text fallback) and language contributions loaded from `.wasm`.
+   - Every grammar leaves `crates/margin/Cargo.toml` and moves to the extension as a `.wasm` grammar with queries. Plain text stays in the core.
+   - Scenarios: S4 for code, S6 with the faulty guest, and a build check that no tree-sitter grammar crate is left in the core.
+4. Media preview as a component extension.
+   - The `media-view` world as the spike has it, plus drag on the seek bar and `status`. The preview's controls and footer become the guest's layout, drawn by the core's `MediaBar`. The core elements and their gestures stay. Measured with the shipped guest (see "Measurements").
+   - Scenario: the A4 run with the shipped guest, and the gesture host test.
+5. Markdown as a component extension.
+   - The `blocks-editor` world, the core text component keeping the bytes, `input` for Enter, Backspace, paste and the slash menu, popover and panel descriptions, the diagram dialog kept in the core and calling the Mermaid module, and Mermaid as its own module.
+   - The agent's tools keep working on the core's text, and undo after an agent turn works.
+   - Scenarios: S4 for Markdown, the A5 features one by one, and the byte for byte check that opening and saving a file changes no byte that was not edited.

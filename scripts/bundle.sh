@@ -12,6 +12,10 @@
 #   BUNDLE_ID, APP_NAME  default dev.margin.Margin and Margin; an evidence build uses others, so
 #                      Finder never offers it in place of the real app.
 #
+# The default extensions (the catalog entries marked "bundled") are unpacked into
+# Contents/Resources/extensions/<id>/<version>, so a fresh Margin opens its files with no network.
+# They come from dist/catalog, so run scripts/package-extensions.sh first.
+#
 # The catalog's file types come from dist/catalog/index.json (scripts/package-extensions.sh);
 # without one, from the manifests in extensions/*.
 set -euo pipefail
@@ -54,6 +58,18 @@ cp "$BIN" "$APP/Contents/MacOS/margin"
 cp "$ICON" "$APP/Contents/Resources/Margin.icns"
 cp "$ROOT/crates/margin/HELP.md" "$APP/Contents/Resources/Margin Help.md"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
+
+# The default extensions: each bundled catalog entry's archive, unpacked.
+if [ -f "$CATALOG" ]; then
+  while IFS=$'\t' read -r id version archive; do
+    [ -n "$id" ] || continue
+    dest=$APP/Contents/Resources/extensions/$id/$version
+    mkdir -p "$dest"
+    tar -xzf "$ROOT/dist/catalog/$archive" -C "$dest"
+    [ -f "$dest/margin-extension.json" ] || die "$archive holds no margin-extension.json"
+    echo "bundle: default extension $id $version"
+  done < <(jq -r '.extensions[] | select(.bundled == true) | [.id, .version, (.platforms.any // .platforms["macos-arm64"]).url] | @tsv' "$CATALOG")
+fi
 
 # Text for the plist, with &, < and > escaped.
 xml() {

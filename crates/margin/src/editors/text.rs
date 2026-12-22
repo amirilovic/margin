@@ -1,9 +1,10 @@
 //! The built-in text editor: gpui-component's code editor, set up for
-//! Markdown, HTML, code or plain text. Markdown has a rendered mode ([`MarkdownView`]), and so
-//! has HTML ([`HtmlView`]).
+//! Markdown, HTML, code or plain text. Markdown has a rendered mode ([`MarkdownView`]), and a
+//! text format whose web extension is loaded has one too ([`WebExtView`]).
 
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use gpui::{
@@ -12,10 +13,11 @@ use gpui::{
 };
 use gpui_component::input::{Editor, EditorState, InputEvent, Redo, TabSize, Undo};
 
-use super::html::{ElementSelection, HtmlEvent, HtmlView};
-use super::markdown::MarkdownView;
+use super::markdown::{BlocksEnv, MarkdownView, MarkdownViewEvent};
 use super::{TextDocument, TextKind};
+use crate::extensions::manifest::FileEditor;
 use crate::theme::{self, PROSE_WIDTH};
+use crate::webext::{PageSelection, WebExtEvent, WebExtView};
 
 pub enum TextEditorEvent {
     /// The dirty flag changed.
@@ -43,10 +45,14 @@ pub struct TextEditor {
     dirty: bool,
     /// The rendered view of a Markdown file, over the same text.
     markdown: Option<Entity<MarkdownView>>,
+    /// Why the Markdown extension stopped, while the tab shows the source instead.
+    markdown_stopped: Option<String>,
     /// The rendered page of an HTML file, over the same text.
-    html: Option<Entity<HtmlView>>,
-    /// Whether the HTML page can show: the platform has a system web view.
+    html: Option<Entity<WebExtView>>,
+    /// Whether the rendered page can show: the platform has a system web view.
     html_available: bool,
+    /// The person chose Source or Rendered, so the page's own preference no longer applies.
+    mode_chosen: bool,
     /// Set while ⌘Z from the page is on its way to the source's history.
     undoing: std::rc::Rc<std::cell::Cell<bool>>,
     mode: MarkdownMode,
@@ -57,6 +63,19 @@ impl EventEmitter<TextEditorEvent> for TextEditor {}
 
 impl TextEditor {
     pub fn new(kind: TextKind, text: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_extensions(kind, text, None, None, window, cx)
+    }
+
+    /// A text editor that also has a rendered view: a page, from the web extension `web`, or
+    /// blocks, from the component extension `blocks`.
+    pub fn with_extensions(
+        kind: TextKind,
+        text: String,
+        web: Option<Arc<FileEditor>>,
+        blocks: Option<Arc<FileEditor>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let initial = text.clone();
         let state = cx.new(|cx| {
             let state = EditorState::new(window, cx)
@@ -99,37 +118,70 @@ impl TextEditor {
                     }
                 }),
             ];
-        let markdown = (kind == TextKind::Markdown).then(|| {
+        let setup = blocks.as_deref().and_then(BlocksEnv::from_editor);
+        let markdown = (kind == TextKind::Markdown)
+            .then_some(setup)
+            .flatten()
+            .map(|setup| {
+                let state = state.clone();
+                cx.new(|cx| {
+                    let mut view = MarkdownView::new(state, None, window, cx);
+                    view.set_guest(setup, window, cx);
+                    view
+                })
+            });
+        if let Some(view) = &markdown {
+            subscriptions.push(cx.subscribe_in(
+                view,
+                window,
+                |this, _, event: &MarkdownViewEvent, window, cx| match event {
+                    // The extension stopped: the tab goes on as the text, which is safe.
+                    MarkdownViewEvent::Stopped(reason) => {
+                        this.markdown_stopped = Some(reason.clone());
+                        this.set_markdown_mode(MarkdownMode::Source, window, cx);
+                    }
+                    MarkdownViewEvent::ShowSource => {
+                        this.set_markdown_mode(MarkdownMode::Source, window, cx);
+                    }
+                },
+            ));
+        }
+        let html = web.map(|web| {
             let state = state.clone();
-            cx.new(|cx| MarkdownView::new(state, None, window, cx))
-        });
-        let html = (kind == TextKind::Html).then(|| {
-            let state = state.clone();
-            cx.new(|cx| HtmlView::new(state, window, cx))
+            cx.new(|cx| WebExtView::new(state, web, window, cx))
         });
         if let Some(html) = &html {
-            subscriptions.push(
-                cx.subscribe(html, |_, _, event: &HtmlEvent, cx| match event {
-                    HtmlEvent::OpenPath(path) => cx.emit(TextEditorEvent::OpenPath(path.clone())),
-                    HtmlEvent::SelectionChanged => {
+            subscriptions.push(cx.subscribe_in(
+                html,
+                window,
+                |this, _, event: &WebExtEvent, window, cx| match event {
+                    WebExtEvent::OpenPath(path) => cx.emit(TextEditorEvent::OpenPath(path.clone())),
+                    WebExtEvent::SelectionChanged => {
                         cx.emit(TextEditorEvent::SelectionChanged);
                         cx.notify();
                     }
-                }),
-            );
+                    // An empty page (a new page's skeleton) opens in Source to be written.
+                    WebExtEvent::PreferSource => {
+                        if !this.mode_chosen {
+                            this.set_html_mode(MarkdownMode::Source, window, cx);
+                            this.mode_chosen = false;
+                        }
+                    }
+                    // The page stopped: the tab goes on as the text, which is safe.
+                    WebExtEvent::Stopped => {
+                        this.set_html_mode(MarkdownMode::Source, window, cx);
+                        this.mode_chosen = false;
+                    }
+                },
+            ));
         }
-        // An existing page opens rendered; an empty one (a new page's skeleton) opens in Source
-        // to be written. Without a system web view there is only Source.
+        // An existing page opens rendered; the page asks for Source when it is empty. Without a
+        // system web view there is only Source.
         let html_available = html.as_ref().is_some_and(|h| h.read(cx).available());
-        let mode = match &html {
-            Some(view)
-                if !view.read(cx).available()
-                    || !super::html::source::HtmlSource::parse(&text)
-                        .is_some_and(|s| s.has_body_content()) =>
-            {
-                MarkdownMode::Source
-            }
-            _ => MarkdownMode::Rendered,
+        let mode = if html.is_some() && !html_available {
+            MarkdownMode::Source
+        } else {
+            MarkdownMode::Rendered
         };
         Self {
             kind,
@@ -137,8 +189,10 @@ impl TextEditor {
             saved: text,
             dirty: false,
             markdown,
+            markdown_stopped: None,
             html,
             html_available,
+            mode_chosen: false,
             undoing: Default::default(),
             mode,
             _subscriptions: subscriptions,
@@ -153,13 +207,18 @@ impl TextEditor {
     }
 
     /// The rendered page of an HTML file.
-    pub fn html(&self) -> Option<&Entity<HtmlView>> {
+    pub fn html(&self) -> Option<&Entity<WebExtView>> {
         self.html.as_ref()
     }
 
-    /// Whether the file has a rendered page: HTML, with a system web view.
-    pub fn can_render(&self, _cx: &App) -> bool {
+    /// Whether the file has a rendered page the agent can ask for a picture of: a web
+    /// extension with a system web view, whose `tools.json` has a snapshot tool.
+    pub fn can_render(&self, cx: &App) -> bool {
         self.html_available
+            && self
+                .html
+                .as_ref()
+                .is_some_and(|html| html.read(cx).serves_snapshot())
     }
 
     /// Whether an HTML file shows its rendered page.
@@ -168,7 +227,7 @@ impl TextEditor {
     }
 
     /// The element selected in the rendered page, while it shows.
-    pub fn element_selection(&self, cx: &App) -> Option<ElementSelection> {
+    pub fn element_selection(&self, cx: &App) -> Option<PageSelection> {
         if !self.is_rendered() {
             return None;
         }
@@ -177,8 +236,7 @@ impl TextEditor {
 
     fn page_text_changed(&mut self, cx: &mut Context<Self>) {
         if let Some(html) = &self.html {
-            let on_disk = !self.dirty;
-            html.update(cx, |html, cx| html.text_changed(on_disk, cx));
+            html.update(cx, |html, cx| html.text_changed(cx));
         }
     }
 
@@ -211,6 +269,7 @@ impl TextEditor {
         cx: &mut Context<Self>,
     ) {
         if self.html.is_some() {
+            self.mode_chosen = true;
             self.set_html_mode(mode, window, cx);
             return;
         }
@@ -249,6 +308,25 @@ impl TextEditor {
 
     /// Shows an HTML file's page or its source. The element selected in the page is the
     /// source's selection, so Source mode opens on it.
+    /// Loads the page again after it stopped, and shows it when it is ready.
+    fn reload_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(html) = self.html.clone() else {
+            return;
+        };
+        html.update(cx, |html, cx| html.restart(cx));
+        self.set_html_mode(MarkdownMode::Rendered, window, cx);
+    }
+
+    /// Starts the Markdown extension again after it stopped, and shows the blocks.
+    fn restart_markdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.markdown.clone() else {
+            return;
+        };
+        self.markdown_stopped = None;
+        view.update(cx, |view, cx| view.restart_guest(window, cx));
+        self.set_markdown_mode(MarkdownMode::Rendered, window, cx);
+    }
+
     fn set_html_mode(&mut self, mode: MarkdownMode, window: &mut Window, cx: &mut Context<Self>) {
         if mode == self.mode || (mode == MarkdownMode::Rendered && !self.html_available) {
             return;
@@ -448,6 +526,7 @@ impl Render for TextEditor {
             TextKind::Markdown => (t.prose_size, t.prose_line_height),
             _ => (t.code_size, t.code_line_height),
         };
+        let stopped = self.html.as_ref().is_some_and(|h| h.read(cx).is_stopped());
         let view = match self.kind {
             // Prose in a centred column at a readable width.
             TextKind::Markdown | TextKind::Plain => div()
@@ -487,7 +566,28 @@ impl Render for TextEditor {
                     state.previous_search_match(cx);
                 })
             }))
-            .child(view)
+            .flex()
+            .flex_col()
+            .children(self.markdown_stopped.as_ref().map(|_| {
+                crate::banner::stopped(
+                    t,
+                    "markdown-stopped-restart",
+                    "The Markdown editor stopped. Your text is safe.",
+                    "Restart",
+                    cx.listener(|this, _, window, cx| this.restart_markdown(window, cx)),
+                )
+            }))
+            .children(stopped.then(|| {
+                // The page's process ended or it did not answer. The text is all here.
+                crate::banner::stopped(
+                    t,
+                    "page-stopped-reload",
+                    "The page stopped. Your text is safe.",
+                    "Reload",
+                    cx.listener(|this, _, window, cx| this.reload_page(window, cx)),
+                )
+            }))
+            .child(div().flex_1().min_h_0().child(view))
             .into_any_element()
     }
 }

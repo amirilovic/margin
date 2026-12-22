@@ -1,0 +1,8 @@
+html, body { margin: 0; height: 100%; background: var(--margin-bg-editor, #fff); }
+iframe { display: block; width: 100%; height: 100%; border: 0; background: transparent; }
+#notice {
+  position: fixed; left: 12px; bottom: 12px; padding: 5px 10px; border-radius: 6px;
+  font: 12px/16px var(--margin-ui-font, -apple-system, sans-serif);
+  background: var(--margin-bg-elevated, #fff); color: var(--margin-warn, #b45309);
+  border: 1px solid var(--margin-border, rgba(0, 0, 0, .16));
+}

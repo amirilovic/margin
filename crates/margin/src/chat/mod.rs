@@ -1055,7 +1055,7 @@ impl ChatPanel {
             let chip = SelectionChip {
                 range: element.range.clone().unwrap_or(0..0),
                 label: element.label.clone(),
-                address: Some(element.selector.clone()),
+                address: element.address.clone(),
             };
             if Some(&chip) != self.selection.as_ref() {
                 self.selection = Some(chip);

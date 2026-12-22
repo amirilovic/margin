@@ -17,8 +17,91 @@ pub const MANIFEST: &str = "margin-extension.json";
 /// The executable key for this Mac.
 pub const PLATFORM: &str = "macos-arm64";
 
+/// The platform key of an archive that is the same on every platform: component and web
+/// extensions (`designs/EXTENSIONS.md`, "Catalog entry").
+pub const ANY_PLATFORM: &str = "any";
+
+/// The generations of the host contract Margin speaks: 1 is the surface protocol, 2 adds the
+/// component and web runtimes.
+pub const MARGIN_API: std::ops::RangeInclusive<u32> = 1..=2;
+
+/// What runs an extension's editors.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExtensionType {
+    /// WebAssembly in Margin, through a versioned interface. Margin draws.
+    Component,
+    /// HTML in the system web view.
+    Web,
+    /// Its own process, drawing into a shared surface. A manifest without a type is this.
+    #[default]
+    Surface,
+}
+
+impl ExtensionType {
+    /// The `marginApi` an extension of this type needs.
+    pub fn margin_api(self) -> u32 {
+        match self {
+            Self::Surface => 1,
+            Self::Component | Self::Web => 2,
+        }
+    }
+}
+
+/// The WebAssembly module of a component extension.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ComponentSpec {
+    /// The module, inside the extension's folder.
+    pub module: PathBuf,
+    /// The interface world it implements, for example `margin:ext/blocks-editor@0.1.0`.
+    pub world: String,
+    /// Extra modules the core loads on demand, by name.
+    pub modules: Vec<(String, ModuleSpec)>,
+    /// The memory the guest asks for, in MB. The core clamps it.
+    pub memory_mb: Option<u32>,
+    /// Typed characters that start an undo step of their own, for an editor that rewrites what
+    /// they close (`component.breaks`).
+    pub breaks: String,
+}
+
+/// An extra module of a component extension.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleSpec {
+    pub module: PathBuf,
+    pub world: String,
+}
+
+/// The page of a web extension.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WebSpec {
+    /// The entry page, inside the extension's folder.
+    pub entry: String,
+    /// A script run at the start of every frame the page shows, in a content world the frame's
+    /// own scripts cannot see. It posts to Margin with `__marginPost`.
+    pub inspector: Option<String>,
+}
+
+/// A language an extension contributes: a tree-sitter grammar compiled to WebAssembly, with
+/// its queries.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Language {
+    pub id: String,
+    pub label: String,
+    /// File extensions it covers, lowercase, without the dot.
+    pub extensions: Vec<String>,
+    /// Exact file names it covers.
+    pub file_names: Vec<String>,
+    pub grammar: Option<PathBuf>,
+    pub highlights: Option<PathBuf>,
+    pub injections: Option<PathBuf>,
+    pub locals: Option<PathBuf>,
+    /// The ids of languages this one may contain, such as `css` in HTML, which the highlighter
+    /// parses inside the injections.
+    pub injects: Vec<String>,
+}
+
 /// One file editor an extension contributes, ready to start.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct FileEditor {
     /// `<extension id>.<editor id>`, for logs and the session file.
     pub id: String,
@@ -32,7 +115,19 @@ pub struct FileEditor {
     /// File extensions it can write, lowercase. Empty means every type it opens. A file of
     /// another type is saved as `<name>.<first of these>` next to it.
     pub writes: Vec<String>,
+    /// The executable of a surface extension. Empty for the other types.
     pub executable: PathBuf,
+    pub kind: ExtensionType,
+    /// The extension's folder.
+    pub folder: PathBuf,
+    /// The editor opens UTF-8 text and the core keeps the bytes (`text` in the manifest).
+    pub text: bool,
+    /// Whether the manifest says this editor is the default for its types.
+    pub default: bool,
+    pub component: Option<ComponentSpec>,
+    pub web: Option<WebSpec>,
+    pub languages: Vec<Language>,
+    pub permissions: Vec<String>,
     /// The tools from `tools.json`, as MCP tool objects.
     pub tools: Vec<Value>,
     /// The file types the "+" menu creates with this editor.
@@ -66,8 +161,16 @@ impl CreateEntry {
 #[serde(rename_all = "camelCase")]
 struct Manifest {
     id: String,
+    #[serde(default, rename = "type")]
+    kind: ExtensionType,
     #[serde(default)]
     margin_api: Option<u32>,
+    #[serde(default)]
+    component: Option<ManifestComponent>,
+    #[serde(default)]
+    web: Option<ManifestWeb>,
+    #[serde(default)]
+    permissions: Vec<String>,
     #[serde(default)]
     contributes: Contributes,
 }
@@ -77,6 +180,60 @@ struct Manifest {
 struct Contributes {
     #[serde(default)]
     file_editors: Vec<ManifestEditor>,
+    #[serde(default)]
+    languages: Vec<ManifestLanguage>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ManifestComponent {
+    module: String,
+    world: String,
+    #[serde(default)]
+    modules: std::collections::BTreeMap<String, ManifestModule>,
+    #[serde(default)]
+    limits: ManifestLimits,
+    #[serde(default)]
+    breaks: String,
+}
+
+#[derive(Deserialize)]
+struct ManifestModule {
+    module: String,
+    world: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ManifestLimits {
+    #[serde(default)]
+    memory_mb: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct ManifestWeb {
+    entry: String,
+    #[serde(default)]
+    inspector: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ManifestLanguage {
+    id: String,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    selector: Vec<String>,
+    #[serde(default)]
+    grammar: Option<String>,
+    #[serde(default)]
+    highlights: Option<String>,
+    #[serde(default)]
+    injections: Option<String>,
+    #[serde(default)]
+    locals: Option<String>,
+    #[serde(default)]
+    injects: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -92,6 +249,10 @@ struct ManifestEditor {
     writes: Vec<String>,
     #[serde(default)]
     executable: std::collections::HashMap<String, String>,
+    #[serde(default)]
+    text: bool,
+    #[serde(default)]
+    default: bool,
     /// The file types the editor creates, for the "+" menu.
     #[serde(default)]
     create: Vec<ManifestCreate>,
@@ -190,19 +351,110 @@ pub fn load_extension(folder: &Path) -> Result<Vec<FileEditor>> {
         std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
     let manifest: Manifest =
         serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
-    if manifest.margin_api != Some(1) {
-        bail!("marginApi is {:?}; Margin speaks 1", manifest.margin_api);
+    let kind = manifest.kind;
+    match manifest.margin_api {
+        Some(api) if MARGIN_API.contains(&api) && api >= kind.margin_api() => {}
+        other => bail!(
+            "marginApi is {other:?}; a {kind:?} extension needs {} and Margin speaks {}",
+            kind.margin_api(),
+            MARGIN_API.end()
+        ),
     }
+    let component = match (kind, manifest.component) {
+        (ExtensionType::Component, Some(c)) => {
+            let module = folder.join(&c.module);
+            if !module.is_file() {
+                bail!("{} is missing", module.display());
+            }
+            let mut modules = Vec::new();
+            for (name, m) in c.modules {
+                modules.push((
+                    name,
+                    ModuleSpec {
+                        module: folder.join(m.module),
+                        world: m.world,
+                    },
+                ));
+            }
+            Some(ComponentSpec {
+                module,
+                world: c.world,
+                modules,
+                memory_mb: c.limits.memory_mb,
+                breaks: c.breaks,
+            })
+        }
+        // A component extension with no module only contributes languages.
+        (ExtensionType::Component, None) if !manifest.contributes.languages.is_empty() => None,
+        (ExtensionType::Component, None) => bail!("a component extension needs a component block"),
+        _ => None,
+    };
+    let web = match (kind, manifest.web) {
+        (ExtensionType::Web, Some(w)) => {
+            if !folder.join(&w.entry).is_file() {
+                bail!("{} is missing", folder.join(&w.entry).display());
+            }
+            if let Some(inspector) = &w.inspector
+                && !folder.join(inspector).is_file()
+            {
+                bail!("{} is missing", folder.join(inspector).display());
+            }
+            Some(WebSpec {
+                entry: w.entry,
+                inspector: w.inspector,
+            })
+        }
+        (ExtensionType::Web, None) => bail!("a web extension needs a web block"),
+        _ => None,
+    };
+    let languages: Vec<Language> = manifest
+        .contributes
+        .languages
+        .into_iter()
+        .map(|l| {
+            let (mut extensions, mut file_names) = (Vec::new(), Vec::new());
+            for selector in &l.selector {
+                match selector.strip_prefix("*.") {
+                    Some(ext) if !ext.contains(['*', '/']) => {
+                        extensions.push(ext.to_ascii_lowercase())
+                    }
+                    Some(_) => log::warn!("selector {selector} is not supported"),
+                    None => file_names.push(selector.clone()),
+                }
+            }
+            Language {
+                label: l.label.unwrap_or_else(|| l.id.clone()),
+                id: l.id,
+                extensions,
+                file_names,
+                grammar: l.grammar.map(|g| folder.join(g)),
+                highlights: l.highlights.map(|g| folder.join(g)),
+                injections: l.injections.map(|g| folder.join(g)),
+                locals: l.locals.map(|g| folder.join(g)),
+                injects: l.injects,
+            }
+        })
+        .collect();
     let mut editors = Vec::new();
     for editor in manifest.contributes.file_editors {
-        let executable = editor
-            .executable
-            .get(PLATFORM)
-            .with_context(|| format!("{} has no {PLATFORM} executable", editor.id))?;
-        let executable = folder.join(executable);
-        if !executable.is_file() {
-            bail!("{} is missing", executable.display());
-        }
+        let executable = if kind == ExtensionType::Surface {
+            let executable = editor
+                .executable
+                .get(PLATFORM)
+                .with_context(|| format!("{} has no {PLATFORM} executable", editor.id))?;
+            let executable = folder.join(executable);
+            if !executable.is_file() {
+                bail!("{} is missing", executable.display());
+            }
+            executable
+        } else if !editor.executable.is_empty() {
+            bail!(
+                "{} names an executable, which only a surface extension may",
+                editor.id
+            );
+        } else {
+            PathBuf::new()
+        };
         let tools = match &editor.tools {
             Some(file) => read_tools(&folder.join(file))?,
             None => Vec::new(),
@@ -265,6 +517,14 @@ pub fn load_extension(folder: &Path) -> Result<Vec<FileEditor>> {
             file_names,
             writes,
             executable,
+            kind,
+            folder: folder.to_path_buf(),
+            text: editor.text,
+            default: editor.default,
+            component: component.clone(),
+            web: web.clone(),
+            languages: languages.clone(),
+            permissions: manifest.permissions.clone(),
             tools,
             create,
         });
@@ -358,5 +618,75 @@ mod tests {
         )
         .unwrap();
         assert!(load_dir(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_manifest_without_a_type_is_a_surface_extension_and_needs_marginapi_1() {
+        let dir = tempfile::tempdir().unwrap();
+        let ext = dir.path().join("x");
+        std::fs::create_dir_all(ext.join("bin")).unwrap();
+        std::fs::write(ext.join("bin/x"), b"").unwrap();
+        let write = |api: u32| {
+            std::fs::write(
+                ext.join(MANIFEST),
+                format!(
+                    r#"{{"id":"x","marginApi":{api},"contributes":{{"fileEditors":[{{"id":"e",
+                    "label":"E","selector":["*.x"],"executable":{{"macos-arm64":"bin/x"}}}}]}}}}"#
+                ),
+            )
+            .unwrap();
+        };
+        write(1);
+        let editors = load_extension(&ext).unwrap();
+        assert_eq!(editors[0].kind, ExtensionType::Surface);
+        write(3);
+        assert!(load_extension(&ext).is_err());
+    }
+
+    #[test]
+    fn component_and_web_manifests_load_their_blocks_and_languages() {
+        let dir = tempfile::tempdir().unwrap();
+        let ext = dir.path().join("code");
+        std::fs::create_dir_all(ext.join("grammars")).unwrap();
+        std::fs::write(ext.join("code.wasm"), b"").unwrap();
+        std::fs::write(ext.join("mermaid.wasm"), b"").unwrap();
+        std::fs::write(
+            ext.join(MANIFEST),
+            r#"{"id":"code","type":"component","marginApi":2,"permissions":["files.pick"],
+            "component":{"module":"code.wasm","world":"margin:ext/text-editor@0.1.0",
+              "modules":{"mermaid":{"module":"mermaid.wasm","world":"margin:ext/figure@0.1.0"}},
+              "limits":{"memoryMb":128}},
+            "contributes":{"fileEditors":[{"id":"editor","label":"Code","selector":["*.rs","Makefile"],
+              "default":true,"text":true}],
+              "languages":[{"id":"rust","label":"Rust","selector":["*.rs"],
+                "grammar":"grammars/rust.wasm","highlights":"queries/rust/highlights.scm"}]}}"#,
+        )
+        .unwrap();
+        let editors = load_extension(&ext).unwrap();
+        let editor = &editors[0];
+        assert_eq!(editor.kind, ExtensionType::Component);
+        assert!(editor.text && editor.default);
+        let component = editor.component.as_ref().unwrap();
+        assert_eq!(component.memory_mb, Some(128));
+        assert_eq!(component.modules[0].0, "mermaid");
+        assert_eq!(editor.languages[0].extensions, ["rs"]);
+        assert!(
+            editor.languages[0]
+                .grammar
+                .as_ref()
+                .unwrap()
+                .ends_with("grammars/rust.wasm")
+        );
+        assert_eq!(editor.permissions, ["files.pick"]);
+        assert_eq!(editor.file_names, ["Makefile"]);
+        // A component extension may not name an executable, and needs marginApi 2.
+        std::fs::write(
+            ext.join(MANIFEST),
+            r#"{"id":"code","type":"component","marginApi":1,
+            "component":{"module":"code.wasm","world":"w"},
+            "contributes":{"fileEditors":[{"id":"e","label":"E","selector":["*.rs"]}]}}"#,
+        )
+        .unwrap();
+        assert!(load_extension(&ext).is_err());
     }
 }

@@ -1,8 +1,9 @@
 //! Mermaid diagrams in Markdown code blocks (Plan T17).
 //!
-//! merman parses the diagram, lays it out and writes SVG. GPUI's SVG renderer, the resvg that
-//! later draws that SVG, measures every label for merman, so the boxes fit the text as drawn.
-//! Rendering and rasterizing run off the main thread; [`Cache`] keeps each result by source and
+//! The Markdown extension's diagram module parses the diagram, lays it out and writes SVG
+//! ([`crate::component::figure`]). GPUI's SVG renderer, the resvg that later draws that SVG,
+//! measures every label for it, so the boxes fit the text as drawn. Rendering and rasterizing
+//! run off the main thread; [`Cache`] keeps each result by source and
 //! theme, so scrolling and typing elsewhere never render a diagram again.
 
 use std::collections::{HashMap, VecDeque};
@@ -11,13 +12,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{Hsla, RenderImage, Rgba, SvgRenderer, SvgTextFont};
-use merman::theme::{Appearance, ThemeDocument, ThemeSelection};
-use merman::{OperationControl, RenderError, Renderer};
+use serde::Serialize;
 
+use crate::component::figure::{Figure, FigureError, Measure};
 use crate::theme::Tokens;
 
 /// A diagram that takes longer than this shows a message instead.
-pub const DEADLINE: Duration = Duration::from_secs(2);
+pub const DEADLINE: Duration = Duration::from_secs(5);
 /// Typing in a diagram's source redraws it after this pause.
 pub const DEBOUNCE: Duration = Duration::from_millis(300);
 /// The longest side of a rasterized diagram, in device pixels.
@@ -28,7 +29,7 @@ pub fn is_mermaid(lang: &str) -> bool {
     lang.eq_ignore_ascii_case("mermaid")
 }
 
-/// The diagram types merman's `core-diagrams` set draws, by their first keyword.
+/// The diagram types the diagram module draws, by their first keyword.
 const SUPPORTED: &[&str] = &[
     "flowchart",
     "flowchart-v2",
@@ -73,16 +74,17 @@ pub fn diagram_type(source: &str) -> Option<&str> {
         .filter(|w| !w.is_empty())
 }
 
-/// Whether merman here draws the diagram in `source`. `None` for an empty source.
+/// Whether the diagram module draws the diagram in `source`. `None` for an empty source.
 pub fn is_supported(source: &str) -> Option<bool> {
     diagram_type(source).map(|kind| SUPPORTED.contains(&kind))
 }
 
 /// Margin's colours and fonts for a diagram, from the theme tokens.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct DiagramTheme {
     pub dark: bool,
     /// The code block's surface, which the diagram sits on.
+    #[serde(skip)]
     surface: String,
     node: String,
     container: String,
@@ -129,54 +131,9 @@ impl DiagramTheme {
         h.finish()
     }
 
-    fn appearance(&self) -> Appearance {
-        if self.dark {
-            Appearance::Dark
-        } else {
-            Appearance::Light
-        }
-    }
-
-    /// The merman theme document: the Monograph forms with Margin's colours and fonts.
-    fn document(&self) -> serde_json::Value {
-        let colors = serde_json::json!({
-            "seed": {
-                "canvas": "transparent",
-                "surface": self.node,
-                "ink": self.text,
-                "accent": self.accent,
-                "callout": self.callout,
-            },
-            "roles": {
-                "surface.container": self.container,
-                "surface.emphasis": self.emphasis,
-                "stroke.border": self.border,
-                "stroke.connector": self.connector,
-                "stroke.guide": self.guide,
-                "text.muted": self.muted,
-                "text.callout": self.text,
-                "text.on_emphasis": self.text,
-            },
-        });
-        let appearance = if self.dark { "dark" } else { "light" };
-        serde_json::json!({
-            "schema_version": 2,
-            "id": "margin",
-            "name": "Margin",
-            "extends": "monograph",
-            "default_appearance": appearance,
-            "typography": {
-                "sans": self.sans,
-                "mono": self.mono,
-                "body_family": "sans",
-                "title_family": "sans",
-                "code_family": "mono",
-                "base_size_px": self.size,
-                "title_weight": 600,
-                "label_weight": 400,
-            },
-            "appearances": { appearance: colors },
-        })
+    /// The theme as the renderer module reads it.
+    fn json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
     }
 }
 
@@ -289,78 +246,61 @@ pub enum Outcome {
     Drawn(Diagram),
     /// The source has an error; the parser's message.
     Error(String),
-    /// merman here does not draw this diagram type, named.
+    /// The diagram module does not draw this diagram type, named.
     Unsupported(String),
     /// Rendering took longer than [`DEADLINE`].
     TooSlow,
 }
 
-/// A measured line: text, font family, size in 64ths of a pixel, weight and style.
-type MeasureKey = (String, String, u32, String, String);
-
-/// Renders `source` to SVG with Margin's theme. Text is measured by `measure`, or by merman's
-/// own metrics without it (tests).
+/// Renders `source` to SVG with Margin's theme in the extension's diagram module. Text is
+/// measured by `measure`, or by the renderer's own metrics without it (tests).
 pub fn render_svg(
+    figure: &Figure,
     source: &str,
     theme: &DiagramTheme,
     measure: Option<SvgRenderer>,
-) -> Result<String, RenderError> {
-    let document: ThemeDocument = serde_json::from_value(theme.document()).map_err(|e| {
-        RenderError::UnsupportedTarget(if e.is_data() {
-            "the Margin diagram theme does not match merman's schema"
-        } else {
-            "the Margin diagram theme is not valid JSON"
-        })
-    })?;
-    let selection = ThemeSelection::document(document, Some(theme.appearance()))?;
-    let mut builder = Renderer::builder().with_native_theme(selection);
-    if let Some(svg) = measure {
-        let memo: Mutex<HashMap<MeasureKey, Option<f64>>> = Mutex::default();
-        builder = builder.with_line_width_measurer(move |text, style| {
-            let family = style.font_family.clone().unwrap_or_default();
-            let weight = style.font_weight.clone().unwrap_or_else(|| "normal".into());
-            let font_style = style.font_style.clone().unwrap_or_else(|| "normal".into());
-            let key = (
-                text.to_string(),
-                family,
-                (style.font_size * 64.) as u32,
-                weight,
-                font_style,
-            );
-            if let Ok(memo) = memo.lock()
-                && let Some(hit) = memo.get(&key)
-            {
-                return *hit;
-            }
-            let width = svg
-                .measure_text_width(
-                    text,
-                    &SvgTextFont {
-                        family: &key.1,
-                        size: style.font_size as f32,
-                        weight: &key.3,
-                        style: &key.4,
-                    },
-                )
-                .ok()
-                .map(f64::from)
-                .filter(|w| w.is_finite() && *w >= 0.);
-            if let Ok(mut memo) = memo.lock() {
-                memo.insert(key, width);
-            }
-            width
-        });
-    }
-    let renderer = builder
-        .build()
-        .map_err(|_| RenderError::UnsupportedTarget("merman rejected the renderer settings"))?;
-    let control = OperationControl::new().with_deadline(DEADLINE);
-    let output = renderer.render_svg_with(source, renderer.default_svg_request(), control)?;
-    Ok(output.svg().to_string())
+) -> Result<String, FigureError> {
+    let memo: Mutex<HashMap<MeasureKey, Option<f64>>> = Mutex::default();
+    let measure: Measure = Arc::new(move |text, family, size, weight, style| {
+        let svg = measure.as_ref()?;
+        let key = (
+            text.to_string(),
+            family.to_string(),
+            (size * 64.) as u32,
+            weight.to_string(),
+            style.to_string(),
+        );
+        if let Ok(memo) = memo.lock()
+            && let Some(hit) = memo.get(&key)
+        {
+            return *hit;
+        }
+        let width = svg
+            .measure_text_width(
+                text,
+                &SvgTextFont {
+                    family,
+                    size: size as f32,
+                    weight,
+                    style,
+                },
+            )
+            .ok()
+            .map(f64::from)
+            .filter(|w| w.is_finite() && *w >= 0.);
+        if let Ok(mut memo) = memo.lock() {
+            memo.insert(key, width);
+        }
+        width
+    });
+    figure.render(source, &theme.json(), measure, DEADLINE)
 }
 
+/// A measured line: text, font family, size in 64ths of a pixel, weight and style.
+type MeasureKey = (String, String, u32, String, String);
+
 /// Renders and rasterizes `source`. Runs off the main thread.
-pub fn render(source: &str, theme: &DiagramTheme, svg: &SvgRenderer) -> Outcome {
+pub fn render(figure: &Figure, source: &str, theme: &DiagramTheme, svg: &SvgRenderer) -> Outcome {
     match is_supported(source) {
         None => return Outcome::Error("The diagram is empty.".into()),
         Some(false) => {
@@ -369,13 +309,17 @@ pub fn render(source: &str, theme: &DiagramTheme, svg: &SvgRenderer) -> Outcome 
         }
         Some(true) => {}
     }
-    let markup = match render_svg(source, theme, Some(svg.clone())) {
+    let markup = match render_svg(figure, source, theme, Some(svg.clone())) {
         // usvg reads no `normal` spacing and warns about it once per text.
         Ok(markup) => markup
             .replace("letter-spacing:normal;", "")
             .replace("word-spacing:normal;", ""),
-        Err(RenderError::Cancelled(_)) => return Outcome::TooSlow,
-        Err(e) => return Outcome::Error(error_line(&e.to_string())),
+        Err(FigureError::TooSlow) => return Outcome::TooSlow,
+        Err(FigureError::Source(message)) => return Outcome::Error(error_line(&message)),
+        Err(FigureError::Failed(why)) => {
+            log::error!("markdown: the diagram module failed: {why}");
+            return Outcome::Error("The diagram renderer is not available.".into());
+        }
     };
     rasterize(&markup, svg)
 }
@@ -449,7 +393,7 @@ fn view_box(markup: &str) -> Option<[f32; 4]> {
     }
 }
 
-/// The first line of a parser message, without merman's own prefixes.
+/// The first line of a parser message.
 fn error_line(message: &str) -> String {
     let line = message.lines().next().unwrap_or(message).trim();
     if line.is_empty() {
@@ -611,127 +555,6 @@ mod tests {
         assert_eq!(is_supported("flowchart TD\nA-->B"), Some(true));
         assert!(is_mermaid("Mermaid"));
         assert!(!is_mermaid("mermaidjs"));
-    }
-
-    #[test]
-    fn er_fixture_renders_in_margin_colours_and_fonts() {
-        for tokens in [Tokens::light(), Tokens::dark()] {
-            let surface = tokens.bg_panel;
-            let t = DiagramTheme::from_tokens(&tokens, surface);
-            let svg = match render_svg(ER, &t, None) {
-                Ok(svg) => svg,
-                Err(e) => panic!("the ER fixture failed: {e}"),
-            };
-            for table in [
-                "sources",
-                "sync_history",
-                "documents",
-                "chunks",
-                "embedding_jobs",
-                "config",
-            ] {
-                assert!(svg.contains(&format!(">{table}<")), "missing {table}");
-            }
-            for label in [
-                "has runs (cascade)",
-                "provides (set null)",
-                "split into (cascade)",
-                "lists IDs in JSONB (no FK)",
-                "unique with source_id",
-            ] {
-                assert!(svg.contains(label), "missing {label}");
-            }
-            assert!(svg.contains("System Font"), "labels use the prose font");
-            assert!(svg.contains("Menlo"), "types use the mono font");
-            assert!(svg.contains(&t.text), "text in Margin's colour");
-            assert!(!svg.contains("Georgia"), "no serif from the base theme");
-        }
-    }
-
-    #[test]
-    fn errors_and_unsupported_types() {
-        let t = DiagramTheme::from_tokens(&Tokens::light(), Tokens::light().bg_panel);
-        assert!(render_svg("erDiagram\n  a ||--o{ : broken", &t, None).is_err());
-        assert!(render_svg("flowchart TD\nA-->B", &t, None).is_ok());
-        assert!(render_svg("sequenceDiagram\nA->>B: hi", &t, None).is_ok());
-        assert!(render_svg("classDiagram\nA <|-- B", &t, None).is_ok());
-    }
-
-    #[test]
-    fn every_supported_keyword_renders() {
-        let t = DiagramTheme::from_tokens(&Tokens::light(), Tokens::light().bg_panel);
-        let samples = [
-            "flowchart LR\nA-->B",
-            "graph TD\nA-->B",
-            "sequenceDiagram\nA->>B: hi",
-            "classDiagram\nA <|-- B",
-            "stateDiagram-v2\n[*] --> A",
-            "erDiagram\nA ||--o{ B : has",
-            "gantt\ntitle Plan\nsection A\nTask :a1, 2024-01-01, 3d",
-            "pie\n\"A\" : 1\n\"B\" : 2",
-            "mindmap\n  root\n    child",
-            "xychart-beta\nx-axis [a, b]\nbar [1, 2]",
-            "block-beta\nA B",
-            "C4Context\nPerson(a, \"A\")",
-            "architecture-beta\nservice a(server)[A]",
-        ];
-        for sample in samples {
-            assert_eq!(is_supported(sample), Some(true), "{sample}");
-            if let Err(e) = render_svg(sample, &t, None) {
-                panic!("{sample:?} failed: {e}");
-            }
-        }
-    }
-
-    /// Writes each sample, as GPUI rasterizes it at 100 %, to `$MARGIN_DIAGRAM_OUT` (or the
-    /// temp folder), to check by eye that labels fit their boxes. Run with `--ignored`.
-    #[test]
-    #[ignore]
-    fn write_samples_at_full_size() {
-        let out = std::env::var("MARGIN_DIAGRAM_OUT")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|_| std::env::temp_dir());
-        let svg = SvgRenderer::new(Arc::new(()));
-        let samples = [
-            ("er", ER),
-            (
-                "flow",
-                "flowchart TD\n A[Open file] --> B{Has editor?}\n B -->|Yes| C[Show editor]\n B -->|No| D[Preview]\n C --> E((Done))\n D --> E",
-            ),
-            (
-                "class",
-                "classDiagram\n class Editor {\n +String path\n +open() Result\n }\n Editor <|-- MarkdownEditor",
-            ),
-        ];
-        for tokens in [Tokens::light(), Tokens::dark()] {
-            let t = DiagramTheme::from_tokens(&tokens, tokens.bg_panel);
-            for (name, source) in samples {
-                let d = match render(source, &t, &svg) {
-                    Outcome::Drawn(d) => d,
-                    Outcome::Error(e) => panic!("{name}: {e}"),
-                    _ => panic!("{name} did not draw"),
-                };
-                let size = d.image.size(0);
-                let (w, h) = (size.width.0 as u32, size.height.0 as u32);
-                let mut rgba = d.image.as_bytes(0).unwrap_or_default().to_vec();
-                for px in rgba.as_chunks_mut::<4>().0 {
-                    px.swap(0, 2);
-                }
-                let path = out.join(format!(
-                    "diagram-{name}-{}.png",
-                    if t.dark { "dark" } else { "light" }
-                ));
-                let file = std::fs::File::create(&path).unwrap();
-                let mut encoder = png::Encoder::new(file, w, h);
-                encoder.set_color(png::ColorType::Rgba);
-                encoder.set_depth(png::BitDepth::Eight);
-                encoder
-                    .write_header()
-                    .unwrap()
-                    .write_image_data(&rgba)
-                    .unwrap();
-            }
-        }
     }
 
     #[test]

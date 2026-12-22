@@ -1,0 +1,3 @@
+node_modules/
+grammars/*.wasm
+grammars/.stamp*

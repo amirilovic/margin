@@ -2,11 +2,22 @@
 
 pub mod diagram;
 pub mod diagram_dialog;
-pub mod doc;
-pub mod edit;
 mod field_text;
-mod paste;
-pub mod table;
 pub mod view;
 
-pub use view::{MarkdownView, MarkdownViewEvent, bind_keys};
+/// The block model, shared with the extension that parses it.
+pub mod doc {
+    pub use margin_blocks::*;
+}
+
+/// Edits and caret moves over shown text.
+pub mod edit {
+    pub use margin_blocks::edit::*;
+    pub use margin_blocks::text::*;
+}
+
+pub mod table {
+    pub use margin_blocks::table::*;
+}
+
+pub use view::{BlocksEnv, MarkdownView, MarkdownViewEvent, bind_keys};

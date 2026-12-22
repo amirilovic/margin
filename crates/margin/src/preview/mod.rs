@@ -6,16 +6,17 @@
 
 pub mod agent;
 pub mod av;
+pub mod bar;
 mod image;
 mod player;
 
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    App, Context, DispatchPhase, FocusHandle, Focusable, FontWeight, InteractiveElement,
-    IntoElement, KeyBinding, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Window, actions, div, prelude::FluentBuilder,
-    px,
+    AnyElement, App, Context, DispatchPhase, Entity, FocusHandle, Focusable, FontWeight,
+    InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, actions, div,
+    prelude::FluentBuilder, px,
 };
 
 pub use av::Status;
@@ -95,6 +96,8 @@ pub struct MediaPreview {
     content: Content,
     file_size: u64,
     focus_handle: FocusHandle,
+    /// The controls a media extension lays out under the element.
+    bar: Option<Entity<bar::MediaBar>>,
 }
 
 impl MediaPreview {
@@ -111,6 +114,7 @@ impl MediaPreview {
             kind,
             content,
             focus_handle: cx.focus_handle(),
+            bar: None,
         }
     }
 
@@ -200,6 +204,33 @@ impl MediaPreview {
         self.player().and_then(PlayerPreview::frame)
     }
 
+    /// Mutes or unmutes a video or audio file.
+    pub fn toggle_mute(&mut self, cx: &mut Context<Self>) {
+        if let Some(player) = self.player_mut() {
+            player.toggle_mute();
+        }
+        cx.notify();
+    }
+
+    /// Whether sound is muted. False for an image.
+    pub fn is_muted(&self) -> bool {
+        self.player().is_some_and(PlayerPreview::is_muted)
+    }
+
+    /// Only the picture or the video frame, with the element's own zoom, pan and click
+    /// gestures, and without the footer or the controls. For a view that draws its own
+    /// controls, such as one a component extension lays out.
+    pub fn render_stage(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme::tokens(cx).clone();
+        match &mut self.content {
+            Content::Image(image) => image.render_stage(&t, cx).into_any_element(),
+            Content::Player(player) => {
+                player.pump(window, cx);
+                player.render_video(&t, cx).into_any_element()
+            }
+        }
+    }
+
     /// Plays or pauses, as space does.
     pub fn toggle_playback(&mut self, cx: &mut Context<Self>) {
         if let Some(player) = self.player_mut() {
@@ -251,16 +282,7 @@ impl MediaPreview {
                     cx.notify();
                 }
             }
-            Content::Player(player) => {
-                if player.scrubbing.is_some() {
-                    if event.pressed_button == Some(MouseButton::Left) {
-                        player.scrub_to(event.position.x);
-                    } else {
-                        player.end_scrub();
-                    }
-                    cx.notify();
-                }
-            }
+            Content::Player(_) => {}
         }
     }
 
@@ -270,9 +292,7 @@ impl MediaPreview {
         }
         match &mut self.content {
             Content::Image(image) => image.mouse_up(event),
-            Content::Player(player) => {
-                player.end_scrub();
-            }
+            Content::Player(_) => {}
         }
         cx.notify();
     }
@@ -297,77 +317,31 @@ impl MediaPreview {
         cx.notify();
     }
 
-    fn format_label(&self) -> String {
+    /// The file's type as its extension says, uppercase.
+    pub fn format_label(&self) -> String {
         self.path
             .extension()
             .map(|e| e.to_string_lossy().to_ascii_uppercase())
             .unwrap_or_default()
     }
 
-    fn render_footer(&self, t: &Tokens) -> impl IntoElement + use<> {
-        let mut facts: Vec<String> = Vec::new();
-        match (&self.content, self.pixel_size()) {
-            (Content::Image(_), Some((w, h))) => facts.push(format!("{w} × {h} px")),
-            (_, Some((w, h))) => facts.push(format!("{w} × {h}")),
-            _ => {}
-        }
-        facts.push(human_size(self.file_size));
-        facts.push(self.format_label());
-        let mut left = div().flex().items_center().gap(px(8.));
-        for (i, fact) in facts.into_iter().enumerate() {
-            if i > 0 {
-                left = left.child(div().text_color(t.text_3).child("·"));
-            }
-            left = left.child(fact);
-        }
-        let right = match &self.content {
-            Content::Image(image) => {
-                let hint = if image.zoom.is_fit() {
-                    "Pinch or ⌘-scroll to zoom, drag to pan, click for 100%"
-                } else {
-                    "Pinch or ⌘-scroll to zoom, drag to pan, click to fit"
-                };
-                div().flex().items_center().gap(px(10.)).child(hint).child(
-                    div()
-                        .h(px(20.))
-                        .px(px(7.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(4.))
-                        .bg(t.fill)
-                        .text_color(t.text)
-                        .text_size(px(11.5))
-                        .child(image.zoom_label()),
-                )
-            }
-            Content::Player(player) => div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(kbd("Space", t))
-                .child(if player.is_playing() { "Pause" } else { "Play" }),
-        };
-        div()
-            .h(px(28.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .px(px(14.))
-            .border_t_1()
-            .border_color(t.border)
-            .bg(t.bg_editor)
-            .text_size(px(12.))
-            .text_color(t.text_2)
-            .child(left)
-            .child(div().ml_auto().child(right))
+    /// The file's size in bytes when the preview last loaded it.
+    pub fn file_size(&self) -> u64 {
+        self.file_size
     }
 
-    fn render_audio(
-        &self,
-        player: &PlayerPreview,
-        t: &Tokens,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    /// Puts the controls of a media extension under the element.
+    pub fn set_bar(&mut self, bar: Entity<bar::MediaBar>, cx: &mut Context<Self>) {
+        self.bar = Some(bar);
+        cx.notify();
+    }
+
+    /// The controls a media extension draws, if it has any.
+    pub fn bar(&self) -> Option<&Entity<bar::MediaBar>> {
+        self.bar.as_ref()
+    }
+
+    fn render_audio(&self, player: &PlayerPreview, t: &Tokens) -> impl IntoElement + use<> {
         let name = file_name(&self.path);
         let mut meta = Vec::new();
         if let Some(duration) = player.duration() {
@@ -429,7 +403,7 @@ impl MediaPreview {
                             ),
                     ),
             )
-            .child(player.render_controls(t, cx));
+            .children(self.bar.clone());
         div()
             .flex_1()
             .min_h_0()
@@ -473,7 +447,7 @@ impl Render for MediaPreview {
         // not only over the element it started on.
         let dragging = match &self.content {
             Content::Image(image) => image.press.is_some(),
-            Content::Player(player) => player.scrubbing.is_some(),
+            Content::Player(_) => false,
         };
         let root = root.when(dragging, |root| {
             let entity = cx.entity();
@@ -508,28 +482,14 @@ impl Render for MediaPreview {
                     return root.child(message("Margin can't show this image", error.clone(), &t));
                 }
                 let stage = image.render_stage(&t, cx);
-                root.child(stage).child(self.render_footer(&t))
+                root.child(stage).children(self.bar.clone())
             }
             Content::Player(player) if player.kind == MediaKind::Video => {
                 let stage = player.render_video(&t, cx);
-                let controls = player.render_controls(&t, cx);
-                root.child(stage)
-                    .child(
-                        div()
-                            .h(px(44.))
-                            .flex_none()
-                            .px(px(14.))
-                            .flex()
-                            .flex_col()
-                            .justify_center()
-                            .border_t_1()
-                            .border_color(t.border)
-                            .child(controls),
-                    )
-                    .child(self.render_footer(&t))
+                root.child(stage).children(self.bar.clone())
             }
             Content::Player(player) => {
-                let card = self.render_audio(player, &t, cx);
+                let card = self.render_audio(player, &t);
                 root.child(card)
             }
         }
@@ -607,19 +567,6 @@ fn message(title: &'static str, detail: String, t: &Tokens) -> impl IntoElement 
                 .child(title),
         )
         .child(div().text_size(px(13.)).text_color(t.text_2).child(detail))
-}
-
-fn kbd(label: &'static str, t: &Tokens) -> impl IntoElement {
-    div()
-        .px(px(4.))
-        .py(px(1.))
-        .rounded(px(4.))
-        .border_1()
-        .border_color(t.border_strong)
-        .font_family(t.mono_font.clone())
-        .text_size(px(11.))
-        .text_color(t.text_3)
-        .child(label)
 }
 
 fn file_size(path: &Path) -> u64 {

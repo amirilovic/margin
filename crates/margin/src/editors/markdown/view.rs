@@ -28,11 +28,16 @@ use gpui_component::{Rope, Sizable as _};
 use super::diagram;
 use super::diagram_dialog::{DiagramDialog, DiagramDialogEvent};
 use super::doc::{Block, Doc, Field, Kind, Spot, Style, WrapKind};
-use super::edit::{self, Action, Caret, Edit, NewBlock};
+use super::edit::{self, Caret, Edit};
 use super::field_text::{FieldColors, FieldText, Painted};
 use crate::theme::{self, PROSE_WIDTH, Tokens};
 
+mod link;
 mod table_ui;
+
+pub use link::BlocksEnv;
+use link::{GuestLink, Intent, Slash};
+pub use table_ui::AlignColumnCenter;
 
 pub const KEY_CONTEXT: &str = "MarkdownBlocks";
 
@@ -129,67 +134,6 @@ pub fn bind_keys(cx: &mut App) {
     table_ui::bind_keys(cx);
 }
 
-/// The slash menu's entries: label, aliases to match, the Markdown sign shown as a hint, and
-/// what it makes.
-const SLASH_ITEMS: &[(&str, &str, &str, NewBlock)] = &[
-    ("Text", "paragraph plain", "", NewBlock::Text),
-    ("Heading 1", "h1 title", "#", NewBlock::Heading(1)),
-    ("Heading 2", "h2 subtitle", "##", NewBlock::Heading(2)),
-    ("Heading 3", "h3", "###", NewBlock::Heading(3)),
-    (
-        "Bulleted list",
-        "ul bullet unordered",
-        "-",
-        NewBlock::Bulleted,
-    ),
-    (
-        "Numbered list",
-        "ol ordered number",
-        "1.",
-        NewBlock::Numbered,
-    ),
-    ("To-do", "todo task checkbox", "[ ]", NewBlock::Todo),
-    ("Quote", "blockquote", ">", NewBlock::Quote),
-    ("Code", "pre fence snippet", "```", NewBlock::Code),
-    (
-        "Divider",
-        "hr rule line separator",
-        "---",
-        NewBlock::Divider,
-    ),
-    ("Table", "grid", "", NewBlock::Table),
-    ("Image", "picture photo", "", NewBlock::Image),
-];
-
-/// The slash items matching `query`, as indexes into [`SLASH_ITEMS`].
-pub fn slash_matches(query: &str) -> Vec<usize> {
-    let q = query.to_lowercase();
-    SLASH_ITEMS
-        .iter()
-        .enumerate()
-        .filter(|(_, (label, aliases, _, _))| {
-            q.is_empty()
-                || label.to_lowercase().contains(&q)
-                || aliases.split(' ').any(|a| a.starts_with(&q))
-        })
-        .map(|(ix, _)| ix)
-        .collect()
-}
-
-struct Slash {
-    /// Source offset of the `/`.
-    at: usize,
-    selected: usize,
-}
-
-/// An inline conversion just typed, which ⌘Z turns back into the typed signs.
-struct Conversion {
-    /// Source offsets of the opening signs, and the closing character typed.
-    opener: Range<usize>,
-    closer: String,
-    caret: usize,
-}
-
 /// The find bar, or the link address bar.
 struct Bar {
     input: Entity<InputState>,
@@ -238,11 +182,15 @@ impl Render for DraggedBlock {
 pub enum MarkdownViewEvent {
     /// The person asked for the source (a click in a block only the source can edit).
     ShowSource,
+    /// The extension stopped. The text is safe in the editor, which shows it as source.
+    Stopped(String),
 }
 
 pub struct MarkdownView {
     state: Entity<EditorState>,
     doc: Doc,
+    /// The extension that parses the text and answers what the person does.
+    link: GuestLink,
     list: ListState,
     focus: FocusHandle,
     anchor: usize,
@@ -258,7 +206,6 @@ pub struct MarkdownView {
     selecting: bool,
     marked: Option<Range<usize>>,
     typing: bool,
-    conversion: Option<Conversion>,
     base_dir: Option<PathBuf>,
     highlights: RefCell<HashMap<(String, String), Highlights>>,
     bar: Option<Bar>,
@@ -295,14 +242,9 @@ impl MarkdownView {
     ) -> Self {
         let created = std::time::Instant::now();
         let text = state.read(cx).text().to_string();
-        let doc = Doc::parse(&text);
-        log::info!(
-            "markdown: parsed {} lines into {} blocks in {:.1} ms",
-            doc.line_count(),
-            doc.blocks.len(),
-            created.elapsed().as_secs_f64() * 1000.
-        );
-        let list = ListState::new(doc.blocks.len(), ListAlignment::Top, px(600.));
+        // The blocks come from the extension. Until it answers there are none.
+        let doc = Doc::from_parts(&text, Vec::new());
+        let list = ListState::new(0, ListAlignment::Top, px(600.));
         let subscriptions = vec![
             cx.subscribe(&state, |this: &mut Self, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -315,6 +257,7 @@ impl MarkdownView {
         Self {
             state,
             doc,
+            link: GuestLink::default(),
             list,
             focus: cx.focus_handle(),
             anchor: selected.start,
@@ -329,7 +272,6 @@ impl MarkdownView {
             selecting: false,
             marked: None,
             typing: false,
-            conversion: None,
             base_dir,
             highlights: RefCell::default(),
             bar: None,
@@ -352,6 +294,52 @@ impl MarkdownView {
 
     pub fn set_base_dir(&mut self, dir: Option<PathBuf>) {
         self.base_dir = dir;
+    }
+
+    /// Whether the extension has read the document and answered for every change so far. For
+    /// tests that wait for the worker.
+    #[doc(hidden)]
+    pub fn is_idle(&self) -> bool {
+        self.link.opened && self.link.is_idle()
+    }
+
+    /// The table cell the caret is in, as (row, column). For tests.
+    #[doc(hidden)]
+    pub fn caret_cell(&self) -> Option<(usize, usize)> {
+        let caret = self.caret()?;
+        let Kind::Table { rows, .. } = &self.doc.blocks.get(caret.spot.block)?.kind else {
+            return None;
+        };
+        super::table::cell_of(rows, caret.spot.field)
+    }
+
+    /// Where field `field` of block `block` was drawn last. For tests.
+    #[doc(hidden)]
+    pub fn painted_bounds(&self, block: usize, field: usize) -> Option<Bounds<Pixels>> {
+        self.painted_for(Spot { block, field }).map(|p| p.bounds)
+    }
+
+    /// The editor's own text, which the view's document must equal. For tests.
+    #[doc(hidden)]
+    pub fn editor_text(&self, cx: &App) -> String {
+        self.state.read(cx).text().to_string()
+    }
+
+    /// Flips the task box of block `ix`, as a click does. For tests.
+    #[doc(hidden)]
+    pub fn toggle_task_for_tests(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_task(ix, window, cx);
+    }
+
+    /// Whether the slash menu is open. For tests.
+    #[doc(hidden)]
+    pub fn slash_open(&self) -> bool {
+        self.slash.is_some()
     }
 
     /// The block the caret is in, for moving to the same place in source mode.
@@ -398,48 +386,14 @@ impl MarkdownView {
         let text = self.state.read(cx).text().to_string();
         if text != self.doc.src {
             // Changed from outside the view: offsets held for later no longer hold.
-            self.reparse(text);
-            self.conversion = None;
+            self.outside_change(&text);
+            self.conversion_none();
             self.slash = None;
             self.end_typing(cx);
         }
         self.sync_selection(cx);
         self.settle_diagram();
         cx.notify();
-    }
-
-    fn reparse(&mut self, text: String) {
-        self.generation += 1;
-        let old = std::mem::replace(&mut self.doc, Doc::parse(&text));
-        // Keep measured heights for the unchanged blocks at either end.
-        let new = &self.doc.blocks;
-        let prefix = old
-            .blocks
-            .iter()
-            .zip(new.iter())
-            .take_while(|(a, b)| same_look(a, b))
-            .count();
-        let max_suffix = old.blocks.len().min(new.len()) - prefix;
-        let suffix = old
-            .blocks
-            .iter()
-            .rev()
-            .zip(new.iter().rev())
-            .take(max_suffix)
-            .take_while(|(a, b)| same_look(a, b))
-            .count();
-        let old_range = prefix..old.blocks.len() - suffix;
-        let count = new.len() - prefix - suffix;
-        if self.list.item_count() != old.blocks.len() {
-            self.list.reset(new.len());
-        } else {
-            self.list.splice(old_range, count);
-        }
-        if let Some(slash) = &self.slash
-            && slash.at >= self.doc.src.len()
-        {
-            self.slash = None;
-        }
     }
 
     fn sync_selection(&mut self, cx: &mut Context<Self>) {
@@ -518,21 +472,24 @@ impl MarkdownView {
         }
     }
 
-    /// Applies `edit` to the text as one undo step and puts the caret where it says.
-    fn apply(&mut self, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
-        // ⌘Z shows typed signs only right after the typing that converted them.
-        self.conversion = None;
+    /// Applies `edit` to the text as one undo step and puts the caret where it says. `notify`
+    /// tells the guest about each change; an input's default edit goes with the input instead.
+    fn write(&mut self, edit: &Edit, notify: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Undo shows typed signs only right after the typing that converted them.
+        self.conversion_none();
         let state = self.state.clone();
+        let changes = edit.ordered();
         state.update(cx, |state, cx| {
             state.begin_undo_group();
-            for change in edit.ordered() {
+            for change in &changes {
                 state.set_selected_range(change.range.clone(), cx);
-                state.replace(change.text, window, cx);
+                state.replace(change.text.clone(), window, cx);
             }
             state.end_undo_group();
         });
-        let text = self.state.read(cx).text().to_string();
-        self.reparse(text);
+        for change in &changes {
+            self.local_change(change.range.clone(), &change.text, notify);
+        }
         let caret = edit.caret.min(self.doc.src.len());
         self.head = caret;
         self.anchor = caret.saturating_sub(edit.select_back);
@@ -544,121 +501,14 @@ impl MarkdownView {
         cx.notify();
     }
 
-    fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        match action {
-            Action::Edit(edit) => {
-                self.end_typing(cx);
-                self.apply(edit, window, cx);
-            }
-            Action::Move(spot, offset) => {
-                self.end_typing(cx);
-                self.set_head(offset, Some(spot), false, cx);
-            }
-            Action::None => {}
-        }
+    /// An edit the view makes itself, such as the steps of an input method's composition.
+    fn apply(&mut self, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
+        self.write(&edit, true, window, cx);
     }
 
     /// Typed text, from the keyboard or the input method.
     fn type_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(caret) = self.caret() else {
-            // An empty document: the text is the document.
-            let edit = Edit {
-                changes: vec![edit::Change {
-                    range: 0..self.doc.src.len(),
-                    text: text.to_string(),
-                }],
-                caret: text.len(),
-                select_back: 0,
-            };
-            self.apply(edit, window, cx);
-            return;
-        };
-        if self
-            .doc
-            .blocks
-            .get(caret.spot.block)
-            .is_some_and(|b| matches!(b.kind, Kind::Rule | Kind::Image { .. }))
-        {
-            return;
-        }
-        let selection = self.selection();
-        let edit = edit::insert(&self.doc, caret.spot, selection.clone(), text);
-        let field_head = self
-            .doc
-            .field(caret.spot)
-            .map(|f| self.doc.src[f.start()..selection.start.max(f.start())].to_string())
-            .unwrap_or_default();
-        // A Markdown sign followed by a space is its own undo step, so ⌘Z puts the sign back.
-        let block_sign = text == " " && is_block_sign(&field_head);
-        // A character that may close inline formatting.
-        let closer = text.len() == 1 && "*_~`)]".contains(text);
-        let converts = closer
-            .then(|| self.inline_conversion(&edit, caret))
-            .flatten();
-        if block_sign || converts.is_some() || !selection.is_empty() {
-            self.end_typing(cx);
-        }
-        if !self.typing && !block_sign && converts.is_none() {
-            self.typing = true;
-            self.state.update(cx, |state, _| state.begin_undo_group());
-        }
-        self.apply(edit, window, cx);
-        if text == " " || block_sign {
-            self.end_typing(cx);
-        }
-        self.conversion = converts;
-        let caret_at = self.head;
-        if let Some(more) = edit::after_typing(&self.doc, caret_at)
-            .or_else(|| edit::after_divider(&self.doc, caret_at))
-        {
-            self.end_typing(cx);
-            self.apply(more, window, cx);
-        }
-        // `/` at the start of a block or after a space opens the slash menu.
-        if text == "/" {
-            let at = self.head - 1;
-            let before = self.doc.src[..at].chars().next_back();
-            let starts = self
-                .caret()
-                .and_then(|c| self.doc.field(c.spot))
-                .is_some_and(|f| f.start() == at || before.is_some_and(char::is_whitespace));
-            let in_text = self
-                .caret()
-                .and_then(|c| self.doc.blocks.get(c.spot.block))
-                .is_some_and(Block::is_text);
-            if starts && in_text {
-                self.slash = Some(Slash { at, selected: 0 });
-            }
-        }
-        self.check_slash();
-        cx.notify();
-    }
-
-    /// Whether typing `edit` completes inline formatting: a new formatted run ending at the
-    /// caret. Returns what ⌘Z needs to show the signs again.
-    fn inline_conversion(&self, edit: &Edit, caret: Caret) -> Option<Conversion> {
-        let before = self.doc.field(caret.spot)?;
-        let after_src = edit.apply(&self.doc.src);
-        let after = Doc::parse(&after_src);
-        let spot = after.spot_for(edit.caret, None)?;
-        let field = after.field(spot)?;
-        let wrap = field
-            .wraps
-            .iter()
-            .find(|w| w.source.end == edit.caret && w.kind != WrapKind::Image)?;
-        if before
-            .wraps
-            .iter()
-            .any(|w| w.kind == wrap.kind && w.source.start == wrap.source.start)
-        {
-            return None;
-        }
-        let inner = field.source_for(wrap.display.clone());
-        Some(Conversion {
-            opener: wrap.source.start..inner.start,
-            closer: edit.changes.first()?.text.clone(),
-            caret: edit.caret,
-        })
+        self.submit(Intent::Typed(text.to_string()), window, cx);
     }
 
     fn check_slash(&mut self) {
@@ -676,7 +526,7 @@ impl MarkdownView {
             return;
         }
         let query = &self.doc.src[slash.at + 1..self.head];
-        let matches = slash_matches(query);
+        let matches = slash.matches(query);
         if matches.is_empty() && query.ends_with(' ') {
             self.slash = None;
         } else if let Some(slash) = &mut self.slash {
@@ -689,41 +539,45 @@ impl MarkdownView {
         Some(self.doc.src.get(slash.at + 1..self.head)?.to_string())
     }
 
+    /// The indexes of the menu's items that match what was typed after the `/`.
+    fn slash_matches(&self) -> Vec<usize> {
+        let query = self.slash_query().unwrap_or_default();
+        self.slash
+            .as_ref()
+            .map(|s| s.matches(&query))
+            .unwrap_or_default()
+    }
+
     fn choose_slash(&mut self, item: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(slash) = self.slash.take() else {
             return;
         };
-        let Some(&(_, _, _, kind)) = SLASH_ITEMS.get(item) else {
+        let Some(chosen) = slash.items.get(item).cloned() else {
             return;
         };
-        let command = slash.at..self.head;
-        let Some(ix) = self.doc.block_at(slash.at) else {
-            return;
-        };
-        let ix = self
-            .doc
-            .spot_for(slash.at, self.hint)
-            .map_or(ix, |s| s.block);
-        if kind == NewBlock::Image {
-            self.pick_image(ix, command, window, cx);
+        let (anchor, caret) = (slash.at, self.head);
+        if chosen.wants_image {
+            self.pick_image(chosen.id, anchor, caret, window, cx);
             return;
         }
-        if let Some(edit) = edit::make_block(&self.doc, ix, command, kind, None) {
-            self.end_typing(cx);
-            self.apply(edit, window, cx);
-            if kind == NewBlock::Divider
-                && let Some(more) = edit::after_divider(&self.doc, self.head)
-            {
-                self.apply(more, window, cx);
-            }
-        }
+        self.submit(
+            Intent::Choose {
+                id: chosen.id,
+                anchor,
+                caret,
+                file: None,
+            },
+            window,
+            cx,
+        );
     }
 
     /// The Open panel for an image; the chosen file goes in as a path relative to the file.
     fn pick_image(
         &mut self,
-        ix: usize,
-        command: Range<usize>,
+        id: String,
+        anchor: usize,
+        caret: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -745,16 +599,22 @@ impl MarkdownView {
             };
             let text = relative_path(&path, base.as_deref());
             let _ = this.update_in(cx, |this, window, cx| {
-                let edit = (this.generation == generation)
-                    .then(|| edit::make_block(&this.doc, ix, command, NewBlock::Image, Some(&text)))
-                    .flatten();
-                match edit {
-                    Some(edit) => this.apply(edit, window, cx),
-                    // The text changed while the panel was open: the image goes in at the
-                    // caret.
-                    None => this.type_text(&format!("![]({text})"), window, cx),
-                }
-                this.end_typing(cx);
+                // The text changed while the panel was open: the image goes in at the caret.
+                let (anchor, caret) = if this.generation == generation {
+                    (anchor, caret)
+                } else {
+                    (usize::MAX, this.head)
+                };
+                this.submit(
+                    Intent::Choose {
+                        id,
+                        anchor,
+                        caret,
+                        file: Some(text),
+                    },
+                    window,
+                    cx,
+                );
             });
         })
         .detach();
@@ -823,13 +683,14 @@ impl MarkdownView {
     fn move_vertical(&mut self, up: bool, extend: bool, cx: &mut Context<Self>) {
         self.end_typing(cx);
         if let Some(slash) = &mut self.slash {
-            let count = slash_matches(
-                self.doc
-                    .src
-                    .get(slash.at + 1..self.head)
-                    .unwrap_or_default(),
-            )
-            .len();
+            let count = slash
+                .matches(
+                    self.doc
+                        .src
+                        .get(slash.at + 1..self.head)
+                        .unwrap_or_default(),
+                )
+                .len();
             if count > 0 {
                 slash.selected = if up {
                     (slash.selected + count - 1) % count
@@ -947,8 +808,7 @@ impl MarkdownView {
 
     fn newline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.slash.is_some() {
-            let query = self.slash_query().unwrap_or_default();
-            let matches = slash_matches(&query);
+            let matches = self.slash_matches();
             let selected = self.slash.as_ref().map_or(0, |s| s.selected);
             if let Some(&item) = matches.get(selected) {
                 self.choose_slash(item, window, cx);
@@ -963,20 +823,14 @@ impl MarkdownView {
         if self.table_enter(caret, window, cx) {
             return;
         }
-        let action = edit::enter(&self.doc, caret, self.selection());
-        self.act(action, window, cx);
+        self.submit(Intent::Enter, window, cx);
     }
 
     fn backspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(caret) = self.caret() else { return };
-        let selection = self.selection();
-        // Inside a typing run, deleting a character continues the run's undo step.
-        let in_run = self.typing && selection.is_empty() && caret.at > 0;
-        let action = edit::backspace(&self.doc, caret, selection);
-        match action {
-            Action::Edit(edit) if in_run => self.apply(edit, window, cx),
-            other => self.act(other, window, cx),
+        if self.caret().is_none() {
+            return;
         }
+        self.submit(Intent::Backspace, window, cx);
         self.check_slash();
     }
 
@@ -986,29 +840,14 @@ impl MarkdownView {
             self.backspace(window, cx);
             return;
         }
-        let Some(field) = self.doc.field(caret.spot) else {
-            return;
-        };
-        let start = edit::previous_word(&field.text, caret.at);
-        let range = field.source_for(start..caret.at);
-        self.act(
-            Action::Edit(Edit {
-                changes: vec![edit::Change {
-                    range: range.clone(),
-                    text: String::new(),
-                }],
-                caret: range.start,
-                select_back: 0,
-            }),
-            window,
-            cx,
-        );
+        self.submit(Intent::DeleteWord, window, cx);
     }
 
     fn delete_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(caret) = self.caret() else { return };
-        let action = edit::delete(&self.doc, caret, self.selection());
-        self.act(action, window, cx);
+        if self.caret().is_none() {
+            return;
+        }
+        self.submit(Intent::Delete, window, cx);
     }
 
     fn tab(&mut self, outdent: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1017,61 +856,17 @@ impl MarkdownView {
             return;
         };
         match &block.kind {
-            Kind::Item { .. } => {
-                let action = if outdent {
-                    edit::outdent(&self.doc, caret.spot.block)
-                } else {
-                    edit::indent(&self.doc, caret.spot.block)
-                };
-                // Keep the caret at the same place in the text.
-                let at = caret.at;
-                self.act(action, window, cx);
-                if let Some(c) = self.caret()
-                    && let Some(f) = self.doc.field(c.spot)
-                {
-                    let offset = f.to_source(at.min(f.text.len()));
-                    self.set_head(offset, Some(c.spot), false, cx);
-                }
-            }
-            Kind::Code { .. } if !outdent => {
-                if let Some(code) = block.code_field()
-                    && std::ptr::eq(code, &block.fields[caret.spot.field])
-                {
-                    self.type_text("    ", window, cx);
-                }
-            }
+            Kind::Item { .. } | Kind::Code { .. } => self.submit(Intent::Tab(outdent), window, cx),
             Kind::Table { .. } => self.table_tab(caret, outdent, window, cx),
             _ => {}
         }
     }
 
     fn format(&mut self, kind: WrapKind, url: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(caret) = self.caret() else { return };
-        let Some(field) = self.doc.field(caret.spot) else {
+        if self.caret().is_none() {
             return;
-        };
-        let selection = self.selection();
-        // A selection reaching past this field formats only its part here.
-        let start = if selection.start < field.start() {
-            0
-        } else {
-            field.to_display(selection.start)
-        };
-        let end = if selection.end > field.end() {
-            field.text.len()
-        } else {
-            field.to_display(selection.end)
-        };
-        let range = start.min(end)..end.max(start);
-        let range = if range.is_empty() {
-            caret.at..caret.at
-        } else {
-            range
-        };
-        if let Some(edit) = edit::format(&self.doc, caret.spot, range, kind, url) {
-            self.end_typing(cx);
-            self.apply(edit, window, cx);
         }
+        self.submit(Intent::Wrap(kind, url.to_string()), window, cx);
     }
 
     /// ⌘K: asks for the address, then links the selection or the word at the caret.
@@ -1206,10 +1001,8 @@ impl MarkdownView {
                 if url.is_empty() || generation != self.generation {
                     return;
                 }
-                if let Some(edit) = edit::format(&self.doc, spot, range, WrapKind::Link, &url) {
-                    self.end_typing(cx);
-                    self.apply(edit, window, cx);
-                }
+                let _ = (spot, range);
+                self.submit(Intent::Wrap(WrapKind::Link, url), window, cx);
             }
         }
     }
@@ -1263,42 +1056,14 @@ impl MarkdownView {
     }
 
     fn paste(&mut self, plain: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let text = super::paste::clipboard_markdown(plain, cx);
-        let Some(text) = text else { return };
-        let text = text.replace("\r\n", "\n");
-        let text = if self.doc.nl == "\r\n" {
-            text.replace('\n', "\r\n")
-        } else {
-            text
-        };
-        // Several lines pasted at the edge of a block with text become blocks of their own.
-        let nl = self.doc.nl;
-        let text = match self.caret() {
-            Some(caret) if text.contains('\n') && self.selection().is_empty() => {
-                let block = self.doc.blocks.get(caret.spot.block);
-                let field = self.doc.field(caret.spot);
-                let text_block = block.is_some_and(|b| b.is_text() && b.kind != Kind::Empty);
-                match field {
-                    Some(f) if text_block && !f.text.is_empty() && caret.at == f.text.len() => {
-                        format!("{nl}{nl}{}", text.trim_end_matches(['\n', '\r']))
-                    }
-                    Some(f) if text_block && !f.text.is_empty() && caret.at == 0 => {
-                        format!("{}{nl}{nl}", text.trim_end_matches(['\n', '\r']))
-                    }
-                    _ => text,
-                }
-            }
-            _ => text,
-        };
-        self.end_typing(cx);
-        self.type_text(&text, window, cx);
-        self.end_typing(cx);
+        self.submit(Intent::Paste { match_style: plain }, window, cx);
     }
 
     fn undo(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.end_typing(cx);
         self.slash = None;
-        let conversion = if redo { None } else { self.conversion.take() };
+        // Right after an inline conversion, undo shows the typed signs: the guest says how.
+        let hint = if redo { None } else { self.take_undo_hint() };
         let focus = self.state.read(cx).focus_handle(cx);
         if redo {
             focus.dispatch_action(&input::Redo, window, cx);
@@ -1306,35 +1071,27 @@ impl MarkdownView {
             focus.dispatch_action(&input::Undo, window, cx);
         }
         self.sync_from_state(cx);
-        // Right after an inline conversion, ⌘Z shows the typed signs: the opening signs are
-        // escaped, so the closing ones match nothing, and the closing character goes back in.
-        if let Some(conversion) = conversion
-            && self.doc.src.len() >= conversion.caret - conversion.closer.len()
-        {
-            let opener = &self
-                .doc
-                .src
-                .get(conversion.opener.clone())
-                .unwrap_or_default()
-                .to_string();
-            let escaped: String = opener.chars().flat_map(|c| ['\\', c]).collect();
-            let at = conversion.caret - conversion.closer.len();
-            let added = escaped.len() - opener.len();
-            let edit = Edit {
-                changes: vec![
-                    edit::Change {
-                        range: conversion.opener.clone(),
-                        text: escaped,
+        if let Some(hint) = hint {
+            let changes: Vec<edit::Change> = hint
+                .changes
+                .iter()
+                .map(|c| edit::Change {
+                    range: c.range.start as usize..c.range.end as usize,
+                    text: c.text.clone(),
+                })
+                .collect();
+            let fits = changes.iter().all(|c| c.range.end <= self.doc.src.len());
+            if fits {
+                self.apply(
+                    Edit {
+                        changes,
+                        caret: hint.caret as usize,
+                        select_back: hint.select_back as usize,
                     },
-                    edit::Change {
-                        range: at..at,
-                        text: conversion.closer.clone(),
-                    },
-                ],
-                caret: at + added + conversion.closer.len(),
-                select_back: 0,
-            };
-            self.apply(edit, window, cx);
+                    window,
+                    cx,
+                );
+            }
         }
     }
 
@@ -1458,32 +1215,43 @@ impl MarkdownView {
     }
 
     fn toggle_task(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(edit) = edit::toggle_task(&self.doc, ix) {
-            self.end_typing(cx);
-            let caret = (self.anchor, self.head);
-            self.apply(edit, window, cx);
-            // The caret stays where it was; the box is one byte either way.
-            self.anchor = caret.0.min(self.doc.src.len());
-            self.head = caret.1.min(self.doc.src.len());
-            self.push_selection(cx);
-        }
+        let Some(start) = self.doc.blocks.get(ix).map(|b| b.range.start) else {
+            return;
+        };
+        self.submit(Intent::ToggleTask(start), window, cx);
     }
 
     /// The `+` beside a block: a new empty paragraph below it, with the slash menu open.
     fn add_below(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        self.end_typing(cx);
-        let edit = edit::empty_after(&self.doc, ix);
-        self.apply(edit, window, cx);
-        self.type_text("/", window, cx);
-        self.end_typing(cx);
+        let Some(start) = self.doc.blocks.get(ix).map(|b| b.range.start) else {
+            return;
+        };
+        self.submit(Intent::InsertAfter(start), window, cx);
     }
 
     fn drop_block(&mut self, from: usize, to: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(edit) = edit::move_block(&self.doc, from, to) {
-            self.end_typing(cx);
-            self.apply(edit, window, cx);
-        }
+        let blocks = &self.doc.blocks;
+        let Some(source) = blocks.get(from).map(|b| b.range.start) else {
+            return;
+        };
+        // Before block `to`, or after the last block when `to` is past it.
+        let (target, after) = match blocks.get(to) {
+            Some(b) => (b.range.start, false),
+            None => match blocks.last() {
+                Some(b) => (b.range.start, true),
+                None => return,
+            },
+        };
+        self.submit(
+            Intent::MoveBlock {
+                source,
+                target,
+                after,
+            },
+            window,
+            cx,
+        );
     }
 
     fn colors(t: &Tokens) -> FieldColors {
@@ -2054,7 +1822,7 @@ impl MarkdownView {
             })
             .unwrap_or(caret.left());
         let query = self.slash_query().unwrap_or_default();
-        let matches = slash_matches(&query);
+        let matches = slash.matches(&query);
         if matches.is_empty() {
             return None;
         }
@@ -2071,8 +1839,10 @@ impl MarkdownView {
             .line_height(px(18.))
             .text_color(t.text);
         for (row, &item) in matches.iter().enumerate() {
-            let (label, _, sign, _) = SLASH_ITEMS[item];
-            let icon = slash_icon(item);
+            let Some(entry) = slash.items.get(item) else {
+                continue;
+            };
+            let (label, sign, icon) = (entry.label.clone(), entry.hint.clone(), entry.icon.clone());
             menu = menu.child(
                 div()
                     .id(("slash", item))
@@ -2185,7 +1955,7 @@ impl MarkdownView {
 /// turns into a block.
 /// Mermaid diagram blocks (Plan T17).
 impl MarkdownView {
-    /// Whether block `ix` shows as a diagram: a `mermaid` fence of a type merman draws, or the
+    /// Whether block `ix` shows as a diagram: a `mermaid` fence of a type the diagram module draws, or the
     /// one whose source is open, whatever its text says now.
     fn is_diagram(&self, ix: usize) -> bool {
         let Some(block) = self.doc.blocks.get(ix) else {
@@ -2204,7 +1974,7 @@ impl MarkdownView {
                 .unwrap_or(false)
     }
 
-    /// The diagram type of a `mermaid` block that merman here does not draw.
+    /// The diagram type of a `mermaid` block that the diagram module does not draw.
     fn unsupported_diagram(&self, ix: usize) -> Option<String> {
         let block = self.doc.blocks.get(ix)?;
         let Kind::Code { fenced: true, lang } = &block.kind else {
@@ -2478,9 +2248,13 @@ impl MarkdownView {
         }
         let svg = cx.svg_renderer();
         let source = key.source.clone();
+        let figure = self.link.setup.as_ref().and_then(|s| s.figure.clone());
         let work = cx.background_spawn(async move {
             let started = std::time::Instant::now();
-            let outcome = diagram::render(&source, &theme, &svg);
+            let outcome = match &figure {
+                Some(figure) => diagram::render(figure, &source, &theme, &svg),
+                None => diagram::Outcome::Error("The diagram renderer is not available.".into()),
+            };
             log::info!(
                 "markdown: rendered a {} diagram in {:.1} ms",
                 diagram::diagram_type(&source).unwrap_or("empty"),
@@ -2490,7 +2264,8 @@ impl MarkdownView {
         });
         let limit = cx
             .background_executor()
-            .timer(diagram::DEADLINE + std::time::Duration::from_millis(250));
+            // The render has its own deadline once it starts. This only covers a long queue.
+            .timer(diagram::DEADLINE * 12);
         cx.spawn(async move |this, cx| {
             let outcome = match futures::future::select(work, limit).await {
                 futures::future::Either::Left((outcome, _)) => outcome,
@@ -2762,26 +2537,6 @@ fn code_surface(t: &Tokens) -> Hsla {
     }
 }
 
-fn is_block_sign(head: &str) -> bool {
-    let h = head.trim_start();
-    (!h.is_empty() && h.len() <= 6 && h.chars().all(|c| c == '#'))
-        || matches!(h, "-" | "*" | "+" | ">" | "[ ]" | "[x]")
-        || super::doc::is_number_sign(h)
-}
-
-/// Whether two blocks look the same, for keeping the list's measured heights.
-fn same_look(a: &Block, b: &Block) -> bool {
-    a.kind == b.kind
-        && a.quote == b.quote
-        && a.indent == b.indent
-        && a.gap_before == b.gap_before
-        && a.fields.len() == b.fields.len()
-        && a.fields
-            .iter()
-            .zip(&b.fields)
-            .all(|(x, y)| x.text == y.text && x.spans == y.spans)
-}
-
 fn styled_run(len: usize, style: Style, base: &gpui::Font, color: Hsla, t: &Tokens) -> TextRun {
     let mut f = base.clone();
     if style.bold {
@@ -2883,23 +2638,6 @@ fn language_name(lang: &str) -> &'static str {
         "bash" | "sh" | "shell" | "zsh" | "console" => "bash",
         "markdown" | "md" => "markdown",
         _ => "",
-    }
-}
-
-fn slash_icon(item: usize) -> &'static str {
-    match item {
-        0 => "T",
-        1 => "H1",
-        2 => "H2",
-        3 => "H3",
-        4 => "•",
-        5 => "1.",
-        6 => "☐",
-        7 => "“",
-        8 => "</>",
-        9 => "—",
-        10 => "▦",
-        _ => "▣",
     }
 }
 
@@ -3061,18 +2799,7 @@ impl Render for MarkdownView {
                 this.copy(cx);
                 let selection = this.selection();
                 if !selection.is_empty() {
-                    this.act(
-                        Action::Edit(Edit {
-                            changes: vec![edit::Change {
-                                range: selection.clone(),
-                                text: String::new(),
-                            }],
-                            caret: selection.start,
-                            select_back: 0,
-                        }),
-                        window,
-                        cx,
-                    );
+                    this.submit(Intent::Backspace, window, cx);
                 }
             }))
             .on_action(
@@ -3299,34 +3026,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn slash_filter() {
-        let labels = |q: &str| {
-            slash_matches(q)
-                .into_iter()
-                .map(|ix| SLASH_ITEMS[ix].0)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(labels("to"), ["To-do"]);
-        assert_eq!(labels("h2"), ["Heading 2"]);
-        assert_eq!(labels("").len(), 12);
-        assert!(labels("zzz").is_empty());
-    }
-
-    #[test]
     fn utf16_round_trip() {
         let text = "aé😀b";
         assert_eq!(bytes_to_utf16(text, 0..text.len()), 0..5);
         assert_eq!(utf16_to_bytes(text, 2..4), 3..7);
-    }
-
-    #[test]
-    fn block_signs() {
-        for sign in ["#", "###", "-", "*", "+", ">", "1.", "12)", "[ ]", "[x]"] {
-            assert!(is_block_sign(sign), "{sign}");
-        }
-        assert!(!is_block_sign("hello"));
-        assert!(!is_block_sign("café"));
-        assert!(!is_block_sign("#######"));
     }
 }
 

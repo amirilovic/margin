@@ -1,0 +1,238 @@
+/// Margin extension interface, version 0 (spike).
+///
+/// Nothing here names a file format's editor, an operating system or a decoder. Text is
+/// addressed in UTF-8 byte offsets of the document the core keeps.
+package margin:ext@0.1.0;
+
+interface text {
+    record range {
+        start: u32,
+        end: u32,
+    }
+
+    /// Replace the bytes in `range` with `text`. The core sends these, never the whole file.
+    record change {
+        range: range,
+        text: string,
+    }
+}
+
+/// Document blocks for a rich text view. The shape follows what the core's block view draws.
+interface blocks {
+    use text.{range, change};
+
+    record style {
+        bold: bool,
+        italic: bool,
+        strike: bool,
+        code: bool,
+        link: bool,
+        quiet: bool,
+    }
+
+    record span {
+        range: range,
+        style: style,
+        url: option<string>,
+    }
+
+    record seg {
+        display: range,
+        source: range,
+        verbatim: bool,
+    }
+
+    enum wrap-kind {
+        bold,
+        italic,
+        strike,
+        code,
+        link,
+        image,
+    }
+
+    record wrap {
+        kind: wrap-kind,
+        display: range,
+        source: range,
+    }
+
+    record field {
+        text: string,
+        segs: list<seg>,
+        spans: list<span>,
+        wraps: list<wrap>,
+        empty-at: u32,
+    }
+
+    enum align {
+        left,
+        center,
+        right,
+    }
+
+    record task {
+        checked: bool,
+        source: range,
+    }
+
+    variant kind {
+        paragraph,
+        heading(u8),
+        item(item),
+        code(code),
+        table(table),
+        rule,
+        image(image),
+        raw(string),
+        empty,
+    }
+
+    record item {
+        ordered: bool,
+        marker: string,
+        task: option<task>,
+    }
+
+    record code {
+        fenced: bool,
+        lang: string,
+    }
+
+    record table {
+        aligns: list<align>,
+        rows: list<u32>,
+    }
+
+    record image {
+        src: string,
+        alt: string,
+    }
+
+    record block {
+        kind: kind,
+        range: range,
+        quote: u32,
+        indent: u32,
+        fields: list<field>,
+        gap-before: bool,
+    }
+
+    /// Blocks `first .. first + removed` of the old list become `blocks`. `shift` is how many
+    /// bytes every later block moved.
+    record splice {
+        first: u32,
+        removed: u32,
+        blocks: list<block>,
+        shift: s32,
+    }
+
+    resource session {
+        /// The document opened with this text. Returns every block.
+        constructor(text: string);
+        /// Every block of the text the session was opened with.
+        parse: func() -> list<block>;
+        /// The core applied `change` to its text. Returns the blocks that changed.
+        edit: func(change: change) -> splice;
+        /// Renders a Mermaid block's source as SVG.
+        mermaid: func(source: string, dark: bool) -> result<string, string>;
+    }
+}
+
+interface media {
+    enum kind {
+        image,
+        video,
+        audio,
+    }
+
+    /// What the core tells the guest. The core sends it at most `max-hz` times a second while
+    /// playing, and at once when a command's result changes it.
+    record state {
+        kind: kind,
+        playing: bool,
+        muted: bool,
+        /// Seconds. 0 for an image.
+        position: f64,
+        duration: option<f64>,
+        /// Image scale as a fraction (1.0 is 100%), or none when it fits the stage.
+        zoom: option<f32>,
+        natural-width: u32,
+        natural-height: u32,
+        stage-width: f32,
+        stage-height: f32,
+    }
+
+    variant command {
+        play,
+        pause,
+        stop,
+        /// Seconds from the start.
+        seek(f64),
+        toggle-mute,
+        zoom-in,
+        zoom-out,
+        zoom-fit,
+        zoom-actual,
+    }
+
+    enum icon {
+        play,
+        pause,
+        stop,
+        rewind,
+        volume,
+        volume-off,
+        zoom-in,
+        zoom-out,
+        zoom-fit,
+        zoom-actual,
+    }
+
+    record rect {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    }
+
+    variant widget {
+        button(icon),
+        /// A bar from 0 to `max` with a thumb at `value`.
+        slider(slider),
+        label(string),
+    }
+
+    record slider {
+        value: f64,
+        max: f64,
+    }
+
+    record control {
+        id: u32,
+        rect: rect,
+        widget: widget,
+    }
+
+    /// Where the core shows the media: the area the guest lays its controls out around.
+    record layout {
+        controls: list<control>,
+        /// How often the core should send `state` while playing.
+        max-hz: u32,
+    }
+
+    resource view {
+        constructor(state: state);
+        layout: func(state: state) -> layout;
+        /// A control was pressed (`value` is the slider position) or let go.
+        press: func(id: u32, value: f64) -> list<command>;
+    }
+}
+
+world markdown-editor {
+    export blocks;
+}
+
+world media-view {
+    export media;
+}
