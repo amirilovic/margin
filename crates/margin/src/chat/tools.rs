@@ -454,13 +454,18 @@ impl ChatPanel {
     }
 }
 
-/// "›" collapsed, "⌄" expanded, in `text-3`.
+/// A chevron pointing right when collapsed and down when expanded, in `text-3`. An icon, not a
+/// glyph: "⌄" sits below the text's middle in SF Pro.
 fn chevron(open: bool, t: &Tokens) -> AnyElement {
-    div()
+    gpui::svg()
+        .path(if open {
+            crate::assets::CHEVRON_DOWN
+        } else {
+            crate::assets::CHEVRON_RIGHT
+        })
         .flex_none()
-        .text_size(px(12.))
+        .size(px(12.))
         .text_color(t.text_3)
-        .child(if open { "⌄" } else { "›" })
         .into_any_element()
 }
 
