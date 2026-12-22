@@ -112,6 +112,12 @@ impl Player {
         unsafe { self.player.timeControlStatus() != AVPlayerTimeControlStatus::Paused }
     }
 
+    /// Whether frames are moving now: playing, not waiting for data.
+    pub fn is_rolling(&self) -> bool {
+        // SAFETY: Reading a property of a valid player.
+        unsafe { self.player.timeControlStatus() == AVPlayerTimeControlStatus::Playing }
+    }
+
     pub fn play(&self) {
         // At the end, play starts over.
         if let Some(duration) = self.duration()
@@ -190,21 +196,38 @@ impl Drop for Player {
     }
 }
 
-/// Converts an image macOS reads through ImageIO (HEIC) to PNG bytes GPUI can draw.
-pub fn image_to_png(path: &Path) -> Result<Vec<u8>> {
-    use objc2_core_foundation::{CFMutableData, CFString, CFURL};
-    use objc2_image_io::{CGImageDestination, CGImageSource};
+/// Decodes an image through macOS ImageIO, turned upright by its orientation tag, and encodes
+/// it as an uncompressed TIFF GPUI can draw. For HEIC, which GPUI can't read, and JPEG, whose
+/// orientation GPUI ignores, so a portrait photo would show on its side.
+pub fn image_upright_tiff(path: &Path) -> Result<Vec<u8>> {
+    use objc2_core_foundation::{CFBoolean, CFDictionary, CFMutableData, CFString, CFURL};
+    use objc2_image_io::{
+        CGImageDestination, CGImageSource, kCGImageSourceCreateThumbnailFromImageAlways,
+        kCGImageSourceCreateThumbnailWithTransform,
+    };
 
     let url = CFURL::from_file_path(path).context("bad path")?;
-    // SAFETY: ImageIO calls with valid CF objects; the destination writes into `data`, which
-    // outlives it.
+    // SAFETY: ImageIO calls with valid CF objects; the options dictionary maps CFString keys to
+    // CFBoolean values as ImageIO expects, and `data` outlives the destination and the copy.
     unsafe {
         let source = CGImageSource::with_url(&url, None).context("ImageIO can't read the file")?;
+        let yes = objc2_core_foundation::kCFBooleanTrue.context("no kCFBooleanTrue")?;
+        // Without a maximum size the "thumbnail" is the whole image.
+        let options = CFDictionary::<CFString, CFBoolean>::from_slices(
+            &[
+                kCGImageSourceCreateThumbnailWithTransform,
+                kCGImageSourceCreateThumbnailFromImageAlways,
+            ],
+            &[yes, yes],
+        );
+        let image = source
+            .thumbnail_at_index(source.primary_image_index(), Some(options.as_opaque()))
+            .context("ImageIO can't decode the image")?;
         let data = CFMutableData::new(None, 0).context("out of memory")?;
-        let png = CFString::from_static_str("public.png");
-        let destination = CGImageDestination::with_data(&data, &png, 1, None)
-            .context("ImageIO can't write PNG")?;
-        destination.add_image_from_source(&source, 0, None);
+        let tiff = CFString::from_static_str("public.tiff");
+        let destination = CGImageDestination::with_data(&data, &tiff, 1, None)
+            .context("ImageIO can't write TIFF")?;
+        destination.add_image(&image, None);
         if !destination.finalize() {
             bail!("ImageIO could not convert the image");
         }

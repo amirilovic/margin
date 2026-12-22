@@ -12,9 +12,10 @@ mod player;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    App, Context, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding,
-    MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
-    actions, div, prelude::FluentBuilder, px,
+    App, Context, DispatchPhase, FocusHandle, Focusable, FontWeight, InteractiveElement,
+    IntoElement, KeyBinding, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Window, actions, div, prelude::FluentBuilder,
+    px,
 };
 
 pub use av::Status;
@@ -243,6 +244,48 @@ impl MediaPreview {
         cx.notify();
     }
 
+    fn drag_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        match &mut self.content {
+            Content::Image(image) => {
+                if image.mouse_move(event) {
+                    cx.notify();
+                }
+            }
+            Content::Player(player) => {
+                if player.scrubbing.is_some() {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        player.scrub_to(event.position.x);
+                    } else {
+                        player.end_scrub();
+                    }
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn drag_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        if event.button != MouseButton::Left {
+            return;
+        }
+        match &mut self.content {
+            Content::Image(image) => image.mouse_up(event),
+            Content::Player(player) => {
+                player.end_scrub();
+            }
+        }
+        cx.notify();
+    }
+
+    /// The chat moved the file: follow it, so a later reload reads the new path.
+    pub fn set_path(&mut self, path: PathBuf) {
+        match &mut self.content {
+            Content::Image(image) => image.path = path.clone(),
+            Content::Player(player) => player.path = path.clone(),
+        }
+        self.path = path;
+    }
+
     /// The file changed on disk: show it again. A video or audio file opens paused at the start.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.file_size = file_size(&self.path);
@@ -408,8 +451,8 @@ impl Focusable for MediaPreview {
 impl Render for MediaPreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::tokens(cx).clone();
-        if let Some(player) = self.player_mut() {
-            player.pump(window);
+        if let Content::Player(player) = &mut self.content {
+            player.pump(window, cx);
         }
         let failed = self.kind != MediaKind::Image && matches!(self.status(), Status::Failed(_));
         let root = div()
@@ -425,27 +468,37 @@ impl Render for MediaPreview {
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_action("in", cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_action("out", cx)))
             .on_action(cx.listener(|this, _: &ZoomToFit, _, cx| this.zoom_action("fit", cx)))
-            .on_action(cx.listener(|this, _: &ActualSize, _, cx| this.zoom_action("100", cx)))
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    if let Some(player) = this.player_mut()
-                        && player.end_scrub()
-                    {
-                        cx.notify();
-                    }
-                }),
+            .on_action(cx.listener(|this, _: &ActualSize, _, cx| this.zoom_action("100", cx)));
+        // While the scrubber or the image is dragged, follow the pointer anywhere in the window,
+        // not only over the element it started on.
+        let dragging = match &self.content {
+            Content::Image(image) => image.press.is_some(),
+            Content::Player(player) => player.scrubbing.is_some(),
+        };
+        let root = root.when(dragging, |root| {
+            let entity = cx.entity();
+            root.child(
+                gpui::canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        let moves = entity.clone();
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Bubble {
+                                moves.update(cx, |this, cx| this.drag_move(event, cx));
+                            }
+                        });
+                        let ups = entity.clone();
+                        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Bubble {
+                                ups.update(cx, |this, cx| this.drag_up(event, cx));
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_0(),
             )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    if let Some(player) = this.player_mut()
-                        && player.end_scrub()
-                    {
-                        cx.notify();
-                    }
-                }),
-            );
+        });
         if failed {
             return root.child(no_editor_card(&self.path, true, &t));
         }

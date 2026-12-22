@@ -161,15 +161,16 @@ fn source_format(path: &Path) -> Option<(ImageFormat, bool)> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     Some(match ext.as_str() {
         "png" => (ImageFormat::Png, false),
-        "jpg" | "jpeg" => (ImageFormat::Jpeg, false),
+        // JPEG goes through ImageIO so its orientation tag is applied.
+        "jpg" | "jpeg" => (ImageFormat::Tiff, true),
         "gif" => (ImageFormat::Gif, false),
         "webp" => (ImageFormat::Webp, false),
         "bmp" => (ImageFormat::Bmp, false),
         "tif" | "tiff" => (ImageFormat::Tiff, false),
         "ico" => (ImageFormat::Ico, false),
         "svg" => (ImageFormat::Svg, false),
-        // HEIC goes through ImageIO once and becomes a PNG.
-        "heic" | "heif" => (ImageFormat::Png, true),
+        // GPUI can't read HEIC; ImageIO decodes it once.
+        "heic" | "heif" => (ImageFormat::Tiff, true),
         _ => return None,
     })
 }
@@ -178,7 +179,7 @@ fn source_format(path: &Path) -> Option<(ImageFormat, bool)> {
 fn decode(path: &Path, svg: gpui::SvgRenderer) -> Result<Arc<RenderImage>> {
     let (format, convert) = source_format(path).context("not an image type Margin shows")?;
     let bytes = if convert {
-        super::av::image_to_png(path)?
+        super::av::image_upright_tiff(path)?
     } else {
         std::fs::read(path).with_context(|| format!("reading {}", path.display()))?
     };
@@ -212,21 +213,21 @@ fn has_alpha(bgra: &[u8]) -> bool {
 
 /// A press in the stage, to tell a click from a drag.
 #[derive(Clone, Copy)]
-struct Press {
+pub(super) struct Press {
     start: Point<Pixels>,
     last: Point<Pixels>,
     dragged: bool,
 }
 
 pub struct ImagePreview {
-    path: PathBuf,
+    pub(super) path: PathBuf,
     pub(super) image: Option<Arc<RenderImage>>,
     pub(super) error: Option<String>,
     transparent: bool,
     pub(super) zoom: Zoom,
     /// The stage's bounds in the window, from the last frame.
     stage: Bounds<Pixels>,
-    press: Option<Press>,
+    pub(super) press: Option<Press>,
     _load: Option<Task<()>>,
 }
 
@@ -333,7 +334,7 @@ impl ImagePreview {
         });
     }
 
-    fn mouse_move(&mut self, event: &MouseMoveEvent) -> bool {
+    pub(super) fn mouse_move(&mut self, event: &MouseMoveEvent) -> bool {
         let Some(press) = self.press.as_mut() else {
             return false;
         };
@@ -353,7 +354,7 @@ impl ImagePreview {
         press.dragged
     }
 
-    fn mouse_up(&mut self, event: &MouseUpEvent) {
+    pub(super) fn mouse_up(&mut self, event: &MouseUpEvent) {
         if let Some(press) = self.press.take()
             && !press.dragged
         {
@@ -441,15 +442,10 @@ impl ImagePreview {
                     if let Some(image) = this.image_mut() {
                         image.mouse_down(event);
                     }
+                    // Draw, so the window-level drag tracking is in place.
+                    cx.notify();
                 }),
             )
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                if let Some(image) = this.image_mut()
-                    && image.mouse_move(event)
-                {
-                    cx.notify();
-                }
-            }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseUpEvent, _, cx| {

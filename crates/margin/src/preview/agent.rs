@@ -2,7 +2,9 @@
 //! file with its own tools, and the core neither saves it nor records history for it.
 
 use anyhow::{Result, anyhow};
+use margin_agent::tools::{EditorTools, ToolError};
 use margin_agent::{Selection, TextBuffer};
+use serde_json::Value;
 
 use crate::editors::MediaKind;
 
@@ -57,6 +59,21 @@ impl TextBuffer for PreviewBuffer {
     }
 }
 
+/// A preview gives the agent no editor tools.
+pub struct NoTools;
+
+impl EditorTools for NoTools {
+    fn tools(&self) -> Vec<Value> {
+        Vec::new()
+    }
+
+    fn call(&self, name: &str, _args: Value) -> Result<Value, ToolError> {
+        Err(ToolError(format!(
+            "{name}: a preview has no editor tools; change the file with your own tools"
+        )))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,5 +85,6 @@ mod tests {
         assert!(buffer.text().contains("a video"));
         assert!(buffer.replace(0..0, "x").is_err());
         assert!(buffer.selection().is_none());
+        assert!(NoTools.tools().is_empty());
     }
 }

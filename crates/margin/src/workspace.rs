@@ -1540,10 +1540,16 @@ impl MarginWindow {
         self.watcher.watch(&path);
         let tab = &mut self.tabs[ix];
         tab.disk_stamp = DiskStamp::of(&path);
-        tab.known_bytes = std::fs::read(&path).ok();
         tab.disk_changed = false;
-        if let TabEditor::Extension(view) = &tab.editor {
-            view.update(cx, |view, _| view.set_path(path.clone()));
+        match &tab.editor {
+            TabEditor::Extension(view) => {
+                tab.known_bytes = std::fs::read(&path).ok();
+                view.update(cx, |view, _| view.set_path(path.clone()));
+            }
+            TabEditor::Preview(preview) => {
+                preview.update(cx, |preview, _| preview.set_path(path.clone()));
+            }
+            _ => {}
         }
         self.save_session();
         cx.notify();

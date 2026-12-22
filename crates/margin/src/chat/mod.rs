@@ -461,11 +461,15 @@ impl ChatPanel {
                     spec.save_path(&path),
                 )
             }
-            PanelEditor::Preview(kind) => (
-                Arc::new(crate::preview::agent::PreviewBuffer::new(*kind)),
-                None,
-                None,
-            ),
+            PanelEditor::Preview(kind) => {
+                let tools: Arc<dyn margin_agent::tools::EditorTools> =
+                    Arc::new(crate::preview::agent::NoTools);
+                (
+                    Arc::new(crate::preview::agent::PreviewBuffer::new(*kind)),
+                    Some(tools),
+                    None,
+                )
+            }
         };
         let setup = ActorSetup {
             path: path.clone(),

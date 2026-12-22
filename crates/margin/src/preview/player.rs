@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Bounds, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ObjectFit, ParentElement, Pixels, StatefulInteractiveElement, Styled, Task, Window, canvas,
-    div, prelude::FluentBuilder, px, surface, svg,
+    Bounds, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ObjectFit,
+    ParentElement, Pixels, StatefulInteractiveElement, Styled, Task, Window, canvas, div,
+    prelude::FluentBuilder, px, surface, svg,
 };
 use objc2_core_foundation::CFRetained;
 use objc2_core_video::CVPixelBuffer;
@@ -24,9 +24,11 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(20);
 const LOAD_POLL: Duration = Duration::from_millis(40);
 /// How long to keep asking for a frame after a seek or load while paused.
 const FRAME_WAIT: Duration = Duration::from_secs(2);
+/// How often to look at a player that waits for data, instead of drawing every frame.
+const STALL_POLL: Duration = Duration::from_millis(250);
 
 pub struct PlayerPreview {
-    path: PathBuf,
+    pub(super) path: PathBuf,
     pub(super) kind: MediaKind,
     player: Option<Player>,
     pub(super) status: Status,
@@ -34,10 +36,12 @@ pub struct PlayerPreview {
     /// Paused, but a frame for a new position is still to come until then.
     frame_wanted_until: Option<Instant>,
     /// The scrubber position, from 0 to 1, while the person drags it.
-    scrubbing: Option<f64>,
+    pub(super) scrubbing: Option<f64>,
     /// The scrubber track's bounds in the window, from the last frame.
     track: Bounds<Pixels>,
     _load: Option<Task<()>>,
+    /// A slow check while the player waits for data.
+    _stall: Option<Task<()>>,
 }
 
 impl PlayerPreview {
@@ -52,6 +56,7 @@ impl PlayerPreview {
             scrubbing: None,
             track: Bounds::default(),
             _load: None,
+            _stall: None,
         };
         this.load(cx);
         this
@@ -94,7 +99,8 @@ impl PlayerPreview {
                             return false;
                         }
                         if status == Status::Ready && player.kind == MediaKind::Video {
-                            player.want_frame();
+                            // A paused item gives the video output no frame until it seeks.
+                            player.seek(0.);
                         }
                         player.status = status;
                         cx.notify();
@@ -184,7 +190,7 @@ impl PlayerPreview {
         self.want_frame();
     }
 
-    fn scrub_to(&mut self, x: Pixels) {
+    pub(super) fn scrub_to(&mut self, x: Pixels) {
         let width = self.track.size.width.as_f32();
         if width <= 0. {
             return;
@@ -196,10 +202,12 @@ impl PlayerPreview {
         }
     }
 
-    /// Takes the newest frame and asks for another draw while one can still come. Called while
-    /// drawing; does nothing while paused with its frame shown.
-    pub fn pump(&mut self, window: &mut Window) {
+    /// Takes the newest frame and asks for another draw while frames move or one is still to
+    /// come. While the player waits for data it looks again every [`STALL_POLL`] instead. Called
+    /// while drawing; does nothing while paused with its frame shown.
+    pub fn pump(&mut self, window: &mut Window, cx: &mut Context<MediaPreview>) {
         let Some(player) = &self.player else { return };
+        let rolling = player.is_rolling();
         let playing = player.is_playing();
         if let Some(frame) = player.new_frame() {
             self.frame = Some(frame);
@@ -207,14 +215,33 @@ impl PlayerPreview {
                 self.frame_wanted_until = None;
             }
         }
-        let waiting = self
+        let frame_due = self
             .frame_wanted_until
             .is_some_and(|until| Instant::now() < until);
-        if !waiting {
+        if !frame_due {
             self.frame_wanted_until = None;
         }
-        if playing || waiting {
+        if rolling || frame_due {
             window.request_animation_frame();
+        } else if playing && self._stall.is_none() {
+            self._stall = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(STALL_POLL).await;
+                this.update(cx, |this, cx| {
+                    if let Some(preview) = this.player_mut() {
+                        preview._stall = None;
+                        // An item can still fail after it was ready, for example when the file
+                        // is cut short while it plays.
+                        if let Some(Status::Failed(message)) =
+                            preview.player.as_ref().map(Player::status)
+                        {
+                            preview.pause();
+                            preview.status = Status::Failed(message);
+                        }
+                    }
+                    cx.notify();
+                })
+                .ok();
+            }));
         }
     }
 
@@ -358,20 +385,6 @@ impl PlayerPreview {
                         cx.notify();
                     }),
                 )
-                .on_mouse_move(cx.listener(
-                    |this, event: &MouseMoveEvent, _, cx| {
-                        if let Some(player) = this.player_mut()
-                            && player.scrubbing.is_some()
-                        {
-                            if event.pressed_button == Some(MouseButton::Left) {
-                                player.scrub_to(event.position.x);
-                            } else {
-                                player.scrubbing = None;
-                            }
-                            cx.notify();
-                        }
-                    },
-                ))
             });
         let time = |text: String, right: bool| {
             div()
