@@ -17,3 +17,9 @@ Conventions:
 - No `unwrap`, `expect` or `panic!` outside tests.
 - Gates: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
 - Prose in docs and commit messages: plain sentences, sentence-case headings, no em dashes.
+
+Repository:
+
+- The repo is private on GitHub at `amirilovic/margin`, remote `origin`. Keep it private.
+- After every merge to `main`, run `git push origin main` and check that it succeeded. Never force-push. Implementers commit on their own branches and do not push; the coordinator merges and pushes.
+- Never mention any employer or client (names, emails, internal hosts, ticket keys) in code, docs, commit messages, branch names or PRs.

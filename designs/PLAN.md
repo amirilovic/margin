@@ -51,7 +51,7 @@ This file is the source of truth for the first implementation round. Read it wit
 | T21 Settings › Extensions: install, update and remove extensions | `app/settings-extensions` | 5 | now |
 | T22 New files open at once, untitled, and ask where to save on the first save | `app/untitled` | 2 | now |
 
-Each task works in its own git worktree on its branch, commits there and reports to the coordinator. The coordinator reviews and merges into `main`. There is no remote.
+Each task works in its own git worktree on its branch, commits there and reports to the coordinator. The coordinator reviews, merges into `main` and pushes `main` to `origin` (private, never force-pushed). Implementers do not push.
 
 ---
 
