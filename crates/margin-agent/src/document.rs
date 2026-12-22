@@ -64,6 +64,17 @@ pub trait TextBuffer: Send + Sync {
 
     /// The agent core could not write the bytes from [`TextBuffer::bytes_to_save`].
     fn save_failed(&self, _error: &str) {}
+
+    /// Whether the editor shows the document as a rendered page that
+    /// [`TextBuffer::render_page`] can capture: the HTML editor.
+    fn renders_page(&self) -> bool {
+        false
+    }
+
+    /// A PNG of the rendered page as the editor shows it now.
+    fn render_page(&self) -> anyhow::Result<Vec<u8>> {
+        anyhow::bail!("this editor has no rendered page")
+    }
 }
 
 /// An in-memory [`TextBuffer`], used by the CLI and tests.

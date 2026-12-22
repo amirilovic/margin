@@ -1,0 +1,268 @@
+// Margin's inspector for the HTML editor's rendered mode. It outlines the element under the
+// pointer, selects an element on click, edits an element's text in place on double-click and
+// deletes the selected element with Delete. It never changes the page's source: it reports each
+// change to Margin, which edits the source bytes and reloads the page.
+//
+// Margin talks to it through `__marginInspector(command)`; it talks to Margin only through the
+// web view's message handler.
+(function () {
+  "use strict";
+  if (window.top !== window) return;
+
+  var accent = "#007aff";
+  var host = null, root = null, hoverBox = null, hoverTag = null, selBox = null, selTag = null;
+  var hovered = null, selected = null, editing = null, editingOld = "";
+  var scrollTimer = 0, pendingSelect = null;
+
+  function post(message) {
+    try {
+      var ipc = window.ipc || (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ipc);
+      if (ipc) ipc.postMessage(JSON.stringify(message));
+    } catch (e) { /* the page went away */ }
+  }
+
+  function isOurs(node) { return node === host || (host && host.contains(node)); }
+
+  function ensureOverlay() {
+    if (host && host.isConnected) return;
+    host = document.createElement("margin-inspector");
+    host.setAttribute("aria-hidden", "true");
+    host.style.cssText = "all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;";
+    root = host.attachShadow({ mode: "closed" });
+    root.innerHTML =
+      "<style>" +
+      ".box{position:fixed;display:none;pointer-events:none;box-sizing:border-box;border-radius:2px}" +
+      ".hover{outline:1px solid var(--a);background:color-mix(in srgb,var(--a) 8%,transparent)}" +
+      ".sel{outline:2px solid var(--a);outline-offset:3px}" +
+      ".tag{position:fixed;display:none;pointer-events:none;height:18px;padding:0 6px;border-radius:4px;" +
+      "font:500 11px/18px -apple-system,BlinkMacSystemFont,sans-serif;white-space:nowrap;background:var(--a);color:#fff}" +
+      ".tag.quiet{background:#fbfbfb;color:rgba(0,0,0,.85);border:1px solid rgba(0,0,0,.16);line-height:16px}" +
+      ".tag i{font-style:normal;opacity:.75;margin-left:6px}" +
+      "</style>" +
+      "<div class='box hover'></div><div class='tag quiet'></div><div class='box sel'></div><div class='tag'></div>";
+    hoverBox = root.children[1]; hoverTag = root.children[2];
+    selBox = root.children[3]; selTag = root.children[4];
+    host.style.setProperty("--a", accent);
+    document.documentElement.appendChild(host);
+  }
+
+  function cssStep(el, short) {
+    var tag = el.tagName.toLowerCase();
+    if (el.id && document.querySelectorAll("#" + CSS.escape(el.id)).length === 1) return "#" + CSS.escape(el.id);
+    var classes = Array.prototype.slice.call(el.classList, 0, short ? 2 : 8);
+    var step = tag + classes.map(function (c) { return "." + CSS.escape(c); }).join("");
+    if (short) return step;
+    var parent = el.parentElement;
+    if (parent) {
+      var same = Array.prototype.filter.call(parent.children, function (s) {
+        return s.matches(step);
+      });
+      if (same.length > 1) {
+        var n = 1;
+        for (var s = el.previousElementSibling; s; s = s.previousElementSibling) {
+          if (s.tagName === el.tagName) n++;
+        }
+        step += ":nth-of-type(" + n + ")";
+      }
+    }
+    return step;
+  }
+
+  // A CSS selector that matches only `el`: the shortest chain of steps up from it that is unique.
+  function selectorOf(el) {
+    var steps = [];
+    for (var node = el; node && node.nodeType === 1; node = node.parentElement) {
+      var step = cssStep(node, false);
+      steps.unshift(step);
+      if (step.charAt(0) === "#" || node === document.documentElement) break;
+      var unique = false;
+      try { unique = document.querySelectorAll(steps.join(" > ")).length === 1; } catch (e) { unique = false; }
+      if (unique) break;
+    }
+    return steps.join(" > ");
+  }
+
+  function labelOf(el) {
+    var me = cssStep(el, true);
+    var parent = el.parentElement;
+    if (!parent || parent === document.body || parent === document.documentElement || me.charAt(0) === "#") return me;
+    return cssStep(parent, true) + " > " + me;
+  }
+
+  // The element's path from <html>: tag and position among siblings with that tag.
+  function pathOf(el) {
+    var path = [];
+    for (var node = el; node && node.nodeType === 1; node = node.parentElement) {
+      var n = 1;
+      for (var s = node.previousElementSibling; s; s = s.previousElementSibling) {
+        if (s.tagName === node.tagName) n++;
+      }
+      path.unshift([node.tagName.toLowerCase(), n]);
+    }
+    return path;
+  }
+
+  function place(box, tag, el, text, below) {
+    if (!el || !el.isConnected) { box.style.display = "none"; tag.style.display = "none"; return; }
+    var r = el.getBoundingClientRect();
+    box.style.display = "block";
+    box.style.left = r.left + "px"; box.style.top = r.top + "px";
+    box.style.width = r.width + "px"; box.style.height = r.height + "px";
+    if (text === null) { tag.style.display = "none"; return; }
+    tag.innerHTML = text;
+    tag.style.display = "block";
+    tag.style.left = Math.max(0, r.left - 5) + "px";
+    var top = below ? r.bottom + 9 : r.top - 27;
+    if (top < 2) top = r.bottom + 9;
+    tag.style.top = top + "px";
+  }
+
+  function esc(s) { return s.replace(/[&<>]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]; }); }
+
+  function redraw() {
+    if (!host) return;
+    place(hoverBox, hoverTag, hovered && hovered !== selected ? hovered : null,
+      hovered ? esc(labelOf(hovered)) : null, false);
+    if (editing) {
+      place(selBox, selTag, editing, "Editing " + esc(cssStep(editing, true)) + "<i>Return to save · Esc to cancel</i>", true);
+    } else if (selected) {
+      var r = selected.getBoundingClientRect();
+      place(selBox, selTag, selected, esc(labelOf(selected)) + "<i>" + Math.round(r.width) + " × " + Math.round(r.height) + "</i>", false);
+    } else {
+      place(selBox, selTag, null, null, false);
+    }
+  }
+
+  function select(el, report) {
+    selected = el;
+    ensureOverlay();
+    redraw();
+    if (report) {
+      post(el ? { t: "select", path: pathOf(el), label: labelOf(el), selector: selectorOf(el) } : { t: "select", path: null });
+    }
+  }
+
+  function editable(el) {
+    if (!el || el === document.body || el === document.documentElement) return false;
+    if (el.children.length !== 0) return false;
+    var tag = el.tagName.toLowerCase();
+    return ["script", "style", "img", "input", "textarea", "select", "video", "audio", "canvas", "svg", "iframe"].indexOf(tag) < 0;
+  }
+
+  function startEdit(el) {
+    editing = el;
+    editingOld = el.textContent;
+    el.setAttribute("contenteditable", "plaintext-only");
+    el.focus();
+    select(el, true);
+  }
+
+  function finishEdit(commit) {
+    var el = editing;
+    if (!el) return;
+    editing = null;
+    el.removeAttribute("contenteditable");
+    var text = el.textContent;
+    if (!commit) el.textContent = editingOld;
+    redraw();
+    if (commit && text !== editingOld) {
+      post({ t: "edit", path: pathOf(el), old: editingOld, new: text });
+    }
+  }
+
+  function linkOf(node) {
+    for (; node && node.nodeType === 1; node = node.parentElement) {
+      if (node.tagName === "A" && node.hasAttribute("href")) return node;
+    }
+    return null;
+  }
+
+  document.addEventListener("mousemove", function (e) {
+    var el = e.target;
+    if (el.nodeType !== 1 || isOurs(el) || el === document.documentElement) el = null;
+    if (el !== hovered) { hovered = el; ensureOverlay(); redraw(); }
+  }, { capture: true, passive: true });
+
+  document.addEventListener("mouseleave", function () { hovered = null; redraw(); }, true);
+
+  document.addEventListener("click", function (e) {
+    var el = e.target;
+    if (el.nodeType !== 1 || isOurs(el)) return;
+    if (editing) {
+      if (editing.contains(el)) return;
+      finishEdit(true);
+    }
+    // A link opens: another page in Margin, a web address in the browser.
+    if (linkOf(el)) return;
+    if (el === document.documentElement || el === document.body) { select(null, true); return; }
+    select(el, true);
+  }, true);
+
+  document.addEventListener("dblclick", function (e) {
+    var el = e.target;
+    if (el.nodeType !== 1 || isOurs(el) || editing) return;
+    if (editable(el)) startEdit(el);
+  }, true);
+
+  document.addEventListener("keydown", function (e) {
+    if (editing) {
+      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.stopPropagation(); finishEdit(true); }
+      else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finishEdit(false); }
+      return;
+    }
+    if (!selected) return;
+    var active = document.activeElement;
+    var typing = active && (active.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName));
+    if (typing) return;
+    if (e.key === "Escape") { e.preventDefault(); select(null, true); }
+    else if ((e.key === "Backspace" || e.key === "Delete") && !e.metaKey && !e.ctrlKey) {
+      e.preventDefault(); e.stopPropagation();
+      post({ t: "delete", path: pathOf(selected) });
+    }
+  }, true);
+
+  document.addEventListener("focusout", function (e) {
+    if (editing && e.target === editing) finishEdit(true);
+  }, true);
+
+  window.addEventListener("scroll", function () {
+    redraw();
+    clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(function () { post({ t: "scroll", x: window.scrollX, y: window.scrollY }); }, 150);
+  }, { capture: true, passive: true });
+
+  window.addEventListener("resize", redraw, { passive: true });
+
+  function applySelect() {
+    if (pendingSelect === null) return;
+    var target = null;
+    try { target = pendingSelect ? document.querySelector(pendingSelect) : null; } catch (e) { target = null; }
+    pendingSelect = null;
+    select(target, true);
+  }
+
+  document.addEventListener("DOMContentLoaded", function () { ensureOverlay(); applySelect(); });
+
+  Object.defineProperty(window, "__marginInspector", {
+    value: function (command) {
+      if (command.accent) { accent = command.accent; if (host) host.style.setProperty("--a", accent); }
+      if (command.scroll) window.scrollTo(command.scroll[0], command.scroll[1]);
+      if (command.select !== undefined) {
+        pendingSelect = command.select || "";
+        if (document.readyState !== "loading") applySelect();
+      }
+      if (command.click) {
+        // Evidence runs: a click or double-click on the element `command.click` selects.
+        var el = document.querySelector(command.click);
+        if (el) el.dispatchEvent(new MouseEvent(command.double ? "dblclick" : "click", { bubbles: true, cancelable: true, view: window }));
+      }
+      if (command.type !== undefined && editing) {
+        editing.textContent = command.type;
+        finishEdit(true);
+      }
+      if (command.key && selected && !editing) {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: command.key, bubbles: true, cancelable: true }));
+      }
+    },
+  });
+})();

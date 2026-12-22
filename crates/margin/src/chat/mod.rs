@@ -281,6 +281,10 @@ impl ChatPanel {
                 subscriptions.push(cx.observe(&state, |this: &mut Self, _, cx| {
                     this.refresh_selection(cx);
                 }));
+                // The element selected in a rendered HTML page, and Rendered or Source mode.
+                subscriptions.push(cx.observe(editor, |this: &mut Self, _, cx| {
+                    this.refresh_selection(cx);
+                }));
             }
             Some(PanelEditor::Extension(view)) => {
                 subscriptions.push(cx.subscribe(
@@ -442,7 +446,11 @@ impl ChatPanel {
         let (buffer, tools, write_to): (Arc<dyn margin_agent::TextBuffer>, _, _) = match &editor {
             PanelEditor::Text(editor) => {
                 let text = editor.read(cx).text(cx);
-                (Arc::new(EditorBuffer::new(ops_tx, text)), None, None)
+                let mut buffer = EditorBuffer::new(ops_tx, text);
+                if editor.read(cx).can_render(cx) {
+                    buffer = buffer.with_rendered_page();
+                }
+                (Arc::new(buffer), None, None)
             }
             PanelEditor::Extension(view) => {
                 let view = view.read(cx);
@@ -565,6 +573,26 @@ impl ChatPanel {
                 let result = apply_edit(&editor, &current, 0..current.len(), &text, window, cx)
                     .map(|()| editor.read(cx).text(cx));
                 let _ = reply.send(result);
+            }
+            BufferOp::RenderPage(reply) => {
+                let snapshot = editor
+                    .read(cx)
+                    .html()
+                    .cloned()
+                    .and_then(|html| html.update(cx, |html, cx| html.snapshot(cx)));
+                match snapshot {
+                    Some(snapshot) => cx
+                        .background_spawn(async move {
+                            let result = snapshot
+                                .await
+                                .unwrap_or_else(|_| Err(anyhow::anyhow!("the page went away")));
+                            let _ = reply.send(result);
+                        })
+                        .detach(),
+                    None => {
+                        let _ = reply.send(Err(anyhow::anyhow!("this file has no rendered page")));
+                    }
+                }
             }
             BufferOp::Saved(text) => {
                 // What is on disk now, not what the editor holds: the person
@@ -951,9 +979,21 @@ impl ChatPanel {
             }
             None => return,
         };
+        if let Some(element) = editor.read(cx).element_selection(cx) {
+            let chip = SelectionChip {
+                range: element.range.clone().unwrap_or(0..0),
+                label: element.label.clone(),
+                address: Some(element.selector.clone()),
+            };
+            if Some(&chip) != self.selection.as_ref() {
+                self.selection = Some(chip);
+                cx.notify();
+            }
+            return;
+        }
         let state = editor.read(cx).state().read(cx);
         let range = state.selected_range();
-        if self.selection.as_ref().map(|s| &s.range) == Some(&range) {
+        if self.selection.as_ref().is_some_and(|s| s.range == range && s.address.is_none()) {
             return;
         }
         let chip = (range.start < range.end).then(|| {
@@ -1172,7 +1212,16 @@ impl ChatPanel {
         let context = chip.as_ref().and_then(|chip| match self.editor.as_ref()? {
             PanelEditor::Text(editor) => {
                 let text = editor.read(cx).text(cx);
-                PromptContext::selection(&self.file_name, &text, chip.range.clone())
+                match &chip.address {
+                    Some(selector) => Some(element_context(
+                        &self.file_name,
+                        &text,
+                        &chip.label,
+                        selector,
+                        chip.range.clone(),
+                    )),
+                    None => PromptContext::selection(&self.file_name, &text, chip.range.clone()),
+                }
             }
             PanelEditor::Extension(view) => {
                 let view = view.read(cx);
@@ -1465,6 +1514,39 @@ impl ChatPanel {
 impl Drop for ChatPanel {
     fn drop(&mut self) {
         self.detach();
+    }
+}
+
+/// What the agent gets for an element selected in a rendered HTML page: its selector, and its
+/// source lines when the source has it (an element a script made has none).
+fn element_context(
+    file_name: &str,
+    text: &str,
+    label: &str,
+    selector: &str,
+    range: std::ops::Range<usize>,
+) -> PromptContext {
+    let source = text
+        .get(range.clone())
+        .filter(|s| !s.is_empty())
+        .map(|source| {
+            let (first, last) = margin_agent::file_chat::selection_lines(text, &range);
+            let lines = if first == last {
+                format!("line {first}")
+            } else {
+                format!("lines {first}-{last}")
+            };
+            format!(
+                ", {lines} of the source (bytes {}..{}):\n```html\n{source}\n```",
+                range.start, range.end
+            )
+        })
+        .unwrap_or_else(|| ". The source does not have it; a script on the page made it.".into());
+    PromptContext {
+        label: label.to_string(),
+        text: format!(
+            "The person selected an element in the rendered page of {file_name}, CSS selector `{selector}`{source}"
+        ),
     }
 }
 

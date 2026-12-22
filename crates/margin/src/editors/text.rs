@@ -1,7 +1,8 @@
 //! The built-in text editor: gpui-component's code editor, set up for
-//! Markdown, code or plain text.
+//! Markdown, HTML, code or plain text. HTML also has a rendered mode ([`HtmlView`]).
 
 use std::ops::Range;
+use std::path::PathBuf;
 
 use anyhow::{Result, bail};
 use gpui::{
@@ -10,12 +11,17 @@ use gpui::{
 };
 use gpui_component::input::{Editor, EditorState, InputEvent, TabSize};
 
+use super::html::{ElementSelection, HtmlEvent, HtmlView};
 use super::{TextDocument, TextKind};
 use crate::theme::{self, PROSE_WIDTH};
 
 pub enum TextEditorEvent {
     /// The dirty flag changed.
     DirtyChanged(bool),
+    /// Open this file in a tab: a link in a rendered HTML page.
+    OpenPath(PathBuf),
+    /// Rendered or Source mode changed, or the element selected in the page.
+    ModeChanged,
 }
 
 pub struct TextEditor {
@@ -24,7 +30,11 @@ pub struct TextEditor {
     /// The text as last loaded from or written to disk.
     saved: String,
     dirty: bool,
-    _subscription: Subscription,
+    /// The rendered page of an HTML file.
+    html: Option<Entity<HtmlView>>,
+    /// Whether an HTML file shows its rendered page instead of its source.
+    rendered: bool,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<TextEditorEvent> for TextEditor {}
@@ -46,6 +56,11 @@ impl TextEditor {
                     .soft_wrap(true)
                     .indent_guides(false)
                     .folding(false),
+                TextKind::Html => state
+                    .language("html")
+                    .line_number(true)
+                    .soft_wrap(false)
+                    .indent_guides(true),
                 TextKind::Code(language) => state
                     .language(language)
                     .line_number(true)
@@ -59,17 +74,97 @@ impl TextEditor {
                     .folding(false),
             }
         });
-        let subscription = cx.subscribe(&state, |this: &mut Self, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.refresh_dirty(cx);
-            }
+        let mut subscriptions = vec![cx.subscribe(
+            &state,
+            |this: &mut Self, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.refresh_dirty(cx);
+                    this.page_text_changed(cx);
+                }
+            },
+        )];
+        let html = (kind == TextKind::Html).then(|| {
+            let state = state.clone();
+            cx.new(|cx| HtmlView::new(state, window, cx))
         });
+        if let Some(html) = &html {
+            subscriptions.push(cx.subscribe(html, |_, _, event: &HtmlEvent, cx| match event {
+                HtmlEvent::OpenPath(path) => cx.emit(TextEditorEvent::OpenPath(path.clone())),
+                HtmlEvent::SelectionChanged => {
+                    cx.emit(TextEditorEvent::ModeChanged);
+                    cx.notify();
+                }
+            }));
+        }
+        // An existing page opens rendered; an empty file opens in Source to be written.
+        let rendered = html.as_ref().is_some_and(|h| h.read(cx).available())
+            && !text.trim().is_empty();
         Self {
             kind,
             state,
             saved: text,
             dirty: false,
-            _subscription: subscription,
+            html,
+            rendered,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// The file this editor shows, for a rendered page's relative URLs and its first load.
+    pub fn set_path(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
+        if let Some(html) = &self.html {
+            html.update(cx, |html, cx| html.set_path(path, cx));
+        }
+    }
+
+    /// The rendered page of an HTML file.
+    pub fn html(&self) -> Option<&Entity<HtmlView>> {
+        self.html.as_ref()
+    }
+
+    /// Whether the file has a rendered mode: HTML, with a system web view.
+    pub fn can_render(&self, cx: &App) -> bool {
+        self.html.as_ref().is_some_and(|h| h.read(cx).available())
+    }
+
+    pub fn is_rendered(&self) -> bool {
+        self.rendered
+    }
+
+    /// Shows the rendered page or the source. The element selected in the page is the source's
+    /// selection, so Source mode opens on it.
+    pub fn set_rendered(&mut self, rendered: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if rendered == self.rendered || (rendered && !self.can_render(cx)) {
+            return;
+        }
+        self.rendered = rendered;
+        if rendered {
+            if let Some(html) = &self.html {
+                html.read(cx).focus_handle(cx).focus(window, cx);
+            }
+        } else {
+            self.state.update(cx, |state, cx| {
+                state.focus(window, cx);
+                let range = state.selected_range();
+                state.set_selected_range(range, cx);
+            });
+        }
+        cx.emit(TextEditorEvent::ModeChanged);
+        cx.notify();
+    }
+
+    /// The element selected in the rendered page, while it shows.
+    pub fn element_selection(&self, cx: &App) -> Option<ElementSelection> {
+        if !self.rendered {
+            return None;
+        }
+        self.html.as_ref()?.read(cx).selection().cloned()
+    }
+
+    fn page_text_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(html) = &self.html {
+            let on_disk = !self.dirty;
+            html.update(cx, |html, cx| html.text_changed(on_disk, cx));
         }
     }
 
@@ -115,6 +210,7 @@ impl TextEditor {
         });
         self.saved = text;
         self.refresh_dirty(cx);
+        self.page_text_changed(cx);
     }
 
     fn refresh_dirty(&mut self, cx: &mut Context<Self>) {
@@ -161,12 +257,20 @@ fn clamp_to_char_boundary(text: &str, offset: usize) -> usize {
 
 impl Focusable for TextEditor {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.state.read(cx).focus_handle(cx)
+        match &self.html {
+            Some(html) if self.rendered => html.read(cx).focus_handle(cx),
+            _ => self.state.read(cx).focus_handle(cx),
+        }
     }
 }
 
 impl Render for TextEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.rendered
+            && let Some(html) = &self.html
+        {
+            return div().size_full().child(html.clone()).into_any_element();
+        }
         let t = theme::tokens(cx);
         let editor = Editor::new(&self.state)
             .bordered(false)
@@ -197,7 +301,7 @@ impl Render for TextEditor {
                                 .line_height(line_height),
                         ),
                 ),
-            TextKind::Code(_) => div()
+            TextKind::Code(_) | TextKind::Html => div()
                 .size_full()
                 .bg(t.bg_editor)
                 .pt(px(8.))
@@ -217,6 +321,7 @@ impl Render for TextEditor {
                 })
             }))
             .child(view)
+            .into_any_element()
     }
 }
 

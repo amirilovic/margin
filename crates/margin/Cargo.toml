@@ -27,7 +27,12 @@ gpui-component = { workspace = true, features = [
     "tree-sitter-bash",
     "tree-sitter-markdown",
     "tree-sitter-markdown-inline",
+    "tree-sitter-html",
+    "tree-sitter-css",
 ] }
+# The HTML editor finds elements in the source through tree-sitter-html's positions.
+tree-sitter = "0.27"
+tree-sitter-html = "0.23.2"
 anyhow.workspace = true
 log.workspace = true
 serde.workspace = true
@@ -45,14 +50,21 @@ png = "0.18"
 objc2-core-foundation = "0.3"
 objc2-core-video = { version = "0.3", features = ["objc2-io-surface"] }
 objc2-io-surface = "0.3"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSCursor"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSCursor", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSView", "NSResponder", "NSGraphics", "objc2-core-foundation"] }
 
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
-objc2 = { version = "0.6", optional = true }
+objc2 = "0.6"
+
+# The HTML editor's rendered mode: the system web view, through wry (see `webview`).
+[target.'cfg(target_os = "macos")'.dependencies]
+wry = { version = "0.58", default-features = false, features = ["os-webview"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "objc2-app-kit", "block2", "WKWebView", "WKSnapshotConfiguration", "WKNavigation"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSError", "NSDictionary", "NSData", "NSGeometry", "NSValue", "NSObject"] }
+block2 = "0.6"
 
 [features]
 # Offscreen screenshots for evidence: `MARGIN_CAPTURE` steps, see `capture.rs`.
-capture = ["dep:image", "dep:objc2", "gpui/test-support", "gpui_platform/test-support"]
+capture = ["dep:image", "gpui/test-support", "gpui_platform/test-support"]
 
 [dev-dependencies]
 base64.workspace = true

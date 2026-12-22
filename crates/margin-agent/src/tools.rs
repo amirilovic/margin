@@ -274,11 +274,24 @@ pub const READ_DOCUMENT: &str = "read_document";
 pub const REPLACE_TEXT: &str = "replace_text";
 pub const INSERT_TEXT: &str = "insert_text";
 pub const GET_SELECTION: &str = "get_selection";
+pub const RENDER_PAGE: &str = "render_page";
+
+/// The key of a tool result that is an image; the MCP server sends it as image content.
+pub const IMAGE_RESULT: &str = "$margin_image";
+
+/// A tool result that is a PNG image.
+pub fn png_result(png: &[u8]) -> Value {
+    use base64::Engine as _;
+    json!({ IMAGE_RESULT: {
+        "mimeType": "image/png",
+        "data": base64::engine::general_purpose::STANDARD.encode(png),
+    }})
+}
 
 impl EditorTools for TextDocumentTools {
     fn tools(&self) -> Vec<Value> {
         let file = &self.file_name;
-        vec![
+        let mut tools = vec![
             json!({
                 "name": READ_DOCUMENT,
                 "description": format!("Read the open document {file} as the person sees it in Margin, including unsaved edits. Optionally give a 1-based inclusive line range. Each line is prefixed with its number and a tab."),
@@ -323,7 +336,16 @@ impl EditorTools for TextDocumentTools {
                 "inputSchema": {"type": "object", "properties": {}},
                 "annotations": {"title": "Get selection", "readOnlyHint": true}
             }),
-        ]
+        ];
+        if self.doc.renders_page() {
+            tools.push(json!({
+                "name": RENDER_PAGE,
+                "description": format!("Render {file} as Margin shows it, including unsaved edits, and return a PNG of the visible part of the page at the editor's width. Use it to check how your changes look."),
+                "inputSchema": {"type": "object", "properties": {}},
+                "annotations": {"title": "Render page", "readOnlyHint": true}
+            }));
+        }
+        tools
     }
 
     fn call(&self, name: &str, args: Value) -> Result<Value, ToolError> {
@@ -424,6 +446,11 @@ impl EditorTools for TextDocumentTools {
                     "end_line": end_line,
                 }))
             }
+            RENDER_PAGE if self.doc.renders_page() => self
+                .doc
+                .render_page()
+                .map(|png| png_result(&png))
+                .map_err(|e| ToolError::new(format!("{e:#}"))),
             other => Err(ToolError::new(format!("unknown tool `{other}`"))),
         }
     }

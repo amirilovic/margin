@@ -579,14 +579,25 @@ impl MarginWindow {
         let mut known_bytes = None;
         let (editor, subscription) = match spec.kind {
             EditorKind::Text(kind) => {
-                let editor = cx.new(|cx| TextEditor::new(kind, text, window, cx));
-                let subscription =
-                    cx.subscribe(&editor, |this: &mut Self, _, event, cx| match event {
-                        TextEditorEvent::DirtyChanged(_) => {
-                            let _ = this;
+                let editor = cx.new(|cx| {
+                    let mut editor = TextEditor::new(kind, text, window, cx);
+                    editor.set_path(path.clone(), cx);
+                    editor
+                });
+                let subscription = cx.subscribe_in(
+                    &editor,
+                    window,
+                    |this: &mut Self, _, event, window, cx| match event {
+                        TextEditorEvent::DirtyChanged(_) | TextEditorEvent::ModeChanged => {
                             cx.notify();
                         }
-                    });
+                        TextEditorEvent::OpenPath(path) => {
+                            if let Err(err) = this.open_path(path, window, cx) {
+                                log::warn!("cannot open {}: {err:#}", path.display());
+                            }
+                        }
+                    },
+                );
                 (TabEditor::Text(editor), Some(subscription))
             }
             EditorKind::Extension(index) => match (ExtensionHost::editor(index, cx), &path) {
@@ -935,6 +946,9 @@ impl MarginWindow {
             self.watcher.unwatch(&old);
         }
         self.watcher.watch(&path);
+        if let TabEditor::Text(editor) = &self.tabs[ix].editor {
+            editor.update(cx, |editor, cx| editor.set_path(Some(path.clone()), cx));
+        }
         let name = file_name(&path);
         self.tabs[ix].chat.update(cx, |chat, cx| {
             chat.set_file_name(name, cx);
@@ -1701,9 +1715,75 @@ impl MarginWindow {
                     .items_center()
                     .gap(px(6.))
                     .children(self.render_zoom_indicator(&t, cx))
+                    .children(self.render_mode_switch(&t, cx))
                     .child(history_button),
             )
             .into_any_element()
+    }
+
+    /// The Rendered and Source switch, for a tab whose file has a rendered mode (HTML).
+    fn render_mode_switch(&self, t: &Tokens, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let tab = self.active.and_then(|ix| self.tabs.get(ix))?;
+        let TabEditor::Text(editor) = &tab.editor else {
+            return None;
+        };
+        if !editor.read(cx).can_render(cx) {
+            return None;
+        }
+        let rendered = editor.read(cx).is_rendered();
+        let button = |id: &'static str, on: bool, tooltip: &'static str, icon: AnyElement| {
+            let editor = editor.clone();
+            let fill = t.fill_strong;
+            div()
+                .id(id)
+                .w(px(24.))
+                .h(px(22.))
+                .rounded(px(5.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .when(on, |this| this.bg(fill))
+                .hover(move |s| s.bg(fill))
+                .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tooltip).build(window, cx))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, window, cx| {
+                    editor.update(cx, |editor, cx| editor.set_rendered(id == "mode-rendered", window, cx));
+                })
+                .child(icon)
+                .into_any_element()
+        };
+        let on_color = t.text;
+        let off_color = t.text_2;
+        // A page: a frame with a bar across its top and two lines of text.
+        let page_color = if rendered { on_color } else { off_color };
+        let page_icon = div()
+            .w(px(13.))
+            .h(px(11.))
+            .rounded(px(2.))
+            .border(px(1.2))
+            .border_color(page_color)
+            .flex()
+            .flex_col()
+            .child(div().h(px(2.)).border_b(px(1.2)).border_color(page_color))
+            .child(div().mt(px(1.5)).ml(px(2.)).w(px(4.)).h(px(1.2)).bg(page_color))
+            .child(div().mt(px(1.)).ml(px(2.)).w(px(6.)).h(px(1.2)).bg(page_color))
+            .into_any_element();
+        let source_icon = div()
+            .text_size(px(10.5))
+            .font_family(t.mono_font.clone())
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(if rendered { off_color } else { on_color })
+            .child("</>")
+            .into_any_element();
+        Some(
+            div()
+                .flex()
+                .gap(px(2.))
+                .child(button("mode-rendered", rendered, "Rendered page", page_icon))
+                .child(button("mode-source", !rendered, "HTML source", source_icon))
+                .into_any_element(),
+        )
     }
 
     /// The zoom level, for a moment after it changes, as Chrome's zoom bubble.

@@ -41,10 +41,14 @@ pub enum BufferOp {
     Selection(std_mpsc::Sender<Option<Selection>>),
     /// The agent core wrote this text to disk.
     Saved(String),
+    /// A PNG of the rendered page (the HTML editor).
+    RenderPage(std_mpsc::Sender<anyhow::Result<Vec<u8>>>),
 }
 
 pub struct EditorBuffer {
     ops: UnboundedSender<BufferOp>,
+    /// Whether the editor has a rendered page, for the `render_page` tool.
+    renders: bool,
     /// The text as last read or written. It is what `saved()` reports, and
     /// the answer when the GPUI thread is gone.
     last_text: Mutex<String>,
@@ -54,8 +58,15 @@ impl EditorBuffer {
     pub fn new(ops: UnboundedSender<BufferOp>, text: String) -> Self {
         Self {
             ops,
+            renders: false,
             last_text: Mutex::new(text),
         }
+    }
+
+    /// The editor shows a rendered page the agent can capture.
+    pub fn with_rendered_page(mut self) -> Self {
+        self.renders = true;
+        self
     }
 
     fn ask<T>(&self, op: impl FnOnce(std_mpsc::Sender<T>) -> BufferOp) -> Option<T> {
@@ -119,6 +130,18 @@ impl TextBuffer for EditorBuffer {
 
     fn selection(&self) -> Option<Selection> {
         self.ask(BufferOp::Selection).flatten()
+    }
+
+    fn renders_page(&self) -> bool {
+        self.renders
+    }
+
+    fn render_page(&self) -> anyhow::Result<Vec<u8>> {
+        self.ask(BufferOp::RenderPage).unwrap_or_else(|| {
+            Err(anyhow::anyhow!(
+                "the editor for this file did not answer; it may be closed"
+            ))
+        })
     }
 
     fn saved(&self) {
