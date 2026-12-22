@@ -2636,16 +2636,21 @@ impl MarkdownView {
         let fill = t.fill;
         let code_button = div()
             .id(("md-diagram-code", ix))
-            .px(px(6.))
-            .h(px(18.))
+            .size(px(20.))
             .flex()
             .items_center()
+            .justify_center()
             .rounded(px(4.))
             .text_color(t.text_2)
             .cursor_pointer()
             .when(open, |this| this.bg(t.fill_strong))
             .hover(move |s| s.bg(fill))
-            .child("Code")
+            .child(
+                gpui::svg()
+                    .path(crate::assets::SOURCE)
+                    .size(px(13.))
+                    .text_color(t.text_2),
+            )
             .tooltip(move |window, cx| {
                 gpui_component::tooltip::Tooltip::new(if open {
                     "Hide the code"
@@ -2660,15 +2665,20 @@ impl MarkdownView {
             }));
         let expand_button = div()
             .id(("md-diagram-expand", ix))
-            .px(px(6.))
-            .h(px(18.))
+            .size(px(20.))
             .flex()
             .items_center()
+            .justify_center()
             .rounded(px(4.))
             .text_color(t.text_2)
             .cursor_pointer()
             .hover(move |s| s.bg(fill))
-            .child("Expand")
+            .child(
+                gpui::svg()
+                    .path(crate::assets::MAXIMIZE)
+                    .size(px(13.))
+                    .text_color(t.text_2),
+            )
             .tooltip(|window, cx| {
                 gpui_component::tooltip::Tooltip::new("Open the diagram large, to zoom and pan")
                     .build(window, cx)

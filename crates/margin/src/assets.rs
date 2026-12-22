@@ -41,7 +41,14 @@ pub const ROTATE_CCW: &str = "icons/rotate-ccw.svg";
 /// Lucide `trash-2`, for removing an agent.
 pub const TRASH: &str = "icons/trash-2.svg";
 
-const FILES: [(&str, &str); 14] = [
+/// Lucide `maximize-2`, for opening a diagram large.
+pub const MAXIMIZE: &str = "icons/maximize-2.svg";
+
+const FILES: [(&str, &str); 15] = [
+    (
+        MAXIMIZE,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/><path d="M9 21H3v-6"/></svg>"#,
+    ),
     (
         PENCIL,
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></svg>"#,
