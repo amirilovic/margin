@@ -10,7 +10,7 @@
 //! receives the keys that no view used, as AppKit passes them back up.
 
 use super::{
-    MacWindowState, convert_mouse_position, current_capslock, current_modifiers,
+    MacWindowState, current_capslock, current_modifiers,
     window_state_if_set, with_input_handler,
 };
 use crate::events::platform_input_from_native;
@@ -384,7 +384,7 @@ pub(super) fn plan_layout(state: &MacWindowState, scene: &Scene) -> Layout {
     if state.native_views.views.is_empty() {
         return Layout::default();
     }
-    let scale_factor = state.scale_factor() as f64;
+    let scale_factor = state.native_scale_factor() as f64;
     // SAFETY: The GPUI view is live for as long as the window state.
     let gpui_frame: NSRect = unsafe { msg_send![state.native_view.as_ptr(), frame] };
     let gpui_frame = [
@@ -806,7 +806,7 @@ fn hit_test_native_view(
     if !lock.native_views.is_showing_any() || lock.native_views.delivering_press_kept_by_gpui {
         return None;
     }
-    let position = convert_mouse_position(position_in_window, lock.content_size().height);
+    let position = lock.gpui_point(position_in_window);
     let mut callback = lock.native_views.hit_test_callback.take()?;
     drop(lock);
     let id = callback(position);
@@ -919,7 +919,7 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
                     let mut lock = window_state.try_lock()?;
                     lock.native_views
                         .take_button_pressed_in_view(button)
-                        .then(|| lock.content_size().height)
+                        .then(|| lock.native_content_size().height)
                 })
                 .flatten()
                 .and_then(|window_height| platform_input_from_native(event, Some(window_height)));
@@ -933,7 +933,7 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
         let window_height = {
             let mut lock = window_state.lock();
             lock.native_views.clicked = clicked;
-            lock.content_size().height
+            lock.native_content_size().height
         };
         // GPUI goes first, so that focus it moves in response, such as a dismissed
         // popover restoring focus, doesn't take keyboard input back from the view.
@@ -1157,7 +1157,7 @@ unsafe fn key_down_for_native_view(
         }
         let first_responder: *mut AnyObject = msg_send![window, firstResponder];
         lock.native_views.containing(first_responder)?;
-        let window_height = lock.content_size().height;
+        let window_height = lock.native_content_size().height;
         drop(lock);
         match platform_input_from_native(event, Some(window_height))? {
             PlatformInput::KeyDown(key_down) => Some(key_down),
@@ -1243,10 +1243,13 @@ fn pass_key_down_to_gpui(window_state: &Rc<Mutex<MacWindowState>>, key_down: Key
 }
 
 /// Dispatches input in GPUI, and returns whether GPUI used it.
-fn pass_input_to_gpui(window_state: &Rc<Mutex<MacWindowState>>, input: PlatformInput) -> bool {
-    let Some(mut callback) = window_state.lock().event_callback.take() else {
+fn pass_input_to_gpui(window_state: &Rc<Mutex<MacWindowState>>, mut input: PlatformInput) -> bool {
+    let mut lock = window_state.lock();
+    crate::zoom::unzoom_input(&mut input, lock.zoom);
+    let Some(mut callback) = lock.event_callback.take() else {
         return false;
     };
+    drop(lock);
     let handled = !callback(input).propagate;
     window_state.lock().event_callback = Some(callback);
     handled
@@ -1254,10 +1257,16 @@ fn pass_input_to_gpui(window_state: &Rc<Mutex<MacWindowState>>, input: PlatformI
 
 /// Dispatches a mouse press over a native view in GPUI, and returns whether an
 /// element in front of the view kept it from the view.
-fn gpui_keeps_press(window_state: &Rc<Mutex<MacWindowState>>, mouse_down: PlatformInput) -> bool {
-    let Some(mut callback) = window_state.lock().event_callback.take() else {
+fn gpui_keeps_press(
+    window_state: &Rc<Mutex<MacWindowState>>,
+    mut mouse_down: PlatformInput,
+) -> bool {
+    let mut lock = window_state.lock();
+    crate::zoom::unzoom_input(&mut mouse_down, lock.zoom);
+    let Some(mut callback) = lock.event_callback.take() else {
         return false;
     };
+    drop(lock);
     let result = callback(mouse_down);
     window_state.lock().event_callback = Some(callback);
     !result.propagate || result.default_prevented

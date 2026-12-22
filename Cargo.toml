@@ -12,6 +12,7 @@ publish = false
 [workspace.dependencies]
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit"] }
+gpui_platform_macos = "=0.3.0"
 gpui-component = "1.1.0"
 agent-client-protocol = "5.9.0"
 rmcp = "3.16.0"
@@ -33,5 +34,7 @@ panic = "deny"
 
 # gpui 0.3.0 draws only NV12 surfaces. This vendored copy adds single-plane BGRA
 # (a port of zed PR #61291). See spikes/surface/README.md.
+# gpui_platform_macos adds window zoom (Plan T13): see its src/zoom.rs.
 [patch.crates-io]
 gpui_platform_apple = { path = "vendor/gpui_platform_apple" }
+gpui_platform_macos = { path = "vendor/gpui_platform_macos" }

@@ -27,6 +27,7 @@ pub mod metal_renderer {
 mod platform;
 mod window;
 mod window_appearance;
+mod zoom;
 
 use objc2::{
     Encode, Encoding, RefEncode,
@@ -44,6 +45,7 @@ pub(crate) use platform::*;
 pub(crate) use window::*;
 
 pub use platform::MacPlatform;
+pub use window::{set_default_zoom, set_window_zoom, window_zoom};
 
 trait BoolExt {
     fn to_objc(self) -> Bool;

@@ -13,6 +13,7 @@
 //! - `picker` and `history` open the agent picker and the history popover.
 //! - `undo` undoes the active chat's last agent turn, like the Edited card.
 //! - `shot:<png>` renders the window offscreen to a PNG.
+//! - `zoom:<percent>` sets the window zoom, as ⌘+ and ⌘− do.
 //!
 //! Board (extension editor) steps act on the active tab's extension view and go through the
 //! same GPUI handlers real input takes (`Window::dispatch_event` and the input handler):
@@ -243,6 +244,11 @@ async fn run(
             "write" => {
                 let (path, text) = arg.split_once('=').context("write needs <path>=<text>")?;
                 std::fs::write(path, text.replace("\\n", "\n"))?;
+            }
+            "zoom" => {
+                // `zoom:<percent>` sets the window zoom, as ⌘+ and ⌘− do.
+                let percent: u32 = arg.parse().context("zoom needs a percentage")?;
+                cx.update(|cx| crate::zoom::Zoom::set(percent, cx));
             }
             "shot" => {
                 cx.update_window(window, |_, window, _| window.refresh())?;

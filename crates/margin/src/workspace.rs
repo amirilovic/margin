@@ -326,6 +326,8 @@ impl MarginWindow {
                 this.check_presenting_fullscreen(window, cx);
             }));
         this._subscriptions
+            .push(cx.observe_global::<crate::zoom::Zoom>(|_, cx| cx.notify()));
+        this._subscriptions
             .push(cx.observe_window_appearance(window, |_, window, cx| {
                 theme::apply(theme::Appearance::from_window(window.appearance()), cx);
             }));
@@ -1540,8 +1542,12 @@ impl MarginWindow {
             .bg(t.bg_titlebar)
             .border_b_1()
             .border_color(t.border);
-        // Room for the traffic lights, which also moves the window.
-        let lights = self.window_drag_area(div().id("lights").w(px(84.)).h_full().flex_none(), cx);
+        // Room for the traffic lights, which also moves the window. AppKit draws them at the
+        // same size at any zoom, so the room is 84 points, not 84 pixels.
+        let zoom = crate::zoom::Zoom::percent(cx) as f32 / 100.0;
+        let lights_width = px(84. / zoom);
+        let lights =
+            self.window_drag_area(div().id("lights").w(lights_width).h_full().flex_none(), cx);
         if !has_tabs {
             let title = self.window_drag_area(
                 div()
@@ -1561,7 +1567,16 @@ impl MarginWindow {
             return bar
                 .child(lights)
                 .child(title)
-                .child(div().w(px(84.)).flex_none())
+                .child(
+                    div()
+                        .w(lights_width)
+                        .flex_none()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .children(self.render_zoom_indicator(&t, cx)),
+                )
                 .into_any_element();
         }
         let mut tabs: Vec<AnyElement> = (0..self.tabs.len())
@@ -1619,9 +1634,31 @@ impl MarginWindow {
                     .px(px(10.))
                     .flex()
                     .items_center()
+                    .gap(px(6.))
+                    .children(self.render_zoom_indicator(&t, cx))
                     .child(history_button),
             )
             .into_any_element()
+    }
+
+    /// The zoom level, for a moment after it changes, as Chrome's zoom bubble.
+    fn render_zoom_indicator(&self, t: &Tokens, cx: &App) -> Option<AnyElement> {
+        if !crate::zoom::Zoom::showing(cx) {
+            return None;
+        }
+        Some(
+            div()
+                .id("zoom-indicator")
+                .px(px(7.))
+                .py(px(2.))
+                .rounded(px(5.))
+                .bg(t.fill_strong)
+                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(t.text_2)
+                .child(format!("{}%", crate::zoom::Zoom::percent(cx)))
+                .into_any_element(),
+        )
     }
 
     /// Lets the person drag the window by `element`, and zoom it with a
@@ -2228,6 +2265,9 @@ impl Render for MarginWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::menus;
         self.update_menus(window, cx);
+        // A presentation fills the display at its real resolution, whatever the zoom.
+        crate::zoom::sync_window(window, self.presenting.is_some(), cx);
+        let zoom = crate::zoom::Zoom::percent(cx);
         let has_tab = self.active.is_some_and(|ix| ix < self.tabs.len());
         let can_revert = self
             .active
@@ -2331,6 +2371,23 @@ impl Render for MarginWindow {
                     }
                 }),
             )
+            .when(zoom < *crate::zoom::LEVELS.last().unwrap_or(&200), |this| {
+                this.on_action(|_: &menus::ZoomIn, _, cx| {
+                    crate::zoom::Zoom::set(crate::zoom::zoom_in(crate::zoom::Zoom::percent(cx)), cx)
+                })
+            })
+            .when(zoom > crate::zoom::LEVELS[0], |this| {
+                this.on_action(|_: &menus::ZoomOut, _, cx| {
+                    crate::zoom::Zoom::set(
+                        crate::zoom::zoom_out(crate::zoom::Zoom::percent(cx)),
+                        cx,
+                    )
+                })
+            })
+            // Disabled at 100%, so the menu item is too.
+            .when(zoom != 100, |this| {
+                this.on_action(|_: &menus::ActualSize, _, cx| crate::zoom::Zoom::set(100, cx))
+            })
             .on_action(cx.listener(|_, _: &menus::Minimize, window, _| window.minimize_window()))
             .on_action(cx.listener(|_, _: &menus::Zoom, window, _| window.zoom_window()))
             .on_action(

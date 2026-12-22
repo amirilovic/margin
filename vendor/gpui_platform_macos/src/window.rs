@@ -716,6 +716,8 @@ struct MacWindowState {
     // The parent window if this window is a sheet (Dialog kind)
     sheet_parent: Option<*mut AnyObject>,
     native_views: native_views::NativeViews,
+    // Margin: the window's zoom, see `crate::zoom`.
+    zoom: f32,
 }
 
 impl MacWindowState {
@@ -748,6 +750,11 @@ impl MacWindowState {
                 let minimize_frame = buttons.minimize.frame();
                 let button_width = Pixels::from(close_frame.size.width);
                 let button_height = Pixels::from(close_frame.size.height);
+                let traffic_light_position = crate::zoom::traffic_light_position(
+                    traffic_light_position,
+                    button_height,
+                    self.zoom,
+                );
                 let button_padding = Pixels::from(
                     minimize_frame.origin.x - close_frame.origin.x - close_frame.size.width,
                 );
@@ -984,7 +991,8 @@ impl MacWindowState {
         )
     }
 
-    fn content_size(&self) -> Size<Pixels> {
+    /// The content view's size in points.
+    fn native_content_size(&self) -> Size<Pixels> {
         let NSSize { width, height } = self
             .native_window()
             .contentView()
@@ -992,8 +1000,27 @@ impl MacWindowState {
         size(px(width as f32), px(height as f32))
     }
 
-    fn scale_factor(&self) -> f32 {
+    /// The display's backing scale factor.
+    fn native_scale_factor(&self) -> f32 {
         get_scale_factor(self.native_window)
+    }
+
+    /// The content size GPUI lays out in: points divided by the zoom.
+    fn content_size(&self) -> Size<Pixels> {
+        crate::zoom::unzoom_size(self.native_content_size(), self.zoom)
+    }
+
+    /// The scale factor GPUI draws with: the display's times the zoom.
+    fn scale_factor(&self) -> f32 {
+        self.native_scale_factor() * self.zoom
+    }
+
+    /// A point in window coordinates from AppKit (bottom-left origin, points) as GPUI sees it.
+    fn gpui_point(&self, position: NSPoint) -> Point<Pixels> {
+        crate::zoom::unzoom_point(
+            convert_mouse_position(position, self.native_content_size().height),
+            self.zoom,
+        )
     }
 
     fn window_bounds(&self) -> WindowBounds {
@@ -1217,6 +1244,7 @@ impl MacWindow {
                     first_mouse: false,
                     app_owns_titlebar_drag,
                     fullscreen_restore_bounds: Bounds::default(),
+                    zoom: crate::zoom::default_zoom(),
                     is_exiting_fullscreen: false,
                     simple_fullscreen_state: None,
                     move_tab_to_new_window_callback: None,
@@ -1539,11 +1567,13 @@ fn perform_on_main_run_loop(f: impl FnOnce() + 'static) {
 
 impl PlatformWindow for MacWindow {
     fn bounds(&self) -> Bounds<Pixels> {
-        self.0.as_ref().lock().bounds()
+        let lock = self.0.as_ref().lock();
+        crate::zoom::unzoom_window_bounds(lock.bounds(), lock.zoom)
     }
 
     fn window_bounds(&self) -> WindowBounds {
-        self.0.as_ref().lock().window_bounds()
+        let lock = self.0.as_ref().lock();
+        crate::zoom::unzoom_window_bounds_enum(lock.window_bounds(), lock.zoom)
     }
 
     fn is_maximized(&self) -> bool {
@@ -1556,6 +1586,7 @@ impl PlatformWindow for MacWindow {
 
     fn resize(&mut self, size: Size<Pixels>) {
         let this = self.0.lock();
+        let size = gpui::size(size.width * this.zoom, size.height * this.zoom);
         let window = this.native_window;
         let closed = this.closed.clone();
         this.foreground_executor
@@ -1779,12 +1810,9 @@ impl PlatformWindow for MacWindow {
     }
 
     fn mouse_position(&self) -> Point<Pixels> {
-        let position = self
-            .0
-            .lock()
-            .native_window()
-            .mouseLocationOutsideOfEventStream();
-        convert_mouse_position(position, self.content_size().height)
+        let lock = self.0.lock();
+        let position = lock.native_window().mouseLocationOutsideOfEventStream();
+        lock.gpui_point(position)
     }
 
     fn modifiers(&self) -> Modifiers {
@@ -2985,12 +3013,13 @@ extern "C" fn handle_key_event(
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.as_ref().lock();
 
-    let window_height = lock.content_size().height;
+    let window_height = lock.native_content_size().height;
     let event = unsafe { platform_input_from_native(native_event, Some(window_height)) };
 
-    let Some(event) = event else {
+    let Some(mut event) = event else {
         return Bool::NO;
     };
+    crate::zoom::unzoom_input(&mut event, lock.zoom);
 
     let run_callback = |event: PlatformInput| -> Bool {
         let mut callback = window_state.as_ref().lock().event_callback.take();
@@ -3134,7 +3163,7 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
     let window_state = unsafe { get_window_state(this) };
     let weak_window_state = Rc::downgrade(&window_state);
     let mut lock = window_state.as_ref().lock();
-    let window_height = lock.content_size().height;
+    let window_height = lock.native_content_size().height;
     let native_event_type: NSEventType = unsafe { msg_send![native_event, type] };
     match native_event_type {
         NSEventType::LeftMouseDown => {
@@ -3150,7 +3179,10 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
     if lock.native_views.is_delivering_press_kept_by_gpui() {
         return;
     }
-    let event = unsafe { platform_input_from_native(native_event, Some(window_height)) };
+    let mut event = unsafe { platform_input_from_native(native_event, Some(window_height)) };
+    if let Some(event) = event.as_mut() {
+        crate::zoom::unzoom_input(event, lock.zoom);
+    }
 
     if let Some(mut event) = event {
         // AppKit unhides the cursor on the next mouse movement; mirror that here.
@@ -3479,8 +3511,8 @@ extern "C" fn window_did_move(this: &AnyObject, _: Sel, _: *mut AnyObject) {
 // Update the window scale factor and drawable size, and call the resize callback if any.
 fn update_window_scale_factor(window_state: &Rc<Mutex<MacWindowState>>) {
     let mut lock = window_state.as_ref().lock();
-    let scale_factor = lock.scale_factor();
-    let size = lock.content_size();
+    let scale_factor = lock.native_scale_factor();
+    let size = lock.native_content_size();
     let drawable_size = size.to_device_pixels(scale_factor);
     let layer = lock.renderer.layer_ptr().cast::<AnyObject>();
     if !layer.is_null() {
@@ -3512,6 +3544,57 @@ extern "C" fn window_did_change_screen(this: &AnyObject, _: Sel, _: *mut AnyObje
     drop(lock);
     update_window_scale_factor(&window_state);
     report_display_change(&window_state);
+}
+
+/// Margin: sets the zoom of the GPUI window whose content view is `ns_view` (the AppKit handle
+/// `raw-window-handle` gives for a GPUI window) and lays the window out again. The window keeps
+/// its frame; only what GPUI draws in it scales. Does nothing for a view that is not GPUI's.
+///
+/// # Safety
+///
+/// `ns_view` must point to a live `NSView`, and this must run on the main thread.
+pub unsafe fn set_window_zoom(ns_view: NonNull<c_void>, zoom: f32) {
+    let view = unsafe { ns_view.cast::<AnyObject>().as_ref() };
+    if view.class().instance_variable(WINDOW_STATE_IVAR).is_none() {
+        return;
+    }
+    let Some(window_state) = (unsafe { window_state_if_set(view) }) else {
+        return;
+    };
+    let zoom = crate::zoom::clamp(zoom);
+    let mut lock = window_state.lock();
+    if lock.zoom == zoom {
+        return;
+    }
+    lock.zoom = zoom;
+    lock.move_traffic_light();
+    let executor = lock.foreground_executor.clone();
+    drop(lock);
+    // Called from inside a GPUI window update, the resize callback could not reach the window;
+    // deliver it after that update completes.
+    executor
+        .spawn(async move {
+            update_window_scale_factor(&window_state);
+        })
+        .detach();
+}
+
+/// Margin: the zoom of the GPUI window whose content view is `ns_view`, or 1 for any other view.
+///
+/// # Safety
+///
+/// As for [`set_window_zoom`].
+pub unsafe fn window_zoom(ns_view: NonNull<c_void>) -> f32 {
+    let view = unsafe { ns_view.cast::<AnyObject>().as_ref() };
+    if view.class().instance_variable(WINDOW_STATE_IVAR).is_none() {
+        return 1.0;
+    }
+    unsafe { window_state_if_set(view) }.map_or(1.0, |state| state.lock().zoom)
+}
+
+/// Margin: the zoom windows opened from now on start with.
+pub fn set_default_zoom(zoom: f32) {
+    crate::zoom::set_default_zoom(zoom);
 }
 
 fn report_display_change(window_state: &Rc<Mutex<MacWindowState>>) {
@@ -3697,7 +3780,7 @@ extern "C" fn set_frame_size(this: &AnyObject, _: Sel, size: NSSize) {
         let _: () = msg_send![super(this, class!(NSView)), setFrameSize: size];
     }
 
-    let scale_factor = lock.scale_factor();
+    let scale_factor = lock.native_scale_factor();
     let drawable_size = new_size.to_device_pixels(scale_factor);
     lock.renderer.update_drawable_size(drawable_size);
 
@@ -3849,6 +3932,8 @@ extern "C" fn first_rect_for_character_range(
     .map_or(
         NSRect::new(NSPoint::new(0., 0.), NSSize::new(0., 0.)),
         |bounds| {
+            let zoom = unsafe { get_window_state(this) }.lock().zoom;
+            let bounds = crate::zoom::zoom_bounds(bounds, zoom);
             NSRect::new(
                 NSPoint::new(
                     frame.origin.x + bounds.origin.x.as_f32() as f64,
@@ -4037,7 +4122,8 @@ fn screen_point_to_gpui_point(this: &AnyObject, position: NSPoint) -> Point<Pixe
     let window_x = position.x - frame.origin.x;
     let window_y = frame.size.height - (position.y - frame.origin.y);
 
-    point(px(window_x as f32), px(window_y as f32))
+    let zoom = unsafe { get_window_state(this) }.lock().zoom;
+    crate::zoom::unzoom_point(point(px(window_x as f32), px(window_y as f32)), zoom)
 }
 
 fn is_drag_from_this_window(this: &AnyObject, dragging_info: *mut AnyObject) -> bool {
@@ -4239,7 +4325,7 @@ fn drag_event_position(
     dragging_info: *mut AnyObject,
 ) -> Point<Pixels> {
     let drag_location: NSPoint = unsafe { msg_send![dragging_info, draggingLocation] };
-    convert_mouse_position(drag_location, window_state.lock().content_size().height)
+    window_state.lock().gpui_point(drag_location)
 }
 
 fn with_input_handler<F, R>(window: &AnyObject, f: F) -> Option<R>
