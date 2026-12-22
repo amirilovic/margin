@@ -454,6 +454,58 @@ fn cmd_z_after_a_turn_undoes_it_and_otherwise_edits(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn edit_menu_undo_and_redo_take_back_and_put_back_the_whole_turn(cx: &mut TestAppContext) {
+    use gpui_component::input;
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    let (view, cx) = open_window(cx, &f.home, vec![md.clone()]);
+    let chat = chat(&view, cx);
+    send(&chat, "add a summary heading", cx);
+    wait_idle(&chat, cx);
+    let after = editor_text(&view, cx);
+    assert_ne!(after, NOTES);
+    let editor = view
+        .read_with(cx, |this, _| this.active_text_editor())
+        .unwrap();
+    cx.update(|window, cx| editor.focus_handle(cx).focus(window, cx));
+    let labels = |cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |this, cx| {
+            let state = this.menu_state(cx);
+            (state.undo_agent, state.redo_agent)
+        })
+    };
+    // Right after the turn the item reads "Undo Agent Edit".
+    assert_eq!(labels(cx), (true, false));
+
+    // Edit › Undo, as the menu dispatches it: the whole turn goes.
+    cx.update(|window, cx| window.dispatch_action(Box::new(input::Undo), cx));
+    wait_for(cx, "the turn's undo", |cx| editor_text(&view, cx) == NOTES);
+    wait_for(cx, "the redo label", |cx| labels(cx) == (false, true));
+    assert_eq!(std::fs::read(&md).unwrap(), NOTES.as_bytes());
+
+    // Edit › Redo puts it back, as a step of its own, and Undo can take it again.
+    cx.update(|window, cx| window.dispatch_action(Box::new(input::Redo), cx));
+    wait_for(cx, "the turn's redo", |cx| editor_text(&view, cx) == after);
+    wait_for(cx, "the undo label again", |cx| labels(cx) == (true, false));
+    assert_eq!(std::fs::read(&md).unwrap(), after.as_bytes());
+
+    // Once the person types, both are the editor's own again.
+    let state = editor.read_with(cx, |e, _| e.state().clone());
+    cx.update(|window, cx| {
+        state.update(cx, |s, cx| {
+            s.set_selected_range(0..0, cx);
+            s.insert("Typed. ".to_string(), window, cx)
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(labels(cx), (false, false));
+    cx.update(|window, cx| window.dispatch_action(Box::new(input::Undo), cx));
+    cx.run_until_parked();
+    assert_eq!(editor_text(&view, cx), after);
+}
+
+#[gpui::test]
 fn undo_refusal_is_a_message_and_restore_puts_back_the_opened_file(cx: &mut TestAppContext) {
     let f = Fixture::new();
     init(cx, &f.home);

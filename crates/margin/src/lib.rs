@@ -11,6 +11,7 @@ pub mod editors;
 pub mod extensions;
 pub mod icons;
 pub mod ipc;
+pub mod menus;
 pub mod session;
 pub mod shell_env;
 pub mod theme;

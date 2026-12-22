@@ -5,17 +5,14 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use gpui::{
-    App, AppContext, Bounds, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, point,
-    px, size,
+    App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
 };
 use gpui_component::Root;
 
 use margin::agents::Settings;
 use margin::agents::{AgentHub, SHIM_ARG};
-use margin::workspace::{
-    self, MarginWindow, NewFile, OpenFile, Quit, RemoveExtension, Save, SaveAs,
-};
-use margin::{ipc, session, shell_env, theme};
+use margin::workspace::{self, MarginWindow, Quit};
+use margin::{ipc, menus, session, shell_env, theme};
 
 struct StderrLogger;
 
@@ -157,22 +154,11 @@ fn main() -> std::process::ExitCode {
         theme::apply(theme::Appearance::from_window(cx.window_appearance()), cx);
         margin::extensions::ExtensionHost::init(&extensions_dir, &catalog_url, cx);
         workspace::bind_keys(cx);
+        menus::bind_keys(cx);
+        menus::register_global_actions(cx);
         cx.on_action(|_: &Quit, cx| workspace::quit_app(cx));
-        cx.set_menus(vec![
-            Menu::new("Margin").items([
-                MenuItem::action("Remove extension…", RemoveExtension),
-                MenuItem::separator(),
-                MenuItem::action("Quit Margin", Quit),
-            ]),
-            Menu::new("File").items([
-                MenuItem::action("New File…", NewFile),
-                MenuItem::action("Open file…", OpenFile),
-                MenuItem::separator(),
-                MenuItem::action("Save", Save),
-                MenuItem::action("Save as…", SaveAs),
-                MenuItem::action("Close tab", workspace::CloseTab),
-            ]),
-        ]);
+        // The window sets the menus again whenever its tabs or recent files change.
+        cx.set_menus(menus::app_menus(&menus::MenuState::default()));
 
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
         let options = WindowOptions {

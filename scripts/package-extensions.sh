@@ -10,8 +10,9 @@
 #   extension    only these folder names under extensions/ (default: all of them).
 #
 # Environment:
-#   CARGO_TARGET_DIR   where the executables are built (default: target/ in this repo).
-#   PROFILE            cargo profile: debug, release or another profile (default: debug).
+#   CARGO_TARGET_DIR   where the executables are built (default: each extension's own target/).
+#   PROFILE            cargo profile: release, debug or another profile (default: release, built
+#                      without debug info, as the catalog ships it).
 #   CATALOG_DIR        output folder (default: dist/catalog).
 #
 # Extensions not named keep their archive and catalog entry from an earlier run.
@@ -19,8 +20,9 @@ set -euo pipefail
 shopt -s nullglob
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-TARGET=${CARGO_TARGET_DIR:-$ROOT/target}
-PROFILE=${PROFILE:-debug}
+PROFILE=${PROFILE:-release}
+# What ships needs no debug info, and it would only grow the build folder.
+export CARGO_PROFILE_RELEASE_DEBUG=${CARGO_PROFILE_RELEASE_DEBUG:-0}
 OUT=${CATALOG_DIR:-$ROOT/dist/catalog}
 PLATFORM=macos-arm64
 BUILD=1
@@ -74,6 +76,7 @@ for name in "${names[@]}"; do
   done
   echo "== $id $version ($src)"
 
+  TARGET=${CARGO_TARGET_DIR:-$src/target}
   pkg=$STAGE/$id
   mkdir -p "$pkg"
   cp "$manifest" "$pkg/"
@@ -98,9 +101,9 @@ for name in "${names[@]}"; do
     [ -x "$built" ] || die "$built is not built"
     mkdir -p "$pkg/$(dirname "$exe")"
     cp "$built" "$pkg/$exe"
-    # Debug info is most of a debug build's size. Stripping breaks the linker's ad-hoc
+    # Symbols and debug info are a large part of the size. Stripping breaks the linker's ad-hoc
     # signature, so sign again: Apple silicon runs no unsigned code.
-    strip -S "$pkg/$exe"
+    strip -S -x "$pkg/$exe"
     codesign --force --sign - "$pkg/$exe" 2>/dev/null
   done < <(jq -r --arg p "$PLATFORM" '[.contributes.fileEditors[].executable[$p] // empty] | unique | .[]' "$manifest")
   [ $exes -gt 0 ] || die "$id has no $PLATFORM executable"

@@ -1,0 +1,311 @@
+//! The macOS menu bar: Margin, File, Edit, View, Window and Help, with the standard items and
+//! shortcuts.
+//!
+//! An item is enabled when the focused view handles its action (GPUI asks
+//! `is_action_available` as the menu opens), so items the focused view can't perform are
+//! disabled. Edit items are gpui-base's `input::` actions, which the text editors and the chat
+//! composer handle; an extension editor handles them by forwarding the same key event the person
+//! would press. Margin's own window-wide shortcuts are the `margin::` bindings without a context,
+//! the list `margin_owns` reads; the Edit, Find and zoom keys are bound only inside editors, so
+//! they still reach extension editors as keys.
+
+use std::path::{Path, PathBuf};
+
+use gpui::{Action, App, KeyBinding, Menu, MenuItem, SystemMenuType, actions};
+use gpui_component::input;
+
+use crate::workspace::{
+    ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
+    ActivateTab7, ActivateTab8, ActivateTab9, CloseTab, NewFile, OpenFile, Quit, RemoveExtension,
+    Save, SaveAs, ToggleHistory,
+};
+
+actions!(
+    margin,
+    [
+        About,
+        OpenSettings,
+        HideMargin,
+        HideOthers,
+        ShowAll,
+        RevertToSaved,
+        ClearRecent,
+        ToggleChat,
+        ToggleFullScreen,
+        Minimize,
+        Zoom,
+        ShowNextTab,
+        ShowPreviousTab,
+        BringAllToFront,
+        OpenHelp,
+    ]
+);
+
+// Editor actions, bound only in the editors' own key contexts.
+actions!(
+    edit,
+    [
+        FindNext,
+        FindPrevious,
+        PasteAndMatchStyle,
+        ZoomIn,
+        ZoomOut,
+        ActualSize
+    ]
+);
+
+/// Opens a file from File › Open Recent.
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = margin, no_json)]
+pub struct OpenRecent {
+    pub path: PathBuf,
+}
+
+/// Switches to the tab at `index` from the Window menu, past the ninth tab.
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = margin, no_json)]
+pub struct ActivateTabAt {
+    pub index: usize,
+}
+
+/// The key context of gpui-base's text inputs: the text and code editors and the composer.
+const INPUT_CONTEXT: &str = "Input";
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        // Margin's own, window-wide.
+        KeyBinding::new("cmd-,", OpenSettings, None),
+        KeyBinding::new("cmd-h", HideMargin, None),
+        KeyBinding::new("alt-cmd-h", HideOthers, None),
+        KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
+        KeyBinding::new("cmd-m", Minimize, None),
+        KeyBinding::new("ctrl-tab", ShowNextTab, None),
+        KeyBinding::new("ctrl-shift-tab", ShowPreviousTab, None),
+        // Find Next and Previous in the text editors. Extension editors get the keys as keys.
+        KeyBinding::new("cmd-g", FindNext, Some(INPUT_CONTEXT)),
+        KeyBinding::new("cmd-shift-g", FindPrevious, Some(INPUT_CONTEXT)),
+        // Zoom in extension editors: the bindings show the shortcuts in the View menu, and the
+        // view forwards them as the keys they are.
+        KeyBinding::new("cmd-=", ZoomIn, Some(crate::extensions::view::KEY_CONTEXT)),
+        KeyBinding::new("cmd--", ZoomOut, Some(crate::extensions::view::KEY_CONTEXT)),
+        KeyBinding::new(
+            "cmd-0",
+            ActualSize,
+            Some(crate::extensions::view::KEY_CONTEXT),
+        ),
+    ]);
+}
+
+/// The app-wide actions that need no window: hiding and showing apps.
+pub fn register_global_actions(cx: &mut App) {
+    cx.on_action(|_: &HideMargin, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    cx.on_action(|_: &BringAllToFront, cx| cx.activate(true));
+}
+
+/// What the menus show that changes while Margin runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MenuState {
+    /// Tab names in order, and the active one.
+    pub tabs: Vec<String>,
+    pub active: Option<usize>,
+    /// Most recent first.
+    pub recent: Vec<PathBuf>,
+    pub chat_hidden: bool,
+    /// ⌘Z would undo the last agent turn, and ⇧⌘Z would put it back.
+    pub undo_agent: bool,
+    pub redo_agent: bool,
+}
+
+/// The whole menu bar.
+pub fn app_menus(state: &MenuState) -> Vec<Menu> {
+    vec![
+        Menu::new("Margin").items([
+            MenuItem::action("About Margin", About),
+            MenuItem::separator(),
+            // No settings window yet: nothing handles it, so it is disabled.
+            MenuItem::action("Settings…", OpenSettings),
+            MenuItem::action("Remove extension…", RemoveExtension),
+            MenuItem::separator(),
+            MenuItem::os_submenu("Services", SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action("Hide Margin", HideMargin),
+            MenuItem::action("Hide Others", HideOthers),
+            MenuItem::action("Show All", ShowAll),
+            MenuItem::separator(),
+            MenuItem::action("Quit Margin", Quit),
+        ]),
+        Menu::new("File").items([
+            MenuItem::action("New File…", NewFile),
+            MenuItem::action("Open…", OpenFile),
+            MenuItem::submenu(Menu::new("Open Recent").items(recent_items(&state.recent))),
+            MenuItem::separator(),
+            MenuItem::action("Close Tab", CloseTab),
+            MenuItem::action("Save", Save),
+            MenuItem::action("Save As…", SaveAs),
+            MenuItem::action("Revert to Saved", RevertToSaved),
+        ]),
+        Menu::new("Edit").items([
+            // Right after an agent turn ⌘Z undoes the whole turn; the item says so.
+            MenuItem::action(
+                if state.undo_agent {
+                    "Undo Agent Edit"
+                } else {
+                    "Undo"
+                },
+                input::Undo,
+            ),
+            MenuItem::action(
+                if state.redo_agent {
+                    "Redo Agent Edit"
+                } else {
+                    "Redo"
+                },
+                input::Redo,
+            ),
+            MenuItem::separator(),
+            MenuItem::action("Cut", input::Cut),
+            MenuItem::action("Copy", input::Copy),
+            MenuItem::action("Paste", input::Paste),
+            MenuItem::action("Paste and Match Style", PasteAndMatchStyle),
+            MenuItem::action("Delete", input::Delete),
+            MenuItem::action("Select All", input::SelectAll),
+            MenuItem::separator(),
+            MenuItem::action("Find…", input::Search),
+            MenuItem::action("Find Next", FindNext),
+            MenuItem::action("Find Previous", FindPrevious),
+            // macOS adds Emoji & Symbols, AutoFill and Start Dictation to a menu titled Edit.
+        ]),
+        Menu::new("View").items([
+            MenuItem::action(
+                if state.chat_hidden {
+                    "Show Chat"
+                } else {
+                    "Hide Chat"
+                },
+                ToggleChat,
+            ),
+            MenuItem::action("Show History", ToggleHistory),
+            MenuItem::separator(),
+            MenuItem::action("Zoom In", ZoomIn),
+            MenuItem::action("Zoom Out", ZoomOut),
+            MenuItem::action("Actual Size", ActualSize),
+            MenuItem::separator(),
+            MenuItem::action("Enter Full Screen", ToggleFullScreen),
+        ]),
+        // GPUI registers the menu titled Window as the app's windows menu.
+        Menu::new("Window").items(window_items(state)),
+        Menu::new("Help").items([MenuItem::action("Margin Help", OpenHelp)]),
+    ]
+}
+
+fn recent_items(recent: &[PathBuf]) -> Vec<MenuItem> {
+    let mut items: Vec<MenuItem> = recent
+        .iter()
+        .map(|path| MenuItem::action(recent_label(path), OpenRecent { path: path.clone() }))
+        .collect();
+    if !items.is_empty() {
+        items.push(MenuItem::separator());
+    }
+    items.push(MenuItem::action("Clear Menu", ClearRecent));
+    items
+}
+
+/// The file name, with its folder when that helps tell files apart.
+fn recent_label(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    match path.parent().and_then(|p| p.file_name()) {
+        Some(folder) => format!("{name} — {}", folder.to_string_lossy()),
+        None => name,
+    }
+}
+
+fn window_items(state: &MenuState) -> Vec<MenuItem> {
+    let mut items = vec![
+        MenuItem::action("Minimize", Minimize),
+        MenuItem::action("Zoom", Zoom),
+        MenuItem::separator(),
+        MenuItem::action("Show Previous Tab", ShowPreviousTab),
+        MenuItem::action("Show Next Tab", ShowNextTab),
+    ];
+    if !state.tabs.is_empty() {
+        items.push(MenuItem::separator());
+    }
+    for (ix, name) in state.tabs.iter().enumerate() {
+        items.push(MenuItem::Action {
+            name: name.clone().into(),
+            action: tab_action(ix),
+            os_action: None,
+            checked: state.active == Some(ix),
+            disabled: false,
+        });
+    }
+    items.push(MenuItem::separator());
+    items.push(MenuItem::action("Bring All to Front", BringAllToFront));
+    items
+}
+
+/// ⌘1 to ⌘9 for the first nine tabs, so the menu shows their shortcuts.
+fn tab_action(ix: usize) -> Box<dyn Action> {
+    match ix {
+        0 => Box::new(ActivateTab1),
+        1 => Box::new(ActivateTab2),
+        2 => Box::new(ActivateTab3),
+        3 => Box::new(ActivateTab4),
+        4 => Box::new(ActivateTab5),
+        5 => Box::new(ActivateTab6),
+        6 => Box::new(ActivateTab7),
+        7 => Box::new(ActivateTab8),
+        8 => Box::new(ActivateTab9),
+        index => Box::new(ActivateTabAt { index }),
+    }
+}
+
+/// The help page: next to the binary in a bundle, or this source tree's copy.
+pub fn help_path() -> PathBuf {
+    let in_bundle = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/Margin Help.md")));
+    in_bundle
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("HELP.md"))
+}
+
+/// The title of each menu and of each item in it, for tests and captures. Separators are "-",
+/// and a submenu's items follow its title, indented.
+pub fn describe(menus: &[Menu]) -> Vec<(String, Vec<String>)> {
+    fn items(list: &[MenuItem], indent: &str, out: &mut Vec<String>) {
+        for item in list {
+            match item {
+                MenuItem::Separator => out.push(format!("{indent}-")),
+                MenuItem::Action {
+                    name,
+                    action,
+                    checked,
+                    ..
+                } => out.push(format!(
+                    "{indent}{name} [{}]{}",
+                    action.name(),
+                    if *checked { " ✓" } else { "" }
+                )),
+                MenuItem::Submenu(menu) => {
+                    out.push(format!("{indent}{} ›", menu.name));
+                    items(&menu.items, &format!("{indent}  "), out);
+                }
+                MenuItem::SystemMenu(menu) => out.push(format!("{indent}{} (system)", menu.name)),
+            }
+        }
+    }
+    menus
+        .iter()
+        .map(|menu| {
+            let mut out = Vec::new();
+            items(&menu.items, "", &mut out);
+            (menu.name.to_string(), out)
+        })
+        .collect()
+}

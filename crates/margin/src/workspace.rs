@@ -205,6 +205,12 @@ pub struct MarginWindow {
     extensions_seen: u64,
     /// The extension being installed for the "+" menu, by name, while it installs.
     installing_for_new_file: Option<String>,
+    /// Files opened lately, most recent first, for File › Open Recent.
+    recent: Vec<PathBuf>,
+    /// View › Hide Chat.
+    chat_hidden: bool,
+    /// What the menu bar shows now, so it is set again only when that changes.
+    menu_state: Option<crate::menus::MenuState>,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -243,6 +249,9 @@ impl MarginWindow {
             quit_confirmed: false,
             extensions_seen: ExtensionHost::generation(cx),
             installing_for_new_file: None,
+            recent: session.recent.clone(),
+            chat_hidden: false,
+            menu_state: None,
             _tasks: Vec::new(),
             _subscriptions: Vec::new(),
         };
@@ -431,6 +440,7 @@ impl MarginWindow {
         }
         let (spec, text) = self.editor_for(&path, cx)?;
         self.watcher.watch(&path);
+        self.note_recent(&path);
         self.push_tab(Some(path), String::new(), spec, text, window, cx);
         Ok(())
     }
@@ -979,6 +989,14 @@ impl MarginWindow {
         }
     }
 
+    /// ⇧⌘Z right after ⌘Z undid a turn puts the turn back.
+    fn redo_last_turn(&mut self, cx: &mut Context<Self>) -> bool {
+        match self.active.and_then(|ix| self.tabs.get(ix)) {
+            Some(tab) => tab.chat.update(cx, |chat, cx| chat.redo_last_turn(cx)),
+            None => false,
+        }
+    }
+
     /// The active tab's chat, for tests and captures.
     pub fn active_chat(&self) -> Option<Entity<ChatPanel>> {
         Some(self.tabs.get(self.active?)?.chat.clone())
@@ -1431,10 +1449,69 @@ impl MarginWindow {
             tabs,
             active,
             chat_width: Some(self.chat_width),
+            recent: self.recent.clone(),
         };
         if let Err(err) = session.save(&self.support_dir) {
             log::warn!("cannot save the session: {err:#}");
         }
+    }
+
+    /// Puts `path` first in File › Open Recent.
+    fn note_recent(&mut self, path: &Path) {
+        const RECENT_MAX: usize = 10;
+        self.recent.retain(|p| p != path);
+        self.recent.insert(0, path.to_path_buf());
+        self.recent.truncate(RECENT_MAX);
+    }
+
+    /// What the menu bar shows for this window now.
+    pub fn menu_state(&self, cx: &App) -> crate::menus::MenuState {
+        crate::menus::MenuState {
+            tabs: self.tabs.iter().map(Tab::name).collect(),
+            active: self.active,
+            recent: self.recent.clone(),
+            chat_hidden: self.chat_hidden,
+            undo_agent: self
+                .active_chat()
+                .is_some_and(|c| c.read(cx).can_undo_turn(cx)),
+            redo_agent: self
+                .active_chat()
+                .is_some_and(|c| c.read(cx).can_redo_turn(cx)),
+        }
+    }
+
+    /// Sets the menu bar again when the tabs, the recent files or the chat's visibility changed.
+    fn update_menus(&mut self, cx: &mut Context<Self>) {
+        let state = self.menu_state(cx);
+        if self.menu_state.as_ref() != Some(&state) {
+            cx.set_menus(crate::menus::app_menus(&state));
+            self.menu_state = Some(state);
+        }
+    }
+
+    fn activate_relative(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.tabs.len() as isize;
+        if count == 0 {
+            return;
+        }
+        let current = self.active.unwrap_or(0) as isize;
+        let next = (current + step).rem_euclid(count) as usize;
+        self.activate(next, window, cx);
+    }
+
+    fn revert_to_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active.and_then(|ix| self.tabs.get(ix)) {
+            let id = tab.id;
+            self.reload_from_disk(id, window, cx);
+        }
+    }
+
+    fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let detail = format!(
+            "Version {}. An editor for any file type, with one chat per file.",
+            env!("CARGO_PKG_VERSION")
+        );
+        drop(window.prompt(PromptLevel::Info, "Margin", Some(&detail), &["OK"], cx));
     }
 
     // Rendering
@@ -2051,43 +2128,54 @@ impl MarginWindow {
                                     }
                                 },
                             ))
+                            .capture_action(cx.listener(
+                                |this, _: &gpui_component::input::Redo, _, cx| {
+                                    if this.redo_last_turn(cx) {
+                                        cx.stop_propagation();
+                                    }
+                                },
+                            ))
                             .child(editor),
                     ),
             )
-            .child(
-                // The split handle: a hairline with a wider grab area.
-                div()
-                    .w(px(1.))
-                    .h_full()
-                    .flex_none()
-                    .bg(t.border)
-                    .relative()
-                    .child(
-                        div()
-                            .id("split")
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .left(px(-3.))
-                            .w(px(7.))
-                            .cursor_col_resize()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.resizing_chat = true;
-                                    cx.stop_propagation();
-                                }),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .w(px(chat_width))
-                    .flex_none()
-                    .h_full()
-                    .overflow_hidden()
-                    .child(tab.chat.clone()),
-            )
+            .when(!self.chat_hidden, |this| {
+                this.child(
+                    // The split handle: a hairline with a wider grab area.
+                    div()
+                        .w(px(1.))
+                        .h_full()
+                        .flex_none()
+                        .bg(t.border)
+                        .relative()
+                        .child(
+                            div()
+                                .id("split")
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .left(px(-3.))
+                                .w(px(7.))
+                                .cursor_col_resize()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.resizing_chat = true;
+                                        cx.stop_propagation();
+                                    }),
+                                ),
+                        ),
+                )
+            })
+            .when(!self.chat_hidden, |this| {
+                this.child(
+                    div()
+                        .w(px(chat_width))
+                        .flex_none()
+                        .h_full()
+                        .overflow_hidden()
+                        .child(tab.chat.clone()),
+                )
+            })
             .into_any_element()
     }
 }
@@ -2100,6 +2188,13 @@ impl Focusable for MarginWindow {
 
 impl Render for MarginWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::menus;
+        self.update_menus(cx);
+        let has_tab = self.active.is_some_and(|ix| ix < self.tabs.len());
+        let can_revert = self
+            .active
+            .and_then(|ix| self.tabs.get(ix))
+            .is_some_and(|tab| tab.path.is_some() && (tab.is_dirty(cx) || tab.disk_changed));
         let t = theme::tokens(cx).clone();
         // Presentation mode shows only the presenting editor, filling the window.
         let presenting = self
@@ -2143,17 +2238,63 @@ impl Render for MarginWindow {
             .on_action(cx.listener(|this, _: &NewMarkdownFile, window, cx| {
                 this.new_markdown_file(window, cx)
             }))
+            // Only with a tab open, so the menu items are disabled without one.
+            .when(has_tab, |this| {
+                this.on_action(
+                    cx.listener(|this, _: &Save, window, cx| this.save_active(false, window, cx)),
+                )
+                .on_action(
+                    cx.listener(|this, _: &SaveAs, window, cx| this.save_active(true, window, cx)),
+                )
+                .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                    if let Some(ix) = this.active {
+                        let id = this.tabs[ix].id;
+                        this.close_tab(id, window, cx);
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &menus::ToggleChat, _, cx| {
+                    this.chat_hidden = !this.chat_hidden;
+                    cx.notify();
+                }))
+                .on_action(cx.listener(|this, _: &menus::ShowNextTab, window, cx| {
+                    this.activate_relative(1, window, cx)
+                }))
+                .on_action(cx.listener(
+                    |this, _: &menus::ShowPreviousTab, window, cx| {
+                        this.activate_relative(-1, window, cx)
+                    },
+                ))
+            })
+            .when(can_revert, |this| {
+                this.on_action(cx.listener(|this, _: &menus::RevertToSaved, window, cx| {
+                    this.revert_to_saved(window, cx)
+                }))
+            })
             .on_action(
-                cx.listener(|this, _: &Save, window, cx| this.save_active(false, window, cx)),
+                cx.listener(|this, _: &menus::About, window, cx| this.show_about(window, cx)),
             )
+            .on_action(cx.listener(|this, action: &menus::OpenRecent, window, cx| {
+                this.open_paths(vec![action.path.clone()], window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &menus::ClearRecent, _, cx| {
+                this.recent.clear();
+                this.save_session();
+                cx.notify();
+            }))
             .on_action(
-                cx.listener(|this, _: &SaveAs, window, cx| this.save_active(true, window, cx)),
+                cx.listener(|this, action: &menus::ActivateTabAt, window, cx| {
+                    if action.index < this.tabs.len() {
+                        this.activate(action.index, window, cx);
+                    }
+                }),
             )
-            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
-                if let Some(ix) = this.active {
-                    let id = this.tabs[ix].id;
-                    this.close_tab(id, window, cx);
-                }
+            .on_action(cx.listener(|_, _: &menus::Minimize, window, _| window.minimize_window()))
+            .on_action(cx.listener(|_, _: &menus::Zoom, window, _| window.zoom_window()))
+            .on_action(
+                cx.listener(|_, _: &menus::ToggleFullScreen, window, _| window.toggle_fullscreen()),
+            )
+            .on_action(cx.listener(|this, _: &menus::OpenHelp, window, cx| {
+                this.open_paths(vec![menus::help_path()], window, cx)
             }))
             .on_action(cx.listener(|this, _: &Quit, window, cx| this.quit(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleHistory, _, cx| this.toggle_history(cx)))
@@ -2989,6 +3130,336 @@ mod tests {
         assert_eq!(std::fs::read_dir(&installs).unwrap().count(), 0);
     }
 
+    fn available(action: &dyn gpui::Action, cx: &mut VisualTestContext) -> bool {
+        cx.update(|window, cx| window.is_action_available(action, cx))
+    }
+
+    /// The same keys, whatever order the modifiers are written in.
+    fn same_keys(a: &str, b: &str) -> bool {
+        let norm = |s: &str| {
+            let mut parts: Vec<String> = s.split('-').map(str::to_string).collect();
+            parts.sort_unstable();
+            parts
+        };
+        norm(a) == norm(b)
+    }
+
+    fn dispatch(action: impl gpui::Action, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.dispatch_action(Box::new(action), cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn the_menu_bar_has_the_standard_menus_items_and_shortcuts(cx: &mut TestAppContext) {
+        use crate::menus::{self, MenuState};
+        init(cx);
+        cx.update(menus::bind_keys);
+        let state = MenuState {
+            tabs: vec!["a.md".into(), "b.rs".into(), "c.figcraft".into()],
+            active: Some(1),
+            recent: vec![PathBuf::from("/x/notes/a.md")],
+            ..MenuState::default()
+        };
+        let described = menus::describe(&menus::app_menus(&state));
+        let titles: Vec<&str> = described.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(titles, ["Margin", "File", "Edit", "View", "Window", "Help"]);
+        let items = |menu: &str| -> String {
+            described
+                .iter()
+                .find(|(t, _)| t == menu)
+                .map(|(_, items)| items.join("\n"))
+                .unwrap_or_default()
+        };
+        for expected in [
+            "About Margin",
+            "Settings…",
+            "Services (system)",
+            "Hide Margin",
+            "Hide Others",
+            "Show All",
+            "Quit Margin",
+        ] {
+            assert!(items("Margin").contains(expected), "Margin › {expected}");
+        }
+        for expected in [
+            "New File…",
+            "Open…",
+            "Open Recent ›",
+            "  a.md — notes",
+            "  Clear Menu",
+            "Close Tab",
+            "Save",
+            "Save As…",
+            "Revert to Saved",
+        ] {
+            assert!(items("File").contains(expected), "File › {expected}");
+        }
+        for expected in [
+            "Undo [input::Undo]",
+            "Redo [input::Redo]",
+            "Cut",
+            "Copy",
+            "Paste",
+            "Paste and Match Style",
+            "Delete",
+            "Select All",
+            "Find…",
+            "Find Next",
+            "Find Previous",
+        ] {
+            assert!(items("Edit").contains(expected), "Edit › {expected}");
+        }
+        for expected in [
+            "Hide Chat",
+            "Show History",
+            "Zoom In",
+            "Zoom Out",
+            "Actual Size",
+            "Enter Full Screen",
+        ] {
+            assert!(items("View").contains(expected), "View › {expected}");
+        }
+        for expected in [
+            "Minimize",
+            "Zoom",
+            "Show Previous Tab",
+            "Show Next Tab",
+            "a.md [margin::ActivateTab1]",
+            "b.rs [margin::ActivateTab2] ✓",
+            "c.figcraft [margin::ActivateTab3]",
+            "Bring All to Front",
+        ] {
+            assert!(items("Window").contains(expected), "Window › {expected}");
+        }
+        assert!(items("Help").contains("Margin Help"));
+
+        // The shortcuts the menus show are the keymap's.
+        let keys = |action: &dyn gpui::Action, cx: &mut TestAppContext| -> Vec<String> {
+            cx.update(|cx| {
+                cx.key_bindings()
+                    .borrow()
+                    .bindings_for_action(action)
+                    .map(|b| {
+                        b.keystrokes()
+                            .iter()
+                            .map(|k| k.unparse(gpui::OperatingSystem::Mac))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .collect()
+            })
+        };
+        for (action, key) in [
+            (Box::new(NewFile) as Box<dyn gpui::Action>, "cmd-n"),
+            (Box::new(OpenFile), "cmd-o"),
+            (Box::new(CloseTab), "cmd-w"),
+            (Box::new(Save), "cmd-s"),
+            (Box::new(SaveAs), "cmd-shift-s"),
+            (Box::new(Quit), "cmd-q"),
+            (Box::new(menus::HideMargin), "cmd-h"),
+            (Box::new(menus::HideOthers), "alt-cmd-h"),
+            (Box::new(menus::OpenSettings), "cmd-,"),
+            (Box::new(gpui_component::input::Undo), "cmd-z"),
+            (Box::new(gpui_component::input::Redo), "cmd-shift-z"),
+            (Box::new(gpui_component::input::Copy), "cmd-c"),
+            (Box::new(gpui_component::input::SelectAll), "cmd-a"),
+            (Box::new(gpui_component::input::Search), "cmd-f"),
+            (Box::new(menus::FindNext), "cmd-g"),
+            (Box::new(menus::FindPrevious), "cmd-shift-g"),
+            (Box::new(ToggleHistory), "cmd-y"),
+            (Box::new(menus::ToggleFullScreen), "ctrl-cmd-f"),
+            (Box::new(menus::Minimize), "cmd-m"),
+            (Box::new(menus::ShowNextTab), "ctrl-tab"),
+            (Box::new(menus::ShowPreviousTab), "ctrl-shift-tab"),
+            (Box::new(ActivateTab1), "cmd-1"),
+        ] {
+            let found = keys(action.as_ref(), cx);
+            assert!(
+                found.iter().any(|k| same_keys(k, key)),
+                "{} is bound to {found:?}, not {key}",
+                action.name()
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn with_no_tab_save_close_and_edit_are_disabled_and_new_and_open_work(cx: &mut TestAppContext) {
+        use gpui_component::input;
+        init(cx);
+        let f = Fixture::new();
+        let (view, cx, _tx) = open(cx, &f.home, vec![]);
+        for (name, action) in [
+            ("Save", Box::new(Save) as Box<dyn gpui::Action>),
+            ("Save As", Box::new(SaveAs)),
+            ("Close Tab", Box::new(CloseTab)),
+            ("Revert", Box::new(crate::menus::RevertToSaved)),
+            ("Undo", Box::new(input::Undo)),
+            ("Copy", Box::new(input::Copy)),
+            ("Paste", Box::new(input::Paste)),
+            ("Select All", Box::new(input::SelectAll)),
+            ("Find", Box::new(input::Search)),
+            ("Find Next", Box::new(crate::menus::FindNext)),
+            ("Hide Chat", Box::new(crate::menus::ToggleChat)),
+            ("Zoom In", Box::new(crate::menus::ZoomIn)),
+            ("Settings", Box::new(crate::menus::OpenSettings)),
+        ] {
+            assert!(!available(action.as_ref(), cx), "{name} should be disabled");
+        }
+        for (name, action) in [
+            ("New File", Box::new(NewFile) as Box<dyn gpui::Action>),
+            ("Open", Box::new(OpenFile)),
+            ("About", Box::new(crate::menus::About)),
+            ("Minimize", Box::new(crate::menus::Minimize)),
+        ] {
+            assert!(available(action.as_ref(), cx), "{name} should be enabled");
+        }
+        dispatch(NewFile, cx);
+        assert!(view.read_with(cx, |this, _| this.new_file_menu_open()));
+    }
+
+    #[gpui::test]
+    fn the_window_menu_lists_the_tabs_and_switches_to_them(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        let paths = vec![
+            f.file("a.md", b"a"),
+            f.file("b.md", b"b"),
+            f.file("c.md", b"c"),
+        ];
+        let (view, cx, _tx) = open(cx, &f.home, paths.clone());
+        let state = view.read_with(cx, |this, cx| this.menu_state(cx));
+        assert_eq!(state.tabs, ["a.md", "b.md", "c.md"]);
+        assert_eq!(state.active, Some(2));
+        // Recent files, newest first.
+        assert_eq!(state.recent[0], paths[2]);
+        dispatch(ActivateTab1, cx);
+        view.read_with(cx, |this, _| assert_eq!(this.active, Some(0)));
+        dispatch(crate::menus::ActivateTabAt { index: 1 }, cx);
+        view.read_with(cx, |this, _| assert_eq!(this.active, Some(1)));
+        dispatch(crate::menus::ShowNextTab, cx);
+        view.read_with(cx, |this, _| assert_eq!(this.active, Some(2)));
+        dispatch(crate::menus::ShowNextTab, cx);
+        view.read_with(cx, |this, _| assert_eq!(this.active, Some(0)));
+        dispatch(crate::menus::ShowPreviousTab, cx);
+        view.read_with(cx, |this, _| assert_eq!(this.active, Some(2)));
+        // View › Hide Chat, and the item's title follows.
+        dispatch(crate::menus::ToggleChat, cx);
+        assert!(view.read_with(cx, |this, cx| this.menu_state(cx).chat_hidden));
+        // Open Recent reopens a closed file.
+        dispatch(CloseTab, cx);
+        assert_eq!(tab_names(&view, cx), ["a.md", "b.md"]);
+        dispatch(
+            crate::menus::OpenRecent {
+                path: paths[2].clone(),
+            },
+            cx,
+        );
+        assert_eq!(tab_names(&view, cx), ["a.md", "b.md", "c.md"]);
+        assert_eq!(Session::load(&f.home).recent[0], paths[2]);
+    }
+
+    #[gpui::test]
+    fn edit_menu_items_act_on_the_focused_view(cx: &mut TestAppContext) {
+        use gpui_component::input;
+        init(cx);
+        let f = Fixture::new();
+        let md = f.file("notes.md", b"hello");
+        let board = f.file("plan.board", b"board");
+        // An editor whose executable is missing: the tab stops, but it still takes the keys.
+        let editor = crate::extensions::manifest::FileEditor {
+            id: "test.board".into(),
+            extension: "test".into(),
+            label: "Test".into(),
+            extensions: vec!["board".into()],
+            file_names: Vec::new(),
+            writes: Vec::new(),
+            executable: f.dir.path().join("missing"),
+            tools: Vec::new(),
+            create: Vec::new(),
+        };
+        cx.update(|cx| ExtensionHost::init_with(vec![editor], cx));
+        let (view, cx, _tx) = open(cx, &f.home, vec![md, board]);
+
+        // The Markdown tab: Copy, then Paste at the end, then Undo.
+        dispatch(ActivateTab1, cx);
+        let text = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |this, cx| {
+                this.active_text_editor()
+                    .map(|e| e.read(cx).text(cx))
+                    .unwrap_or_default()
+            })
+        };
+        assert!(available(&input::Copy, cx));
+        dispatch(input::SelectAll, cx);
+        dispatch(input::Copy, cx);
+        dispatch(input::MoveToEnd, cx);
+        dispatch(input::Paste, cx);
+        assert_eq!(text(cx), "hellohello");
+        dispatch(input::Undo, cx);
+        assert_eq!(text(cx), "hello");
+
+        // The chat composer.
+        let composer = view.read_with(cx, |this, cx| {
+            this.active_chat().map(|c| c.read(cx).composer().clone())
+        });
+        let composer = composer.unwrap();
+        cx.update(|window, cx| {
+            composer.update(cx, |c, cx| c.set_value("draft".to_string(), window, cx));
+            composer.read(cx).focus_handle(cx).focus(window, cx);
+        });
+        dispatch(input::SelectAll, cx);
+        dispatch(input::Copy, cx);
+        dispatch(input::MoveToEnd, cx);
+        dispatch(input::Paste, cx);
+        assert_eq!(
+            cx.update(|_, cx| composer.read(cx).value().to_string()),
+            "draftdraft"
+        );
+        dispatch(input::Undo, cx);
+        assert_eq!(
+            cx.update(|_, cx| composer.read(cx).value().to_string()),
+            "draft"
+        );
+        // The Markdown text is untouched by the composer's edits.
+        dispatch(ActivateTab1, cx);
+        assert_eq!(text(cx), "hello");
+
+        // The board: each item reaches the editor as the key it handles.
+        dispatch(ActivateTab2, cx);
+        let board_view = view
+            .read_with(cx, |this, _| this.active_extension_view())
+            .unwrap();
+        cx.update(|window, cx| board_view.read(cx).focus_handle(cx).focus(window, cx));
+        assert!(available(&input::Copy, cx));
+        assert!(available(&crate::menus::ZoomIn, cx));
+        for action in [
+            Box::new(input::Copy) as Box<dyn gpui::Action>,
+            Box::new(input::Paste),
+            Box::new(input::Undo),
+            Box::new(input::Redo),
+        ] {
+            cx.update(|window, cx| window.dispatch_action(action, cx));
+        }
+        cx.run_until_parked();
+        let keys: Vec<String> = board_view.read_with(cx, |b, _| {
+            b.forwarded_keys()
+                .iter()
+                .filter_map(|e| match e {
+                    margin_editor_protocol::protocol::InputEvent::KeyDown { key, mods, .. } => {
+                        Some(format!(
+                            "{}{}{}",
+                            if mods.cmd { "cmd-" } else { "" },
+                            if mods.shift { "shift-" } else { "" },
+                            key
+                        ))
+                    }
+                    _ => None,
+                })
+                .collect()
+        });
+        assert_eq!(keys, ["cmd-c", "cmd-v", "cmd-z", "cmd-shift-z"]);
+    }
+
     #[gpui::test]
     fn new_file_menu_creates_the_file_on_disk_and_opens_it(cx: &mut TestAppContext) {
         init(cx);
@@ -3047,6 +3518,7 @@ mod tests {
             tabs: vec![f.dir.path().join("gone.md"), b, c],
             active: Some(1),
             chat_width: None,
+            recent: Vec::new(),
         }
         .save(&f.home)
         .unwrap();

@@ -52,6 +52,7 @@ rm -rf -- "${APP:?}"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/margin"
 cp "$ICON" "$APP/Contents/Resources/Margin.icns"
+cp "$ROOT/crates/margin/HELP.md" "$APP/Contents/Resources/Margin Help.md"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
 # Text for the plist, with &, < and > escaped.
