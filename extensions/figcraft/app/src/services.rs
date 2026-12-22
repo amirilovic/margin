@@ -172,9 +172,9 @@ mod tests {
             Rc::new(Cell::new(false)),
             files.clone(),
         );
-        let _ = services.pick_open("Add library", &["figcraft"]);
+        drop(services.pick_open("Add library", &["figcraft"]));
         assert!(!files.pending(), "no panel for a document");
-        let _ = services.pick_open("Place image", &["png", "jpg"]);
+        drop(services.pick_open("Place image", &["png", "jpg"]));
         assert!(files.pending(), "a picture panel goes to Margin");
     }
 }
