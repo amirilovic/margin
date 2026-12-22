@@ -17,7 +17,7 @@ use gpui::{
     App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
     IntoElement, ParentElement, Pixels, Render, Styled, Task, Window, canvas, div, px,
 };
-use gpui_component::input::{EditorState, Redo, Undo};
+use gpui_component::input::EditorState;
 use serde::Deserialize;
 
 use crate::theme;
@@ -35,15 +35,17 @@ fn inspector_script() -> String {
     if cfg!(feature = "capture") {
         return INSPECTOR.to_string();
     }
-    match (
-        INSPECTOR.find("// @capture-begin"),
-        INSPECTOR.find("// @capture-end"),
-    ) {
-        (Some(start), Some(end)) if start < end => {
-            format!("{}{}", &INSPECTOR[..start], &INSPECTOR[end..])
-        }
-        _ => INSPECTOR.to_string(),
+    let mut script = String::with_capacity(INSPECTOR.len());
+    let mut rest = INSPECTOR;
+    while let Some(start) = rest.find("// @capture-begin") {
+        let Some(end) = rest[start..].find("// @capture-end") else {
+            break;
+        };
+        script.push_str(&rest[..start]);
+        rest = &rest[start + end..];
     }
+    script.push_str(rest);
+    script
 }
 
 /// How long the page waits after a change to the source before it reloads, so a burst of
@@ -66,19 +68,6 @@ pub enum HtmlEvent {
     OpenPath(PathBuf),
     /// The selected element changed.
     SelectionChanged,
-}
-
-/// One edit made in the page, for ⌘Z and ⇧⌘Z in the page: the text at `start` was `before`
-/// and is `after`. The whole text before and after is kept too: the step applies only to
-/// exactly that text, so an edit made since (in Source, by the agent) is never undone twice
-/// or at a shifted offset.
-#[derive(Clone, Debug)]
-struct PageEdit {
-    start: usize,
-    before: String,
-    after: String,
-    text_before: String,
-    text_after: String,
 }
 
 #[derive(Deserialize)]
@@ -114,6 +103,12 @@ enum Message {
     /// An in-place edit started or ended; the page does not reload under it.
     Editing {
         on: bool,
+        #[serde(default, rename = "gen")]
+        load: u64,
+    },
+    /// The person clicked a link (a real click: the inspector ignores synthetic ones).
+    Link {
+        href: String,
     },
     Scroll {
         x: f64,
@@ -135,8 +130,6 @@ pub struct HtmlView {
     on_disk: bool,
     selection: Option<ElementSelection>,
     scroll: (f64, f64),
-    undo: Vec<PageEdit>,
-    redo: Vec<PageEdit>,
     /// Where the page was last painted, in window coordinates, for offscreen captures.
     bounds: Option<Bounds<Pixels>>,
     /// The text the page last loaded; a reload with the same text is skipped.
@@ -182,8 +175,6 @@ impl HtmlView {
             on_disk: true,
             selection: None,
             scroll: (0., 0.),
-            undo: Vec::new(),
-            redo: Vec::new(),
             bounds: None,
             loaded: None,
             reload: None,
@@ -335,25 +326,19 @@ impl HtmlView {
         self.on_event(WebEvent::Message(json.to_string()), window, cx);
     }
 
-    /// The page's own ⌘Z and ⇧⌘Z, for tests.
-    #[cfg(test)]
-    pub(crate) fn undo_redo(
-        &mut self,
-        undo: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        self.step(undo, window, cx)
-    }
-
     fn on_event(&mut self, event: WebEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
+            // The new document is the page now: it gets its load number at once, so it can be
+            // inspected before its images and iframes finish.
+            WebEvent::Committed => {
+                self.editing = false;
+                self.configure(cx);
+            }
             WebEvent::Loaded => {
                 self.loading = false;
                 self.configure(cx);
                 self.take_waiting_snapshots(cx);
             }
-            WebEvent::Navigate(url) => self.navigate(&url, cx),
             WebEvent::Message(json) => match serde_json::from_str::<Message>(&json) {
                 Ok(message) => self.on_message(message, window, cx),
                 Err(err) => log::warn!("inspector message not understood: {err}: {json}"),
@@ -409,7 +394,7 @@ impl HtmlView {
     /// Whether a message comes from the page as it is now: the latest load, with no reload
     /// pending, so the source is the text the page shows.
     fn is_current(&self, load: u64) -> bool {
-        load == self.generation && self.reload.is_none() && !self.loading
+        load == self.generation && self.reload.is_none()
     }
 
     /// The source element a message names, if the source has it and it is the same element.
@@ -485,12 +470,17 @@ impl HtmlView {
                     None => self.fail("this element is not in the source; a script made it", cx),
                 }
             }
-            Message::Editing { on } => {
+            Message::Editing { on, load } => {
+                // From a page already replaced: its edit is gone with it.
+                if load != self.generation {
+                    return;
+                }
                 self.editing = on;
                 if !on {
                     self.reload_now(cx);
                 }
             }
+            Message::Link { href } => self.navigate(&href, cx),
             Message::Scroll { x, y } => self.scroll = (x, y),
         }
     }
@@ -538,24 +528,12 @@ impl HtmlView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text_before = self.state.read(cx).text().to_string();
-        let before = text_before
-            .get(range.clone())
-            .unwrap_or_default()
-            .to_string();
         self.error = None;
-        self.replace(range.clone(), &with, window, cx);
-        let text_after = self.state.read(cx).text().to_string();
-        self.undo.push(PageEdit {
-            start: range.start,
-            before,
-            after: with,
-            text_before,
-            text_after,
-        });
-        self.redo.clear();
+        self.replace(range, &with, window, cx);
     }
 
+    /// Replaces `range` with `with` as one step of the source's undo history, which ⌘Z in the
+    /// page goes to. The selected element's range grows or shrinks with an edit inside it.
     fn replace(
         &mut self,
         range: Range<usize>,
@@ -563,7 +541,11 @@ impl HtmlView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let keep = self.selection.as_ref().and_then(|s| s.range.clone());
+        let keep = self
+            .selection
+            .as_ref()
+            .and_then(|s| s.range.clone())
+            .map(|keep| shift_selection(keep, &range, with.len()));
         let with = with.to_string();
         self.state.update(cx, |state, cx| {
             state.set_selected_range(range, cx);
@@ -575,45 +557,19 @@ impl HtmlView {
             }
         });
     }
+}
 
-    /// Undoes the page's last edit, if the source still has it. Returns whether it did.
-    fn undo_page_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.step(true, window, cx)
-    }
-
-    fn redo_page_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.step(false, window, cx)
-    }
-
-    fn step(&mut self, undo: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(edit) = (if undo {
-            self.undo.pop()
-        } else {
-            self.redo.pop()
-        }) else {
-            return false;
-        };
-        let (from, to, expected) = if undo {
-            (&edit.after, &edit.before, &edit.text_after)
-        } else {
-            (&edit.before, &edit.after, &edit.text_before)
-        };
-        let text = self.state.read(cx).text().to_string();
-        let range = edit.start..edit.start + from.len();
-        if &text != expected || text.get(range.clone()) != Some(from.as_str()) {
-            // The source changed under the edit since; it can no longer be undone here.
-            self.undo.clear();
-            self.redo.clear();
-            return false;
-        }
-        let to = to.clone();
-        self.replace(range, &to, window, cx);
-        if undo {
-            self.redo.push(edit);
-        } else {
-            self.undo.push(edit);
-        }
-        true
+/// Where the selected element's bytes are after `edited` was replaced by `new_len` bytes: an
+/// edit inside the element changes its end, an edit before it moves it.
+fn shift_selection(keep: Range<usize>, edited: &Range<usize>, new_len: usize) -> Range<usize> {
+    let removed = edited.end - edited.start;
+    let shift = |offset: usize| (offset + new_len).saturating_sub(removed);
+    if edited.end <= keep.start {
+        shift(keep.start)..shift(keep.end)
+    } else if edited.start >= keep.start && edited.end <= keep.end {
+        keep.start..shift(keep.end)
+    } else {
+        keep
     }
 }
 
@@ -713,16 +669,6 @@ impl Render for HtmlView {
             .size_full()
             .relative()
             .bg(t.bg_editor)
-            .on_action(cx.listener(|this, _: &Undo, window, cx| {
-                if !this.undo_page_edit(window, cx) {
-                    cx.propagate();
-                }
-            }))
-            .on_action(cx.listener(|this, _: &Redo, window, cx| {
-                if !this.redo_page_edit(window, cx) {
-                    cx.propagate();
-                }
-            }))
             .child(
                 canvas(
                     move |bounds, _, cx| {
@@ -757,6 +703,27 @@ impl Render for HtmlView {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_selection_follows_edits() {
+        // An edit inside the element (a word in its text) moves its end.
+        assert_eq!(shift_selection(10..40, &(20..25), 11), 10..46);
+        // An edit before it moves it; one after it leaves it.
+        assert_eq!(shift_selection(10..40, &(0..2), 0), 8..38);
+        assert_eq!(shift_selection(10..40, &(50..60), 0), 10..40);
+    }
+
+    #[test]
+    fn capture_commands_are_left_out_of_normal_builds() {
+        let script = inspector_script();
+        if cfg!(feature = "capture") {
+            assert!(script.contains("command.click"));
+        } else {
+            assert!(!script.contains("command.click"));
+            assert!(script.contains("trustedOnly = true"));
+            assert!(!script.contains("trustedOnly = false"));
+        }
+    }
 
     #[test]
     fn local_files_open_in_tabs_web_and_mail_with_the_system_and_nothing_else() {

@@ -41,10 +41,9 @@ pub(crate) struct Navigation {
 pub enum WebEvent {
     /// A message the page posted with `window.ipc.postMessage`.
     Message(String),
-    /// The person clicked a link to `url`, which is not the document itself. The web view
-    /// stayed; Margin decides what to open.
-    Navigate(String),
-    /// The document finished loading.
+    /// A new document replaced the old one in the view; its scripts are starting.
+    Committed,
+    /// The document finished loading (or failed to).
     Loaded,
 }
 
@@ -54,8 +53,11 @@ pub struct WebView {
     inner: macos::Inner,
     native: NativeView,
     /// The document's `file://` URL. Navigation to it (a reload, a fragment) is allowed;
-    /// anything else becomes [`WebEvent::Navigate`].
+    /// any other navigation the page starts is refused.
     document: Arc<Mutex<Option<String>>>,
+    /// Loads Margin started that the view has not asked about yet. Only those may replace the
+    /// document; the page's own navigations (a script, a form, a meta refresh) may not.
+    expected: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl WebView {
@@ -70,14 +72,21 @@ impl WebView {
         cx: &mut App,
     ) -> Result<Self> {
         let document: Arc<Mutex<Option<String>>> = Arc::default();
+        let expected: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
         let decide = {
             let document = document.clone();
-            let events = events.clone();
+            let expected = expected.clone();
             move |navigation: &Navigation| -> bool {
+                use std::sync::atomic::Ordering;
                 let current = document.lock().ok().and_then(|d| d.clone());
-                let (allow, report) = decide(navigation, current.as_deref());
-                if report {
-                    let _ = events.unbounded_send(WebEvent::Navigate(navigation.url.clone()));
+                let ours = navigation.target == Target::Main
+                    && !navigation.clicked
+                    && expected
+                        .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                        .is_ok();
+                let allow = ours || decide(navigation, current.as_deref());
+                if !allow && navigation.target != Target::Frame {
+                    log::info!("the page's navigation to {} was refused", navigation.url);
                 }
                 allow
             }
@@ -95,11 +104,12 @@ impl WebView {
                 inner,
                 native,
                 document,
+                expected,
             })
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (init_script, decide, events, window, cx, document);
+            let _ = (init_script, decide, events, window, cx, document, expected);
             anyhow::bail!("this platform has no web view back end yet")
         }
     }
@@ -113,6 +123,7 @@ impl WebView {
     /// stylesheets, scripts and images load.
     pub fn load_file(&self, path: &Path) {
         self.set_document(path);
+        self.expect_load();
         #[cfg(target_os = "macos")]
         self.inner.load_file(path);
     }
@@ -129,8 +140,14 @@ impl WebView {
                 }
             }
         }
+        self.expect_load();
         #[cfg(target_os = "macos")]
         self.inner.load_html(html, path);
+    }
+
+    fn expect_load(&self) {
+        self.expected
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn set_document(&self, path: &Path) {
@@ -207,20 +224,15 @@ pub fn path_from_url(url: &str) -> Option<PathBuf> {
     String::from_utf8(out).ok().map(PathBuf::from)
 }
 
-/// Whether to let a navigation happen, and whether to tell Margin about it (a click on a link
-/// to somewhere else). The page never leaves its document: only Margin's own loads, a reload
-/// and a click on a link to a fragment of the page go through in the main frame. An iframe
-/// loads what it likes, inside the page.
-fn decide(navigation: &Navigation, document: Option<&str>) -> (bool, bool) {
-    let same = is_same_document(&navigation.url, document);
+/// Whether to let a navigation the page started happen (Margin's own loads are let through
+/// before this). The page never leaves its document and never opens anything by navigating:
+/// links are reported by the inspector, on a real click only. An iframe loads what it likes,
+/// inside the page, and the page may scroll to a fragment of itself.
+fn decide(navigation: &Navigation, document: Option<&str>) -> bool {
     match navigation.target {
-        Target::Frame => (true, false),
-        Target::NewWindow => (false, navigation.clicked),
-        Target::Main if !navigation.clicked => (same, false),
-        // A click on a link to the page itself: scroll to a fragment, but never load the file
-        // from disk over unsaved edits.
-        Target::Main if same => (navigation.url.contains('#'), false),
-        Target::Main => (false, true),
+        Target::Frame => true,
+        Target::NewWindow => false,
+        Target::Main => is_same_document(&navigation.url, document) && navigation.url.contains('#'),
     }
 }
 
@@ -258,59 +270,30 @@ mod tests {
     }
 
     #[test]
-    fn only_clicks_leave_and_the_page_keeps_its_document() {
+    fn the_page_keeps_its_document() {
         let doc = file_url(Path::new("/site/index.html"));
         let nav = |url: &str, target, clicked| Navigation {
             url: url.into(),
             target,
             clicked,
         };
-        // Margin's own loads and reloads.
-        assert_eq!(
-            decide(&nav(&doc, Target::Main, false), Some(&doc)),
-            (true, false)
-        );
-        // A script or meta refresh sending the page elsewhere: refused, nothing opens.
         let away = "https://example.com/";
-        assert_eq!(
-            decide(&nav(away, Target::Main, false), Some(&doc)),
-            (false, false)
-        );
-        assert_eq!(
-            decide(
-                &nav("file:///Applications/X.app", Target::Main, false),
-                Some(&doc)
-            ),
-            (false, false)
-        );
-        // An iframe loads in the page, and opens nothing.
-        assert_eq!(
-            decide(&nav(away, Target::Frame, false), Some(&doc)),
-            (true, false)
-        );
-        // A click on a link elsewhere, in the page or in a new window: reported, not loaded.
-        assert_eq!(
-            decide(&nav(away, Target::Main, true), Some(&doc)),
-            (false, true)
-        );
-        assert_eq!(
-            decide(&nav(away, Target::NewWindow, true), Some(&doc)),
-            (false, true)
-        );
-        assert_eq!(
-            decide(&nav(away, Target::NewWindow, false), Some(&doc)),
-            (false, false)
-        );
-        // A click on a link to the page itself: a fragment scrolls, the bare file does not load.
-        let frag = format!("{doc}#pricing");
-        assert_eq!(
-            decide(&nav(&frag, Target::Main, true), Some(&doc)),
-            (true, false)
-        );
-        assert_eq!(
-            decide(&nav(&doc, Target::Main, true), Some(&doc)),
-            (false, false)
-        );
+        // A script, a form or a meta refresh: nowhere, not even the file itself from disk.
+        assert!(!decide(&nav(away, Target::Main, false), Some(&doc)));
+        assert!(!decide(&nav(&doc, Target::Main, false), Some(&doc)));
+        assert!(!decide(
+            &nav("file:///Applications/X.app", Target::Main, false),
+            Some(&doc)
+        ));
+        // Clicks too: the inspector reports links; the view itself never follows one.
+        assert!(!decide(&nav(away, Target::Main, true), Some(&doc)));
+        assert!(!decide(&nav(away, Target::NewWindow, true), Some(&doc)));
+        // A fragment of the page scrolls; an iframe loads inside the page.
+        assert!(decide(
+            &nav(&format!("{doc}#pricing"), Target::Main, true),
+            Some(&doc)
+        ));
+        assert!(decide(&nav(away, Target::Frame, false), Some(&doc)));
     }
 
     #[test]

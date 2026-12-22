@@ -127,20 +127,28 @@ define_class!(
             },));
         }
 
+        #[unsafe(method(webView:didCommitNavigation:))]
+        fn did_commit(&self, _web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
+            let _ = self.ivars().events.unbounded_send(WebEvent::Committed);
+        }
+
         #[unsafe(method(webView:didFinishNavigation:))]
         fn did_finish(&self, _web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
             let _ = self.ivars().events.unbounded_send(WebEvent::Loaded);
         }
 
-        // A failed load ends the load too, so nothing waits for it.
+        // A failed load ends the load too, so nothing waits for it. A load cancelled by the
+        // next one (Margin reloads often while the agent edits) is not the end of that one.
         #[unsafe(method(webView:didFailNavigation:withError:))]
         fn did_fail(
             &self,
             _web_view: &WKWebView,
             _navigation: Option<&WKNavigation>,
-            _error: &NSError,
+            error: &NSError,
         ) {
-            let _ = self.ivars().events.unbounded_send(WebEvent::Loaded);
+            if !is_cancelled(error) {
+                let _ = self.ivars().events.unbounded_send(WebEvent::Loaded);
+            }
         }
 
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
@@ -148,12 +156,19 @@ define_class!(
             &self,
             _web_view: &WKWebView,
             _navigation: Option<&WKNavigation>,
-            _error: &NSError,
+            error: &NSError,
         ) {
-            let _ = self.ivars().events.unbounded_send(WebEvent::Loaded);
+            if !is_cancelled(error) {
+                let _ = self.ivars().events.unbounded_send(WebEvent::Loaded);
+            }
         }
     }
 );
+
+/// `NSURLErrorCancelled`: a load stopped because another one started, or a policy refused it.
+fn is_cancelled(error: &NSError) -> bool {
+    error.code() == -999 && error.domain().to_string() == "NSURLErrorDomain"
+}
 
 impl NavigationDelegate {
     fn new(

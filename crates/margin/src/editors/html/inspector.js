@@ -16,6 +16,14 @@
   // The load Margin gave this page. Messages carry it, so Margin ignores those about a page it
   // has since replaced.
   var gen = 0;
+  // Only real input counts: events a page script dispatches cross into this world too, and
+  // must not select, edit, delete or open anything.
+  var trustedOnly = true;
+  // @capture-begin
+  // Evidence runs drive the page with synthetic events.
+  trustedOnly = false;
+  // @capture-end
+  function real(e) { return e.isTrusted || !trustedOnly; }
 
   // `__marginPost` comes from Margin's web view, which wraps this script.
   function post(message) {
@@ -188,6 +196,7 @@
   }
 
   document.addEventListener("mousemove", function (e) {
+    if (!real(e)) return;
     var el = e.target;
     if (el.nodeType !== 1 || isOurs(el) || el === document.documentElement) el = null;
     if (el !== hovered) { hovered = el; ensureOverlay(); redraw(); }
@@ -196,25 +205,37 @@
   document.addEventListener("mouseleave", function () { hovered = null; redraw(); }, true);
 
   document.addEventListener("click", function (e) {
+    if (!real(e)) return;
     var el = e.target;
     if (el.nodeType !== 1 || isOurs(el)) return;
     if (editing) {
       if (editing.contains(el)) return;
       finishEdit(true);
     }
-    // A link opens: another page in Margin, a web address in the browser.
-    if (linkOf(el)) return;
+    // A link opens through Margin: a local file in a tab, a web address in the browser. The
+    // view itself never follows it; only a fragment of this page scrolls here.
+    var link = linkOf(el);
+    if (link) {
+      var href = link.href;
+      var here = location.href.split("#")[0];
+      if (href.split("#")[0] === here && href.indexOf("#") >= 0) return;
+      e.preventDefault();
+      post({ t: "link", href: href });
+      return;
+    }
     if (el === document.documentElement || el === document.body) { select(null, true); return; }
     select(el, true);
   }, true);
 
   document.addEventListener("dblclick", function (e) {
+    if (!real(e)) return;
     var el = e.target;
     if (el.nodeType !== 1 || isOurs(el) || editing) return;
     if (editable(el)) startEdit(el);
   }, true);
 
   document.addEventListener("keydown", function (e) {
+    if (!real(e)) return;
     if (editing) {
       if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.stopPropagation(); finishEdit(true); }
       else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finishEdit(false); }
@@ -253,24 +274,32 @@
   function elementAtPath(path) {
     var node = document;
     for (var i = 0; i < path.length; i++) {
-      var tag = path[i][0].toUpperCase(), nth = path[i][1];
-      var next = nthChild(node, tag, nth);
-      if (!next) {
-        var kids = node.children || [];
-        for (var k = 0; k < kids.length && !next; k++) {
-          if (/^(HTML|HEAD|BODY|TBODY)$/.test(kids[k].tagName)) next = nthChild(kids[k], tag, nth);
-        }
-      }
+      var next = throughImplied(node, path[i][0].toUpperCase(), path[i][1], 3);
       if (!next) return null;
       node = next;
     }
     return node === document ? null : node;
   }
 
+  // The child, or the child of an element the parser added (html > body, table > tbody),
+  // looked through up to `depth` levels.
+  function throughImplied(parent, tag, nth, depth) {
+    var found = nthChild(parent, tag, nth);
+    if (found || depth === 0) return found;
+    var kids = parent.children || [];
+    for (var k = 0; k < kids.length; k++) {
+      if (/^(HTML|HEAD|BODY|TBODY)$/.test(kids[k].tagName.toUpperCase())) {
+        found = throughImplied(kids[k], tag, nth, depth - 1);
+        if (found) return found;
+      }
+    }
+    return null;
+  }
+
   function nthChild(parent, tag, nth) {
     var seen = 0, kids = parent.children || [];
     for (var i = 0; i < kids.length; i++) {
-      if (kids[i].tagName === tag && ++seen === nth) return kids[i];
+      if (kids[i].tagName.toUpperCase() === tag && ++seen === nth) return kids[i];
     }
     return null;
   }

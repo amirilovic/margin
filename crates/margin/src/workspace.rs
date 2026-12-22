@@ -3297,10 +3297,20 @@ mod tests {
         assert_eq!(text(cx), page.replace("Pause or", "Pause, skip or"));
         assert!(active_dirty(&view, cx));
 
-        // The page's ⌘Z puts it back, and ⇧⌘Z does it again.
-        assert!(html_view.update_in(cx, |h, window, cx| h.undo_redo(true, window, cx)));
+        // ⌘Z puts it back as one step of the source's history, and ⇧⌘Z does it again.
+        let undo = |redo: bool, cx: &mut VisualTestContext| {
+            editor.update_in(cx, |editor, window, cx| {
+                let focus = editor.state().read(cx).focus_handle(cx);
+                if redo {
+                    focus.dispatch_action(&gpui_component::input::Redo, window, cx);
+                } else {
+                    focus.dispatch_action(&gpui_component::input::Undo, window, cx);
+                }
+            })
+        };
+        undo(false, cx);
         assert_eq!(text(cx), page);
-        assert!(html_view.update_in(cx, |h, window, cx| h.undo_redo(false, window, cx)));
+        undo(true, cx);
         assert_eq!(text(cx), page.replace("Pause or", "Pause, skip or"));
 
         // A delete whose element does not match the source (a script shifted the positions)
@@ -3328,17 +3338,9 @@ mod tests {
             .replace("  <p>Gone</p>\r\n", "");
         assert_eq!(text(cx), deleted);
 
-        // Once the text changed under the page's last edit (here, typing in Source), the
-        // page's ⌘Z no longer applies it at a stale offset.
-        editor.update_in(cx, |editor, window, cx| {
-            editor.state().update(cx, |state, cx| {
-                state.set_selected_range(0..0, cx);
-                state.insert("<!-- note -->", window, cx);
-            })
-        });
-        let typed = text(cx);
-        assert!(!html_view.update_in(cx, |h, window, cx| h.undo_redo(true, window, cx)));
-        assert_eq!(text(cx), typed);
+        // The delete is one step too.
+        undo(false, cx);
+        assert_eq!(text(cx), page.replace("Pause or", "Pause, skip or"));
     }
 
     #[gpui::test]

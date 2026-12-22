@@ -47,6 +47,8 @@ pub struct TextEditor {
     html: Option<Entity<HtmlView>>,
     /// Whether the HTML page can show: the platform has a system web view.
     html_available: bool,
+    /// Set while ⌘Z from the page is on its way to the source's history.
+    undoing: std::rc::Rc<std::cell::Cell<bool>>,
     mode: MarkdownMode,
     _subscriptions: Vec<Subscription>,
 }
@@ -137,6 +139,7 @@ impl TextEditor {
             markdown,
             html,
             html_available,
+            undoing: Default::default(),
             mode,
             _subscriptions: subscriptions,
         }
@@ -338,6 +341,23 @@ impl TextEditor {
     }
 }
 
+/// Sends ⌘Z or ⇧⌘Z from the rendered page to the hidden code editor's history. When that
+/// history has nothing to undo, the editor hands the action back up through the page's frame,
+/// to this handler again, which must then stop.
+fn send_once(
+    guard: &std::cell::Cell<bool>,
+    focus: &FocusHandle,
+    action: &dyn gpui::Action,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if guard.replace(true) {
+        return;
+    }
+    focus.dispatch_action(action, window, cx);
+    guard.set(false);
+}
+
 /// Where `selection` ends up after `edited` was replaced by `new_len` bytes.
 /// Offsets inside the edited range move to the end of the new text.
 fn shift_range(selection: Range<usize>, edited: &Range<usize>, new_len: usize) -> Range<usize> {
@@ -375,22 +395,19 @@ impl Render for TextEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::tokens(cx);
         if let (Some(html), MarkdownMode::Rendered) = (&self.html, self.mode) {
-            // As for Markdown, the code editor stays in the frame out of sight: ⌘Z in the page
-            // with no page edit of its own to undo goes to the source's history.
+            // As for Markdown, the code editor stays in the frame out of sight, and ⌘Z and ⇧⌘Z
+            // in the page go to its history: every edit made in the page is one step of it.
             let focus = self.state.read(cx).focus_handle(cx);
-            let undo_focus = focus.clone();
             return div()
                 .size_full()
                 .relative()
-                .on_action(move |_: &Undo, window, cx| {
-                    if !undo_focus.is_focused(window) {
-                        undo_focus.dispatch_action(&Undo, window, cx);
-                    }
+                .on_action({
+                    let (focus, guard) = (focus.clone(), self.undoing.clone());
+                    move |_: &Undo, window, cx| send_once(&guard, &focus, &Undo, window, cx)
                 })
-                .on_action(move |_: &Redo, window, cx| {
-                    if !focus.is_focused(window) {
-                        focus.dispatch_action(&Redo, window, cx);
-                    }
+                .on_action({
+                    let (focus, guard) = (focus.clone(), self.undoing.clone());
+                    move |_: &Redo, window, cx| send_once(&guard, &focus, &Redo, window, cx)
                 })
                 .child(html.clone())
                 .child(
