@@ -13,6 +13,7 @@
 //! - `picker` and `history` open the agent picker and the history popover.
 //! - `undo` undoes the active chat's last agent turn, like the Edited card.
 //! - `shot:<png>` renders the window offscreen to a PNG.
+//! - `changed` waits until the active text editor's text changes (at most 3 minutes).
 //! - `mdtype:<text>` types into the rendered Markdown view as the keyboard does (`\n` is
 //!   Return); `mdcaret:<offset>` and `mdselect:<anchor>..<head>` place its caret by source
 //!   byte offset. `action:source` toggles Markdown source.
@@ -332,6 +333,28 @@ async fn run(
                         cx,
                     );
                 })?;
+            }
+            "changed" => {
+                // Waits until the active text editor's text changes, at most 3 minutes.
+                let read = |cx: &mut AsyncApp| {
+                    let view = view.clone();
+                    cx.update_window(window, move |_, _, cx| {
+                        view.read_with(cx, |this, cx| {
+                            this.active_text_editor().map(|e| e.read(cx).text(cx))
+                        })
+                        .ok()
+                        .flatten()
+                    })
+                };
+                let start = read(cx)?;
+                for _ in 0..1800 {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(100))
+                        .await;
+                    if read(cx)? != start {
+                        break;
+                    }
+                }
             }
             "mdtype" | "mdcaret" | "mdselect" => {
                 let arg = arg.to_string();
