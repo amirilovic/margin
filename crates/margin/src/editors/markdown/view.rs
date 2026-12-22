@@ -1614,10 +1614,18 @@ impl MarkdownView {
         if let Some(hit) = self.highlights.borrow().get(&key) {
             return hit.clone();
         }
-        let mut highlighter = SyntaxHighlighter::new(lang);
-        highlighter.update(None, &Rope::from(code), None);
         let theme = gpui_component::Theme::global(cx).highlight_theme.clone();
-        let styles = highlighter.styles(&(0..code.len()), &*theme);
+        let styles = HIGHLIGHTERS.with_borrow_mut(|pool| {
+            // Building a highlighter compiles the language's queries, which takes about 150 ms
+            // for TypeScript in a debug build, so each language's highlighter is built once and
+            // then given each block's code as a replacement of its whole text.
+            let highlighter = pool
+                .entry(lang.to_string())
+                .or_insert_with(|| SyntaxHighlighter::new(lang));
+            let rope = Rope::from(code);
+            highlighter.update(Some(replace_all(highlighter.text(), &rope)), &rope, None);
+            highlighter.styles(&(0..code.len()), &*theme)
+        });
         let mut cache = self.highlights.borrow_mut();
         if cache.len() > 256 {
             cache.clear();
@@ -3395,5 +3403,28 @@ mod tests {
         assert!(!is_block_sign("hello"));
         assert!(!is_block_sign("café"));
         assert!(!is_block_sign("#######"));
+    }
+}
+
+thread_local! {
+    /// One syntax highlighter per language, shared by every Markdown tab (see `highlight`).
+    static HIGHLIGHTERS: RefCell<HashMap<String, SyntaxHighlighter>> = RefCell::default();
+}
+
+/// The tree-sitter edit that replaces all of `old` with `new`.
+fn replace_all(old: &Rope, new: &Rope) -> tree_sitter::InputEdit {
+    let end = |text: &Rope| {
+        let text = text.to_string();
+        let row = text.matches('\n').count();
+        let column = text.len() - text.rfind('\n').map_or(0, |i| i + 1);
+        tree_sitter::Point::new(row, column)
+    };
+    tree_sitter::InputEdit {
+        start_byte: 0,
+        old_end_byte: old.len(),
+        new_end_byte: new.len(),
+        start_position: tree_sitter::Point::new(0, 0),
+        old_end_position: end(old),
+        new_end_position: end(new),
     }
 }
