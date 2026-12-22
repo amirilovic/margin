@@ -132,6 +132,30 @@ mod tests {
     }
 
     #[test]
+    fn drops_and_trackpad_scrolls_convert_too() {
+        let mut drop = PlatformInput::FileDrop(FileDropEvent::Submit {
+            position: point(px(250.), px(125.)),
+        });
+        unzoom_input(&mut drop, 1.25);
+        let PlatformInput::FileDrop(FileDropEvent::Submit { position }) = drop else {
+            unreachable!()
+        };
+        assert_eq!(position, point(px(200.), px(100.)));
+
+        let mut scroll = PlatformInput::Scroll(gpui::ScrollEvent {
+            position: point(px(30.), px(60.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-30.))),
+            ..Default::default()
+        });
+        unzoom_input(&mut scroll, 1.5);
+        let PlatformInput::Scroll(e) = scroll else {
+            unreachable!()
+        };
+        assert_eq!(e.position, point(px(20.), px(40.)));
+        assert!(matches!(e.delta, ScrollDelta::Pixels(d) if d == point(px(0.), px(-20.))));
+    }
+
+    #[test]
     fn ime_rects_scale_back_to_points() {
         let b = Bounds::new(point(px(10.), px(20.)), size(px(4.), px(16.)));
         let z = zoom_bounds(b, 1.25);

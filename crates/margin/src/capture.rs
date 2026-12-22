@@ -13,9 +13,11 @@
 //! - `picker` and `history` open the agent picker and the history popover.
 //! - `undo` undoes the active chat's last agent turn, like the Edited card.
 //! - `shot:<png>` renders the window offscreen to a PNG.
-//! - `zoom:<percent>` sets the window zoom, as ⌘+ and ⌘− do.
+//! - `zoom:<percent>` sets the window zoom, as ⌘+ and ⌘− do, and draws a frame.
+//! - `frame` draws the frame a window on screen would draw next, for example after `key:cmd-=`.
 //! - `nsclick:<x>,<y>` clicks through AppKit at window point x, y (points from the top left),
-//!   so the platform layer converts the position as it does for a real click.
+//!   so the platform layer converts the position as it does for a real click; `nsdrag:<x1>,<y1>,
+//!   <x2>,<y2>` drags with the button down the same way.
 //!
 //! Board (extension editor) steps act on the active tab's extension view and go through the
 //! same GPUI handlers real input takes (`Window::dispatch_event` and the input handler):
@@ -251,6 +253,10 @@ async fn run(
                 // `zoom:<percent>` sets the window zoom, as ⌘+ and ⌘− do.
                 let percent: u32 = arg.parse().context("zoom needs a percentage")?;
                 cx.update(|cx| crate::zoom::Zoom::set(percent, cx));
+                draw_frame(window, cx)?;
+            }
+            "frame" => {
+                draw_frame(window, cx)?;
             }
             "shot" => {
                 cx.update_window(window, |_, window, _| window.refresh())?;
@@ -397,15 +403,39 @@ async fn run(
                     }
                 })?;
             }
-            "nsclick" => {
-                // `x,y`: a click AppKit delivers at window point x, y (points from the top left,
-                // where the pointer is on screen), through the platform layer's conversion.
-                let (x, y) = arg
-                    .split_once(',')
-                    .ok_or_else(|| anyhow!("nsclick needs x,y"))?;
-                let (x, y): (f64, f64) = (x.trim().parse()?, y.trim().parse()?);
+            "nsclick" | "nsdrag" => {
+                // `x,y` (a click) or `x1,y1,x2,y2` (a drag) at window points (points from the
+                // top left, where the pointer is on screen), sent through AppKit so the platform
+                // layer converts them as it does real input.
+                let n: Vec<f64> = arg
+                    .split(',')
+                    .map(|v| v.trim().parse::<f64>())
+                    .collect::<Result<_, _>>()
+                    .context("coordinates")?;
+                let events: Vec<(usize, f64, f64)> = match (verb, n.as_slice()) {
+                    ("nsclick", [x, y]) => vec![
+                        (NS_MOUSE_MOVED, *x, *y),
+                        (NS_LEFT_MOUSE_DOWN, *x, *y),
+                        (NS_LEFT_MOUSE_UP, *x, *y),
+                    ],
+                    ("nsdrag", [x1, y1, x2, y2]) => {
+                        let mut events =
+                            vec![(NS_MOUSE_MOVED, *x1, *y1), (NS_LEFT_MOUSE_DOWN, *x1, *y1)];
+                        for i in 1..=8 {
+                            let t = f64::from(i) / 8.0;
+                            events.push((
+                                NS_LEFT_MOUSE_DRAGGED,
+                                x1 + (x2 - x1) * t,
+                                y1 + (y2 - y1) * t,
+                            ));
+                        }
+                        events.push((NS_LEFT_MOUSE_UP, *x2, *y2));
+                        events
+                    }
+                    _ => return Err(anyhow!("{verb} needs x,y or x1,y1,x2,y2")),
+                };
                 let view = cx.update_window(window, |_, window, _| ns_view(window))??;
-                for kind in [NS_MOUSE_MOVED, NS_LEFT_MOUSE_DOWN, NS_LEFT_MOUSE_UP] {
+                for (kind, x, y) in events {
                     // With no App borrow held, as AppKit delivers it: this task runs on the main
                     // thread between updates.
                     send_mouse_event(view, kind, x, y);
@@ -578,9 +608,19 @@ async fn run(
     Ok(())
 }
 
+/// Draws the frame a window on screen would draw next. An offscreen window gets no display-link
+/// frames, and the window applies a new zoom level as it renders.
+fn draw_frame(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
+    cx.update_window(window, |_, window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    })
+}
+
 const NS_LEFT_MOUSE_DOWN: usize = 1;
 const NS_LEFT_MOUSE_UP: usize = 2;
 const NS_MOUSE_MOVED: usize = 5;
+const NS_LEFT_MOUSE_DRAGGED: usize = 6;
 
 /// The window's content view, the `NSView` GPUI draws into.
 fn ns_view(window: &gpui::Window) -> Result<std::ptr::NonNull<std::ffi::c_void>> {
@@ -608,12 +648,15 @@ fn send_mouse_event(view: std::ptr::NonNull<std::ffi::c_void>, kind: usize, x: f
         let frame: CGRect = msg_send![view, frame];
         let location = CGPoint::new(x, frame.size.height - y);
         let number: isize = msg_send![ns_window, windowNumber];
+        // A real timestamp, so AppKit and GPUI tell separate clicks apart.
+        let info: *mut AnyObject = msg_send![class!(NSProcessInfo), processInfo];
+        let timestamp: f64 = msg_send![info, systemUptime];
         let event: *mut AnyObject = msg_send![
             class!(NSEvent),
             mouseEventWithType: kind,
             location: location,
             modifierFlags: 0usize,
-            timestamp: 0.0f64,
+            timestamp: timestamp,
             windowNumber: number,
             context: std::ptr::null_mut::<AnyObject>(),
             eventNumber: 0isize,
