@@ -49,6 +49,10 @@
 //! - `moremenu` opens the "+" menu's "More" submenu.
 //! - `kill` ends the editor's process; `restart` presses Restart.
 //! - `state:<json>` writes the window's tabs, dirty marks, selections and chat chips.
+//! - `preview:<json>` writes the active tab's media preview: kind, player and zoom.
+//! - `seek:<seconds>` seeks the active preview's player; `vframe:<png>` writes its video frame.
+//! - `scroll:<x>,<y>,<dx>,<dy>[,cmd]` and `pinch:<x>,<y>,<delta>` at window point x, y. `click`
+//!   and `drag` also take window points when the active tab has no extension editor.
 //! - `quit` quits.
 //!
 //! Rendering goes through `Window::render_to_image`, so it works while the
@@ -689,6 +693,118 @@ async fn run(
                     anyhow::Ok(())
                 })??;
             }
+            "preview" => {
+                // The active tab's media preview: what it shows, the player and the zoom.
+                let path = arg.to_string();
+                let view = view.clone();
+                let json = cx.update_window(window, move |_, _, cx| {
+                    let preview = view
+                        .read_with(cx, |this, _| {
+                            this.active_index().and_then(|ix| this.preview_at(ix))
+                        })
+                        .ok()
+                        .flatten()
+                        .context("the active tab has no preview")?;
+                    let p = preview.read(cx);
+                    let zoom = p.zoom().map(|z| {
+                        let (x, y, w, h) = z.layout();
+                        serde_json::json!({
+                            "fit": z.is_fit(), "scale": z.scale(), "canPan": z.can_pan(),
+                            "x": x, "y": y, "width": w, "height": h,
+                            "stage": [z.stage.0, z.stage.1],
+                        })
+                    });
+                    anyhow::Ok(serde_json::json!({
+                        "kind": p.kind().label(),
+                        "status": format!("{:?}", p.status()),
+                        "pixelSize": p.pixel_size(),
+                        "playing": p.is_playing(),
+                        "position": p.position(),
+                        "duration": p.duration(),
+                        "hasFrame": p.has_frame(),
+                        "frames": p.frame_count(),
+                        "zoom": zoom,
+                    }))
+                })??;
+                std::fs::write(&path, serde_json::to_vec_pretty(&json)?)?;
+            }
+            "seek" => {
+                let seconds: f64 = arg.parse().context("seek needs seconds")?;
+                let view = view.clone();
+                cx.update_window(window, move |_, _, cx| {
+                    let preview = view
+                        .read_with(cx, |this, _| {
+                            this.active_index().and_then(|ix| this.preview_at(ix))
+                        })
+                        .ok()
+                        .flatten();
+                    if let Some(preview) = preview {
+                        preview.update(cx, |p, cx| p.seek(seconds, cx));
+                    }
+                })?;
+            }
+            "vframe" => {
+                // The video frame on screen, as a PNG.
+                let path = arg.to_string();
+                let view = view.clone();
+                cx.update_window(window, move |_, _, cx| {
+                    let frame = view
+                        .read_with(cx, |this, cx| {
+                            let ix = this.active_index()?;
+                            this.preview_at(ix)?.read(cx).frame()
+                        })
+                        .ok()
+                        .flatten()
+                        .context("no video frame on screen")?;
+                    let surface = objc2_core_video::CVPixelBufferGetIOSurface(Some(&frame))
+                        .context("the frame has no IOSurface")?;
+                    let (width, height, rgba) =
+                        margin_editor_protocol::surface::read_rgba(&surface)?;
+                    crate::extensions::view::write_png(
+                        std::path::Path::new(&path),
+                        width,
+                        height,
+                        &rgba,
+                    )
+                })??;
+            }
+            "scroll" | "pinch" => {
+                // `scroll:x,y,dx,dy[,cmd]` and `pinch:x,y,delta`, at window point x, y.
+                let n: Vec<&str> = arg.split(',').map(str::trim).collect();
+                let num = |i: usize| -> Result<f32> {
+                    n.get(i)
+                        .context("missing number")?
+                        .parse::<f32>()
+                        .context("bad number")
+                };
+                let position = gpui::point(gpui::px(num(0)?), gpui::px(num(1)?));
+                let event = if verb == "scroll" {
+                    let modifiers = gpui::Modifiers {
+                        platform: n.get(4) == Some(&"cmd"),
+                        ..Default::default()
+                    };
+                    gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+                        position,
+                        delta: gpui::ScrollDelta::Pixels(gpui::point(
+                            gpui::px(num(2)?),
+                            gpui::px(num(3)?),
+                        )),
+                        modifiers,
+                        touch_phase: gpui::TouchPhase::Moved,
+                        source: gpui::ScrollSource::Pointer,
+                    })
+                } else {
+                    gpui::PlatformInput::Pinch(gpui::PinchEvent {
+                        position,
+                        delta: num(2)?,
+                        modifiers: gpui::Modifiers::default(),
+                        phase: gpui::TouchPhase::Moved,
+                    })
+                };
+                cx.update_window(window, move |_, window, cx| {
+                    window.dispatch_event(event, cx);
+                })?;
+            }
             "open" => {
                 let path = std::path::PathBuf::from(arg);
                 let view = view.clone();
@@ -854,7 +970,7 @@ async fn pointer(
         .ok()
         .flatten()
     })?;
-    // An extension editor's points are in its view; anything else is in window points.
+    // Without an extension editor the points are window points.
     let origin = origin.unwrap_or_default();
     let at = |(x, y): (f32, f32)| origin + point(px(x), px(y));
     let (first, last) = match (points.first(), points.last()) {
@@ -949,7 +1065,7 @@ fn state_json(this: &MarginWindow, cx: &App) -> serde_json::Value {
         });
         tabs.push(serde_json::json!({
             "path": this.tab_path(ix),
-            "editor": this.tab_editor_kind(ix),
+            "editor": this.tab_editor_kind(ix, cx),
             "historyBreaks": breaks,
             "dirty": this.tab_dirty(ix, cx),
             "chip": chat.selection_chip().map(|c| c.label.clone()),

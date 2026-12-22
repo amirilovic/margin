@@ -30,7 +30,11 @@ pub fn badge_for(path: &Path) -> FileBadge {
         "docx" | "doc" => ("W", 0x2b63c6),
         "pptx" | "ppt" => ("P", 0xc4532a),
         "pdf" => ("P", 0xd0342c),
-        "png" | "jpg" | "jpeg" | "gif" | "webp" => ("I", 0x8a5cd0),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "ico" | "heic"
+        | "heif" => ("I", 0x8a5cd0),
+        "mp4" | "mov" | "m4v" | "webm" | "mkv" | "avi" => ("V", 0xc4532a),
+        "mp3" | "m4a" | "aac" | "wav" | "aif" | "aiff" | "aifc" | "flac" | "caf" | "ogg"
+        | "opus" => ("A", 0xd4467d),
         "svg" => ("S", 0xd4467d),
         "blend" => ("B", 0xe87d0d),
         _ => ("F", 0x6e7781),
