@@ -1,0 +1,23 @@
+{
+  "id": "gridcraft",
+  "name": "GridCraft",
+  "version": "0.20.0",
+  "marginApi": 1,
+  "contributes": {
+    "fileEditors": [
+      {
+        "id": "spreadsheet",
+        "label": "GridCraft",
+        "selector": ["*.xlsx", "*.csv"],
+        "writes": ["*.xlsx", "*.csv"],
+        "create": [
+          { "label": "Spreadsheet", "extension": "xlsx", "template": "templates/empty.xlsx" }
+        ],
+        "default": true,
+        "binary": true,
+        "tools": "tools.json",
+        "executable": { "macos-arm64": "bin/gridcraft-margin" }
+      }
+    ]
+  }
+}

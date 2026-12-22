@@ -1,0 +1,45 @@
+# gridcraft-ui-egui from GridCraft v0.20.0 (rev fc9fd456b700, crates/ui-egui), vendored with the
+# single-document change in ../PATCHES.md. GridCraft's workspace dependencies are written out at
+# the same versions and revisions, because the crate is no longer inside GridCraft's workspace.
+# No [lints] table: the extension's lints do not apply to GridCraft's code.
+[package]
+name = "gridcraft-ui-egui"
+version = "0.20.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "GridCraft egui frontend (Excel-style UI); swappable — nothing below depends on it"
+publish = false
+
+[dependencies]
+craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21" }
+craft-behavior = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21" }
+craft-host = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21" }
+craft-keymap = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21" }
+craft-print = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21", features = ["ui"] }
+craft-theme = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21" }
+craft-window = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21", default-features = false, features = ["ui"] }
+gridcraft-engine = { git = "https://github.com/storytold/gridcraft.git", rev = "fc9fd456b70041e7beced6d295085b83349c3ea3" }
+gridcraft-chart = { git = "https://github.com/storytold/gridcraft.git", rev = "fc9fd456b70041e7beced6d295085b83349c3ea3" }
+egui = { version = "0.37", features = ["default_fonts", "monochrome_emoji_fonts"] }
+egui_extras = { version = "0.37", default-features = false }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+log = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+skrifa = { version = "0.44", default-features = false, features = ["std"] }
+unicode-bidi = "=0.3.18"
+web-time = "1.1.0"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "=5.19.0"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+craft-update = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21", version = "=0.1.0", features = ["ui"] }
+sys-locale = "0.3"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-sys = { version = "0.3", features = ["Window", "Navigator", "Performance"] }
+
+[build-dependencies]
+serde_json = { version = "1", features = ["float_roundtrip"] }
+toml = "1"
