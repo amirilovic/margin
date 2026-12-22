@@ -21,6 +21,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use craft::host::target::ShellInfo;
+use craft::platform::clipboard::{Clipboard, SystemClipboard};
 use craft::ui::InstallSpec;
 use craft::ui::shell::embed;
 use craft::window::system::NoWindows;
@@ -60,9 +61,12 @@ pub struct WordcraftEditor {
 impl WordcraftEditor {
     pub fn new(ctx: &egui::Context) -> Self {
         // The craft UI runtime WordCraft's interface needs, with no native windows: Margin owns the
-        // window. Clipboard and the system reader keep the runtime's defaults.
+        // window. The clipboard is the system's: WordCraft's paste reads the installed clipboard,
+        // and the runtime's own (egui's) can't read. The system reader keeps the default.
         let lang = wordcraft_ui_egui::i18n::Lang::from_pref("");
-        let spec = InstallSpec::new(ShellInfo::current(), Arc::new(NoWindows)).app_id("wordcraft");
+        let spec = InstallSpec::new(ShellInfo::current(), Arc::new(NoWindows))
+            .app_id("wordcraft")
+            .clipboard(Clipboard::new(SystemClipboard::new()));
         if let Err(error) = embed::install(ctx, spec, &wordcraft_ui_egui::ui_fonts(lang)) {
             log::error!("the craft runtime did not install: {error:?}");
         }
@@ -174,6 +178,12 @@ impl WordcraftEditor {
 }
 
 impl Editor for WordcraftEditor {
+    /// WordCraft's paste reads the installed `SystemClipboard` (rich text, pictures), not egui's
+    /// paste event.
+    fn reads_clipboard(&self) -> bool {
+        true
+    }
+
     fn open(&mut self, file: &FileInfo, bytes: Vec<u8>) -> Result<(), String> {
         self.name = if file.name.is_empty() {
             "Document.docx".to_string()

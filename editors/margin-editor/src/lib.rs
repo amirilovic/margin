@@ -6,7 +6,8 @@
 //! - the control channel on fd 3 and the Mach surface channel, through `margin-editor-protocol`;
 //! - offscreen egui on wgpu (Metal), drawn into the IOSurfaces Margin sent, one egui context and
 //!   one renderer per document;
-//! - input and IME into egui, and the cursor and caret back to Margin;
+//! - input and IME into egui, the cursor and caret back to Margin, and plain-text paste and copy
+//!   through the macOS pasteboard;
 //! - the file lifecycle: `init`, `ready`, `dirty`, `requestSave`, `save`, `saved`, `saveFailed`,
 //!   `reload` and `encode`;
 //! - the selection, sent once it stayed the same for 250 ms, and MCP messages passed to the
@@ -20,6 +21,7 @@
 
 #![cfg(target_os = "macos")]
 
+mod clipboard;
 mod doc;
 mod gpu;
 mod input;
@@ -84,6 +86,14 @@ pub trait Editor {
     /// Margin left presentation mode on its own (Esc twice, or the window left full screen): end
     /// the slide show or whatever asked for `ViewportCommand::Fullscreen(true)`.
     fn present_ended(&mut self) {}
+
+    /// Whether the editor reads the system clipboard itself when it pastes, as a craft app with
+    /// `SystemClipboard` installed does. Then Cmd+V sends no `egui::Event::Paste`, so the pasteboard
+    /// is read once: a dictation tool that pastes and restores the clipboard after the first read
+    /// would otherwise have restored it before the editor's own read.
+    fn reads_clipboard(&self) -> bool {
+        false
+    }
 
     /// Runs before each frame with the input about to go in.
     fn before_input(&mut self, _ctx: &egui::Context, _raw: &mut egui::RawInput) {}

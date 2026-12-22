@@ -22,7 +22,8 @@ wordcraft-formats.workspace = true
 wordcraft-mcp.workspace = true
 wordcraft-ui-egui.workspace = true
 wordcraft-fonts.workspace = true
-craft.workspace = true
+# The macOS clipboard: WordCraft's paste reads craft's installed clipboard, not egui's paste event.
+craft = { workspace = true, features = ["platform-clipboard-system"] }
 egui.workspace = true
 anyhow.workspace = true
 log.workspace = true

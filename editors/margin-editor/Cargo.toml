@@ -21,6 +21,8 @@ wgpu = { version = "30", default-features = false, features = ["std", "metal", "
 objc2-core-foundation = "0.3"
 objc2-io-surface = "0.3"
 objc2-metal = { version = "0.3", features = ["objc2-io-surface"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
 
 [lints.clippy]
 unwrap_used = "deny"

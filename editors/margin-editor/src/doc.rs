@@ -96,6 +96,7 @@ impl Doc {
             started: Instant::now(),
         };
         doc.editor.set_theme(theme);
+        doc.input.paste_events = !doc.editor.reads_clipboard();
         doc
     }
 
@@ -385,6 +386,11 @@ impl Doc {
         self.editor.before_input(&self.ctx, &mut raw);
         let editor = &mut self.editor;
         let output = self.ctx.run_ui(raw, |ui| editor.ui(ui));
+        for command in &output.platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = command {
+                crate::clipboard::write_text(text);
+            }
+        }
 
         let primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
         let device = &host.gpu.device;

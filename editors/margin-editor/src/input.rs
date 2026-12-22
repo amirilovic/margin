@@ -7,6 +7,9 @@ pub struct InputState {
     pub modifiers: egui::Modifiers,
     /// Whether the host view has keyboard focus. Starts true; the host reports changes.
     pub focused: bool,
+    /// Whether Cmd+V reads the pasteboard into an `egui::Event::Paste`. Off for an editor that
+    /// reads the clipboard itself.
+    pub paste_events: bool,
     composing: bool,
 }
 
@@ -15,6 +18,7 @@ impl Default for InputState {
         Self {
             modifiers: egui::Modifiers::default(),
             focused: true,
+            paste_events: true,
             composing: false,
         }
     }
@@ -144,6 +148,13 @@ impl InputState {
                         match key {
                             egui::Key::C => out.push(egui::Event::Copy),
                             egui::Key::X => out.push(egui::Event::Cut),
+                            // egui-winit reads the clipboard on Cmd+V; an offscreen editor has
+                            // no winit, so the paste comes from here.
+                            egui::Key::V if self.paste_events => {
+                                if let Some(text) = crate::clipboard::read_text() {
+                                    out.push(egui::Event::Paste(text));
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -237,6 +248,45 @@ mod tests {
                 egui::Event::Ime(egui::ImeEvent::Commit("é".into())),
                 egui::Event::Text("x".into()),
             ]
+        );
+    }
+
+    fn cmd_v(state: &mut InputState) -> Vec<egui::Event> {
+        let mut out = Vec::new();
+        let mods = protocol::Modifiers {
+            cmd: true,
+            ..Default::default()
+        };
+        state.push(
+            InputEvent::KeyDown {
+                key: "v".into(),
+                mods,
+                repeat: false,
+            },
+            &mut out,
+        );
+        out
+    }
+
+    #[test]
+    fn cmd_v_pastes_the_pasteboard_text() {
+        let mut state = InputState::default();
+        crate::clipboard::TEST_PASTEBOARD.with(|board| *board.borrow_mut() = None);
+        assert!(
+            !cmd_v(&mut state)
+                .iter()
+                .any(|event| matches!(event, egui::Event::Paste(_)))
+        );
+        crate::clipboard::write_text("hello from voice");
+        assert_eq!(
+            cmd_v(&mut state).first(),
+            Some(&egui::Event::Paste("hello from voice".into()))
+        );
+        state.paste_events = false;
+        assert!(
+            !cmd_v(&mut state)
+                .iter()
+                .any(|event| matches!(event, egui::Event::Paste(_)))
         );
     }
 }
