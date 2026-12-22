@@ -44,19 +44,13 @@ pub const TRASH: &str = "icons/trash-2.svg";
 /// Lucide `maximize-2`, for opening a diagram large.
 pub const MAXIMIZE: &str = "icons/maximize-2.svg";
 
-/// Lucide `panel-left`, for showing or hiding the chat on the left.
-pub const PANEL_LEFT: &str = "icons/panel-left.svg";
-/// Lucide `panel-right`, for showing or hiding the chat on the right.
-pub const PANEL_RIGHT: &str = "icons/panel-right.svg";
+/// Lucide `message-square`, for showing or hiding the chat.
+pub const CHAT: &str = "icons/message-square.svg";
 
-const FILES: [(&str, &str); 17] = [
+const FILES: [(&str, &str); 16] = [
     (
-        PANEL_LEFT,
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>"#,
-    ),
-    (
-        PANEL_RIGHT,
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></svg>"#,
+        CHAT,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/></svg>"#,
     ),
     (
         MAXIMIZE,

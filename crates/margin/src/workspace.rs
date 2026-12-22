@@ -1836,10 +1836,6 @@ impl MarginWindow {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_history(cx)));
         let chat_shown = !self.chat_hidden;
-        let chat_icon = match crate::settings::get(cx).chat_side {
-            ChatSide::Left => crate::assets::PANEL_LEFT,
-            ChatSide::Right => crate::assets::PANEL_RIGHT,
-        };
         let chat_button = div()
             .id("chat-button")
             .size(px(26.))
@@ -1852,7 +1848,7 @@ impl MarginWindow {
             .hover(move |s| s.bg(fill_strong))
             .child(
                 gpui::svg()
-                    .path(chat_icon)
+                    .path(crate::assets::CHAT)
                     .size(px(15.))
                     .text_color(t.text_2),
             )
