@@ -168,6 +168,14 @@ impl MediaPreview {
         }
     }
 
+    /// How many frames the decoded image has: more than one for an animated GIF.
+    pub fn frame_count(&self) -> usize {
+        match &self.content {
+            Content::Image(image) => image.image.as_ref().map_or(0, |i| i.frame_count()),
+            Content::Player(_) => 0,
+        }
+    }
+
     pub fn is_playing(&self) -> bool {
         self.player().is_some_and(PlayerPreview::is_playing)
     }

@@ -671,6 +671,7 @@ async fn run(
                         "position": p.position(),
                         "duration": p.duration(),
                         "hasFrame": p.has_frame(),
+                        "frames": p.frame_count(),
                         "zoom": zoom,
                     }))
                 })??;
