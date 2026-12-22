@@ -47,6 +47,7 @@ This file is the source of truth for the first implementation round. Read it wit
 | T17 Mermaid diagrams in Markdown | `app/mermaid` | 2 | now |
 | T19 Add and remove rows and columns in Markdown tables | `app/md-tables` | 2 | now, alongside T17 |
 | T20 Start screen with recent files, and a chat that points to agent settings | `app/start-screen` | 5 | now |
+| T21 Settings › Extensions: install, update and remove extensions | `app/settings-extensions` | 5 | now |
 
 Each task works in its own git worktree on its branch, commits there and reports to the coordinator. The coordinator reviews and merges into `main`. There is no remote.
 
@@ -738,3 +739,34 @@ Acceptance scenarios:
 - Given that chat, when an agent is added in Settings, then the chat starts with that agent.
 
 Evidence: offscreen captures in light and dark of the start screen with recent files, filtered by name, filtered by a chip, empty, and the chat without an agent; gpui tests for filtering, keyboard opening and the no-agent button.
+
+---
+
+## T21 Settings › Extensions: install, update and remove extensions (step 5)
+
+Goal: a third Settings section, Extensions, lists every extension in the catalog and lets the person install, update and remove them, and choose which editor opens a file type when two can.
+
+What exists: Settings (`crates/margin/src/settings_view.rs`) has Appearance and Chat in its sidebar. The catalog (`crates/margin/src/extensions/catalog.rs`: `Catalog::fetch`, `installed`, `install`, `remove`, `human_size`) and `ExtensionHost::install` install an extension on demand when a file needs it (T9, the install card in a tab). There is no way to update an installed extension: an installed version stays even when the catalog has a newer one, so a manifest change in the catalog never reaches an existing install. Follow the Chat section's agent list for the look (rows with a tile, a line of detail, and icon buttons with tooltips: `icon_button`, `crate::assets`).
+
+Scope:
+
+1. Sidebar item Extensions under Chat, with its own icon tile. `Section::Extensions`, and the menu item or command that opens Settings at a section can open it.
+2. One row per catalog extension, installed first: the extension's tile (its file-type badge colour and letter, or its icon if the manifest has one), name, version, and one muted line with the file types it opens (`.docx .odt .rtf`) and its size on disk when installed or download size when not. Built-in editors (Markdown, text, HTML, media preview) are listed after a separator as Built in, with their file types and no actions.
+3. Actions as icons with tooltips: Install (download icon) for one not installed; Update (with the new version in the tooltip) when the catalog version is higher than the installed one; Remove (trash) for an installed one, which asks first if a tab has a file open in it, and closes those tabs' editors back to the install card. Install and Update show progress in the row (a thin bar or spinner and "Downloading 12 of 58 MB"), can be cancelled, and leave the old version in place if they fail, with the error in the row.
+4. An Update all button in the section header when one or more updates exist. Margin checks the catalog when Settings opens and at most once a day in the background; no automatic updates.
+5. After an update, tabs with a file open in that extension restart the extension process with the new version at their next idle moment (no unsaved edits lost: wait until the file is saved, or ask).
+6. Old versions are deleted after a successful update.
+7. When two editors open the same file type (an extension and a built-in, or two extensions), a "Opens with" dropdown per file type in a small table at the bottom of the section chooses the default; saved in settings.json.
+
+Out of scope: third-party catalogs, extension settings pages, and signing.
+
+Acceptance scenarios:
+
+- Given a catalog with five extensions and two installed, when Settings › Extensions opens, then the two installed show first with Remove, the three others show with Install, and built-in editors follow.
+- Given an installed extension at 0.21.0 and the catalog at 0.21.1, then the row shows Update with "0.21.1" in its tooltip and the header shows Update all; Update installs 0.21.1, deletes 0.21.0, and a tab open in it restarts on the new version without losing edits.
+- Given Install, then the row shows progress and ends as installed; Cancel leaves nothing installed.
+- Given an install that fails (catalog unreachable or a bad checksum), then the row shows the error and the previous state stays.
+- Given Remove on an extension a tab is using, then Margin asks; confirming removes it and the tab shows its install card.
+- Given WordCraft and a future second editor for `.rtf`, then Opens with lets the person pick, and new `.rtf` tabs open in the chosen one.
+
+Evidence: offscreen captures in light and dark of the section with installed, not installed and update rows, a row installing with progress, and the remove prompt; tests for version comparison, update replacing the version folder, and the Opens with setting. Test against a local catalog folder (`CATALOG_DIR` with `scripts/package-extensions.sh --no-build`, or a fixture catalog), never the person's own install.
