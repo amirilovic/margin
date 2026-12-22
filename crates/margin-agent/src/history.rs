@@ -465,7 +465,7 @@ mod tests {
         move_history(&data, from, to).unwrap();
         assert!(History::open(&data, from).unwrap().entries().is_empty());
         let moved = History::open(&data, to).unwrap();
-        assert_eq!(moved.entries(), [entry.clone()]);
+        assert_eq!(moved.entries(), std::slice::from_ref(&entry));
         assert_eq!(moved.mark(&entry.id).unwrap(), b"0");
         assert_eq!(moved.index.path, to);
         remove_history(&data, to).unwrap();

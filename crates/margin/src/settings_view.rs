@@ -26,6 +26,9 @@ use crate::settings::{
 };
 use crate::theme::{self, Accent, Tokens};
 
+mod extensions;
+pub use extensions::{ExtensionRow, OpensWithRow, RemovePrompt, extension_rows, opens_with_rows};
+
 /// How long a new agent has to answer `initialize`.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -33,6 +36,7 @@ pub const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 pub enum Section {
     Appearance,
     Chat,
+    Extensions,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -56,6 +60,12 @@ pub struct AgentSheet {
 
 pub enum SettingsDialogEvent {
     Close,
+    /// Remove installed extension `id`. Unless `confirmed`, the window first asks with
+    /// [`SettingsDialog::ask_remove`] when open tabs use it.
+    RemoveExtension {
+        id: String,
+        confirmed: bool,
+    },
 }
 
 pub struct SettingsDialog {
@@ -68,6 +78,8 @@ pub struct SettingsDialog {
     dragging_size: bool,
     /// Ids in `agents.json`, read when the dialog opens and after it changes the file.
     custom_ids: Vec<String>,
+    /// Settings › Extensions.
+    extensions: extensions::ExtensionsState,
 }
 
 impl EventEmitter<SettingsDialogEvent> for SettingsDialog {}
@@ -96,6 +108,7 @@ impl SettingsDialog {
         // Redraw when the settings change on disk or from another view.
         cx.observe_global::<settings::SettingsStore>(|_, cx| cx.notify())
             .detach();
+        Self::watch_extensions(cx);
         Self {
             section,
             focus: cx.focus_handle(),
@@ -103,6 +116,7 @@ impl SettingsDialog {
             agents_error: None,
             dragging_size: false,
             custom_ids: Self::custom_agents(cx).into_iter().map(|a| a.id).collect(),
+            extensions: Default::default(),
         }
     }
 
@@ -124,6 +138,9 @@ impl SettingsDialog {
     }
 
     fn on_escape(&mut self, cx: &mut Context<Self>) {
+        if self.cancel_remove(cx) {
+            return;
+        }
         if self
             .sheet
             .as_ref()
@@ -588,10 +605,12 @@ impl Render for SettingsDialog {
         let content = match self.section {
             Section::Appearance => self.render_appearance(&t, cx),
             Section::Chat => self.render_chat(&t, window, cx),
+            Section::Extensions => self.render_extensions(&t, cx),
         };
         let title = match self.section {
             Section::Appearance => "Appearance",
             Section::Chat => "Chat",
+            Section::Extensions => "Extensions",
         };
         let dialog = div()
             .id("settings-dialog")
@@ -652,7 +671,10 @@ impl Render for SettingsDialog {
                             .child(content),
                     ),
             )
-            .when_some(self.render_sheet(&t, cx), |this, sheet| this.child(sheet));
+            .when_some(self.render_sheet(&t, cx), |this, sheet| this.child(sheet))
+            .when_some(self.render_remove_sheet(&t, cx), |this, sheet| {
+                this.child(sheet)
+            });
         div()
             .id("settings-scrim")
             .absolute()
@@ -741,6 +763,14 @@ impl SettingsDialog {
                 cx,
             ))
             .child(nav("nav-chat", "Chat", "✦", t.accent, Section::Chat, cx))
+            .child(nav(
+                "nav-extensions",
+                "Extensions",
+                crate::assets::PUZZLE,
+                rgb(0x34c759).into(),
+                Section::Extensions,
+                cx,
+            ))
     }
 
     fn render_appearance(&self, t: &Tokens, cx: &mut Context<Self>) -> AnyElement {
@@ -1667,7 +1697,7 @@ fn icon_button(
 }
 
 fn dropdown_button(
-    id: &'static str,
+    id: impl Into<gpui::ElementId>,
     tile: Option<(&'static str, Hsla)>,
     label: SharedString,
     t: &Tokens,

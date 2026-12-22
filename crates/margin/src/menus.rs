@@ -66,6 +66,9 @@ pub struct ActivateTabAt {
     pub index: usize,
 }
 
+/// How many recent files File › Open Recent shows; the start screen lists more.
+pub const RECENT_IN_MENU: usize = 10;
+
 /// The key context of gpui-base's text inputs: the text and code editors and the composer.
 const INPUT_CONTEXT: &str = "Input";
 
@@ -73,6 +76,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         // Margin's own, window-wide.
         KeyBinding::new("cmd-,", OpenSettings, None),
+        KeyBinding::new("alt-cmd-b", ToggleChat, None),
         KeyBinding::new("cmd-h", HideMargin, None),
         KeyBinding::new("alt-cmd-h", HideOthers, None),
         KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
@@ -123,7 +127,7 @@ pub struct MenuState {
     /// Tab names in order, and the active one.
     pub tabs: Vec<String>,
     pub active: Option<usize>,
-    /// Most recent first.
+    /// Most recent first, at most [`RECENT_IN_MENU`].
     pub recent: Vec<PathBuf>,
     pub chat_hidden: bool,
     /// ⌘Z would undo the last agent turn, and ⇧⌘Z would put it back.

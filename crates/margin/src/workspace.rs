@@ -1,6 +1,6 @@
 //! The Margin window: tabs in the title bar, the active tab's editor on the
-//! left and its chat panel on the right, or the first-launch screen when no
-//! tab is open.
+//! left and its chat panel on the right, or the start screen with the recent
+//! files when no tab is open.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ use gpui::{
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 
-use crate::agents::{AgentHub, badge_for as agent_badge, display_path};
+use crate::agents::AgentHub;
 use crate::chat::{ChatPanel, ChatPanelEvent, PanelEditor};
 use crate::editors::{
     EditorKind, EditorRegistry, EditorSpec, MarkdownMode, TextEditor, TextEditorEvent, TextKind,
@@ -28,7 +28,7 @@ use crate::extensions::view::Status;
 use crate::extensions::{ExtensionHost, ExtensionView, ExtensionViewEvent};
 use crate::icons;
 use crate::preview::MediaPreview;
-use crate::session::Session;
+use crate::session::{RecentFile, Session};
 use crate::settings::ChatSide;
 use crate::settings_view::{Section, SettingsDialog, SettingsDialogEvent};
 use crate::theme::{self, CHAT_MAX, CHAT_MIN, CHAT_WIDTH, TITLEBAR_HEIGHT, Tokens};
@@ -36,6 +36,7 @@ use crate::watcher::FileWatcher;
 
 mod install;
 mod new_file;
+mod start;
 mod untitled;
 pub use new_file::{NewFileType, new_file_types};
 pub use untitled::with_type_extension;
@@ -88,6 +89,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-9", ActivateTab9, None),
         KeyBinding::new("cmd-y", ToggleHistory, None),
         KeyBinding::new("alt-cmd-u", ToggleMarkdownSource, None),
+        // Find on the start screen focuses the recent files' filter. Editors bind ⌘F in their
+        // own contexts, which come first.
+        KeyBinding::new("cmd-f", gpui_component::input::Search, Some("Margin")),
     ]);
     cx.bind_keys(crate::extensions::view::key_bindings());
     cx.bind_keys(crate::preview::key_bindings());
@@ -242,8 +246,10 @@ pub struct MarginWindow {
     extensions_seen: u64,
     /// The extension being installed for the "+" menu, by name, while it installs.
     installing_for_new_file: Option<String>,
-    /// Files opened lately, most recent first, for File › Open Recent.
-    recent: Vec<PathBuf>,
+    /// Files opened lately, most recent first, for the start screen and File › Open Recent.
+    recent: Vec<RecentFile>,
+    /// The start screen's filter, type chip and highlighted row.
+    start: start::StartScreen,
     /// Markdown files shown as source, remembered between openings.
     markdown_source: Vec<PathBuf>,
     /// View › Hide Chat.
@@ -291,6 +297,7 @@ impl MarginWindow {
             extensions_seen: ExtensionHost::generation(cx),
             installing_for_new_file: None,
             recent: session.recent.clone(),
+            start: start::StartScreen::new(window, cx),
             markdown_source: session.markdown_source.clone(),
             chat_hidden: false,
             menu_state: None,
@@ -425,6 +432,9 @@ impl MarginWindow {
             window,
             |this, _, event: &SettingsDialogEvent, window, cx| match event {
                 SettingsDialogEvent::Close => this.close_settings(window, cx),
+                SettingsDialogEvent::RemoveExtension { id, confirmed } => {
+                    this.remove_extension_from_settings(id, *confirmed, window, cx)
+                }
             },
         ));
         dialog.read(cx).focus_handle(cx).focus(window, cx);
@@ -586,7 +596,23 @@ impl MarginWindow {
     /// next for an image, video or audio file, then a catalog extension that opens the file, then
     /// the plain text and no-editor fallbacks.
     fn resolve(&self, path: &Path, head: Option<&[u8]>, cx: &App) -> EditorSpec {
-        if let Some(spec) = self.registry.resolve_claimed(path, head) {
+        // The person's "Opens with" choice for the type, from Settings › Extensions.
+        let prefer = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .and_then(|ext| crate::settings::get(cx).opens_with(ext).map(str::to_string));
+        if prefer.as_deref() == Some("preview")
+            && let Some(kind) = head.and_then(|head| media_kind(path, head))
+        {
+            return EditorSpec {
+                id: "preview".into(),
+                kind: EditorKind::Preview(kind),
+            };
+        }
+        if let Some(spec) = self
+            .registry
+            .resolve_preferred(path, head, prefer.as_deref())
+        {
             return spec;
         }
         if let Some(kind) = head.and_then(|head| media_kind(path, head)) {
@@ -726,6 +752,7 @@ impl MarginWindow {
                 ChatPanelEvent::TurnEnded => {
                     // Disk changes were left to the chat while the turn ran.
                     this.check_disk_stamps(&[id], window, cx);
+                    this.restart_outdated_tabs(window, cx);
                 }
                 ChatPanelEvent::OpenPath(path) => {
                     this.open_paths(vec![path.clone()], window, cx);
@@ -1349,7 +1376,8 @@ impl MarginWindow {
     ) {
         match event {
             ExtensionViewEvent::Save(result) => {
-                self.write_extension_save(id, result.clone(), window, cx)
+                self.write_extension_save(id, result.clone(), window, cx);
+                self.restart_outdated_tabs(window, cx);
             }
             ExtensionViewEvent::StatusChanged => {
                 // Saves waiting on an editor that stopped or restarted get no answer.
@@ -1366,6 +1394,8 @@ impl MarginWindow {
             ExtensionViewEvent::DirtyChanged(dirty) => {
                 if *dirty {
                     self.note_draft_change(id, window, cx);
+                } else {
+                    self.restart_outdated_tabs(window, cx);
                 }
                 cx.notify()
             }
@@ -1686,16 +1716,16 @@ impl MarginWindow {
         }
     }
 
-    /// Puts `path` first in File › Open Recent.
+    /// Puts `path` first in the recent files, opened now.
     fn note_recent(&mut self, path: &Path) {
-        const RECENT_MAX: usize = 10;
+        const RECENT_MAX: usize = 50;
         // Restoring the last session reopens files; it doesn't open them anew. Help is not a file
         // of the person's.
         if self.restoring || path == crate::menus::help_path() {
             return;
         }
-        self.recent.retain(|p| p != path);
-        self.recent.insert(0, path.to_path_buf());
+        self.recent.retain(|r| r.path != path);
+        self.recent.insert(0, RecentFile::now(path.to_path_buf()));
         self.recent.truncate(RECENT_MAX);
     }
 
@@ -1712,7 +1742,13 @@ impl MarginWindow {
             tabs: self.tabs.iter().map(Tab::name).collect(),
             active: self.active,
             // A file that is gone would open as a new, empty file.
-            recent: self.recent.iter().filter(|p| p.exists()).cloned().collect(),
+            recent: self
+                .recent
+                .iter()
+                .map(|r| r.path.clone())
+                .filter(|p| p.exists())
+                .take(crate::menus::RECENT_IN_MENU)
+                .collect(),
             chat_hidden: self.chat_hidden,
             undo_agent: chat.as_ref().is_some_and(|c| c.read(cx).can_undo_turn(cx)),
             redo_agent: chat.as_ref().is_some_and(|c| c.read(cx).can_redo_turn(cx)),
@@ -1890,6 +1926,42 @@ impl MarginWindow {
             .child(crate::chat::clock_icon(t.text_2, 14.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_history(cx)));
+        let chat_shown = !self.chat_hidden;
+        let chat_button = div()
+            .id("chat-button")
+            .size(px(26.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .cursor_pointer()
+            .when(chat_shown, |this| this.bg(fill_strong))
+            .hover(move |s| s.bg(fill_strong))
+            .child(
+                gpui::svg()
+                    .path(crate::assets::CHAT)
+                    .size(px(15.))
+                    .text_color(t.text_2),
+            )
+            .tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(if chat_shown {
+                    "Hide Chat"
+                } else {
+                    "Show Chat"
+                })
+                .key_binding(
+                    gpui_component::kbd::Kbd::new(
+                        gpui::Keystroke::parse("alt-cmd-b").unwrap_or_default(),
+                    )
+                    .into(),
+                )
+                .build(window, cx)
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.chat_hidden = !this.chat_hidden;
+                cx.notify();
+            }));
         let markdown_switch = self
             .active_markdown_mode(cx)
             .map(|mode| self.render_markdown_switch(mode, &t, cx));
@@ -1918,7 +1990,8 @@ impl MarginWindow {
                     .gap(px(6.))
                     .children(self.render_zoom_indicator(&t, cx))
                     .children(markdown_switch)
-                    .child(history_button),
+                    .child(history_button)
+                    .child(chat_button),
             )
             .into_any_element()
     }
@@ -2220,296 +2293,10 @@ impl MarginWindow {
         crate::preview::no_editor_card(&path, media, t)
     }
 
-    fn render_first_launch(&mut self, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {
-        let action_row = |id: &'static str,
-                          letter: &'static str,
-                          label: &'static str,
-                          key: &'static str,
-                          selected: bool| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .px(px(10.))
-                .py(px(8.))
-                .rounded(px(6.))
-                .when(selected, |this| this.bg(t.selection))
-                .when(!selected, |this| this.hover(|s| s.bg(t.fill)))
-                .child(badge(letter, gpui::rgb(0x6e7781).into()))
-                .child(label)
-                .child(div().ml_auto().child(kbd(key, t)))
-        };
-        let card = div()
-            .w(px(372.))
-            .p(px(16.))
-            .rounded(px(10.))
-            .bg(t.bg_editor)
-            .border_1()
-            .border_color(t.accent)
-            // The 3 px focus halo around the active step.
-            .shadow(vec![gpui::BoxShadow {
-                color: t.accent.opacity(0.18),
-                offset: gpui::point(px(0.), px(0.)),
-                blur_radius: px(0.),
-                spread_radius: px(3.),
-                inset: false,
-            }])
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .mb(px(12.))
-                    .text_size(px(13.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(
-                        div()
-                            .size(px(20.))
-                            .rounded_full()
-                            .bg(t.accent)
-                            .text_color(gpui::white())
-                            .text_size(px(11.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child("1"),
-                    )
-                    .child("Open a file"),
-            )
-            .child(
-                action_row("open-file", "M", "Open file", "⌘O", true)
-                    .on_click(cx.listener(|this, _, window, cx| this.prompt_open(window, cx))),
-            )
-            .child(
-                div()
-                    .relative()
-                    .child(
-                        action_row("new-file", "+", "New file", "⌘N", false).on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                                this.press_new_file(event, window, cx)
-                            }),
-                        ),
-                    )
-                    .children(self.new_file_menu_at(px(40.), t, cx)),
-            )
-            .child(
-                div()
-                    .id("drop-zone")
-                    .mt(px(10.))
-                    .h(px(150.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_dashed()
-                    .border_color(t.border_strong)
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(4.))
-                    .text_color(t.text_3)
-                    .text_size(px(12.5))
-                    .child("Or drop a file here")
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .child(".md and code files open right away"),
-                    )
-                    .drag_over::<ExternalPaths>(|style, _, _, _| style),
-            );
-        div()
-            .id("first-launch")
-            .flex_1()
-            .bg(t.bg_editor)
-            .flex()
-            .justify_center()
-            .pt(px(72.))
-            .child(
-                div()
-                    .w(px(760.))
-                    .flex()
-                    .flex_col()
-                    .child(logo(t))
-                    .child(
-                        div()
-                            .text_size(px(22.))
-                            .line_height(px(28.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.text)
-                            .child("Welcome to Margin"),
-                    )
-                    .child(
-                        div()
-                            .mt(px(4.))
-                            .text_size(px(13.5))
-                            .text_color(t.text_2)
-                            .child("Open a file, then choose the agent for its chat. Each file opens in its own tab with one chat beside it."),
-                    )
-                    .child(
-                        div()
-                            .mt(px(28.))
-                            .flex()
-                            .gap(px(16.))
-                            .child(card)
-                            .child(self.render_agent_card(t, cx)),
-                    )
-                    .child(
-                        div()
-                            .mt(px(16.))
-                            .text_size(px(12.))
-                            .text_color(t.text_2)
-                            .child("You can switch the agent for any file later from its chat."),
-                    ),
-            )
-    }
-
-    /// Step 2 of first launch: the default agent, as in screen 05.
-    fn render_agent_card(&self, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {
-        let (detected, default) = match AgentHub::global(cx) {
-            Some(hub) => (
-                hub.detected().to_vec(),
-                hub.default_agent(&crate::settings::get(cx)),
-            ),
-            None => (Vec::new(), None),
-        };
-        let found = detected.iter().filter(|a| a.launch.is_some()).count();
-        let rows = detected.into_iter().enumerate().map(|(ix, agent)| {
-            let installed = agent.launch.is_some();
-            let selected = installed && default.as_deref() == Some(agent.spec.id.as_str());
-            let badge = agent_badge(&agent.spec.id);
-            let detail = agent
-                .launch
-                .as_ref()
-                .map(|l| display_path(&l.program))
-                .unwrap_or_else(|| "Not installed".into());
-            let id = agent.spec.id.clone();
-            div()
-                .id(("default-agent", ix))
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .px(px(8.))
-                .py(px(5.))
-                .rounded(px(6.))
-                .when(selected, |this| this.bg(t.selection))
-                .when(installed && !selected, |this| this.hover(|s| s.bg(t.fill)))
-                .when(!installed, |this| this.opacity(0.55))
-                .child(radio_mark(selected, t))
-                .child(crate::chat::agent_tile(badge.glyph, badge.color, 22.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(agent.spec.name.clone())
-                        .child(
-                            div()
-                                .font_family(t.mono_font.clone())
-                                .text_size(px(11.))
-                                .text_color(t.text_2)
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(detail),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(if installed { t.ok } else { t.text_3 })
-                        .child(if installed { "Found" } else { "" }),
-                )
-                .when(installed, |this| {
-                    this.on_click(cx.listener(move |_, _, _, cx| {
-                        let id = id.clone();
-                        crate::settings::update(cx, move |s| {
-                            if s.default_agent.as_ref() != Some(&id) {
-                                s.default_agent = Some(id);
-                                s.default_model = None;
-                            }
-                        });
-                        cx.notify();
-                    }))
-                })
-        });
-        let other = div()
-            .id("other-agent")
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .px(px(8.))
-            .py(px(5.))
-            .rounded(px(6.))
-            .hover(|s| s.bg(t.fill))
-            .child(radio_mark(false, t).opacity(0.))
-            .child(crate::chat::agent_tile(
-                "+",
-                gpui::rgb(0x6e7781).into(),
-                22.,
-            ))
-            .child(
-                div().flex().flex_col().child("Other ACP agent").child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(t.text_2)
-                        .child("Add by command"),
-                ),
-            )
-            .on_click(cx.listener(|this, _, window, cx| {
-                let path = AgentHub::global(cx).map(AgentHub::ensure_agents_config);
-                match path {
-                    Some(Ok(path)) => this.open_paths(vec![path], window, cx),
-                    Some(Err(err)) => log::warn!("cannot open the agents config: {err:#}"),
-                    None => {}
-                }
-            }));
-        div()
-            .w(px(372.))
-            .p(px(16.))
-            .rounded(px(10.))
-            .bg(t.bg_editor)
-            .border_1()
-            .border_color(t.border)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .mb(px(12.))
-                    .text_size(px(13.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(
-                        div()
-                            .size(px(20.))
-                            .rounded_full()
-                            .bg(t.fill_strong)
-                            .text_color(t.text_2)
-                            .text_size(px(11.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child("2"),
-                    )
-                    .child("Default agent")
-                    .child(
-                        div()
-                            .ml_auto()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::NORMAL)
-                            .text_color(t.text_2)
-                            .child(format!("Found {found} on this Mac")),
-                    ),
-            )
-            .children(rows)
-            .child(other)
-    }
-
     fn render_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = theme::tokens(cx).clone();
         let Some(ix) = self.active.filter(|ix| *ix < self.tabs.len()) else {
-            return self.render_first_launch(&t, cx).into_any_element();
+            return self.render_start(&t, cx);
         };
         let tab = &self.tabs[ix];
         let editor: AnyElement = match &tab.editor {
@@ -2627,6 +2414,8 @@ impl Render for MarginWindow {
             });
         let t = theme::tokens(cx).clone();
         let settings_open = self.settings_dialog.is_some();
+        // The start screen's list: its keys, and Find for its filter.
+        let start_list = !has_tab && !settings_open && !self.recent_rows().is_empty();
         // Presentation mode shows only the presenting editor, filling the window.
         let presenting = self
             .presenting
@@ -2699,6 +2488,14 @@ impl Render for MarginWindow {
                 .on_action(
                     cx.listener(|this, _: &ActivateTab9, w, cx| this.activate_number(9, w, cx)),
                 )
+            })
+            .when(start_list, |this| {
+                this.on_key_down(cx.listener(Self::start_key))
+                    .on_action(cx.listener(
+                        |this, _: &gpui_component::input::Search, window, cx| {
+                            this.focus_start_filter(window, cx)
+                        },
+                    ))
             })
             .on_action(cx.listener(|this, _: &NewMarkdownFile, window, cx| {
                 this.new_markdown_file(window, cx)
@@ -2890,22 +2687,6 @@ fn button(
         .child(label)
 }
 
-fn radio_mark(selected: bool, t: &Tokens) -> gpui::Div {
-    div()
-        .size(px(14.))
-        .flex_none()
-        .rounded_full()
-        .border_1()
-        .border_color(if selected { t.accent } else { t.border_strong })
-        .bg(t.bg_editor)
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(selected, |this| {
-            this.child(div().size(px(6.)).rounded_full().bg(t.accent))
-        })
-}
-
 fn kbd(label: &'static str, t: &Tokens) -> impl IntoElement {
     div()
         .px(px(4.))
@@ -3093,6 +2874,8 @@ mod tests {
 
     use super::*;
     use crate::editors::TextDocument;
+
+    mod settings_extensions;
 
     struct Fixture {
         dir: tempfile::TempDir,
@@ -4291,7 +4074,7 @@ mod tests {
             cx,
         );
         assert_eq!(tab_names(&view, cx), ["a.md", "b.md", "c.md"]);
-        assert_eq!(Session::load(&f.home).recent[0], paths[2]);
+        assert_eq!(Session::load(&f.home).recent[0].path, paths[2]);
     }
 
     #[gpui::test]
@@ -4694,6 +4477,225 @@ mod tests {
         let (view, cx, _tx) = open(cx, &f.home, vec![]);
         assert_eq!(tab_names(&view, cx), ["b.md", "c.md"]);
         view.read_with(cx, |this, _| assert_eq!(this.active, Some(0)));
+    }
+
+    /// Twelve recent files of four types, newest first, saved in the session, and one that is
+    /// gone from disk.
+    fn twelve_recent_files(f: &Fixture) -> Vec<PathBuf> {
+        let names = [
+            "plan.md",
+            "main.rs",
+            "budget.xlsx",
+            "report.pdf",
+            "notes.md",
+            "lib.rs",
+            "plan-costs.xlsx",
+            "invoice.pdf",
+            "todo.md",
+            "plan.rs",
+            "sales.xlsx",
+            "manual.pdf",
+        ];
+        let paths: Vec<PathBuf> = names.iter().map(|n| f.file(n, b"x")).collect();
+        let mut recent: Vec<RecentFile> = paths
+            .iter()
+            .enumerate()
+            .map(|(ix, path)| RecentFile {
+                path: path.clone(),
+                opened: Some(1_766_400_000 - ix as u64 * 3600),
+            })
+            .collect();
+        recent.insert(
+            3,
+            RecentFile {
+                path: f.dir.path().join("deleted.md"),
+                opened: Some(1_766_390_000),
+            },
+        );
+        Session {
+            recent,
+            ..Session::default()
+        }
+        .save(&f.home)
+        .unwrap();
+        paths
+    }
+
+    fn start_names(view: &Entity<MarginWindow>, cx: &mut VisualTestContext) -> Vec<String> {
+        view.read_with(cx, |this, cx| {
+            this.start_rows(cx).into_iter().map(|r| r.name).collect()
+        })
+    }
+
+    fn click_at(cx: &mut VisualTestContext, selector: &'static str) {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds(selector).expect("the element is drawn");
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn the_start_screen_lists_recent_files_newest_first_with_their_type_chips(
+        cx: &mut TestAppContext,
+    ) {
+        init(cx);
+        let f = Fixture::new();
+        let paths = twelve_recent_files(&f);
+        let (view, cx, _tx) = open(cx, &f.home, vec![]);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("start-screen").is_some());
+        // The deleted file is left out; the rest are newest first.
+        let rows = view.read_with(cx, |this, _| this.recent_rows());
+        let listed: Vec<PathBuf> = rows.iter().map(|r| r.path.clone()).collect();
+        assert_eq!(listed, paths);
+        assert!(rows.iter().all(|r| r.opened.is_some()));
+        assert_eq!(
+            start::groups(&rows),
+            [
+                start::FileGroup::Markdown,
+                start::FileGroup::Code,
+                start::FileGroup::Spreadsheets,
+                start::FileGroup::Pdf,
+            ]
+        );
+        for chip in [
+            "chip-All",
+            "chip-Markdown",
+            "chip-Code",
+            "chip-Spreadsheets",
+            "chip-PDF",
+        ] {
+            assert!(cx.debug_bounds(chip).is_some(), "{chip} is drawn");
+        }
+        assert!(cx.debug_bounds("chip-Images").is_none());
+        assert!(cx.debug_bounds("drop-zone").is_none());
+        // File › Open Recent still shows the newest ten.
+        let menu = cx.update(|window, cx| view.read(cx).menu_state(window, cx));
+        assert_eq!(menu.recent, paths[..10]);
+    }
+
+    #[gpui::test]
+    fn the_filter_matches_name_or_folder_and_a_chip_narrows_it(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        twelve_recent_files(&f);
+        let (view, cx, _tx) = open(cx, &f.home, vec![]);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        // ⌘F focuses the filter, and typing filters as you type.
+        cx.simulate_keystrokes("cmd-f");
+        cx.simulate_input("PLAN");
+        assert_eq!(
+            start_names(&view, cx),
+            ["plan.md", "plan-costs.xlsx", "plan.rs"]
+        );
+        click_at(cx, "chip-Markdown");
+        assert_eq!(start_names(&view, cx), ["plan.md"]);
+        click_at(cx, "chip-All");
+        assert_eq!(start_names(&view, cx).len(), 3);
+        // The folder matches too: every file is in the fixture's folder.
+        let folder = f
+            .dir
+            .path()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        view.update_in(cx, |this, window, cx| {
+            this.set_start_filter(&folder, window, cx)
+        });
+        assert_eq!(start_names(&view, cx).len(), 12);
+        // No match: the list is empty, and one line says so.
+        view.update_in(cx, |this, window, cx| {
+            this.set_start_filter("zzz", window, cx)
+        });
+        assert!(start_names(&view, cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn arrows_and_return_open_the_highlighted_recent_file(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        let paths = twelve_recent_files(&f);
+        let (view, cx, _tx) = open(cx, &f.home, vec![]);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        // With the window focused: down twice and up once highlight the second file.
+        cx.simulate_keystrokes("down down down up");
+        assert_eq!(
+            view.read_with(cx, |this, _| this.start_highlight()),
+            Some(1)
+        );
+        cx.simulate_keystrokes("enter");
+        assert_eq!(tab_names(&view, cx), ["main.rs"]);
+        assert_eq!(
+            view.read_with(cx, |this, _| this.tab_path(0)),
+            Some(paths[1].clone())
+        );
+        // Opening put it first in the recent files.
+        dispatch(CloseTab, cx);
+        assert_eq!(start_names(&view, cx)[0], "main.rs");
+        // From the filter: typing goes to it, and the arrows still move the highlight.
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx.simulate_input("pdf");
+        assert_eq!(
+            start_names(&view, cx),
+            ["report.pdf", "invoice.pdf", "manual.pdf"]
+        );
+        cx.simulate_keystrokes("down down enter");
+        assert_eq!(tab_names(&view, cx), ["invoice.pdf"]);
+    }
+
+    #[gpui::test]
+    fn old_recent_paths_list_without_times_and_no_recent_files_show_the_drop_area(
+        cx: &mut TestAppContext,
+    ) {
+        init(cx);
+        let f = Fixture::new();
+        let a = f.file("a.md", b"a");
+        let b = f.file("b.rs", b"b");
+        let json = serde_json::json!({
+            "tabs": [],
+            "active": null,
+            "chat_width": null,
+            "recent": [a, b],
+        });
+        std::fs::write(Session::path(&f.home), serde_json::to_vec(&json).unwrap()).unwrap();
+        let (view, cx, _tx) = open(cx, &f.home, vec![]);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let rows = view.read_with(cx, |this, _| this.recent_rows());
+        assert_eq!(
+            rows.iter().map(|r| r.path.clone()).collect::<Vec<_>>(),
+            [a.clone(), b.clone()]
+        );
+        assert!(rows.iter().all(|r| r.opened.is_none()));
+        assert!(cx.debug_bounds("start-screen").is_some());
+
+        // Clearing the recent files brings the drop area back, and a drop opens the file.
+        dispatch(crate::menus::ClearRecent, cx);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let zone = cx.debug_bounds("drop-zone").expect("the drop area shows");
+        let at = zone.center();
+        let dropped = gpui::ExternalPaths(std::iter::once(b.clone()).collect());
+        cx.update(|window, cx| {
+            for event in [
+                gpui::FileDropEvent::Entered {
+                    position: at,
+                    paths: dropped,
+                },
+                gpui::FileDropEvent::Pending { position: at },
+                gpui::FileDropEvent::Submit { position: at },
+            ] {
+                window.dispatch_event(gpui::PlatformInput::FileDrop(event), cx);
+            }
+        });
+        cx.run_until_parked();
+        assert_eq!(tab_names(&view, cx), ["b.rs"]);
     }
 
     #[test]
