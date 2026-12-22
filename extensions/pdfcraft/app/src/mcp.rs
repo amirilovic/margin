@@ -79,7 +79,11 @@ const PATH_ARGS: &[&str] = &[
 
 /// The arguments of `def` that name files on disk.
 pub fn file_args(def: &ToolDef) -> Vec<&str> {
-    let Some(properties) = def.input_schema.get("properties").and_then(Value::as_object) else {
+    let Some(properties) = def
+        .input_schema
+        .get("properties")
+        .and_then(Value::as_object)
+    else {
         return Vec::new();
     };
     properties
@@ -117,9 +121,7 @@ pub fn hidden(def: &ToolDef) -> Option<&'static str> {
 
 /// Whether the tool takes the document id.
 fn takes_doc(def: &ToolDef) -> bool {
-    def.input_schema
-        .pointer("/properties/doc")
-        .is_some()
+    def.input_schema.pointer("/properties/doc").is_some()
 }
 
 pub struct McpHost {
@@ -246,7 +248,9 @@ pub fn tools_list() -> Vec<Value> {
             let mut schema = t.input_schema.clone();
             if hidden(t).is_none() {
                 for arg in file_args(t) {
-                    if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+                    if let Some(properties) =
+                        schema.get_mut("properties").and_then(Value::as_object_mut)
+                    {
                         properties.remove(arg);
                     }
                 }
@@ -333,6 +337,7 @@ fn error(id: &Value, code: i64, message: &str) -> Value {
 }
 
 #[cfg(test)]
+#[allow(clippy::panic, clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -345,7 +350,15 @@ mod tests {
 
     #[test]
     fn hides_file_tools_and_keeps_document_tools() {
-        for name in ["doc_open", "doc_save", "doc_combine", "page_extract", "doc_batch", "doc_reduce", "page_add_image"] {
+        for name in [
+            "doc_open",
+            "doc_save",
+            "doc_combine",
+            "page_extract",
+            "doc_batch",
+            "doc_reduce",
+            "page_add_image",
+        ] {
             assert!(hidden(&def(name)).is_some(), "{name}");
         }
         for name in [
@@ -388,6 +401,9 @@ mod tests {
         let mut rotate = json!({"id": "page.rotate", "params": {"pages": [1], "degrees": 90}});
         let rotate = rotate.as_object_mut().unwrap_or_else(|| panic!("object"));
         assert!(check_steps("command_run", rotate, 7).is_ok());
-        assert_eq!(rotate.pointer("/params/doc"), Some(&json!(7)));
+        assert_eq!(
+            rotate.get("params").and_then(|p| p.get("doc")),
+            Some(&json!(7))
+        );
     }
 }

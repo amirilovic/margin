@@ -15,7 +15,8 @@ use margin_editor::tools_json;
 use serde_json::json;
 
 fn main() -> Result<(), String> {
-    let reply = json!({"jsonrpc": "2.0", "id": 1, "result": {"tools": mcp::tools_list()}}).to_string();
+    let reply =
+        json!({"jsonrpc": "2.0", "id": 1, "result": {"tools": mcp::tools_list()}}).to_string();
     // No name list: `hidden` marks them, and `render` checks every tool has its hint.
     let rendered = tools_json::render(&reply, &[], &[])?;
     println!("{rendered}");

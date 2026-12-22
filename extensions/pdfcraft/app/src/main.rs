@@ -31,12 +31,20 @@ fn main() -> ExitCode {
             |ctx| Box::new(editor::PdfcraftEditor::new(ctx)),
         ),
         Some("--inspect") => match args.get(1) {
-            Some(file) => inspect(file, args.get(3).filter(|_| args.get(2).map(String::as_str) == Some("--password"))),
-            None => Err(anyhow::anyhow!("usage: pdfcraft-margin --inspect <file> [--password <pw>]")),
+            Some(file) => inspect(
+                file,
+                args.get(3)
+                    .filter(|_| args.get(2).map(String::as_str) == Some("--password")),
+            ),
+            None => Err(anyhow::anyhow!(
+                "usage: pdfcraft-margin --inspect <file> [--password <pw>]"
+            )),
         },
         Some("--protect") => match (args.get(1), args.get(2), args.get(3)) {
             (Some(input), Some(out), Some(password)) => protect(input, out, password),
-            _ => Err(anyhow::anyhow!("usage: pdfcraft-margin --protect <in.pdf> <out.pdf> <password>")),
+            _ => Err(anyhow::anyhow!(
+                "usage: pdfcraft-margin --protect <in.pdf> <out.pdf> <password>"
+            )),
         },
         _ => Err(anyhow::anyhow!(
             "pdfcraft-margin runs inside Margin (`{}`), or checks a file with --inspect",
@@ -60,7 +68,9 @@ fn inspect(file: &str, password: Option<&String>) -> anyhow::Result<()> {
         open["password"] = json!(pw);
     }
     let call = |tools: &mut Automation, name: &str, args: Value| -> anyhow::Result<Value> {
-        let out = tools.call(name, &args).map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
+        let out = tools
+            .call(name, &args)
+            .map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
         Ok(out
             .into_iter()
             .find_map(|c| match c {
@@ -72,10 +82,18 @@ fn inspect(file: &str, password: Option<&String>) -> anyhow::Result<()> {
     let opened = call(&mut tools, "doc_open", open)?;
     let doc = opened.get("doc").cloned().unwrap_or(json!(1));
     let info = call(&mut tools, "doc_info", json!({"doc": doc}))?;
-    let pages = info.get("pages").and_then(Value::as_array).cloned().unwrap_or_default();
+    let pages = info
+        .get("pages")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     let mut shown = Vec::new();
     for (i, page) in pages.iter().enumerate() {
-        let text = call(&mut tools, "text_extract", json!({"doc": doc, "pages": [i + 1]}))?;
+        let text = call(
+            &mut tools,
+            "text_extract",
+            json!({"doc": doc, "pages": [i + 1]}),
+        )?;
         let first = text
             .pointer("/pages/0/text")
             .or_else(|| text.get("text"))
@@ -101,14 +119,25 @@ fn inspect(file: &str, password: Option<&String>) -> anyhow::Result<()> {
 /// Writes `input` to `out` encrypted with the open password `password`.
 fn protect(input: &str, out: &str, password: &str) -> anyhow::Result<()> {
     let mut tools = Automation::new();
-    let first = |r: Vec<Content>| r.into_iter().find_map(|c| match c {
-        Content::Json(v) => Some(v),
-        Content::Png { .. } => None,
-    });
-    let opened = first(tools.call("doc_open", &json!({"path": input})).map_err(|e| anyhow::anyhow!("doc_open: {e}"))?);
-    let doc = opened.and_then(|o| o.get("doc").cloned()).unwrap_or(json!(1));
+    let first = |r: Vec<Content>| {
+        r.into_iter().find_map(|c| match c {
+            Content::Json(v) => Some(v),
+            Content::Png { .. } => None,
+        })
+    };
+    let opened = first(
+        tools
+            .call("doc_open", &json!({"path": input}))
+            .map_err(|e| anyhow::anyhow!("doc_open: {e}"))?,
+    );
+    let doc = opened
+        .and_then(|o| o.get("doc").cloned())
+        .unwrap_or(json!(1));
     tools
-        .call("doc_protect", &json!({"doc": doc, "open_password": password}))
+        .call(
+            "doc_protect",
+            &json!({"doc": doc, "open_password": password}),
+        )
         .map_err(|e| anyhow::anyhow!("doc_protect: {e}"))?;
     tools
         .call("doc_save", &json!({"doc": doc, "path": out}))

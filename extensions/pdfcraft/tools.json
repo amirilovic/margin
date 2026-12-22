@@ -508,7 +508,7 @@
       "title": "Save a document"
     },
     {
-      "agent": true,
+      "agent": false,
       "annotations": {
         "destructiveHint": true,
         "readOnlyHint": false,
@@ -3528,7 +3528,7 @@
       "title": "List printer options"
     },
     {
-      "agent": true,
+      "agent": false,
       "annotations": {
         "destructiveHint": false,
         "readOnlyHint": true,

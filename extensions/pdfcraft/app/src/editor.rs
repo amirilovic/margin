@@ -142,7 +142,10 @@ impl Editor for PdfcraftEditor {
             && app.host_generation() == Some(generation)
             && !app.host_saved(&self.ctx, bytes)
         {
-            log::warn!("{} was written, but PdfCraft could not reopen it", self.name);
+            log::warn!(
+                "{} was written, but PdfCraft could not reopen it",
+                self.name
+            );
         }
         self.ctx.request_repaint();
     }
