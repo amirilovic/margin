@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en" class="dark"><head><meta charset="utf-8"><title>Margin, HTML editor</title>
+<!-- Mockup of the look only. Margin is a GPUI app; these are not real components. Tokens: designs/DESIGN.md.
+     Frames: ?f=inspect (default: a heading selected, another element hovered, the chip in the composer),
+     ?f=edit (an in-place text edit), ?f=source (Source mode). Add &dark for dark. -->
+<style>
+:root{
+--bg-editor:#ffffff;--bg-panel:#f6f6f6;--bg-titlebar:#ececec;--bg-elevated:#fbfbfb;
+--fill:rgb(0 0 0/.06);--fill-strong:rgb(0 0 0/.10);--border:rgb(0 0 0/.10);--border-strong:rgb(0 0 0/.16);
+--text:rgb(0 0 0/.85);--text-2:rgb(0 0 0/.50);--text-3:rgb(0 0 0/.30);
+--accent:#007aff;--accent-text:#0068da;--context:rgb(0 122 255/.14);--selection:rgb(0 122 255/.18);--ok:#1a7f37;
+--shadow:0 12px 32px rgb(0 0 0/.18);
+/* syntax, as Margin's code editor draws HTML */
+--s-tag:#0068da;--s-attr:#8a5cd0;--s-str:#1a7f37;--s-cmt:rgb(0 0 0/.40);--s-punct:rgb(0 0 0/.45);--s-kw:#c9302c;
+--ui:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",sans-serif;
+--mono:ui-monospace,"SF Mono",Menlo,monospace;
+}
+:root.dark{
+--bg-editor:#1e1e1e;--bg-panel:#232325;--bg-titlebar:#2a2a2c;--bg-elevated:#2b2b2d;
+--fill:rgb(255 255 255/.07);--fill-strong:rgb(255 255 255/.12);--border:rgb(255 255 255/.10);--border-strong:rgb(255 255 255/.16);
+--text:rgb(255 255 255/.85);--text-2:rgb(255 255 255/.55);--text-3:rgb(255 255 255/.28);
+--accent:#0a84ff;--accent-text:#419cff;--context:rgb(10 132 255/.24);--selection:rgb(10 132 255/.30);--ok:#5bd17a;
+--shadow:0 12px 32px rgb(0 0 0/.50);
+--s-tag:#419cff;--s-attr:#c29bff;--s-str:#5bd17a;--s-cmt:rgb(255 255 255/.40);--s-punct:rgb(255 255 255/.45);--s-kw:#ff7b72;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1440px;height:900px;overflow:hidden}
+body{font:13px/18px var(--ui);color:var(--text);-webkit-font-smoothing:antialiased;background:var(--bg-editor)}
+.win{position:absolute;inset:0;display:flex;flex-direction:column;background:var(--bg-editor);overflow:hidden}
+.mono{font-family:var(--mono)}
+/* title bar with tabs */
+.titlebar{height:38px;flex:none;display:flex;align-items:stretch;background:var(--bg-titlebar);border-bottom:1px solid var(--border);padding:0 12px;gap:8px}
+.lights{display:flex;gap:8px;width:68px;align-self:center;margin-right:4px}.lights i{width:12px;height:12px;border-radius:50%;display:block}
+.lights i:nth-child(1){background:#ff5f57}.lights i:nth-child(2){background:#febc2e}.lights i:nth-child(3){background:#28c840}
+.tabs{flex:1;display:flex;border-left:1px solid var(--border)}
+.tab{display:flex;align-items:center;gap:7px;padding:0 14px;border-right:1px solid var(--border);color:var(--text-2);font-size:12.5px;position:relative}
+.tab.on{background:var(--bg-editor);color:var(--text);margin-bottom:-1px}
+.tab.on:before{content:"";position:absolute;left:0;right:0;top:0;height:2px;background:var(--accent)}
+.tab .x{color:var(--text-3);font-size:11px;margin-left:4px}
+.tab .dot{width:7px;height:7px;border-radius:50%;background:var(--text-2);margin-left:4px}
+.tb-r{display:flex;align-items:center;gap:8px;flex:none}
+.ib{width:26px;height:26px;border-radius:6px;display:grid;place-items:center;color:var(--text-2)}
+.ib svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.3;stroke-linecap:round;stroke-linejoin:round}
+.seg{display:flex;gap:2px}
+.seg .ib{width:24px;height:22px;border-radius:5px}
+.seg .ib.on{background:var(--fill-strong);color:var(--text)}
+.fi{width:14px;height:14px;border-radius:3px;flex:none;display:grid;place-items:center;font:700 7.5px/1 var(--ui);color:#fff}
+.fi.md{background:#6e7781}.fi.htm{background:#d4642a}.fi.css{background:#5a6fd6}
+.body{flex:1;display:flex;min-height:0}
+.center{flex:1;display:flex;flex-direction:column;min-width:0;position:relative;background:var(--bg-editor)}
+
+/* ---------- the person's page, drawn by WebKit; its own styles, not Margin's ---------- */
+.page{flex:1;min-height:0;overflow:hidden;position:relative;background:#fbf8f3;color:#2b2420;font-family:Georgia,"Iowan Old Style",serif}
+.page .nav{display:flex;align-items:center;gap:28px;padding:22px 64px;font:500 14px/1 "Helvetica Neue",Helvetica,sans-serif;color:#5d5048}
+.page .nav b{font:700 18px/1 Georgia,serif;color:#2b2420;margin-right:auto;letter-spacing:-.2px}
+.page .nav .cta{background:#2b2420;color:#fbf8f3;padding:9px 14px;border-radius:999px}
+.page .hero{display:flex;gap:40px;align-items:center;padding:26px 64px 30px}
+.page .hero h1{font:400 46px/1.08 Georgia,serif;letter-spacing:-.8px;max-width:470px}
+.page .hero p{font:16px/1.55 "Helvetica Neue",Helvetica,sans-serif;color:#5d5048;margin-top:16px;max-width:440px}
+.page .hero .img{width:330px;height:200px;border-radius:14px;flex:none;margin-left:auto;background:linear-gradient(160deg,#c98b5a,#7b4a2f 60%,#3f2518);position:relative;overflow:hidden}
+.page .hero .img:after{content:"";position:absolute;width:150px;height:150px;border-radius:50%;left:90px;top:26px;background:radial-gradient(circle at 50% 45%,#e9d3b8 0 34%,#5a3320 35% 41%,#f3e7d6 42% 60%,transparent 61%)}
+.page .pricing{padding:8px 64px 0}
+.page .pricing h2{font:400 30px/1.2 Georgia,serif;letter-spacing:-.4px;display:inline-block;padding:2px 0}
+.page .pricing .lede{font:15px/1.5 "Helvetica Neue",Helvetica,sans-serif;color:#5d5048;margin-top:8px;max-width:560px}
+.page .plans{display:flex;gap:18px;margin-top:22px}
+.page .plan{flex:1;background:#fff;border:1px solid #e8dfd3;border-radius:12px;padding:18px 20px;font:14px/1.5 "Helvetica Neue",Helvetica,sans-serif;color:#5d5048}
+.page .plan h3{font:600 15px/1.3 "Helvetica Neue",Helvetica,sans-serif;color:#2b2420}
+.page .plan .p{font:400 30px/1.2 Georgia,serif;color:#2b2420;margin:8px 0 4px}
+.page .plan .p small{font:14px "Helvetica Neue",Helvetica,sans-serif;color:#8a7b70}
+.page .plan.pop{border-color:#2b2420}
+/* inspector marks, drawn inside the page by Margin's inspector script */
+.hov{position:absolute;pointer-events:none;outline:1px solid var(--accent);background:rgb(0 122 255/.08);border-radius:2px}
+.sel{outline:2px solid var(--accent);outline-offset:3px;border-radius:2px;position:relative}
+.tag{position:absolute;left:-5px;top:-27px;height:18px;padding:0 6px;border-radius:4px;background:var(--accent);color:#fff;font:500 11px/18px var(--ui);white-space:nowrap}
+.tag.hv{background:var(--bg-elevated);color:var(--text);border:1px solid var(--border-strong);line-height:16px}
+.tag i{font-style:normal;opacity:.7;margin-left:6px}
+.editing{outline:2px solid var(--accent);outline-offset:3px;border-radius:2px;background:#fff;position:relative;box-shadow:0 0 0 7px rgb(0 122 255/.10)}
+.caret{display:inline-block;width:1.5px;height:1.1em;background:#2b2420;vertical-align:-2px;margin:0 -1px}
+.word-sel{background:rgb(0 122 255/.22)}
+
+/* ---------- Source mode: Margin's code editor ---------- */
+.src{flex:1;min-height:0;overflow:hidden;display:flex;font:14px/21px var(--mono);padding-top:8px}
+.gut{width:52px;flex:none;text-align:right;padding-right:16px;color:var(--text-3)}
+.gut .cur{color:var(--text-2)}
+.code{flex:1;white-space:pre;color:var(--text)}
+.code .ln{display:block;padding-left:4px}
+.code .ln.cur{background:var(--fill)}
+.t{color:var(--s-tag)}.a{color:var(--s-attr)}.s{color:var(--s-str)}.c{color:var(--s-cmt);font-style:italic}.p{color:var(--s-punct)}.k{color:var(--s-kw)}
+.code .selr{background:var(--selection)}
+.code .ig{box-shadow:inset 1px 0 0 var(--border)}
+
+/* chat */
+.chat{width:400px;flex:none;border-left:1px solid var(--border);display:flex;flex-direction:column;background:var(--bg-editor)}
+.msgs{flex:1;overflow:hidden;padding:14px 16px;display:flex;flex-direction:column;gap:14px;font-size:14px;line-height:21px}
+.msg-u{align-self:flex-end;max-width:88%;background:var(--accent);color:#fff;border-radius:8px 8px 0 8px;padding:8px 11px}
+.msg-u .chip{background:rgb(255 255 255/.18);color:#fff;border-color:rgb(255 255 255/.45)}
+.tool{border:1px solid var(--border);border-radius:8px;font-size:12px;line-height:18px;overflow:hidden}
+.tool-h{display:flex;align-items:center;gap:8px;padding:6px 10px;background:var(--bg-panel)}
+.tool-h .r{margin-left:auto;color:var(--text-2)}
+.card{border:1px solid var(--border);border-radius:8px;padding:10px 12px;font-size:12.5px;line-height:18px;display:flex;flex-direction:column;gap:8px}
+.card .hd{display:flex;align-items:center;gap:8px}
+.card .meta{color:var(--text-2)}
+.card .row{display:flex;gap:6px}
+.btn{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:6px;font-size:12px;font-weight:500;background:var(--fill);color:var(--text);white-space:nowrap}
+.kbd{font:500 11px/1 var(--mono);color:var(--text-3);border:1px solid var(--border-strong);border-radius:4px;padding:2px 4px}
+.composer{flex:none;border-top:1px solid var(--border);background:var(--bg-panel);padding:10px 12px}
+.box{background:var(--bg-editor);border:1px solid var(--border-strong);border-radius:8px;padding:8px 10px}
+.box.focus{border-color:var(--accent);box-shadow:0 0 0 3px rgb(0 122 255/.18)}
+.box .chips{display:flex;gap:6px;margin-bottom:8px}
+.chip{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 7px;border-radius:4px;font:11.5px/1 var(--mono);background:var(--context);color:var(--text);border:1px solid color-mix(in srgb,var(--accent) 45%,transparent)}
+.chip .x{color:var(--text-3);font-family:var(--ui)}
+.box .ph{color:var(--text-3);min-height:42px;font-size:14px;line-height:21px}
+.box .tx{min-height:42px;font-size:14px;line-height:21px}
+.box-f{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:12px;color:var(--text-2)}
+.box-f .r{margin-left:auto}
+.agent{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:6px;background:var(--fill);font-size:12px;color:var(--text)}
+.agent .ch{color:var(--text-3);font-size:9px}
+.alogo{width:14px;height:14px;border-radius:4px;display:grid;place-items:center;font:700 8px/1 var(--ui);color:#fff;background:#d97757}
+.send{width:26px;height:26px;border-radius:6px;background:var(--accent);display:grid;place-items:center}
+/* frames */
+.f{display:none !important}
+body.f-inspect .x-inspect,body.f-edit .x-edit,body.f-source .x-source{display:flex !important}
+body.f-inspect div.box.x-inspect,body.f-edit div.box.x-edit,body.f-source div.box.x-source{display:block !important}
+body.f-inspect span.x-inspect,body.f-edit span.x-edit,body.f-source span.x-source,
+body.f-inspect div.ib.x-inspect,body.f-edit div.ib.x-edit,body.f-source div.ib.x-source{display:grid !important}
+</style></head><body>
+<div class="win"><div class="titlebar"><div class="lights"><i></i><i></i><i></i></div>
+<div class="tabs">
+<div class="tab"><span class="fi md">M</span>notes.md<span class="x">✕</span></div>
+<div class="tab on"><span class="fi htm">H</span>index.html<span class="dot f x-edit"></span><span class="x f x-inspect x-source">✕</span></div>
+<div class="tab"><span class="fi css">C</span>style.css<span class="x">✕</span></div>
+<div class="tab" style="border-right:0;padding:0 10px;font-size:15px">+</div></div>
+<div class="tb-r">
+ <div class="seg">
+  <div class="ib on f x-inspect x-edit" title="Rendered"><svg viewBox="0 0 16 16"><rect x="2.5" y="3" width="11" height="10" rx="1.5"/><path d="M2.5 6h11"/><path d="M5 8.5h4M5 10.5h6"/></svg></div>
+  <div class="ib f x-source" title="Rendered"><svg viewBox="0 0 16 16"><rect x="2.5" y="3" width="11" height="10" rx="1.5"/><path d="M2.5 6h11"/><path d="M5 8.5h4M5 10.5h6"/></svg></div>
+  <div class="ib f x-inspect x-edit" title="HTML source"><svg viewBox="0 0 16 16"><path d="M5.5 4.5 2 8l3.5 3.5"/><path d="M10.5 4.5 14 8l-3.5 3.5"/><path d="M9 3 7 13"/></svg></div>
+  <div class="ib on f x-source" title="HTML source"><svg viewBox="0 0 16 16"><path d="M5.5 4.5 2 8l3.5 3.5"/><path d="M10.5 4.5 14 8l-3.5 3.5"/><path d="M9 3 7 13"/></svg></div>
+ </div>
+ <div class="ib"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1.5"/></svg></div>
+</div></div>
+<div class="body">
+
+<!-- rendered: heading selected, a plan card hovered -->
+<div class="center f x-inspect">
+<div class="page">
+ <div class="nav"><b>Northwind Coffee</b><span>Beans</span><span>Brewing</span><span>Visit</span><span class="cta">Order beans</span></div>
+ <div class="hero"><div><h1>Small-batch coffee, roasted on Tuesdays.</h1><p>We roast twelve kilos a week in a garage in Leith and ship it the same afternoon. Subscribe and it arrives before Friday.</p></div><div class="img"></div></div>
+ <section class="pricing">
+  <h2 class="sel"><span class="tag">section.pricing &gt; h2<i>412 × 36</i></span>Choose a subscription</h2>
+  <p class="lede">Every plan ships whole beans in a recyclable bag. Pause or cancel whenever you like.</p>
+  <div class="plans" style="position:relative">
+   <div class="plan"><h3>Taster</h3><div class="p">£9 <small>/ month</small></div>One 250 g bag of this week's roast.</div>
+   <div class="plan pop" style="position:relative"><span class="tag hv" style="top:-24px;left:-1px">div.plan.pop</span><div class="hov" style="inset:-1px;border-radius:12px"></div><h3>Regular</h3><div class="p">£16 <small>/ month</small></div>Two bags, two different origins.</div>
+   <div class="plan"><h3>Office</h3><div class="p">£42 <small>/ month</small></div>Five 1 kg bags and a grinder on loan.</div>
+  </div>
+ </section>
+</div>
+</div>
+
+<!-- rendered: in-place text edit of the lede paragraph -->
+<div class="center f x-edit">
+<div class="page">
+ <div class="nav"><b>Northwind Coffee</b><span>Beans</span><span>Brewing</span><span>Visit</span><span class="cta">Order beans</span></div>
+ <div class="hero"><div><h1>Small-batch coffee, roasted on Tuesdays.</h1><p>We roast twelve kilos a week in a garage in Leith and ship it the same afternoon. Subscribe and it arrives before Friday.</p></div><div class="img"></div></div>
+ <section class="pricing">
+  <h2>Choose a subscription</h2>
+  <p class="lede editing" style="position:relative"><span class="tag" style="top:auto;bottom:-29px">Editing p.lede<i>Return to save · Esc to cancel</i></span>Every plan ships whole beans in a recyclable bag. Pause, skip or cancel<span class="caret"></span> whenever you like.</p>
+  <div class="plans">
+   <div class="plan"><h3>Taster</h3><div class="p">£9 <small>/ month</small></div>One 250 g bag of this week's roast.</div>
+   <div class="plan pop"><h3>Regular</h3><div class="p">£16 <small>/ month</small></div>Two bags, two different origins.</div>
+   <div class="plan"><h3>Office</h3><div class="p">£42 <small>/ month</small></div>Five 1 kg bags and a grinder on loan.</div>
+  </div>
+ </section>
+</div>
+</div>
+
+<!-- Source mode -->
+<div class="center f x-source">
+<div class="src">
+<div class="gut"><div>18</div><div>19</div><div>20</div><div>21</div><div>22</div><div>23</div><div>24</div><div>25</div><div>26</div><div>27</div><div>28</div><div>29</div><div>30</div><div>31</div><div>32</div><div>33</div><div>34</div><div>35</div><div>36</div><div>37</div><div>38</div><div>39</div><div>40</div><div>41</div><div>42</div><div>43</div><div>44</div><div>45</div><div>46</div><div>47</div><div>48</div><div>49</div><div>50</div><div>51</div><div>52</div><div>53</div><div>54</div><div>55</div></div>
+<div class="code"><span class="ln"><span class="p">&lt;</span><span class="t">body</span><span class="p">&gt;</span></span><span class="ln">  <span class="p">&lt;</span><span class="t">nav</span> <span class="a">class</span><span class="p">=</span><span class="s">"nav"</span><span class="p">&gt;</span></span><span class="ln">    <span class="p">&lt;</span><span class="t">b</span><span class="p">&gt;</span>Northwind Coffee<span class="p">&lt;/</span><span class="t">b</span><span class="p">&gt;</span></span><span class="ln">    <span class="p">&lt;</span><span class="t">a</span> <span class="a">href</span><span class="p">=</span><span class="s">"beans.html"</span><span class="p">&gt;</span>Beans<span class="p">&lt;/</span><span class="t">a</span><span class="p">&gt;</span></span><span class="ln">    <span class="p">&lt;</span><span class="t">a</span> <span class="a">href</span><span class="p">=</span><span class="s">"brewing.html"</span><span class="p">&gt;</span>Brewing<span class="p">&lt;/</span><span class="t">a</span><span class="p">&gt;</span></span><span class="ln">    <span class="p">&lt;</span><span class="t">a</span> <span class="a">href</span><span class="p">=</span><span class="s">"https://maps.app.goo.gl/nw"</span><span class="p">&gt;</span>Visit<span class="p">&lt;/</span><span class="t">a</span><span class="p">&gt;</span></span><span class="ln">    <span class="p">&lt;</span><span class="t">a</span> <span class="a">class</span><span class="p">=</span><span class="s">"cta"</span> <span class="a">href</span><span class="p">=</span><span class="s">"order.html"</span><span class="p">&gt;</span>Order beans<span class="p">&lt;/</span><span class="t">a</span><span class="p">&gt;</span></span><span class="ln">  <span class="p">&lt;/</span><span class="t">nav</span><span class="p">&gt;</span></span><span class="ln"> </span><span class="ln">  <span class="c">&lt;!-- Hero: keep the headline under 50 characters --&gt;</span></span><span class="ln">  <span class="p">&lt;</span><span class="t">header</span> <span class="a">class</span><span class="p">=</span><span class="s">"hero"</span><span class="p">&gt;</span></span><span class="ln">    <span class="p">&lt;</span><span class="t">div</span><span class="p">&gt;</span></span><span class="ln">      <span class="p">&lt;</span><span class="t">h1</span><span class="p">&gt;</span>Small-batch coffee, roasted on Tuesdays.<span class="p">&lt;/</span><span class="t">h1</span><span class="p">&gt;</span></span><span class="ln">      <span class="p">&lt;</span><span class="t">p</span><span class="p">&gt;</span>We roast twelve kilos a week in a garage in Leith and ship it</span><span class="ln">        the same afternoon. Subscribe and it arrives before Friday.<span class="p">&lt;/</span><span class="t">p</span><span class="p">&gt;</span></span><span class="ln">    <span class="p">&lt;/</span><span class="t">div</span><span class="p">&gt;</span></span><span class="ln">    <span class="p">&lt;</span><span class="t">img</span> <span class="a">src</span><span class="p">=</span><span class="s">"img/cup.jpg"</span> <span class="a">alt</span><span class="p">=</span><span class="s">"A flat white from above"</span><span class="p">&gt;</span></span><span class="ln">  <span class="p">&lt;/</span><span class="t">header</span><span class="p">&gt;</span></span><span class="ln"> </span><span class="ln">  <span class="p">&lt;</span><span class="t">section</span> <span class="a">class</span><span class="p">=</span><span class="s">"pricing"</span><span class="p">&gt;</span></span><span class="ln cur">    <span class="selr"><span class="p">&lt;</span><span class="t">h2</span><span class="p">&gt;</span>Choose a subscription<span class="p">&lt;/</span><span class="t">h2</span><span class="p">&gt;</span></span></span><span class="ln">    <span class="p">&lt;</span><span class="t">p</span> <span class="a">class</span><span class="p">=</span><span class="s">"lede"</span><span class="p">&gt;</span>Every plan ships whole beans in a recyclable bag.</span><span class="ln">      Pause or cancel whenever you like.<span class="p">&lt;/</span><span class="t">p</span><span class="p">&gt;</span></span><span class="ln">    <span class="p">&lt;</span><span class="t">div</span> <span class="a">class</span><span class="p">=</span><span class="s">"plans"</span><span class="p">&gt;</span></span><span class="ln">      <span class="p">&lt;</span><span class="t">div</span> <span class="a">class</span><span class="p">=</span><span class="s">"plan"</span><span class="p">&gt;</span></span><span class="ln">        <span class="p">&lt;</span><span class="t">h3</span><span class="p">&gt;</span>Taster<span class="p">&lt;/</span><span class="t">h3</span><span class="p">&gt;</span></span><span class="ln">        <span class="p">&lt;</span><span class="t">div</span> <span class="a">class</span><span class="p">=</span><span class="s">"p"</span><span class="p">&gt;</span>£9 <span class="p">&lt;</span><span class="t">small</span><span class="p">&gt;</span>/ month<span class="p">&lt;/</span><span class="t">small</span><span class="p">&gt;&lt;/</span><span class="t">div</span><span class="p">&gt;</span></span><span class="ln">        One 250 g bag of this week's roast.</span><span class="ln">      <span class="p">&lt;/</span><span class="t">div</span><span class="p">&gt;</span></span><span class="ln">      <span class="p">&lt;</span><span class="t">div</span> <span class="a">class</span><span class="p">=</span><span class="s">"plan pop"</span><span class="p">&gt;</span></span><span class="ln">        <span class="p">&lt;</span><span class="t">h3</span><span class="p">&gt;</span>Regular<span class="p">&lt;/</span><span class="t">h3</span><span class="p">&gt;</span></span><span class="ln">        <span class="p">&lt;</span><span class="t">div</span> <span class="a">class</span><span class="p">=</span><span class="s">"p"</span><span class="p">&gt;</span>£16 <span class="p">&lt;</span><span class="t">small</span><span class="p">&gt;</span>/ month<span class="p">&lt;/</span><span class="t">small</span><span class="p">&gt;&lt;/</span><span class="t">div</span><span class="p">&gt;</span></span><span class="ln">        Two bags, two different origins.</span><span class="ln">      <span class="p">&lt;/</span><span class="t">div</span><span class="p">&gt;</span></span><span class="ln">      <span class="p">&lt;</span><span class="t">div</span> <span class="a">class</span><span class="p">=</span><span class="s">"plan"</span><span class="p">&gt;</span></span><span class="ln">        <span class="p">&lt;</span><span class="t">h3</span><span class="p">&gt;</span>Office<span class="p">&lt;/</span><span class="t">h3</span><span class="p">&gt;</span></span><span class="ln">        <span class="p">&lt;</span><span class="t">div</span> <span class="a">class</span><span class="p">=</span><span class="s">"p"</span><span class="p">&gt;</span>£42 <span class="p">&lt;</span><span class="t">small</span><span class="p">&gt;</span>/ month<span class="p">&lt;/</span><span class="t">small</span><span class="p">&gt;&lt;/</span><span class="t">div</span><span class="p">&gt;</span></span></div>
+</div>
+</div>
+
+<div class="chat">
+<div class="msgs">
+<div class="f x-inspect x-source" style="flex-direction:column;gap:14px">
+<div class="msg-u"><div style="margin-bottom:6px"><span class="chip">nav.nav &gt; a.cta</span></div>Make the order button stand out more.</div>
+<div class="tool"><div class="tool-h"><span style="color:var(--ok)">✓</span>Edited <span class="mono">Lines 9–14</span> of style.css<span class="r">0.4 s</span></div></div>
+<div class="tool"><div class="tool-h"><span style="color:var(--ok)">✓</span>Rendered the page<span class="r">0.2 s</span></div></div>
+<div>The button is now dark brown on cream with more padding, so it reads as the one action in the bar.</div>
+<div class="card"><div class="hd"><span style="color:var(--ok)">✓</span><b style="font-weight:500">Edited style.css</b><span class="meta">6 lines · saved</span></div><div class="row"><span class="btn">History</span><span class="btn">Undo <span class="kbd">⌘Z</span></span></div></div>
+</div>
+<div class="f x-edit" style="flex-direction:column;gap:14px">
+<div class="msg-u"><div style="margin-bottom:6px"><span class="chip">nav.nav &gt; a.cta</span></div>Make the order button stand out more.</div>
+<div class="tool"><div class="tool-h"><span style="color:var(--ok)">✓</span>Edited <span class="mono">Lines 9–14</span> of style.css<span class="r">0.4 s</span></div></div>
+<div>The button is now dark brown on cream with more padding, so it reads as the one action in the bar.</div>
+</div>
+</div>
+<div class="composer">
+ <div class="box focus f x-inspect"><div class="chips"><span class="chip">section.pricing &gt; h2<span class="x">✕</span></span></div><div class="tx">Make this heading red and add a subtitle under it</div>
+ <div class="box-f"><span class="agent"><span class="alogo">✻</span>Claude Code<span class="ch">▾</span></span><div class="r"><span class="send"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="#fff" stroke-width="1.5"><path d="M2 8 14 2 10 14 8 9z"/></svg></span></div></div></div>
+ <div class="box f x-edit"><div class="chips"><span class="chip">section.pricing &gt; p.lede<span class="x">✕</span></span></div><div class="ph">Ask about this file, or select an element</div>
+ <div class="box-f"><span class="agent"><span class="alogo">✻</span>Claude Code<span class="ch">▾</span></span><div class="r"><span class="send"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="#fff" stroke-width="1.5"><path d="M2 8 14 2 10 14 8 9z"/></svg></span></div></div></div>
+ <div class="box f x-source"><div class="chips"><span class="chip">Line 38<span class="x">✕</span></span></div><div class="ph">Ask about this file, or select lines</div>
+ <div class="box-f"><span class="agent"><span class="alogo">✻</span>Claude Code<span class="ch">▾</span></span><div class="r"><span class="send"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="#fff" stroke-width="1.5"><path d="M2 8 14 2 10 14 8 9z"/></svg></span></div></div></div>
+</div>
+</div>
+</div></div>
+<script>
+const q=new URLSearchParams(location.search);
+document.body.className='f-'+(q.get('f')||'inspect');
+if(q.has('dark'))document.documentElement.classList.add('dark');
+</script>
+</body></html>

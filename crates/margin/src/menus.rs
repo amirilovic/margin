@@ -131,6 +131,8 @@ pub struct MenuState {
     pub redo_agent: bool,
     /// The active tab is a Markdown file shown as source (`Some(true)`) or rendered.
     pub markdown_source: Option<bool>,
+    /// The active file with a source mode is HTML, so the item says HTML.
+    pub html_source: bool,
 }
 
 /// The whole menu bar.
@@ -205,7 +207,11 @@ pub fn app_menus(state: &MenuState) -> Vec<Menu> {
             ),
             MenuItem::action("Show History", ToggleHistory),
             MenuItem::Action {
-                name: "Show Markdown Source".into(),
+                name: if state.html_source {
+                    "Show HTML Source".into()
+                } else {
+                    "Show Markdown Source".into()
+                },
                 action: Box::new(ToggleMarkdownSource),
                 os_action: None,
                 checked: state.markdown_source == Some(true),

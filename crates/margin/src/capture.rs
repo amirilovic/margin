@@ -55,6 +55,17 @@
 //!   and `drag` also take window points when the active tab has no extension editor.
 //! - `quit` quits.
 //!
+//! HTML editor steps act on the active tab's rendered page:
+//!
+//! - `web:<json>` runs the inspector command `json` in the page, for example
+//!   `web:{"click":"h2"}`, `web:{"click":"p.lede","double":true}`, `web:{"type":"New text"}` or
+//!   `web:{"key":"Delete"}`. It goes through the same messages a real click sends.
+//! - `webjs:<js>` runs `js` in the page.
+//! - `webwait` waits until the page finished loading (at most 10 s).
+//! - `mode:<rendered|source>` switches the tab's mode, as the title bar's switch does.
+//! - `shot` pastes WebKit's snapshot of the page where GPUI leaves it a hole: the page is a
+//!   native view composited beneath GPUI's layer, so `render_to_image` alone shows it empty.
+//!
 //! Rendering goes through `Window::render_to_image`, so it works while the
 //! screen is locked or the window is covered.
 
@@ -257,6 +268,48 @@ async fn run(
                     }
                 })?;
             }
+            "web" | "webjs" => {
+                let js = if verb == "web" {
+                    format!("window.__marginInspector&&__marginInspector({arg})")
+                } else {
+                    arg.to_string()
+                };
+                let html = active_html(view, window, cx)?.context("no rendered page")?;
+                cx.update(|cx| html.read(cx).eval(&js));
+            }
+            "webwait" => {
+                let started = std::time::Instant::now();
+                while started.elapsed() < Duration::from_secs(10) {
+                    let html = active_html(view, window, cx)?.context("no rendered page")?;
+                    if !cx.update(|cx| html.read(cx).is_loading()) {
+                        break;
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(50))
+                        .await;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
+            }
+            "mode" => {
+                let rendered = arg == "rendered";
+                let view = view.clone();
+                cx.update_window(window, move |_, window, cx| {
+                    if let Some(editor) = view
+                        .read_with(cx, |this, _| this.active_text_editor())
+                        .ok()
+                        .flatten()
+                    {
+                        let mode = if rendered {
+                            crate::editors::MarkdownMode::Rendered
+                        } else {
+                            crate::editors::MarkdownMode::Source
+                        };
+                        editor.update(cx, |editor, cx| editor.set_markdown_mode(mode, window, cx));
+                    }
+                })?;
+            }
             "settings" | "closesettings" => {
                 let section = match arg {
                     "chat" => crate::settings_view::Section::Chat,
@@ -390,11 +443,14 @@ async fn run(
                     .await;
                 // A locked or covered screen gets no display-link frames, so
                 // draw one here before reading it back.
-                let image = cx.update_window(window, |_, window, cx| {
+                let (mut image, viewport) = cx.update_window(window, |_, window, cx| {
                     window.refresh();
                     window.draw(cx).clear(cx);
-                    window.render_to_image()
+                    window
+                        .render_to_image()
+                        .map(|image| (image, window.viewport_size()))
                 })??;
+                paste_page(&mut image, viewport, view, window, cx).await?;
                 image.save(arg).with_context(|| format!("saving {arg}"))?;
                 log::info!("captured {arg}");
             }
@@ -1095,4 +1151,68 @@ fn state_json(this: &MarginWindow, cx: &App) -> serde_json::Value {
             .map(|a| format!("{}: {}", a.spec.id, a.launch.as_ref().map_or("not found".to_string(), |l| format!("{l:?}").chars().take(160).collect())))
             .collect::<Vec<_>>()),
     })
+}
+
+/// The active tab's rendered HTML page, while it shows.
+fn active_html(
+    view: &WeakEntity<MarginWindow>,
+    window: AnyWindowHandle,
+    cx: &mut AsyncApp,
+) -> Result<Option<gpui::Entity<crate::editors::html::HtmlView>>> {
+    let view = view.clone();
+    cx.update_window(window, move |_, _, cx| {
+        let editor = view
+            .read_with(cx, |this, _| this.active_text_editor())
+            .ok()
+            .flatten()?;
+        let editor = editor.read(cx);
+        editor
+            .is_rendered()
+            .then(|| editor.html().cloned())
+            .flatten()
+    })
+}
+
+/// Pastes WebKit's snapshot of the active rendered page under GPUI's frame, where the page is.
+async fn paste_page(
+    image: &mut image::RgbaImage,
+    viewport: gpui::Size<gpui::Pixels>,
+    view: &WeakEntity<MarginWindow>,
+    window: AnyWindowHandle,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    let Some(html) = active_html(view, window, cx)? else {
+        return Ok(());
+    };
+    let (bounds, shot) =
+        cx.update(|cx| html.update(cx, |html, cx| (html.bounds(), html.snapshot(cx))));
+    let (Some(bounds), Some(shot)) = (bounds, shot) else {
+        return Ok(());
+    };
+    let png = shot.await.context("the page went away")??;
+    let page = image::load_from_memory(&png)?.to_rgba8();
+    let scale = image.width() as f32 / viewport.width.as_f32();
+    let x = (bounds.origin.x.as_f32() * scale).round() as u32;
+    let y = (bounds.origin.y.as_f32() * scale).round() as u32;
+    let w = (bounds.size.width.as_f32() * scale).round() as u32;
+    let h = (bounds.size.height.as_f32() * scale).round() as u32;
+    let page = image::imageops::resize(
+        &page,
+        w.max(1),
+        h.max(1),
+        image::imageops::FilterType::Triangle,
+    );
+    // GPUI's pixels go over the page, as on screen: a popover covers it, the hole shows it.
+    for (px, py, below) in page.enumerate_pixels() {
+        let (ix, iy) = (x + px, y + py);
+        if ix >= image.width() || iy >= image.height() {
+            continue;
+        }
+        let above = *image.get_pixel(ix, iy);
+        let a = f32::from(above[3]) / 255.;
+        let mix =
+            |c: usize| (f32::from(above[c]) * a + f32::from(below[c]) * (1. - a)).round() as u8;
+        image.put_pixel(ix, iy, image::Rgba([mix(0), mix(1), mix(2), 255]));
+    }
+    Ok(())
 }

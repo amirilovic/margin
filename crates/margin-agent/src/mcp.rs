@@ -301,11 +301,23 @@ impl ServerHandler for DocumentServer {
                     ok: true,
                     error: None,
                 });
-                let text = match value {
-                    Value::String(s) => s,
-                    other => serde_json::to_string_pretty(&other).unwrap_or_default(),
-                };
-                CallToolResult::success(vec![ContentBlock::text(text)])
+                if let Some(image) = value.get(crate::tools::IMAGE_RESULT) {
+                    let data = image
+                        .get("data")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let mime = image
+                        .get("mimeType")
+                        .and_then(Value::as_str)
+                        .unwrap_or("image/png");
+                    CallToolResult::success(vec![ContentBlock::image(data, mime)])
+                } else {
+                    let text = match value {
+                        Value::String(s) => s,
+                        other => serde_json::to_string_pretty(&other).unwrap_or_default(),
+                    };
+                    CallToolResult::success(vec![ContentBlock::text(text)])
+                }
             }
             Err(e) => {
                 let _ = self.activity.send(ToolActivity {

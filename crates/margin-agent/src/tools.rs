@@ -274,11 +274,24 @@ pub const READ_DOCUMENT: &str = "read_document";
 pub const REPLACE_TEXT: &str = "replace_text";
 pub const INSERT_TEXT: &str = "insert_text";
 pub const GET_SELECTION: &str = "get_selection";
+pub const RENDER_PAGE: &str = "render_page";
+
+/// The key of a tool result that is an image; the MCP server sends it as image content.
+pub const IMAGE_RESULT: &str = "$margin_image";
+
+/// A tool result that is a PNG image.
+pub fn png_result(png: &[u8]) -> Value {
+    use base64::Engine as _;
+    json!({ IMAGE_RESULT: {
+        "mimeType": "image/png",
+        "data": base64::engine::general_purpose::STANDARD.encode(png),
+    }})
+}
 
 impl EditorTools for TextDocumentTools {
     fn tools(&self) -> Vec<Value> {
         let file = &self.file_name;
-        vec![
+        let mut tools = vec![
             json!({
                 "name": READ_DOCUMENT,
                 "description": format!("Read the open document {file} as the person sees it in Margin, including unsaved edits. Optionally give a 1-based inclusive line range. Each line is prefixed with its number and a tab."),
@@ -323,7 +336,16 @@ impl EditorTools for TextDocumentTools {
                 "inputSchema": {"type": "object", "properties": {}},
                 "annotations": {"title": "Get selection", "readOnlyHint": true}
             }),
-        ]
+        ];
+        if self.doc.renders_page() {
+            tools.push(json!({
+                "name": RENDER_PAGE,
+                "description": format!("Render {file} as Margin shows it, including unsaved edits, and return a PNG of the visible part of the page at the editor's width. Use it to check how your changes look."),
+                "inputSchema": {"type": "object", "properties": {}},
+                "annotations": {"title": "Render page", "readOnlyHint": true}
+            }));
+        }
+        tools
     }
 
     fn call(&self, name: &str, args: Value) -> Result<Value, ToolError> {
@@ -424,6 +446,11 @@ impl EditorTools for TextDocumentTools {
                     "end_line": end_line,
                 }))
             }
+            RENDER_PAGE if self.doc.renders_page() => self
+                .doc
+                .render_page()
+                .map(|png| png_result(&png))
+                .map_err(|e| ToolError::new(format!("{e:#}"))),
             other => Err(ToolError::new(format!("unknown tool `{other}`"))),
         }
     }
@@ -531,6 +558,53 @@ mod tests {
             t.call(GET_SELECTION, json!({})).unwrap(),
             json!({"text": "bc\nd\n", "start_line": 2, "end_line": 3})
         );
+    }
+
+    /// A document whose editor shows a rendered page, as the HTML editor does.
+    struct Page(MemoryDocument);
+
+    impl TextBuffer for Page {
+        fn text(&self) -> String {
+            self.0.text()
+        }
+        fn replace(&self, range: std::ops::Range<usize>, text: &str) -> anyhow::Result<()> {
+            self.0.replace(range, text)
+        }
+        fn selection(&self) -> Option<crate::Selection> {
+            None
+        }
+        fn renders_page(&self) -> bool {
+            true
+        }
+        fn render_page(&self) -> anyhow::Result<Vec<u8>> {
+            Ok(b"\x89PNG fake".to_vec())
+        }
+    }
+
+    #[test]
+    fn render_page_is_offered_only_for_a_rendered_page_and_returns_an_image() {
+        let (_, plain) = tools("<p>x</p>");
+        assert!(plain.tools().iter().all(|t| t["name"] != RENDER_PAGE));
+        assert!(plain.call(RENDER_PAGE, json!({})).is_err());
+
+        let page = TextDocumentTools::new(
+            Arc::new(Page(MemoryDocument::new("<p>x</p>"))),
+            "index.html",
+        );
+        let tool = page
+            .tools()
+            .into_iter()
+            .find(|t| t["name"] == RENDER_PAGE)
+            .unwrap();
+        assert!(is_read_only(&tool));
+        let result = page.call(RENDER_PAGE, json!({})).unwrap();
+        let image = &result[IMAGE_RESULT];
+        assert_eq!(image["mimeType"], "image/png");
+        use base64::Engine as _;
+        let data = base64::engine::general_purpose::STANDARD
+            .decode(image["data"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(data, b"\x89PNG fake");
     }
 
     #[test]

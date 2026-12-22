@@ -619,16 +619,24 @@ impl MarginWindow {
                 let editor = cx.new(|cx| {
                     let mut editor = TextEditor::new(kind, text, window, cx);
                     editor.set_dir(dir, cx);
+                    editor.set_path(path.clone(), cx);
                     if source {
                         editor.set_markdown_mode(MarkdownMode::Source, window, cx);
                     }
                     editor
                 });
                 let subscription =
-                    cx.subscribe(&editor, |this: &mut Self, _, event, cx| match event {
-                        TextEditorEvent::DirtyChanged(_) => {
-                            let _ = this;
-                            cx.notify();
+                    cx.subscribe_in(&editor, window, |this: &mut Self, _, event, window, cx| {
+                        match event {
+                            TextEditorEvent::DirtyChanged(_)
+                            | TextEditorEvent::SelectionChanged => {
+                                cx.notify();
+                            }
+                            TextEditorEvent::OpenPath(path) => {
+                                if let Err(err) = this.open_path(path, window, cx) {
+                                    log::warn!("cannot open {}: {err:#}", path.display());
+                                }
+                            }
                         }
                     });
                 (TabEditor::Text(editor), Some(subscription))
@@ -1010,7 +1018,10 @@ impl MarginWindow {
         self.watcher.watch(&path);
         if let TabEditor::Text(editor) = &self.tabs[ix].editor {
             let dir = path.parent().map(Path::to_path_buf);
-            editor.update(cx, |editor, cx| editor.set_dir(dir, cx));
+            editor.update(cx, |editor, cx| {
+                editor.set_dir(dir, cx);
+                editor.set_path(Some(path.clone()), cx);
+            });
         }
         let name = file_name(&path);
         self.tabs[ix].chat.update(cx, |chat, cx| {
@@ -1653,6 +1664,9 @@ impl MarginWindow {
             markdown_source: self
                 .active_markdown_mode(cx)
                 .map(|mode| mode == MarkdownMode::Source),
+            html_source: self
+                .active_text_editor()
+                .is_some_and(|e| e.read(cx).kind() == TextKind::Html),
         }
     }
 
@@ -1854,13 +1868,16 @@ impl MarginWindow {
             .into_any_element()
     }
 
-    /// The Rendered and Source buttons for a Markdown tab, left of the history clock.
+    /// The Rendered and Source buttons for a Markdown or HTML tab, left of the history clock.
     fn render_markdown_switch(
         &self,
         mode: MarkdownMode,
         t: &Tokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let is_html = self
+            .active_text_editor()
+            .is_some_and(|e| e.read(cx).kind() == TextKind::Html);
         let fill_strong = t.fill_strong;
         let fill = t.fill;
         let button = |id: &'static str,
@@ -1921,7 +1938,11 @@ impl MarginWindow {
                     .size(px(15.))
                     .text_color(color(!rendered))
                     .into_any_element(),
-                "Markdown source",
+                if is_html {
+                    "HTML source"
+                } else {
+                    "Markdown source"
+                },
                 MarkdownMode::Source,
             ))
             .into_any_element()
@@ -3226,6 +3247,100 @@ mod tests {
             assert_eq!(this.tabs.len(), 4);
             assert_eq!(this.active, Some(0));
         });
+    }
+
+    #[gpui::test]
+    fn html_opens_in_the_html_editor_and_edits_only_the_element(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        let page = "\u{feff}<!doctype html>\r\n<html>\r\n<body>\r\n  <h1>Coffee</h1>\r\n  <p class=\"lede\">Pause or cancel\r\n    whenever you like.</p>\r\n  <p>Gone</p>\r\n</body>\r\n</html>\r\n";
+        let html = f.file("index.html", page.as_bytes());
+        let (view, cx, _tx) = open(cx, &f.home, vec![html]);
+        let editor = view
+            .read_with(cx, |this, _| this.active_text_editor())
+            .unwrap();
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(editor.kind(), TextKind::Html);
+            // GPUI's test platform has no native views, so there is no rendered page and the
+            // tab shows the source.
+            assert!(!editor.can_render(cx));
+            assert!(!editor.is_rendered());
+        });
+        let html_view = editor.read_with(cx, |e, _| e.html().cloned()).unwrap();
+        let text = |cx: &mut VisualTestContext| editor.read_with(cx, |e, cx| e.text(cx));
+
+        // A click on the paragraph selects its bytes in the source.
+        let lede = r#"[["html",1],["body",1],["p",1]]"#;
+        html_view.update_in(cx, |h, window, cx| {
+            h.receive(
+                &format!(
+                    r#"{{"t":"select","path":{lede},"label":"body > p.lede","selector":"p.lede"}}"#
+                ),
+                window,
+                cx,
+            )
+        });
+        let start = page.find("<p class").unwrap();
+        let end = page.find("</p>").unwrap() + 4;
+        html_view.read_with(cx, |h, _| {
+            assert_eq!(h.selection().unwrap().range, Some(start..end));
+        });
+
+        // An in-place edit changes only that word; everything else stays byte for byte.
+        html_view.update_in(cx, |h, window, cx| {
+            h.receive(
+                &format!(r#"{{"t":"edit","path":{lede},"old":"Pause or cancel whenever you like.","new":"Pause, skip or cancel whenever you like."}}"#),
+                window,
+                cx,
+            )
+        });
+        assert_eq!(text(cx), page.replace("Pause or", "Pause, skip or"));
+        assert!(active_dirty(&view, cx));
+
+        // ⌘Z puts it back as one step of the source's history, and ⇧⌘Z does it again.
+        let undo = |redo: bool, cx: &mut VisualTestContext| {
+            editor.update_in(cx, |editor, window, cx| {
+                let focus = editor.state().read(cx).focus_handle(cx);
+                if redo {
+                    focus.dispatch_action(&gpui_component::input::Redo, window, cx);
+                } else {
+                    focus.dispatch_action(&gpui_component::input::Undo, window, cx);
+                }
+            })
+        };
+        undo(false, cx);
+        assert_eq!(text(cx), page);
+        undo(true, cx);
+        assert_eq!(text(cx), page.replace("Pause or", "Pause, skip or"));
+
+        // A delete whose element does not match the source (a script shifted the positions)
+        // changes nothing.
+        let before = text(cx);
+        html_view.update_in(cx, |h, window, cx| {
+            h.receive(
+                r#"{"t":"delete","path":[["html",1],["body",1],["p",2]],"sig":{"tag":"div","id":"","class":""}}"#,
+                window,
+                cx,
+            )
+        });
+        assert_eq!(text(cx), before);
+
+        // Delete removes the second paragraph's whole line.
+        html_view.update_in(cx, |h, window, cx| {
+            h.receive(
+                r#"{"t":"delete","path":[["html",1],["body",1],["p",2]]}"#,
+                window,
+                cx,
+            )
+        });
+        let deleted = page
+            .replace("Pause or", "Pause, skip or")
+            .replace("  <p>Gone</p>\r\n", "");
+        assert_eq!(text(cx), deleted);
+
+        // The delete is one step too.
+        undo(false, cx);
+        assert_eq!(text(cx), page.replace("Pause or", "Pause, skip or"));
     }
 
     #[gpui::test]

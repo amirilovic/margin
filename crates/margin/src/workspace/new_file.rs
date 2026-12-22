@@ -35,7 +35,12 @@ pub struct NewFileType {
     pub group: Option<&'static str>,
     /// The catalog extension to install before the file can be made, by id.
     pub install: Option<String>,
+    /// What a new built-in file starts with, when it is not empty.
+    pub skeleton: Option<&'static str>,
 }
+
+/// A new web page: the least a valid HTML document needs.
+const WEB_PAGE: &str = "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <title>Untitled</title>\n</head>\n<body>\n\n</body>\n</html>\n";
 
 impl NewFileType {
     fn builtin(label: &'static str, extension: &str, group: Option<&'static str>) -> Self {
@@ -45,15 +50,17 @@ impl NewFileType {
             template: None,
             group,
             install: None,
+            skeleton: None,
         }
     }
 
     /// The bytes a new file of this type starts with.
     fn initial_bytes(&self) -> Result<Vec<u8>> {
-        match &self.template {
-            Some(template) => std::fs::read(template)
+        match (&self.template, self.skeleton) {
+            (Some(template), _) => std::fs::read(template)
                 .with_context(|| format!("reading the template {}", template.display())),
-            None => Ok(Vec::new()),
+            (None, Some(skeleton)) => Ok(skeleton.as_bytes().to_vec()),
+            (None, None) => Ok(Vec::new()),
         }
     }
 }
@@ -65,6 +72,10 @@ pub fn new_file_types(cx: &App) -> Vec<NewFileType> {
     let mut types = vec![
         NewFileType::builtin("Markdown", "md", None),
         NewFileType::builtin("Plain text", "txt", None),
+        NewFileType {
+            skeleton: Some(WEB_PAGE),
+            ..NewFileType::builtin("Web page", "html", None)
+        },
         NewFileType::builtin("Rust", "rs", code),
         NewFileType::builtin("TOML", "toml", code),
         NewFileType::builtin("JSON", "json", code),
@@ -81,6 +92,7 @@ pub fn new_file_types(cx: &App) -> Vec<NewFileType> {
                 template: entry.template.clone(),
                 group: None,
                 install: None,
+                skeleton: None,
             });
         }
     }
@@ -92,6 +104,7 @@ pub fn new_file_types(cx: &App) -> Vec<NewFileType> {
                 template: None,
                 group: Some(MORE_GROUP),
                 install: Some(extension.id.clone()),
+                skeleton: None,
             });
         }
     }

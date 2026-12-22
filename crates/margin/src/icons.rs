@@ -19,6 +19,8 @@ pub fn badge_for(path: &Path) -> FileBadge {
         "md" | "markdown" => ("M", 0x6e7781),
         "txt" | "text" => ("T", 0x6e7781),
         "figcraft" | "fig" | "jam" => ("F", 0x7b5cd6),
+        "html" | "htm" => ("H", 0xd4642a),
+        "css" => ("C", 0x5a6fd6),
         "rs" => ("R", 0xb7410e),
         "toml" => ("T", 0x8a7a12),
         "json" | "jsonc" => ("J", 0x8a7a12),

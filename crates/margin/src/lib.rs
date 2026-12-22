@@ -20,5 +20,6 @@ pub mod settings_view;
 pub mod shell_env;
 pub mod theme;
 pub mod watcher;
+pub mod webview;
 pub mod workspace;
 pub mod zoom;

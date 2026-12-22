@@ -3,6 +3,7 @@
 //! The registry maps a file to an [`EditorSpec`]. Extension editors are
 //! another [`EditorKind`], registered from the extensions Margin found.
 
+pub mod html;
 pub mod markdown;
 mod media;
 mod text;
@@ -22,6 +23,8 @@ pub use text::{MarkdownMode, TextEditor, TextEditorEvent};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextKind {
     Markdown,
+    /// HTML, with a rendered mode next to the source.
+    Html,
     Code(&'static str),
     Plain,
 }
@@ -85,6 +88,12 @@ impl EditorRegistry {
                     extensions: names(&["md", "markdown"]),
                     file_names: Vec::new(),
                     kind: EditorKind::Text(TextKind::Markdown),
+                },
+                Entry {
+                    id: "html".into(),
+                    extensions: names(&["html", "htm"]),
+                    file_names: Vec::new(),
+                    kind: EditorKind::Text(TextKind::Html),
                 },
                 code("rust", &["rs"], "rust"),
                 code("toml", &["toml"], "toml"),
@@ -208,6 +217,8 @@ mod tests {
             kind("A.MARKDOWN", None),
             EditorKind::Text(TextKind::Markdown)
         );
+        assert_eq!(kind("index.html", None), EditorKind::Text(TextKind::Html));
+        assert_eq!(kind("OLD.HTM", None), EditorKind::Text(TextKind::Html));
         for (path, language) in [
             ("x.rs", "rust"),
             ("Cargo.toml", "toml"),
