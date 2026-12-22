@@ -33,9 +33,12 @@ fn main() -> ExitCode {
             editor::scan_fonts_in_background();
             margin_editor::run(
                 margin_editor::Options {
-                    capabilities: Vec::new(),
+                    capabilities: vec![
+                        margin_editor::CAP_FILES.into(),
+                        margin_editor::CAP_FILES_DROP.into(),
+                    ],
                 },
-                |ctx| Box::new(editor::FigcraftEditor::new(ctx)),
+                |ctx, files| Box::new(editor::FigcraftEditor::new(ctx, files)),
             )
         }
         Some("--inspect") => match args.get(1) {

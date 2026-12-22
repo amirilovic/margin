@@ -1,15 +1,17 @@
 //! One open document: its egui context, its editor, its two surfaces and what was last reported
 //! to Margin.
 
-use std::sync::mpsc;
+use std::path::PathBuf;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 use margin_editor_protocol::mach::ReceivedSurfaces;
 use margin_editor_protocol::protocol::{
-    CursorShape, EditorMessage, FileInfo, HostMessage, Rect, Selection, ThemeMode, View,
+    CursorShape, EditorMessage, FileInfo, HostMessage, InputEvent, Rect, Selection, ThemeMode, View,
 };
 
+use crate::files::{DroppedPath, MarginFiles};
 use crate::gpu::{FORMAT, Gpu, Target};
 use crate::input::InputState;
 use crate::{Editor, Host, SURFACE_TIMEOUT, Wake};
@@ -52,6 +54,11 @@ pub(crate) struct Doc {
     cjk_font_loaded: bool,
     frames: u64,
     started: Instant,
+    files: MarginFiles,
+    /// Files held over the view, given to egui as its hovered files on every pass.
+    hovered: Vec<PathBuf>,
+    /// Files let go over the view, given to egui as its dropped files on the next pass.
+    dropped: Vec<PathBuf>,
 }
 
 impl Doc {
@@ -59,6 +66,7 @@ impl Doc {
         id: String,
         ctx: egui::Context,
         editor: Box<dyn Editor>,
+        files: MarginFiles,
         gpu: &Gpu,
         view: View,
         theme: ThemeMode,
@@ -94,6 +102,9 @@ impl Doc {
             cjk_font_loaded: false,
             frames: 0,
             started: Instant::now(),
+            files,
+            hovered: Vec::new(),
+            dropped: Vec::new(),
         };
         doc.editor.set_theme(theme);
         doc.input.paste_events = !doc.editor.reads_clipboard();
@@ -189,9 +200,26 @@ impl Doc {
             }
             HostMessage::Input { events, .. } => {
                 for event in events {
-                    self.input.push(event, &mut self.events);
+                    match event {
+                        InputEvent::FilesHovered { paths } => {
+                            self.hovered = paths.into_iter().map(PathBuf::from).collect();
+                        }
+                        InputEvent::FilesDropped { x, y, paths } => {
+                            // egui takes a drop where the pointer is.
+                            self.events
+                                .push(egui::Event::PointerMoved(egui::pos2(x, y)));
+                            self.hovered.clear();
+                            self.dropped.extend(paths.into_iter().map(PathBuf::from));
+                        }
+                        other => self.input.push(other, &mut self.events),
+                    }
                 }
                 self.needs_frame = true;
+            }
+            HostMessage::FilesPicked { id, paths, .. } => {
+                if self.files.answered(id, paths) {
+                    self.needs_frame = true;
+                }
             }
             HostMessage::Ime {
                 preedit, commit, ..
@@ -302,6 +330,13 @@ impl Doc {
         if self.needs_frame && self.can_draw() {
             self.draw(host)?;
         }
+        if let Some((id, request)) = self.files.next_request() {
+            host.send(&EditorMessage::FilesPick {
+                doc: self.id.clone(),
+                id,
+                request,
+            })?;
+        }
         if self.editor.take_save_request() {
             self.save(host, None)?;
         }
@@ -383,7 +418,32 @@ impl Doc {
             viewport.inner_rect = raw.screen_rect;
             viewport.fullscreen = Some(self.presenting);
         }
+        let dropped = std::mem::take(&mut self.dropped);
+        raw.hovered_files = self
+            .hovered
+            .iter()
+            .map(|path| egui::HoveredFile {
+                path: Some(path.clone()),
+                mime: String::new(),
+            })
+            .collect();
+        raw.dropped_files = dropped
+            .iter()
+            .map(|path| Arc::new(DroppedPath(path.clone())) as egui::DroppedFileHandle)
+            .collect();
         self.editor.before_input(&self.ctx, &mut raw);
+        // The editor removed the dropped files it does not take: Margin opens those.
+        let refused: Vec<String> = dropped
+            .iter()
+            .filter(|path| !raw.dropped_files.iter().any(|f| f.path() == path.as_path()))
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        if !refused.is_empty() {
+            host.send(&EditorMessage::DropRefused {
+                doc: self.id.clone(),
+                paths: refused,
+            })?;
+        }
         let editor = &mut self.editor;
         let output = self.ctx.run_ui(raw, |ui| editor.ui(ui));
         for command in &output.platform_output.commands {

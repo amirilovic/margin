@@ -15,9 +15,10 @@ use std::sync::Arc;
 use gridcraft_engine::Session;
 use gridcraft_engine::model::Workbook;
 use gridcraft_ui_egui::{Chrome, Services, SheetApp};
-use margin_editor::{Editor, FileInfo, Rect, Selection};
+use margin_editor::{Editor, FileInfo, MarginFiles, Rect, Selection};
 use serde_json::{Value, json};
 
+use crate::files::Picks;
 use crate::mcp::McpHost;
 
 /// The egui contexts of documents opened before the system fonts were indexed, woken when they
@@ -79,6 +80,8 @@ struct ViewKey {
 
 pub struct GridcraftEditor {
     app: Rc<RefCell<SheetApp>>,
+    /// Pictures picked with Margin's panel, on their way to Insert › Picture.
+    picks: Picks,
     ctx: egui::Context,
     mcp: McpHost,
     /// The name Margin gave the file, which tells GridCraft the format.
@@ -103,7 +106,8 @@ pub struct GridcraftEditor {
 }
 
 impl GridcraftEditor {
-    pub fn new(ctx: &egui::Context) -> Self {
+    pub fn new(ctx: &egui::Context, files: MarginFiles) -> Self {
+        let picks = Picks::new(files);
         // The UI runtime GridCraft's egui UI is hosted by. Margin owns the window, so there is none.
         gridcraft_ui_egui::framework::install_headless(ctx);
         let mut contexts = CONTEXTS
@@ -114,7 +118,7 @@ impl GridcraftEditor {
         }
         drop(contexts);
         let want_save = Rc::new(Cell::new(false));
-        let mut app = SheetApp::new(Session::new(), services(want_save.clone()));
+        let mut app = SheetApp::new(Session::new(), services(want_save.clone(), &picks));
         // Light or dark follows Margin, which arrives as egui's system theme.
         app.ui.system_theme = true;
         // Margin draws the tabs and owns the file: no title bar, no File tab or Backstage view.
@@ -127,6 +131,7 @@ impl GridcraftEditor {
         let mcp = McpHost::new(app.clone(), ctx.clone());
         Self {
             app,
+            picks,
             ctx: ctx.clone(),
             mcp,
             name: String::new(),
@@ -279,9 +284,11 @@ impl GridcraftEditor {
 
 /// GridCraft's platform services inside Margin. Margin owns the file: GridCraft's own Save
 /// (⌘S, the Quick Access Save) becomes a save request to Margin, and nothing is written anywhere
-/// else. The pickers, URLs and printing keep GridCraft's defaults, which do nothing.
-fn services(want_save: Rc<Cell<bool>>) -> Services {
+/// else. Insert › Picture picks with Margin's panel (`files.rs`). The other pickers, URLs and
+/// printing keep GridCraft's defaults, which do nothing.
+fn services(want_save: Rc<Cell<bool>>, picks: &Picks) -> Services {
     Services {
+        pick_picture_async: Some(picks.pick_picture()),
         download: Some(Box::new(move |name: &str, _bytes: &[u8]| {
             let lower = name.to_ascii_lowercase();
             if lower.ends_with(".xlsx") || lower.ends_with(".csv") {
@@ -451,6 +458,7 @@ impl Editor for GridcraftEditor {
         // Keys GridCraft would use to make, open or close a workbook. Margin handles these itself
         // and does not forward them; this is for any that still arrive.
         raw.events.retain(|event| !is_file_shortcut(event));
+        self.picks.poll();
         let Ok(mut app) = self.app.try_borrow_mut() else {
             return;
         };

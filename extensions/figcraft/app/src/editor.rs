@@ -72,7 +72,7 @@ pub struct FigcraftEditor {
 }
 
 impl FigcraftEditor {
-    pub fn new(ctx: &egui::Context) -> Self {
+    pub fn new(ctx: &egui::Context, files: margin_editor::MarginFiles) -> Self {
         // The UI runtime FigCraft's egui UI is hosted by. Margin owns the window, so there is none.
         figcraft_ui_egui::framework::install_headless(ctx);
         CONTEXTS
@@ -84,7 +84,7 @@ impl FigcraftEditor {
         let mut session = Session::empty();
         // Light or dark follows Margin, which arrives as egui's system theme.
         session.prefs.theme = "system".into();
-        let services = MarginServices::new(want_save.clone(), dark.clone());
+        let services = MarginServices::new(want_save.clone(), dark.clone(), files);
         let mut app = FigApp::new(session, Box::new(services));
         // One file, no FigCraft tabs, panels, Share or built-in agent: Margin has those.
         app.set_embedded(true);
@@ -319,7 +319,14 @@ impl Editor for FigcraftEditor {
     }
 
     fn before_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // Pictures dropped on the board are placed on it; a document dropped here goes back to
+        // Margin, which opens it as a tab.
+        raw.dropped_files
+            .retain(|f| !crate::services::is_document(f.path()));
+        raw.hovered_files
+            .retain(|f| !f.path.as_deref().is_some_and(crate::services::is_document));
         let Ok(mut app) = self.app.try_borrow_mut() else {
+            raw.dropped_files.clear();
             return;
         };
         // What the desktop app's `App::raw_input_hook` does: the runtime's frame input, then the
@@ -417,7 +424,7 @@ mod tests {
     #[test]
     fn an_open_board_is_the_only_file_and_no_command_opens_another() {
         let ctx = egui::Context::default();
-        let mut editor = FigcraftEditor::new(&ctx);
+        let mut editor = FigcraftEditor::new(&ctx, margin_editor::MarginFiles::new(ctx.clone()));
         let file = FileInfo {
             name: "plan.figcraft".into(),
             ..FileInfo::default()

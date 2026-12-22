@@ -1403,6 +1403,7 @@ impl MarginWindow {
             }
             ExtensionViewEvent::SelectionChanged => cx.notify(),
             ExtensionViewEvent::PresentChanged(on) => self.set_presenting(id, *on, window, cx),
+            ExtensionViewEvent::OpenFiles(paths) => self.open_paths(paths.clone(), window, cx),
         }
     }
 
@@ -2970,6 +2971,59 @@ mod tests {
                 "focus left the tab"
             );
         });
+    }
+
+    #[gpui::test]
+    fn files_dropped_on_an_extension_that_takes_none_open_as_tabs(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        let board = f.file("plan.board", b"board");
+        let notes = f.file("notes.md", b"# Notes\n");
+        let photo = f.file("photo.md", b"photo\n");
+        // An editor whose executable is missing: it declared no `files.drop`.
+        let editor = crate::extensions::manifest::FileEditor {
+            id: "test.board".into(),
+            extension: "test".into(),
+            label: "Test".into(),
+            extensions: vec!["board".into()],
+            file_names: Vec::new(),
+            writes: Vec::new(),
+            executable: f.dir.path().join("missing"),
+            tools: Vec::new(),
+            create: Vec::new(),
+        };
+        cx.update(|cx| ExtensionHost::init_with(vec![editor], cx));
+        let (view, cx, _tx) = open(cx, &f.home, vec![board]);
+        let ext = view
+            .read_with(cx, |this, _| this.extension_view_at(0))
+            .unwrap();
+        assert!(!ext.read_with(cx, |ext, _| ext.takes_drops()));
+        // Let go over the middle of the editor area, as Finder's drop arrives.
+        let bounds = cx.update(|window, _| window.bounds());
+        let position = gpui::point(bounds.size.width / 3., bounds.size.height / 2.);
+        cx.update(|window, cx| {
+            for event in [
+                gpui::FileDropEvent::Entered {
+                    position,
+                    paths: ExternalPaths(vec![notes.clone()].into()),
+                },
+                gpui::FileDropEvent::Pending { position },
+                gpui::FileDropEvent::Submit { position },
+            ] {
+                window.dispatch_event(gpui::PlatformInput::FileDrop(event), cx);
+            }
+        });
+        cx.run_until_parked();
+        assert_eq!(tab_names(&view, cx), ["plan.board", "notes.md"]);
+
+        // Files an editor that takes drops hands back (`dropRefused`) open the same way.
+        ext.update(cx, |_, cx| {
+            cx.emit(crate::extensions::ExtensionViewEvent::OpenFiles(vec![
+                photo,
+            ]))
+        });
+        cx.run_until_parked();
+        assert_eq!(tab_names(&view, cx), ["plan.board", "notes.md", "photo.md"]);
     }
 
     #[gpui::test]

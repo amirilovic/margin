@@ -183,6 +183,8 @@ impl InputState {
                 self.focused = focused;
                 out.push(egui::Event::WindowFocused(focused));
             }
+            // Files are not egui events: the document gives them to egui's raw input.
+            InputEvent::FilesHovered { .. } | InputEvent::FilesDropped { .. } => {}
         }
     }
 

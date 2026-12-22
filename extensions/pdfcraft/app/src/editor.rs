@@ -11,16 +11,19 @@
 //!   unchanged document encodes to the same bytes: the file's own, while nothing changed.
 //! - The agent's tool calls run on the app's own session (`mcp.rs`), so they show at once and
 //!   share PdfCraft's undo history.
+//! - File pickers are Margin's panels (`files.rs`), and files dropped on a dialog or the page grid
+//!   reach the app; dropped elsewhere they go back to Margin, which opens them as tabs.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use margin_editor::{DocRect, Editor, FileInfo, Rect, Selection, ThemeMode};
+use margin_editor::{DocRect, Editor, FileInfo, MarginFiles, Rect, Selection, ThemeMode};
 use pdfcraft_ui_egui::PdfCraftApp;
 use serde_json::Value;
 
+use crate::files::CraftFiles;
 use crate::mcp::McpHost;
 
 pub struct PdfcraftEditor {
@@ -41,8 +44,12 @@ pub struct PdfcraftEditor {
 }
 
 impl PdfcraftEditor {
-    pub fn new(ctx: &egui::Context) -> Self {
-        let app = Rc::new(RefCell::new(PdfCraftApp::embedded(ctx)));
+    pub fn new(ctx: &egui::Context, files: MarginFiles) -> Self {
+        let files: Arc<dyn craft::host::Files> = Arc::new(CraftFiles::new(files));
+        let app = Rc::new(RefCell::new(PdfCraftApp::embedded_with_files(
+            ctx,
+            Some(files),
+        )));
         Self {
             mcp: McpHost::new(app.clone(), ctx.clone()),
             app,
@@ -215,8 +222,16 @@ impl Editor for PdfcraftEditor {
         // What the desktop app's eframe shell does before each frame: the runtime's output to the
         // app and the app's input to the coming passes, then the app's own per-frame logic.
         let Ok(mut app) = self.app.try_borrow_mut() else {
+            raw.dropped_files.clear();
+            raw.hovered_files.clear();
             return;
         };
+        // Files dropped where they would open as other documents go back to Margin, which opens
+        // them as tabs; a dialog (Fill & Sign's Scan) or the page grid takes them.
+        if !app.host_takes_drops() {
+            raw.dropped_files.clear();
+            raw.hovered_files.clear();
+        }
         app.host_before_input(ctx, raw);
         app.host_logic(ctx);
     }

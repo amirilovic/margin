@@ -1,6 +1,8 @@
 //! A tab's extension editor: shows the editor's frames with `surface()`, forwards input and IME,
 //! sends resizes, and runs the file lifecycle (`init`, `dirty`, `save`, `reload`, `selection`).
 //! When the process dies it shows the stopped state with Restart, which reopens the file from disk.
+//! It also shows the file panels the editor asks for (`files/pick`, through [`super::panels`]) and
+//! hands files dropped on it to an editor that takes drops.
 //!
 //! The surface handling is the T1 spike's (`spikes/surface/src/host/view.rs`), for one document of
 //! a shared process.
@@ -18,15 +20,15 @@ use anyhow::{Context as _, Result, bail};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, EntityInputHandler,
-    EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent, KeyUpEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, Render, ScrollDelta,
-    ScrollEvent, SharedString, Task, TouchPhase, UTF16Selection, Window, actions, canvas, div,
-    prelude::*, px, surface,
+    App, Bounds, ClipboardItem, Context, CursorStyle, DragMoveEvent, ElementInputHandler,
+    EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle, Focusable, FontWeight,
+    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
+    Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString, Task, TouchPhase,
+    UTF16Selection, Window, actions, canvas, div, prelude::*, px, surface,
 };
 use margin_editor_protocol::protocol::{
-    CursorShape, EditorMessage, FileInfo, HostMessage, InputEvent, Modifiers, PointerButton, Rect,
-    Selection, ThemeMode, View, WheelPhase, WheelUnit,
+    CAP_FILES, CAP_FILES_DROP, CursorShape, EditorMessage, FileInfo, HostMessage, InputEvent,
+    Modifiers, PickRequest, PointerButton, Rect, Selection, ThemeMode, View, WheelPhase, WheelUnit,
 };
 use margin_editor_protocol::surface::{bgra_surface, read_rgba};
 use objc2_core_foundation::CFRetained;
@@ -36,6 +38,7 @@ use objc2_io_surface::IOSurfaceRef;
 use super::ExtensionHost;
 use super::agent::DocLink;
 use super::manifest::FileEditor;
+use super::panels::{self, PanelRequest};
 use super::process::{DocEvent, ExtensionProcess};
 use crate::menus;
 use crate::theme::{self, Appearance};
@@ -88,6 +91,9 @@ pub enum ExtensionViewEvent {
     /// The editor entered (`true`) or left presentation mode (`present` in the protocol). The
     /// window shows only this view, full screen, while it lasts.
     PresentChanged(bool),
+    /// Files dropped on the view that the editor does not take (`dropRefused`). The window opens
+    /// them as it opens files dropped anywhere else.
+    OpenFiles(Vec<PathBuf>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -179,9 +185,19 @@ pub struct ExtensionView {
     /// When Esc was last pressed while presenting: a second one within [`ESCAPE_TWICE`] leaves
     /// presentation mode even if the editor does not.
     escape_at: Option<Instant>,
+    /// The `files/pick` whose panel is on screen.
+    pick: Option<u64>,
+    /// The files held over the view that the editor was told about (`filesHovered`).
+    hovering: Vec<PathBuf>,
     /// Every key event sent to the editor, for tests.
     #[cfg(test)]
     forwarded_keys: Vec<InputEvent>,
+    /// Every message sent to the editor, for tests.
+    #[cfg(test)]
+    sent_messages: RefCell<Vec<HostMessage>>,
+    /// The capabilities a test's editor declared, standing in for a process's `hello`.
+    #[cfg(test)]
+    test_capabilities: Option<Vec<String>>,
     _task: Option<Task<()>>,
 }
 
@@ -228,8 +244,14 @@ impl ExtensionView {
             theme_sent: None,
             presenting: false,
             escape_at: None,
+            pick: None,
+            hovering: Vec::new(),
             #[cfg(test)]
             forwarded_keys: Vec::new(),
+            #[cfg(test)]
+            sent_messages: RefCell::new(Vec::new()),
+            #[cfg(test)]
+            test_capabilities: None,
             _task: None,
         };
         cx.on_focus(&view.focus_handle, window, |this, _, _| {
@@ -266,6 +288,8 @@ impl ExtensionView {
         self.dirty = false;
         self.selection = None;
         self.theme_sent = None;
+        self.pick = None;
+        self.hovering.clear();
         self.started_at = Instant::now();
         cx.emit(ExtensionViewEvent::StatusChanged);
 
@@ -472,6 +496,8 @@ impl ExtensionView {
     }
 
     fn send(&self, message: HostMessage) {
+        #[cfg(test)]
+        self.sent_messages.borrow_mut().push(message.clone());
         if let Some(process) = &self.process {
             process.send(message, None);
         }
@@ -603,6 +629,13 @@ impl ExtensionView {
                 if self.selection != selection {
                     self.selection = selection;
                     cx.emit(ExtensionViewEvent::SelectionChanged);
+                }
+            }
+            EditorMessage::FilesPick { id, request, .. } => self.pick(id, request, window, cx),
+            EditorMessage::DropRefused { paths, .. } => {
+                let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+                if !paths.is_empty() {
+                    cx.emit(ExtensionViewEvent::OpenFiles(paths));
                 }
             }
             // Routed to the agent core by the process, or not about a document.
@@ -832,6 +865,154 @@ impl ExtensionView {
             .unwrap_or(0)
     }
 
+    /// Whether the editor declared `capability` in its `hello`.
+    fn has_capability(&self, capability: &str) -> bool {
+        #[cfg(test)]
+        if let Some(capabilities) = &self.test_capabilities {
+            return capabilities.iter().any(|c| c == capability);
+        }
+        self.process
+            .as_ref()
+            .is_some_and(|p| p.has_capability(capability))
+    }
+
+    /// Shows the file panel the editor asked for, as a sheet on the window, and answers with the
+    /// chosen paths. One panel at a time: a second request while one is open is answered
+    /// cancelled, as is a request from an editor that did not declare `files`. The answer of a
+    /// panel whose tab closed, or whose document was reopened meanwhile, is dropped.
+    fn pick(&mut self, id: u64, request: PickRequest, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_capability(CAP_FILES) {
+            log::warn!(
+                "{} asked for a file panel without the `{CAP_FILES}` capability",
+                self.editor.id
+            );
+            self.answer_pick(id, None);
+            return;
+        }
+        if self.pick.is_some() {
+            log::info!("{}: a file panel is already open", self.editor.id);
+            self.answer_pick(id, None);
+            return;
+        }
+        self.pick = Some(id);
+        let panel = PanelRequest {
+            kind: request.kind,
+            title: request.title,
+            filters: request.filters,
+            directory: panels::start_directory(request.directory.as_deref(), &self.path),
+            file_name: request.file_name,
+        };
+        let answer = panels::show(panel, window, cx);
+        let doc = self.doc.clone();
+        cx.spawn(async move |this, cx| {
+            let paths = answer.await.ok().flatten();
+            let _ = this.update(cx, |this, _| {
+                if this.doc == doc && this.pick == Some(id) {
+                    this.pick = None;
+                    this.answer_pick(id, paths);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn answer_pick(&self, id: u64, paths: Option<Vec<PathBuf>>) {
+        let paths = paths.map(|paths| {
+            paths
+                .into_iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect()
+        });
+        self.send(HostMessage::FilesPicked {
+            doc: self.doc.clone(),
+            id,
+            paths,
+        });
+    }
+
+    /// Whether files dropped on the view go to the editor. Otherwise the window opens them.
+    pub fn takes_drops(&self) -> bool {
+        self.accepts_input() && self.has_capability(CAP_FILES_DROP)
+    }
+
+    /// Files from another app moved over the window: the editor hears which are held over its
+    /// view, and when they leave it.
+    fn drag_move(
+        &mut self,
+        event: &DragMoveEvent<ExternalPaths>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+        let over = event.bounds.contains(&event.event.position);
+        let paths: Vec<PathBuf> = match event.dragged_item().downcast_ref::<ExternalPaths>() {
+            Some(paths) if over => paths.paths().to_vec(),
+            _ => Vec::new(),
+        };
+        self.set_hovering(paths);
+    }
+
+    fn set_hovering(&mut self, paths: Vec<PathBuf>) {
+        if self.hovering == paths {
+            return;
+        }
+        self.hovering = paths;
+        let paths = self
+            .hovering
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        self.send_input(InputEvent::FilesHovered { paths });
+    }
+
+    /// Files let go over the view: the editor gets them at the pointer and answers `dropRefused`
+    /// with those it does not take.
+    pub fn drop_files(&mut self, paths: &[PathBuf], position: Point<Pixels>) {
+        self.hovering.clear();
+        let (x, y) = self.local(position);
+        self.send_input(InputEvent::FilesDropped {
+            x,
+            y,
+            paths: paths
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+        });
+    }
+
+    /// The messages sent to the editor so far, for tests.
+    #[cfg(test)]
+    pub(crate) fn take_sent(&self) -> Vec<HostMessage> {
+        std::mem::take(&mut *self.sent_messages.borrow_mut())
+    }
+
+    /// Acts as if the editor had opened the file and drawn, for tests with no process.
+    #[cfg(test)]
+    pub(crate) fn run_for_tests(&mut self) {
+        self.status = Status::Running;
+        self.sent = Some(PixelSize {
+            width: 800,
+            height: 600,
+            scale: 2.0,
+        });
+    }
+
+    /// Stands in for a process's `hello`, for tests.
+    #[cfg(test)]
+    pub(crate) fn set_test_capabilities(&mut self, capabilities: &[&str]) {
+        self.test_capabilities = Some(capabilities.iter().map(|c| c.to_string()).collect());
+    }
+
+    /// Delivers `message` as if the editor had sent it, for tests.
+    #[cfg(test)]
+    pub(crate) fn deliver(
+        &mut self,
+        message: EditorMessage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_message(message, None, window, cx);
+    }
+
     /// Test and capture path: runs a key down and up through the same code a real key takes.
     pub fn simulate_key(&mut self, key: &str, mods: Modifiers) {
         self.send_input(InputEvent::KeyDown {
@@ -1003,6 +1184,14 @@ impl Render for ExtensionView {
             .on_mouse_up_out(MouseButton::Right, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
+            .when(self.takes_drops(), |content| {
+                content
+                    .on_drag_move(cx.listener(Self::drag_move))
+                    // Taking the drop here stops it: the window does not open the files too.
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, window, _| {
+                        this.drop_files(paths.paths(), window.mouse_position());
+                    }))
+            })
             .on_hover(cx.listener(|this, hovered: &bool, _, _| {
                 if !hovered {
                     this.send_input(InputEvent::PointerLeave);
@@ -1091,7 +1280,11 @@ impl ExtensionView {
         });
     }
 
-    fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // Held files left the window without a drop.
+        if !self.hovering.is_empty() && !cx.has_active_drag() {
+            self.set_hovering(Vec::new());
+        }
         let (x, y) = self.local(event.position);
         self.send_input(InputEvent::PointerMove {
             x,

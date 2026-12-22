@@ -160,6 +160,8 @@ impl InputState {
                 self.focused = focused;
                 out.push(egui::Event::WindowFocused(focused));
             }
+            // The spike takes no file drops.
+            InputEvent::FilesHovered { .. } | InputEvent::FilesDropped { .. } => {}
         }
     }
 
