@@ -395,6 +395,8 @@ impl ChatPanel {
                 .child(div().size(px(9.)).rounded(px(1.5)).bg(t.text))
                 .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
         } else {
+            // Greyed out, and not clickable, while there is nothing to send.
+            let ready = self.has_message(cx);
             div()
                 .id("send")
                 .debug_selector(|| "send-button".into())
@@ -403,16 +405,18 @@ impl ChatPanel {
                 .items_center()
                 .justify_center()
                 .rounded(px(6.))
-                .bg(t.accent)
-                .cursor_pointer()
+                .bg(if ready { t.accent } else { t.fill_strong })
+                .when(ready, |this| this.cursor_pointer())
                 .aria_label("Send")
                 .child(
                     gpui::svg()
                         .path(crate::assets::SEND)
                         .size(px(14.))
-                        .text_color(gpui::white()),
+                        .text_color(if ready { gpui::white() } else { t.text_3 }),
                 )
-                .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
+                .when(ready, |this| {
+                    this.on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
+                })
         };
         let attach_button = div()
             .id("attach")
@@ -504,8 +508,12 @@ impl ChatPanel {
                         )
                     })
                     .child(
-                        div().text_size(px(14.)).child(
+                        div().child(
+                            // The same size as the messages: the input sets its own text
+                            // size, so it is set on the input itself.
                             Textarea::new(&self.composer)
+                                .text_size(px(14.))
+                                .line_height(px(21.))
                                 .appearance(false)
                                 .bordered(false)
                                 .on_paste(move |item, _, cx| {

@@ -260,8 +260,11 @@ impl ChatPanel {
             &composer,
             window,
             |this: &mut Self, _, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { shift: false, .. } = event {
-                    this.send(window, cx);
+                match event {
+                    InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
+                    // The send button greys out while there is nothing to send.
+                    InputEvent::Change => cx.notify(),
+                    _ => {}
                 }
             },
         )];
@@ -1109,9 +1112,14 @@ impl ChatPanel {
     }
 
     /// Sends the composer's text as a prompt.
+    /// Whether the composer holds something to send: text or an attachment.
+    pub fn has_message(&self, cx: &App) -> bool {
+        !self.attachments.is_empty() || !self.composer.read(cx).value().trim().is_empty()
+    }
+
     pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_string();
-        if (text.is_empty() && self.attachments.is_empty()) || self.running {
+        if !self.has_message(cx) || self.running {
             return;
         }
         let Some(commands) = self.commands.clone() else {
