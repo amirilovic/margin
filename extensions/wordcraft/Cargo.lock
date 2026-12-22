@@ -7284,7 +7284,7 @@ dependencies = [
 
 [[package]]
 name = "wordcraft-margin"
-version = "0.21.0"
+version = "0.21.1"
 dependencies = [
  "anyhow",
  "craft",
