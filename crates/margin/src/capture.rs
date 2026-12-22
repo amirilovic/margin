@@ -20,6 +20,11 @@
 //!   add; `sheetwait` waits until the check ended (at most 20 s).
 //! - `menufilter:<text>` types into the agent menu's model filter.
 //! - `draft:<text>` puts text in the active chat's composer and focuses it.
+//! - `zoom:<percent>` sets the window zoom, as ⌘+ and ⌘− do, and draws the frames that apply it.
+//! - `frame` draws the frames a window on screen would draw next, for example after `key:cmd-=`.
+//! - `nsclick:<x>,<y>` clicks through AppKit at window point x, y (points from the top left),
+//!   so the platform layer converts the position as it does for a real click; `nsdrag:<x1>,<y1>,
+//!   <x2>,<y2>` drags with the button down the same way.
 //!
 //! Board (extension editor) steps act on the active tab's extension view and go through the
 //! same GPUI handlers real input takes (`Window::dispatch_event` and the input handler):
@@ -350,6 +355,25 @@ async fn run(
                 let (path, text) = arg.split_once('=').context("write needs <path>=<text>")?;
                 std::fs::write(path, text.replace("\\n", "\n"))?;
             }
+            "zoom" => {
+                // `zoom:<percent>` sets the window zoom, as ⌘+ and ⌘− do.
+                let percent: u32 = arg.parse().context("zoom needs a percentage")?;
+                cx.update(|cx| crate::zoom::Zoom::set(percent, cx));
+                // The first frame hands the level to the platform layer, which applies it on
+                // the next turn of the main loop; the second is laid out at the new level.
+                draw_frame(window, cx)?;
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                draw_frame(window, cx)?;
+            }
+            "frame" => {
+                draw_frame(window, cx)?;
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                draw_frame(window, cx)?;
+            }
             "shot" => {
                 cx.update_window(window, |_, window, _| window.refresh())?;
                 cx.background_executor()
@@ -495,6 +519,47 @@ async fn run(
                     }
                 })?;
             }
+            "nsclick" | "nsdrag" => {
+                // `x,y` (a click) or `x1,y1,x2,y2` (a drag) at window points (points from the
+                // top left, where the pointer is on screen), sent through AppKit so the platform
+                // layer converts them as it does real input.
+                let n: Vec<f64> = arg
+                    .split(',')
+                    .map(|v| v.trim().parse::<f64>())
+                    .collect::<Result<_, _>>()
+                    .context("coordinates")?;
+                let events: Vec<(usize, f64, f64)> = match (verb, n.as_slice()) {
+                    ("nsclick", [x, y]) => vec![
+                        (NS_MOUSE_MOVED, *x, *y),
+                        (NS_LEFT_MOUSE_DOWN, *x, *y),
+                        (NS_LEFT_MOUSE_UP, *x, *y),
+                    ],
+                    ("nsdrag", [x1, y1, x2, y2]) => {
+                        let mut events =
+                            vec![(NS_MOUSE_MOVED, *x1, *y1), (NS_LEFT_MOUSE_DOWN, *x1, *y1)];
+                        for i in 1..=8 {
+                            let t = f64::from(i) / 8.0;
+                            events.push((
+                                NS_LEFT_MOUSE_DRAGGED,
+                                x1 + (x2 - x1) * t,
+                                y1 + (y2 - y1) * t,
+                            ));
+                        }
+                        events.push((NS_LEFT_MOUSE_UP, *x2, *y2));
+                        events
+                    }
+                    _ => return Err(anyhow!("{verb} needs x,y or x1,y1,x2,y2")),
+                };
+                let view = cx.update_window(window, |_, window, _| ns_view(window))??;
+                for (kind, x, y) in events {
+                    // With no App borrow held, as AppKit delivers it: this task runs on the main
+                    // thread between updates.
+                    send_mouse_event(view, kind, x, y);
+                    cx.background_executor()
+                        .timer(Duration::from_millis(40))
+                        .await;
+                }
+            }
             "move" => {
                 // `x,y`: the pointer moves to window point x, y, for hover states and tooltips.
                 let (x, y) = arg
@@ -633,6 +698,17 @@ async fn run(
                         "y": bounds.origin.y.as_f32(),
                         "width": bounds.size.width.as_f32(),
                         "height": bounds.size.height.as_f32(),
+                        "zoomPercent": crate::zoom::Zoom::percent(cx),
+                        // What the platform layer applies to this window: 1 while presenting.
+                        // SAFETY: the window's own live content view, on the main thread.
+                        "windowZoom": ns_view(window)
+                            .map(|v| unsafe { gpui_platform_macos::window_zoom(v) })
+                            .unwrap_or(1.0),
+                        "scaleFactor": window.scale_factor(),
+                        "viewport": [
+                            window.viewport_size().width.as_f32(),
+                            window.viewport_size().height.as_f32(),
+                        ],
                     });
                     anyhow::Ok(state)
                 })??;
@@ -646,6 +722,67 @@ async fn run(
         }
     }
     Ok(())
+}
+
+/// Draws the frame a window on screen would draw next. An offscreen window gets no display-link
+/// frames, and the window applies a new zoom level as it renders.
+fn draw_frame(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
+    cx.update_window(window, |_, window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    })
+}
+
+const NS_LEFT_MOUSE_DOWN: usize = 1;
+const NS_LEFT_MOUSE_UP: usize = 2;
+const NS_MOUSE_MOVED: usize = 5;
+const NS_LEFT_MOUSE_DRAGGED: usize = 6;
+
+/// The window's content view, the `NSView` GPUI draws into.
+fn ns_view(window: &gpui::Window) -> Result<std::ptr::NonNull<std::ffi::c_void>> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let handle = HasWindowHandle::window_handle(window).map_err(|e| anyhow!("{e:?}"))?;
+    match handle.as_raw() {
+        RawWindowHandle::AppKit(appkit) => Ok(appkit.ns_view),
+        _ => Err(anyhow!("not an AppKit window")),
+    }
+}
+
+/// Sends a mouse event of `kind` at `x`, `y` points from the content view's top left to the
+/// view's window, as AppKit sends a real click.
+fn send_mouse_event(view: std::ptr::NonNull<std::ffi::c_void>, kind: usize, x: f64, y: f64) {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_core_foundation::{CGPoint, CGRect};
+    // SAFETY: `view` is the live content view of Margin's window; this runs on the main thread.
+    unsafe {
+        let view = view.cast::<AnyObject>().as_ptr();
+        let ns_window: *mut AnyObject = msg_send![view, window];
+        if ns_window.is_null() {
+            return;
+        }
+        let frame: CGRect = msg_send![view, frame];
+        let location = CGPoint::new(x, frame.size.height - y);
+        let number: isize = msg_send![ns_window, windowNumber];
+        // A real timestamp, so AppKit and GPUI tell separate clicks apart.
+        let info: *mut AnyObject = msg_send![class!(NSProcessInfo), processInfo];
+        let timestamp: f64 = msg_send![info, systemUptime];
+        let event: *mut AnyObject = msg_send![
+            class!(NSEvent),
+            mouseEventWithType: kind,
+            location: location,
+            modifierFlags: 0usize,
+            timestamp: timestamp,
+            windowNumber: number,
+            context: std::ptr::null_mut::<AnyObject>(),
+            eventNumber: 0isize,
+            clickCount: if kind == NS_MOUSE_MOVED { 0isize } else { 1isize },
+            pressure: if kind == NS_MOUSE_MOVED { 0.0f32 } else { 1.0f32 }
+        ];
+        if !event.is_null() {
+            let _: () = msg_send![ns_window, sendEvent: event];
+        }
+    }
 }
 
 /// Moves to the points in turn with the button down from the first to the last: a click for one

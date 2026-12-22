@@ -1288,6 +1288,10 @@ fn settings_apply_at_once_and_are_saved(cx: &mut TestAppContext) {
 #[gpui::test]
 fn new_files_start_with_the_default_agent_and_model(cx: &mut TestAppContext) {
     let f = Fixture::new();
+    // T13 keeps the window zoom in the same file.
+    let mut raw = raw_settings(&f.home);
+    raw["zoom"] = serde_json::json!(125);
+    std::fs::write(Settings::path(&f.home), raw.to_string()).unwrap();
     init(cx, &f.home);
     let md = f.file("notes.md", NOTES);
     let (view, cx) = open_window(cx, &f.home, vec![md]);
@@ -1314,6 +1318,8 @@ fn new_files_start_with_the_default_agent_and_model(cx: &mut TestAppContext) {
     });
     let saved = Settings::load(&f.home);
     assert_eq!(saved.default_agent.as_deref(), Some("fake2"));
+    // Choosing a default agent keeps the zoom.
+    assert_eq!(raw_settings(&f.home)["zoom"], 125);
     assert_eq!(saved.default_model.as_deref(), Some(other.as_str()));
 
     let next = f.file("next.md", "x\n");

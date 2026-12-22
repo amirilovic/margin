@@ -162,6 +162,8 @@ fn main() -> std::process::ExitCode {
         // The window sets the menus again whenever its tabs or recent files change.
         cx.set_menus(menus::app_menus(&menus::MenuState::default()));
 
+        // Before the window opens, so its first frame is drawn at the saved zoom.
+        margin::zoom::Zoom::init(&support_dir, cx);
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
