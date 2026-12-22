@@ -350,8 +350,129 @@ impl Doc {
             line_starts,
             nl,
         };
-        doc.blocks = doc.with_gaps(builder.blocks);
+        let blocks = builder
+            .blocks
+            .into_iter()
+            .flat_map(|block| doc.split_bare_marker(block))
+            .map(|block| doc.unsigned(block))
+            .collect();
+        doc.blocks = doc.with_gaps(blocks);
         doc
+    }
+
+    /// A heading or list item that is only its sign, with no space after it yet (`#`, `-`,
+    /// `1.`), shows as the typed text: the sign takes effect when the space is typed.
+    fn unsigned(&self, block: Block) -> Block {
+        let bare = match &block.kind {
+            Kind::Heading(_) | Kind::Item { task: None, .. } => {
+                block.fields.first().is_some_and(|f| f.segs.is_empty())
+            }
+            _ => false,
+        };
+        if !bare {
+            return block;
+        }
+        let line = self.line_of(block.range.start);
+        let text = self.line_text(line);
+        let start = self.line_start(line);
+        let content = text.trim_start_matches([' ', '\t', '>']);
+        let lead = text.len() - content.len();
+        let is_sign = match block.kind {
+            Kind::Heading(_) => !content.is_empty() && content.chars().all(|c| c == '#'),
+            _ => {
+                matches!(content, "-" | "*" | "+")
+                    || (content.len() > 1
+                        && content[..content.len() - 1]
+                            .chars()
+                            .all(|c| c.is_ascii_digit())
+                        && content.ends_with(['.', ')']))
+            }
+        };
+        if !is_sign || block.range.end != start + text.len() {
+            return block;
+        }
+        Block {
+            kind: Kind::Paragraph,
+            fields: vec![Field::verbatim(&self.src, start + lead..start + text.len())],
+            ..block
+        }
+    }
+
+    /// An empty list item can not interrupt a paragraph in CommonMark, so a new nested item
+    /// (`  - ` under `- two`) parses as part of the item before. It shows as its own item.
+    fn split_bare_marker(&self, mut block: Block) -> Vec<Block> {
+        if !matches!(block.kind, Kind::Item { .. } | Kind::Paragraph) {
+            return vec![block];
+        }
+        let first = self.line_of(block.range.start);
+        let last = self.line_of(block.range.end);
+        if last == first {
+            return vec![block];
+        }
+        let text = self.line_text(last);
+        let start = self.line_start(last);
+        let content = text.trim_start_matches([' ', '\t', '>']);
+        let lead = text.len() - content.len();
+        let sign = content.trim_end();
+        let bullet = matches!(sign, "-" | "*" | "+");
+        let ordered = sign.len() > 1
+            && sign[..sign.len() - 1].chars().all(|c| c.is_ascii_digit())
+            && sign.ends_with(['.', ')']);
+        if !(bullet || ordered) || content.len() == sign.len() {
+            return vec![block];
+        }
+        let Some(field) = block.fields.first_mut() else {
+            return vec![block];
+        };
+        // The line break before the marker line ends the text.
+        let Some(cut) = field.segs.iter().rposition(|seg| {
+            !seg.verbatim
+                && seg.source.end <= start + lead
+                && self.src[seg.source.clone()].contains('\n')
+        }) else {
+            return vec![block];
+        };
+        let display_cut = field.segs[cut].display.start;
+        field.segs.truncate(cut);
+        field.text.truncate(display_cut);
+        field.spans.retain(|span| span.range.start < display_cut);
+        for span in &mut field.spans {
+            span.range.end = span.range.end.min(display_cut);
+        }
+        field.wraps.retain(|wrap| wrap.display.end <= display_cut);
+        let column = lead - text[..lead].matches('>').count();
+        let nested = match block.kind {
+            Kind::Item { .. } => {
+                let line_start = self.line_start(first);
+                let content_col = field.empty_at.max(field.start()).saturating_sub(line_start);
+                column >= content_col
+            }
+            _ => false,
+        };
+        let indent = if nested {
+            block.indent + 1
+        } else {
+            block.indent.max(1)
+        };
+        let marker = if ordered {
+            sign.to_string()
+        } else {
+            ["•", "◦", "▪"][(indent - 1) % 3].to_string()
+        };
+        block.range.end = self.line_end(last - 1);
+        let item = Block {
+            kind: Kind::Item {
+                ordered,
+                marker,
+                task: None,
+            },
+            range: start..start + text.len(),
+            quote: block.quote,
+            indent,
+            fields: vec![Field::empty(start + lead + sign.len() + 1)],
+            gap_before: false,
+        };
+        vec![block, item]
     }
 
     pub fn line_of(&self, offset: usize) -> usize {
@@ -600,6 +721,8 @@ struct Builder<'a> {
     styles: Vec<Style>,
     wraps: Vec<OpenWrap>,
     url: Option<String>,
+    /// The `-` line under a list item's text, which makes a new nested item.
+    setext_item: Option<Range<usize>>,
 }
 
 impl<'a> Builder<'a> {
@@ -618,6 +741,7 @@ impl<'a> Builder<'a> {
             styles: Vec::new(),
             wraps: Vec::new(),
             url: None,
+            setext_item: None,
         }
     }
 
@@ -731,9 +855,19 @@ impl<'a> Builder<'a> {
     }
 
     fn finish_field(&mut self) {
-        let Some(open) = self.open.take() else {
+        let Some(mut open) = self.open.take() else {
             return;
         };
+        // Spaces typed at the end of the text belong to it, so the caret can sit after them.
+        if !open.field.segs.is_empty() {
+            let end = open.field.end();
+            let line_end = self.line_end(end);
+            let tail = &self.src[end..line_end];
+            if !tail.is_empty() && tail.chars().all(|c| c == ' ' || c == '\t') {
+                let style = self.style;
+                open.field.push(tail, end..line_end, true, style, None);
+            }
+        }
         let end = open.field.end().max(open.start);
         let mut kind = open.kind;
         if kind == Kind::Paragraph
@@ -766,6 +900,36 @@ impl<'a> Builder<'a> {
             quote: open.quote,
             indent: open.indent,
             fields: vec![open.field],
+            gap_before: false,
+        });
+    }
+
+    /// A new empty item on `line`, a line holding only `-`, nested in the current item when
+    /// it is indented to the item's text.
+    fn push_marker_item(&mut self, line: Range<usize>) {
+        let text = &self.src[line.clone()];
+        let lead = text.len() - text.trim_start_matches([' ', '\t', '>']).len();
+        let column = lead - text[..lead].matches('>').count();
+        let (level, content_col) = match self.items.last() {
+            Some(item) => (item.level, item.content - self.line_start(item.start)),
+            None => (0, usize::MAX),
+        };
+        let indent = if column >= content_col {
+            level + 1
+        } else {
+            level.max(1)
+        };
+        let marker = ["•", "◦", "▪"][(indent - 1) % 3].to_string();
+        self.blocks.push(Block {
+            kind: Kind::Item {
+                ordered: false,
+                marker,
+                task: None,
+            },
+            range: line.start - (line.start - self.line_start(line.start))..line.end,
+            quote: self.quote,
+            indent,
+            fields: vec![Field::empty((line.start + lead + 2).min(self.src.len()))],
             gap_before: false,
         });
     }
@@ -913,10 +1077,24 @@ impl<'a> Builder<'a> {
                 }
             }
             Tag::Heading { level, .. } => {
+                let text = &self.src[range.clone()];
+                let atx = text.trim_start().starts_with('#');
+                // Inside a list, `- two` over a line `  - ` is a new nested item, not a
+                // heading underline.
+                if !atx && !self.items.is_empty() {
+                    let body = self.trim_end(range.clone());
+                    let last_start = self.line_start(body.end);
+                    if self.src[last_start..body.end].trim() == "-" {
+                        self.setext_item = Some(last_start..body.end);
+                        if !self.open_item_field(range.start, true) {
+                            self.open_field(Kind::Paragraph, range.start, range.start, false);
+                        }
+                        return;
+                    }
+                }
                 self.close_tight_item();
                 self.emit_item_header();
-                let text = &self.src[range.clone()];
-                let empty_at = if text.trim_start().starts_with('#') {
+                let empty_at = if atx {
                     let lead = text.len() - text.trim_start().len();
                     let hashes = text[lead..].len() - text[lead..].trim_start_matches('#').len();
                     let after = range.start + lead + hashes;
@@ -1077,7 +1255,14 @@ impl<'a> Builder<'a> {
                 }
                 self.finish_field();
             }
-            TagEnd::Heading(_) => self.finish_field(),
+            TagEnd::Heading(_) => {
+                if let Some(line) = self.setext_item.take() {
+                    self.finish_field();
+                    self.push_marker_item(line);
+                } else {
+                    self.finish_field();
+                }
+            }
             TagEnd::BlockQuote(_) => {
                 self.close_tight_item();
                 self.quote = self.quote.saturating_sub(1);
@@ -1460,6 +1645,21 @@ mod tests {
         assert_eq!(doc.spot_for(0, None), Some(Spot { block: 0, field: 0 }));
         assert_eq!(doc.spot_for(3, None), Some(Spot { block: 1, field: 0 }));
         assert_eq!(doc.spot_for(5, None), Some(Spot { block: 2, field: 0 }));
+    }
+
+    #[test]
+    fn bare_signs_show_as_text_until_the_space() {
+        for sign in ["#", "###", "-", "*", "1."] {
+            let src = format!("A\n\n{sign}\n");
+            let doc = Doc::parse(&src);
+            assert_eq!(doc.blocks[1].kind, Kind::Paragraph, "{sign}");
+            assert_eq!(doc.blocks[1].fields[0].text, sign);
+        }
+        assert_eq!(Doc::parse("### \n").blocks[0].kind, Kind::Heading(3));
+        assert!(matches!(
+            Doc::parse("- \n").blocks[0].kind,
+            Kind::Item { .. }
+        ));
     }
 
     #[test]
