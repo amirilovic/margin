@@ -1,0 +1,43 @@
+# DeckCraft's egui frontend, vendored from DeckCraft v0.20.0 (crates/ui-egui at rev 99f845c6)
+# with the embedded editor option. See ../PATCHES.md. DeckCraft's workspace dependencies are
+# listed explicitly at the same versions and revisions, because the crate is outside DeckCraft's
+# workspace now. Tests, examples and dev-dependencies are left out.
+[package]
+name = "deckcraft-ui-egui"
+version = "0.20.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "DeckCraft egui frontend (PowerPoint-style UI); swappable — nothing below depends on it"
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+deckcraft-geom = { git = "https://github.com/storytold/deckcraft.git", rev = "99f845c691382f9d6e38d224cd19b617ac49096d" }
+deckcraft-color = { git = "https://github.com/storytold/deckcraft.git", rev = "99f845c691382f9d6e38d224cd19b617ac49096d" }
+deckcraft-model = { git = "https://github.com/storytold/deckcraft.git", rev = "99f845c691382f9d6e38d224cd19b617ac49096d" }
+deckcraft-fonts = { git = "https://github.com/storytold/deckcraft.git", rev = "99f845c691382f9d6e38d224cd19b617ac49096d" }
+deckcraft-text = { git = "https://github.com/storytold/deckcraft.git", rev = "99f845c691382f9d6e38d224cd19b617ac49096d" }
+deckcraft-render = { git = "https://github.com/storytold/deckcraft.git", rev = "99f845c691382f9d6e38d224cd19b617ac49096d" }
+deckcraft-anim = { git = "https://github.com/storytold/deckcraft.git", rev = "99f845c691382f9d6e38d224cd19b617ac49096d" }
+deckcraft-engine = { git = "https://github.com/storytold/deckcraft.git", rev = "99f845c691382f9d6e38d224cd19b617ac49096d" }
+deckcraft-media = { git = "https://github.com/storytold/deckcraft.git", rev = "99f845c691382f9d6e38d224cd19b617ac49096d" }
+egui = { version = "0.37", default-features = false, features = ["default_fonts", "monochrome_emoji_fonts"] }
+egui_extras = { version = "0.37", default-features = false }
+craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21", version = "=0.1.0" }
+craft-host = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21", version = "=0.1.0" }
+craft-keymap = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21", version = "=0.1.0" }
+craft-theme = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21", version = "=0.1.0" }
+craft-window = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21", version = "=0.1.0" }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+log = "0.4"
+web-time = "1.1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+craft-update = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21", version = "=0.1.0", features = ["ui"] }
+
+[build-dependencies]
+serde_json = { version = "1", features = ["float_roundtrip"] }
+toml = "1"
