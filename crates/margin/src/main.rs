@@ -173,6 +173,9 @@ fn main() -> std::process::ExitCode {
                 traffic_light_position: Some(point(px(13.), px(13.))),
             }),
             window_min_size: Some(size(px(720.), px(480.))),
+            // The tabs sit in the title bar, so AppKit must not move the window when a tab is
+            // dragged: Margin moves it from its own empty title bar areas (`window_drag_area`).
+            app_owns_titlebar_drag: true,
             ..Default::default()
         };
         let window = cx.open_window(options, move |window, cx| {
