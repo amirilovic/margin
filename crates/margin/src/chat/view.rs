@@ -11,7 +11,7 @@ use margin_agent::chat_store::Attachment;
 
 use super::history::{agent_tile, kbd, small_button};
 use super::tools::{group_end, working_dots};
-use super::{ChatItem, ChatPanel, ChatPanelEvent, PermissionState, links};
+use super::{ChatItem, ChatPanel, ChatPanelEvent, PanelEditor, PermissionState, links};
 use crate::agents::{AgentHub, badge_for};
 use crate::theme::{self, Tokens};
 use gpui::SharedString;
@@ -366,6 +366,12 @@ impl ChatPanel {
             "Agents are not available in this window.".to_string()
         } else if self.agent.is_none() {
             "No ACP agent is installed. Add one in Settings › Chat (⌘,).".to_string()
+        } else if matches!(self.editor, Some(PanelEditor::Preview(_))) {
+            format!(
+                "Ask {} about {}. It reads and changes the file with its own tools.",
+                self.agent_display_name(cx),
+                self.file_name
+            )
         } else {
             format!(
                 "Ask {} about {}. Its edits land in the editor and are saved at once, and every step can be undone.",

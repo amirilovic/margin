@@ -828,7 +828,7 @@ impl ExtensionView {
 }
 
 /// Writes tightly packed RGBA rows as a PNG.
-fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
+pub(crate) fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
     let file =
         std::fs::File::create(path).with_context(|| format!("creating {}", path.display()))?;
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);

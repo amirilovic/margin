@@ -3,6 +3,7 @@
 //! The registry maps a file to an [`EditorSpec`]. Extension editors are
 //! another [`EditorKind`], registered from the extensions Margin found.
 
+mod media;
 mod text;
 
 use std::ops::Range;
@@ -13,6 +14,7 @@ use gpui::SharedString;
 
 use crate::extensions::manifest::FileEditor;
 
+pub use media::{MediaKind, is_unplayable_media, media_kind};
 pub use text::{TextEditor, TextEditorEvent};
 
 /// The text a code editor should highlight, as a gpui-component language name.
@@ -29,6 +31,8 @@ pub enum EditorKind {
     Text(TextKind),
     /// An extension editor, by its index in [`crate::extensions::ExtensionHost::editors`].
     Extension(usize),
+    /// The built-in media preview, for an image, video or audio file no installed editor opens.
+    Preview(MediaKind),
     /// No loaded editor handles this file, but the catalog has an extension that does. The
     /// spec's `id` is the extension's id, and the tab shows its install card.
     Install,

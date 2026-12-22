@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use gpui::{
-    AnyElement, App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     PromptLevel, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
@@ -13,6 +13,7 @@ use crate::editors::EditorKind;
 use crate::extensions::catalog::{CatalogEntry, human_size};
 use crate::extensions::{ExtensionHost, InstallStatus};
 use crate::icons;
+use crate::preview::MediaPreview;
 use crate::theme::Tokens;
 
 impl MarginWindow {
@@ -47,6 +48,10 @@ impl MarginWindow {
             TabEditor::Install(id) => {
                 let spec = self.resolve(path, read_head(path).ok().as_deref(), cx);
                 !(spec.kind == EditorKind::Install && spec.id.as_ref() == id)
+            }
+            TabEditor::Preview(preview) => {
+                let spec = self.resolve(path, read_head(path).ok().as_deref(), cx);
+                spec.kind != EditorKind::Preview(preview.read(cx).kind())
             }
             TabEditor::Unsupported => {
                 let spec = self.resolve(path, read_head(path).ok().as_deref(), cx);
@@ -157,6 +162,100 @@ impl MarginWindow {
                             .child(message)
                     })),
             )
+            .into_any_element()
+    }
+
+    /// A media preview, with the "Edit with" bar above it when a catalog extension that is not
+    /// installed edits the file. Install runs the same flow as the install card, and the tab
+    /// reopens in the editor once it is installed.
+    pub(super) fn render_preview(
+        &self,
+        ix: usize,
+        preview: Entity<MediaPreview>,
+        t: &Tokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let entry = self.tabs[ix]
+            .path
+            .as_deref()
+            .and_then(|path| ExtensionHost::catalog_entry_for(path, cx));
+        let Some(entry) = entry else {
+            return preview.into_any_element();
+        };
+        let status = ExtensionHost::install_status(&entry.id, cx);
+        let installing = status == Some(InstallStatus::Installing);
+        let error = match &status {
+            Some(InstallStatus::Failed(message)) => Some(message.clone()),
+            _ => None,
+        };
+        let label = match (&error, installing) {
+            (_, true) => "Installing…",
+            (Some(_), false) => "Retry",
+            (None, false) => "Install",
+        };
+        let id = entry.id.clone();
+        let install = primary_button("edit-with-install", label, installing, t)
+            .h(px(22.))
+            .px(px(8.))
+            .text_size(px(12.))
+            .when(!installing, |this| {
+                this.on_click(cx.listener(move |_, _, _, cx| {
+                    // The task lives in the host; the tab follows through `extensions_changed`.
+                    drop(ExtensionHost::install(&id, cx));
+                    cx.notify();
+                }))
+            });
+        let first = entry.extensions().into_iter().next().unwrap_or_default();
+        let badge = icons::badge_for(Path::new(&format!("x.{first}")));
+        let bar = div()
+            .id("edit-with-bar")
+            .h(px(34.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .pl(px(14.))
+            .pr(px(10.))
+            .bg(t.bg_panel)
+            .border_b_1()
+            .border_color(t.border)
+            .text_size(px(12.5))
+            .child(
+                div()
+                    .size(px(16.))
+                    .flex_none()
+                    .rounded(px(4.))
+                    .bg(badge.color)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(8.5))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(gpui::white())
+                    .child(badge.letter),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.text)
+                    .child(format!("Edit with {}", entry.name)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(if error.is_some() { t.danger } else { t.text_2 })
+                    .child(error.unwrap_or_else(|| entry.description.clone())),
+            )
+            .child(install);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(bar)
+            .child(div().flex_1().min_h_0().child(preview))
             .into_any_element()
     }
 

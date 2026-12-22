@@ -45,14 +45,18 @@ png = "0.18"
 objc2-core-foundation = "0.3"
 objc2-core-video = { version = "0.3", features = ["objc2-io-surface"] }
 objc2-io-surface = "0.3"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSDictionary", "NSValue", "NSError", "NSArray", "NSObject"] }
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "objc2-core-media", "objc2-core-video", "objc2-core-foundation", "AVAsset", "AVPlayer", "AVPlayerItem", "AVPlayerItemOutput"] }
+objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMTime"] }
+objc2-image-io = { version = "0.3", default-features = false, features = ["std", "CGImageSource", "CGImageDestination", "objc2-core-graphics"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSCursor"] }
 
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
-objc2 = { version = "0.6", optional = true }
 
 [features]
 # Offscreen screenshots for evidence: `MARGIN_CAPTURE` steps, see `capture.rs`.
-capture = ["dep:image", "dep:objc2", "gpui/test-support", "gpui_platform/test-support"]
+capture = ["dep:image", "gpui/test-support", "gpui_platform/test-support"]
 
 [dev-dependencies]
 base64.workspace = true
