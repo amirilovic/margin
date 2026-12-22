@@ -611,6 +611,8 @@ Scope:
 4. Rendering is cached per block by source text and theme, so scrolling and typing elsewhere never re-render a diagram. A diagram that takes longer than 2 s to render shows a message instead and does not block the editor.
 5. Nothing else changes: the bytes on disk, Source mode, the selection chip with `Lines a–b`, the agent's text tools, history, undo and find all treat the block as the code it is. Selecting the diagram selects the whole block.
 
+6. Expand: an Expand button beside Code (and double-clicking the diagram) opens the diagram in a large dialog over the window, about 90% of the window, with Margin's dialog style. In the dialog the diagram fits the view at first. Zoom with ⌘+ and ⌘− (the dialog's, not the window zoom), pinch, and ⌘ or Ctrl with the scroll wheel, centred on the pointer, from 10% to 800%. Pan by dragging and by scrolling with the trackpad or wheel. A small control bar in a corner has zoom out, the zoom percentage, zoom in, and Fit; ⌘0 fits. Esc or the close button closes the dialog. The diagram stays sharp at every zoom: re-render the SVG at the shown size (debounced) rather than scaling a bitmap. The dialog follows the theme.
+
 Out of scope: Mermaid in the chat, Mermaid in the HTML editor, exporting diagrams, editing a diagram by dragging its shapes, and diagram types the chosen crate does not support (show those as code with a one-line note).
 
 Fixture, an ER diagram from a real document that today shows as code:
@@ -665,11 +667,12 @@ Acceptance scenarios:
 - Given the diagram, when the person clicks Code and changes `title` to `name`, then the diagram updates within about half a second, and the file's bytes differ only in that word.
 - Given the person types an error into the source, then the last good diagram stays with the error message under it, and fixing the error redraws it.
 - Given the agent changes the diagram through the text tools, then the diagram updates during the turn and Undo restores the exact bytes.
+- Given the fixture, when the person clicks Expand, then the ER diagram opens in a dialog fitted to it; ⌘+ three times zooms in around the pointer with sharp text, dragging pans, Fit returns to the whole diagram, and Esc closes the dialog.
 - Given ⌥⌘U, then Source mode shows the fenced block as text.
 - Given a file with a flowchart, a sequence diagram and an unsupported diagram type, then the first two render and the third shows as code with a note.
 - Given a document with ten diagrams, when it scrolls for 10 s and then sits idle, then no frame drops and idle CPU is 0%.
 
-Evidence: offscreen captures in light and dark of the fixture, the Code view with an error, and the three-type file, a byte-diff test for the edit scenario, and a unit test of the cache.
+Evidence: offscreen captures in light and dark of the fixture, the expanded dialog fitted and zoomed to 300%, the Code view with an error, and the three-type file, a byte-diff test for the edit scenario, and a unit test of the cache.
 
 ---
 
@@ -685,7 +688,7 @@ Scope:
 2. Right-clicking a cell opens a context menu: Insert row above, Insert row below, Insert column left, Insert column right, Delete row, Delete column, and Align column Left, Center or Right. The header row cannot be deleted; deleting the last body row or the only column is not offered. Use Margin's existing context menu component and style.
 3. Keyboard: Tab moves to the next cell and Shift+Tab to the previous one; Tab in the last cell adds a row and moves into its first cell. Return inside a cell moves to the cell below (adding a row at the end), since a pipe table cell cannot hold a line break.
 4. A new row or column has empty cells, and the caret goes into its first new cell. A new column's header is empty.
-5. Source edits touch only the table's own lines and keep the person's style: leading and trailing pipes if the table has them, the separator row's dashes and colons (a new column gets `---`, or `:--`, `:-:`, `--:` for alignment), and the line ending. Cells in rows the edit does not touch keep their bytes; adding or removing a column changes each row only where the column is. Do not re-pad or realign the table. An escaped pipe (`\|`) or a pipe inside inline code in a cell is not a cell boundary.
+5. Source edits touch only the table's own lines and keep the person's style: leading and trailing pipes if the table has them, the separator row's dashes and colons (a new column gets `---`, or `:--`, `:-:`, `--:` for alignment), and the line ending. Cells in rows the edit does not touch keep their bytes; adding or removing a column changes each row only where the column is. Do not re-pad or realign the table. An escaped pipe (`\|`) is not a cell boundary. A bare pipe inside inline code is one, as GitHub-flavoured Markdown says and the parser does, so edits split cells exactly where the rendered table does.
 6. Each change is one undo step, shows live, and marks the file dirty. The agent's text tools, the selection chip and history keep working as for any other block.
 
 Out of scope: dragging rows or columns to reorder them, resizing columns, merged cells, and sorting.
@@ -697,7 +700,7 @@ Acceptance scenarios:
 - Given the person deletes a row, then only that line leaves the file; ⌘Z puts back the exact bytes.
 - Given Align column Center, then the separator cell for that column becomes `:-:` style and the column renders centred.
 - Given the caret in the last cell, when the person presses Tab, then a new row is added and the caret moves into it.
-- Given a cell holding `a \| b` or `` `x|y` ``, when a column is added elsewhere, then that cell is unchanged.
+- Given a cell holding `a \| b` or `` `x\|y` ``, when a column is added elsewhere, then that cell is unchanged.
 - Given a table without outer pipes, when a column is added, then the new lines also have no outer pipes.
 
 Evidence: offscreen captures in light and dark of the hover bars and the context menu, byte-diff unit tests for every edit kind (with and without outer pipes, CRLF, escaped pipes), and a gpui test that adds a row through the view.

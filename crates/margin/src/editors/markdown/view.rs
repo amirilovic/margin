@@ -17,14 +17,16 @@ use gpui::{
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, Hsla,
     InteractiveElement, IntoElement, KeyBinding, ListAlignment, ListState, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
-    SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled, Subscription, TextRun,
-    UTF16Selection, UnderlineStyle, Window, actions, anchored, canvas, deferred, div, font, img,
-    list, point, prelude::FluentBuilder, px,
+    SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled, Subscription, Task,
+    TextRun, UTF16Selection, UnderlineStyle, Window, actions, anchored, canvas, deferred, div,
+    font, img, list, point, prelude::FluentBuilder, px,
 };
 use gpui_component::highlighter::SyntaxHighlighter;
 use gpui_component::input::{self, EditorState, InputEvent, InputState};
 use gpui_component::{Rope, Sizable as _};
 
+use super::diagram;
+use super::diagram_dialog::{DiagramDialog, DiagramDialogEvent};
 use super::doc::{Block, Doc, Field, Kind, Spot, Style, WrapKind};
 use super::edit::{self, Action, Caret, Edit, NewBlock};
 use super::field_text::{FieldColors, FieldText, Painted};
@@ -264,6 +266,20 @@ pub struct MarkdownView {
     /// Counts parses, so work that waited (the link bar, the Open panel) can tell the text
     /// changed under it.
     generation: u64,
+    /// Rendered Mermaid diagrams by source and theme.
+    diagrams: diagram::Cache<diagram::Outcome>,
+    /// The diagram block whose source shows below it for editing.
+    diagram_open: Option<usize>,
+    /// Each diagram block's last good drawing, shown while its source has an error.
+    diagram_last: HashMap<usize, diagram::Diagram>,
+    /// The render that waits for typing in the open diagram to pause.
+    diagram_wait: Option<(diagram::Key, Task<()>)>,
+    /// The list's width at the last layout, which diagrams scale down to.
+    list_width: Pixels,
+    /// An expanded diagram, over the window.
+    dialog: Option<(Entity<DiagramDialog>, Subscription)>,
+    /// Expand was pressed before the diagram's first drawing came; it opens then.
+    expand_pending: Option<usize>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -318,6 +334,13 @@ impl MarkdownView {
             bar: None,
             created: Some(created),
             generation: 0,
+            diagrams: diagram::Cache::new(64),
+            diagram_open: None,
+            diagram_last: HashMap::new(),
+            diagram_wait: None,
+            list_width: px(0.),
+            dialog: None,
+            expand_pending: None,
             _subscriptions: subscriptions,
         }
     }
@@ -380,6 +403,7 @@ impl MarkdownView {
             self.end_typing(cx);
         }
         self.sync_selection(cx);
+        self.settle_diagram();
         cx.notify();
     }
 
@@ -456,6 +480,16 @@ impl MarkdownView {
             self.anchor = self.head;
         }
         self.hint = spot;
+        // A caret that lands on a diagram whose source is hidden selects the whole block.
+        if !extend
+            && let Some(ix) = self.closed_diagram_at(self.head)
+            && let Some(block) = self.doc.blocks.get(ix)
+        {
+            self.anchor = block.range.start;
+            self.head = block.range.end;
+            self.hint = None;
+        }
+        self.settle_diagram();
         self.push_selection(cx);
         self.reveal_caret();
         self.check_slash();
@@ -503,6 +537,7 @@ impl MarkdownView {
         self.anchor = caret.saturating_sub(edit.select_back);
         self.hint = None;
         self.goal_x = None;
+        self.settle_diagram();
         self.push_selection(cx);
         self.reveal_caret();
         cx.notify();
@@ -727,6 +762,9 @@ impl MarkdownView {
     fn move_horizontal(&mut self, back: bool, extend: bool, word: bool, cx: &mut Context<Self>) {
         self.end_typing(cx);
         self.goal_x = None;
+        if !extend && self.leave_diagram(back, cx) {
+            return;
+        }
         let selection = self.selection();
         if !extend && !selection.is_empty() {
             let to = if back { selection.start } else { selection.end };
@@ -800,6 +838,9 @@ impl MarkdownView {
                 cx.notify();
                 return;
             }
+        }
+        if !extend && self.leave_diagram(up, cx) {
+            return;
         }
         let Some(caret) = self.caret() else { return };
         let Some(field) = self.doc.field(caret.spot).cloned() else {
@@ -1196,6 +1237,9 @@ impl MarkdownView {
             };
         }
         let (spot, range) = matches[*current].clone();
+        if self.is_diagram(spot.block) {
+            self.diagram_open = Some(spot.block);
+        }
         if let Some(f) = self.doc.field(spot) {
             let source = f.source_for(range);
             self.anchor = source.start;
@@ -1302,6 +1346,10 @@ impl MarkdownView {
             self.close_bar(window, cx);
             return;
         }
+        if let Some(ix) = self.diagram_open.take() {
+            self.select_block(ix, cx);
+            return;
+        }
         if self.anchor != self.head {
             self.anchor = self.head;
             self.push_selection(cx);
@@ -1349,6 +1397,7 @@ impl MarkdownView {
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.expand_pending = None;
         window.focus(&self.focus, cx);
         self.end_typing(cx);
         self.slash = None;
@@ -1635,8 +1684,28 @@ impl MarkdownView {
                 }
                 row.into_any_element()
             }
+            Kind::Code { .. } if self.is_diagram(ix) => {
+                self.render_diagram(ix, &block, focused, &t, window, cx)
+            }
             Kind::Code { fenced, lang } => {
-                self.render_code(ix, &block, *fenced, lang, focused, &t, cx)
+                let code = self.render_code(ix, &block, *fenced, lang, focused, &t, cx);
+                match self.unsupported_diagram(ix) {
+                    Some(kind) => div()
+                        .w_full()
+                        .child(code)
+                        .child(
+                            div()
+                                .pt(px(4.))
+                                .text_size(px(12.))
+                                .line_height(px(16.))
+                                .text_color(t.text_2)
+                                .child(format!(
+                                    "Margin can't draw {kind} diagrams, so this shows the code."
+                                )),
+                        )
+                        .into_any_element(),
+                    None => code,
+                }
             }
             Kind::Table { aligns, rows } => {
                 self.render_table(ix, &block, aligns, rows, focused, &t, cx)
@@ -1912,16 +1981,11 @@ impl MarkdownView {
                 })
                 .child(self.field_element(spot, &field, runs, focused, t))
         });
-        let bg = if t.is_dark() {
-            gpui::rgb(0x252527).into()
-        } else {
-            t.bg_panel
-        };
         div()
             .relative()
             .w_full()
             .rounded(px(8.))
-            .bg::<Hsla>(bg)
+            .bg(code_surface(t))
             .border_1()
             .border_color(t.border)
             .px(px(16.))
@@ -2110,6 +2174,575 @@ impl MarkdownView {
 
 /// Whether `head`, the text before the caret in its block, is a Markdown sign that a space
 /// turns into a block.
+/// Mermaid diagram blocks (Plan T17).
+impl MarkdownView {
+    /// Whether block `ix` shows as a diagram: a `mermaid` fence of a type merman draws, or the
+    /// one whose source is open, whatever its text says now.
+    fn is_diagram(&self, ix: usize) -> bool {
+        let Some(block) = self.doc.blocks.get(ix) else {
+            return false;
+        };
+        let Kind::Code { fenced: true, lang } = &block.kind else {
+            return false;
+        };
+        if !diagram::is_mermaid(lang) {
+            return false;
+        }
+        self.diagram_open == Some(ix)
+            || block
+                .code_field()
+                .and_then(|f| diagram::is_supported(&f.text))
+                .unwrap_or(false)
+    }
+
+    /// The diagram type of a `mermaid` block that merman here does not draw.
+    fn unsupported_diagram(&self, ix: usize) -> Option<String> {
+        let block = self.doc.blocks.get(ix)?;
+        let Kind::Code { fenced: true, lang } = &block.kind else {
+            return None;
+        };
+        if !diagram::is_mermaid(lang) {
+            return None;
+        }
+        let code = &block.code_field()?.text;
+        match diagram::is_supported(code) {
+            Some(false) => diagram::diagram_type(code).map(str::to_string),
+            _ => None,
+        }
+    }
+
+    /// The diagram block holding source `offset` whose source is hidden.
+    fn closed_diagram_at(&self, offset: usize) -> Option<usize> {
+        let ix = self.doc.block_at(offset)?;
+        let block = self.doc.blocks.get(ix)?;
+        (offset <= block.range.end && self.diagram_open != Some(ix) && self.is_diagram(ix))
+            .then_some(ix)
+    }
+
+    /// The source of the open diagram hides once the caret leaves its block. After an outside
+    /// change the open block follows the caret.
+    fn settle_diagram(&mut self) {
+        if self.diagram_open.is_none() {
+            return;
+        }
+        let head = self.head;
+        let open = self.doc.block_at(head).filter(|&ix| {
+            self.doc
+                .blocks
+                .get(ix)
+                .is_some_and(|b| b.range.start <= head && head <= b.range.end)
+        });
+        let still = open.filter(|&ix| {
+            self.diagram_open = Some(ix);
+            self.is_diagram(ix)
+        });
+        self.diagram_open = still;
+    }
+
+    /// Selects block `ix` whole, as a click on its diagram does.
+    fn select_block(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(range) = self.doc.blocks.get(ix).map(|b| b.range.clone()) else {
+            return;
+        };
+        self.end_typing(cx);
+        self.anchor = range.start;
+        self.head = range.end;
+        self.hint = None;
+        self.goal_x = None;
+        self.push_selection(cx);
+        cx.notify();
+    }
+
+    /// The closed diagram block the selection is exactly.
+    fn selected_diagram(&self) -> Option<usize> {
+        let selection = self.selection();
+        let ix = self.doc.block_at(selection.start)?;
+        let block = self.doc.blocks.get(ix)?;
+        (block.range == selection && self.diagram_open != Some(ix) && self.is_diagram(ix))
+            .then_some(ix)
+    }
+
+    /// With a diagram selected, the arrow keys move to the field before or after it.
+    fn leave_diagram(&mut self, back: bool, cx: &mut Context<Self>) -> bool {
+        let Some(ix) = self.selected_diagram() else {
+            return false;
+        };
+        let fields = self.doc.blocks.get(ix).map_or(0, |b| b.fields.len());
+        let edge = Spot {
+            block: ix,
+            field: if back { 0 } else { fields.saturating_sub(1) },
+        };
+        if let Some(next) = self.doc.step(edge, back)
+            && let Some(f) = self.doc.field(next)
+        {
+            let offset = if back { f.end() } else { f.start() };
+            self.set_head(offset, Some(next), false, cx);
+        }
+        true
+    }
+
+    /// Shows the source of diagram `ix` below it, with the caret at its start.
+    fn open_diagram(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(start) = self
+            .doc
+            .blocks
+            .get(ix)
+            .and_then(|b| b.code_field())
+            .map(|f| f.start())
+        else {
+            return;
+        };
+        window.focus(&self.focus, cx);
+        self.end_typing(cx);
+        self.slash = None;
+        self.diagram_open = Some(ix);
+        self.goal_x = None;
+        self.set_head(
+            start,
+            Some(Spot {
+                block: ix,
+                field: 1,
+            }),
+            false,
+            cx,
+        );
+    }
+
+    /// The expanded diagram's dialog.
+    pub fn diagram_dialog(&self) -> Option<&Entity<DiagramDialog>> {
+        self.dialog.as_ref().map(|(d, _)| d)
+    }
+
+    /// Expand: opens diagram `ix` in a large dialog with zoom and pan.
+    pub fn expand_diagram(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let drawing = match self.diagram_result(ix, cx) {
+            Some(diagram::Outcome::Drawn(d)) => Some(d),
+            _ => self.diagram_last.get(&ix).cloned(),
+        };
+        let Some(drawing) = drawing else {
+            self.expand_pending = Some(ix);
+            return;
+        };
+        self.expand_pending = None;
+        let title = self
+            .doc
+            .blocks
+            .get(ix)
+            .and_then(|b| b.code_field())
+            .and_then(|f| diagram::diagram_type(&f.text))
+            .map(diagram_title)
+            .unwrap_or("Diagram");
+        let dialog = cx.new(|cx| DiagramDialog::new(ix, drawing, title, cx));
+        let subscription = cx.subscribe_in(
+            &dialog,
+            window,
+            |this: &mut Self, _, event: &DiagramDialogEvent, window, cx| match event {
+                DiagramDialogEvent::Close => {
+                    this.dialog = None;
+                    window.focus(&this.focus, cx);
+                    cx.notify();
+                }
+            },
+        );
+        window.focus(&dialog.focus_handle(cx), cx);
+        self.dialog = Some((dialog, subscription));
+        cx.notify();
+    }
+
+    /// Gives the open dialog the drawing for its block's current source and theme.
+    fn refresh_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some((dialog, _)) = &self.dialog else {
+            return;
+        };
+        let dialog = dialog.clone();
+        let ix = dialog.read(cx).block;
+        let Some(code) = self
+            .doc
+            .blocks
+            .get(ix)
+            .and_then(|b| b.code_field())
+            .map(|f| f.text.clone())
+        else {
+            return;
+        };
+        let t = theme::tokens(cx).clone();
+        let theme = diagram::DiagramTheme::from_tokens(&t, code_surface(&t));
+        let key = diagram::Key {
+            source: code,
+            theme: theme.key(),
+        };
+        if let Some(diagram::Outcome::Drawn(d)) = self.diagram_outcome(key, theme, false, cx) {
+            dialog.update(cx, |dialog, cx| dialog.set_diagram(d, cx));
+        }
+    }
+
+    /// The diagram block whose code shows below it.
+    pub fn open_diagram_block(&self) -> Option<usize> {
+        self.diagram_open
+    }
+
+    /// What block `ix` drew for its current source in the current theme, if it is done.
+    pub fn diagram_result(&self, ix: usize, cx: &App) -> Option<diagram::Outcome> {
+        let code = self.doc.blocks.get(ix)?.code_field()?;
+        let t = theme::tokens(cx);
+        let key = diagram::Key {
+            source: code.text.clone(),
+            theme: diagram::DiagramTheme::from_tokens(t, code_surface(t)).key(),
+        };
+        match self.diagrams.get(&key)? {
+            diagram::Slot::Done(outcome) => Some(outcome.clone()),
+            diagram::Slot::Pending => None,
+        }
+    }
+
+    /// The Code button: shows the source, or hides it and selects the diagram.
+    pub fn toggle_diagram_code(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.diagram_open == Some(ix) {
+            self.diagram_open = None;
+            window.focus(&self.focus, cx);
+            self.select_block(ix, cx);
+        } else {
+            self.open_diagram(ix, window, cx);
+        }
+    }
+
+    fn click_diagram(
+        &mut self,
+        ix: usize,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.click_count >= 2 {
+            self.expand_diagram(ix, window, cx);
+            return;
+        }
+        window.focus(&self.focus, cx);
+        self.slash = None;
+        if self.diagram_open == Some(ix) {
+            return;
+        }
+        self.diagram_open = None;
+        self.select_block(ix, cx);
+    }
+
+    /// The rendered diagram for `key`, starting a render when there is none. `None` while one
+    /// runs. Typing in the open diagram renders once it pauses for [`diagram::DEBOUNCE`].
+    fn diagram_outcome(
+        &mut self,
+        key: diagram::Key,
+        theme: diagram::DiagramTheme,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<diagram::Outcome> {
+        match self.diagrams.get(&key) {
+            Some(diagram::Slot::Done(outcome)) => return Some(outcome.clone()),
+            Some(diagram::Slot::Pending) => return None,
+            None => {}
+        }
+        if !open {
+            self.start_diagram(key, theme, cx);
+            return None;
+        }
+        if self.diagram_wait.as_ref().is_some_and(|(k, _)| *k == key) {
+            return None;
+        }
+        let waiting = key.clone();
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(diagram::DEBOUNCE).await;
+            this.update(cx, |this, cx| this.start_diagram(waiting, theme, cx))
+                .ok();
+        });
+        self.diagram_wait = Some((key, task));
+        None
+    }
+
+    /// Renders a diagram off the main thread and stores it in the cache.
+    fn start_diagram(
+        &mut self,
+        key: diagram::Key,
+        theme: diagram::DiagramTheme,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.diagrams.begin(key.clone()) {
+            return;
+        }
+        let svg = cx.svg_renderer();
+        let source = key.source.clone();
+        let work = cx.background_spawn(async move {
+            let started = std::time::Instant::now();
+            let outcome = diagram::render(&source, &theme, &svg);
+            log::info!(
+                "markdown: rendered a {} diagram in {:.1} ms",
+                diagram::diagram_type(&source).unwrap_or("empty"),
+                started.elapsed().as_secs_f64() * 1000.
+            );
+            outcome
+        });
+        let limit = cx
+            .background_executor()
+            .timer(diagram::DEADLINE + std::time::Duration::from_millis(250));
+        cx.spawn(async move |this, cx| {
+            let outcome = match futures::future::select(work, limit).await {
+                futures::future::Either::Left((outcome, _)) => outcome,
+                futures::future::Either::Right(_) => diagram::Outcome::TooSlow,
+            };
+            this.update(cx, |this, cx| {
+                this.diagrams.finish(key, outcome);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn render_diagram(
+        &mut self,
+        ix: usize,
+        block: &Block,
+        focused: bool,
+        t: &Tokens,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let _ = window;
+        let code = block.fields.get(1).cloned().unwrap_or_default();
+        let theme = diagram::DiagramTheme::from_tokens(t, code_surface(t));
+        let open = self.diagram_open == Some(ix);
+        let key = diagram::Key {
+            source: code.text.clone(),
+            theme: theme.key(),
+        };
+        let outcome = self.diagram_outcome(key, theme, open, cx);
+        let last = self.diagram_last.get(&ix).cloned();
+        let (drawing, message) = match outcome {
+            Some(diagram::Outcome::Drawn(d)) => {
+                self.diagram_last.insert(ix, d.clone());
+                (Some(d), None)
+            }
+            Some(diagram::Outcome::Error(message)) => (last, Some(message)),
+            Some(diagram::Outcome::Unsupported(kind)) => {
+                (last, Some(format!("Margin can't draw {kind} diagrams.")))
+            }
+            Some(diagram::Outcome::TooSlow) => (
+                last,
+                Some("This diagram took longer than 2 seconds to draw.".to_string()),
+            ),
+            None => (last, None),
+        };
+
+        // Scaled down to the column, never up.
+        // The list's own bounds are borrowed while it lays out its items.
+        let viewport = self.list_width;
+        let column = if viewport > px(0.) {
+            viewport.min(PROSE_WIDTH)
+        } else {
+            PROSE_WIDTH
+        };
+        let inset = 20. + 24. * block.indent as f32 + 17. * block.quote as f32 + 34.;
+        let room = (column.as_f32() - inset).max(40.);
+        let selection = self.selection();
+        let selected = !open
+            && !selection.is_empty()
+            && selection.start < block.range.end.max(block.range.start + 1)
+            && selection.end > block.range.start;
+        let picture = match drawing {
+            Some(d) => {
+                let w = d.width.min(room);
+                let h = d.height * w / d.width;
+                div()
+                    .relative()
+                    .w(px(w))
+                    .h(px(h))
+                    .child(img(d.image.clone()).w(px(w)).h(px(h)))
+                    .when(selected, |this| {
+                        this.child(div().absolute().inset_0().rounded(px(4.)).bg(t.selection))
+                    })
+                    .into_any_element()
+            }
+            None => div()
+                .h(px(48.))
+                .flex()
+                .items_center()
+                .text_size(px(12.))
+                .text_color(t.text_3)
+                .when(selected, |this| this.bg(t.selection).rounded(px(4.)))
+                .child(if message.is_some() {
+                    "No diagram yet"
+                } else {
+                    "Drawing the diagram…"
+                })
+                .into_any_element(),
+        };
+        let picture = div()
+            .id(("md-diagram", ix))
+            .w_full()
+            .pt(px(14.))
+            .flex()
+            .justify_center()
+            .cursor_default()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.click_diagram(ix, event, window, cx);
+                }),
+            )
+            .child(picture);
+        let message = message.map(|m| {
+            div()
+                .pt(px(8.))
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .text_color(t.text_2)
+                .child(m)
+        });
+
+        // The label, editable as the fence's info string while the source shows, and Code.
+        let label: AnyElement = if open {
+            let field = block.fields.first().cloned().unwrap_or_default();
+            let ui = font(t.ui_font.clone());
+            let runs = Self::runs(&field, &ui, t.text_3, t);
+            let spot = Spot {
+                block: ix,
+                field: 0,
+            };
+            div()
+                .min_w(px(40.))
+                .border_b_1()
+                .border_color(t.border_strong)
+                .child(self.field_element(spot, &field, runs, focused, t))
+                .into_any_element()
+        } else {
+            div()
+                .child(
+                    block
+                        .fields
+                        .first()
+                        .map(|f| f.text.clone())
+                        .unwrap_or_default(),
+                )
+                .into_any_element()
+        };
+        let fill = t.fill;
+        let code_button = div()
+            .id(("md-diagram-code", ix))
+            .px(px(6.))
+            .h(px(18.))
+            .flex()
+            .items_center()
+            .rounded(px(4.))
+            .text_color(t.text_2)
+            .cursor_pointer()
+            .when(open, |this| this.bg(t.fill_strong))
+            .hover(move |s| s.bg(fill))
+            .child("Code")
+            .tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(if open {
+                    "Hide the code"
+                } else {
+                    "Edit the diagram's code"
+                })
+                .build(window, cx)
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.toggle_diagram_code(ix, window, cx);
+            }));
+        let expand_button = div()
+            .id(("md-diagram-expand", ix))
+            .px(px(6.))
+            .h(px(18.))
+            .flex()
+            .items_center()
+            .rounded(px(4.))
+            .text_color(t.text_2)
+            .cursor_pointer()
+            .hover(move |s| s.bg(fill))
+            .child("Expand")
+            .tooltip(|window, cx| {
+                gpui_component::tooltip::Tooltip::new("Open the diagram large, to zoom and pan")
+                    .build(window, cx)
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.expand_diagram(ix, window, cx);
+            }));
+        let header = div()
+            .absolute()
+            .top(px(6.))
+            .right(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .text_size(px(11.))
+            .line_height(px(14.))
+            .text_color(t.text_3)
+            .child(label)
+            .child(code_button)
+            .child(expand_button);
+
+        let source = open.then(|| {
+            let mono = font(t.mono_font.clone());
+            let runs = code_runs(&code.text, &[], &mono, t.text);
+            let spot = Spot {
+                block: ix,
+                field: 1,
+            };
+            div()
+                .mt(px(12.))
+                .pt(px(10.))
+                .border_t_1()
+                .border_color(t.border)
+                .text_size(t.code_size * (12.5 / 14.))
+                .line_height(t.code_line_height * (20. / 21.))
+                .child(self.field_element(spot, &code, runs, focused, t))
+        });
+        div()
+            .relative()
+            .w_full()
+            .rounded(px(8.))
+            .bg(code_surface(t))
+            .border_1()
+            .border_color(if selected { t.accent } else { t.border })
+            .px(px(16.))
+            .py(px(12.))
+            .child(picture)
+            .children(message)
+            .children(source)
+            .child(header)
+            .into_any_element()
+    }
+}
+
+/// The dialog title for a diagram type keyword.
+fn diagram_title(kind: &str) -> &'static str {
+    match kind {
+        "flowchart" | "flowchart-v2" | "graph" => "Flowchart",
+        "sequenceDiagram" => "Sequence diagram",
+        "classDiagram" | "classDiagram-v2" => "Class diagram",
+        "stateDiagram" | "stateDiagram-v2" => "State diagram",
+        "erDiagram" => "Entity relationship diagram",
+        "gantt" => "Gantt chart",
+        "pie" => "Pie chart",
+        "mindmap" => "Mind map",
+        "xychart" | "xychart-beta" => "Chart",
+        "block" | "block-beta" => "Block diagram",
+        "architecture" | "architecture-beta" => "Architecture diagram",
+        k if k.starts_with("C4") => "C4 diagram",
+        _ => "Diagram",
+    }
+}
+
+/// The background of a code block, which a diagram sits on too.
+fn code_surface(t: &Tokens) -> Hsla {
+    if t.is_dark() {
+        gpui::rgb(0x252527).into()
+    } else {
+        t.bg_panel
+    }
+}
+
 fn is_block_sign(head: &str) -> bool {
     let h = head.trim_start();
     (!h.is_empty() && h.len() <= 6 && h.chars().all(|c| c == '#'))
@@ -2282,7 +2915,7 @@ impl Focusable for MarkdownView {
 }
 
 impl Render for MarkdownView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::tokens(cx).clone();
         let entity = cx.entity();
         let focus = self.focus.clone();
@@ -2291,6 +2924,19 @@ impl Render for MarkdownView {
         let bar = self.render_bar(&t);
         self.painted.borrow_mut().clear();
         let first_frame = self.created.take();
+        self.list_width = self.list.viewport_bounds().size.width;
+        if let Some(ix) = self.expand_pending
+            && matches!(
+                self.diagram_result(ix, cx),
+                Some(diagram::Outcome::Drawn(_))
+            )
+        {
+            self.expand_diagram(ix, window, cx);
+        }
+        self.refresh_dialog(cx);
+        let dialog = self.dialog.as_ref().map(|(d, _)| {
+            deferred(anchored().position(point(px(0.), px(0.))).child(d.clone())).with_priority(3)
+        });
         if self.list.item_count() != self.doc.blocks.len() {
             self.list.reset(self.doc.blocks.len());
         }
@@ -2486,6 +3132,7 @@ impl Render for MarkdownView {
             )
             .children(bar)
             .children(slash)
+            .children(dialog)
     }
 }
 

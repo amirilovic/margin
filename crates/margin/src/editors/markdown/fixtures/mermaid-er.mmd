@@ -1,0 +1,41 @@
+erDiagram
+    sources ||--o{ sync_history : "has runs (cascade)"
+    sources |o--o{ documents : "provides (set null)"
+    documents ||--o{ chunks : "split into (cascade)"
+    embedding_jobs }o..|{ documents : "lists IDs in JSONB (no FK)"
+
+    sources {
+        varchar id PK
+        varchar name
+        varchar type
+        boolean enabled
+    }
+    sync_history {
+        serial id PK
+        varchar source_id FK
+        varchar status
+        varchar global_sync_run_id
+    }
+    documents {
+        varchar id PK
+        varchar connector_source_id FK "nullable"
+        varchar source_type "unique with source_id"
+        varchar source_id "external ID, not an FK"
+        varchar title
+    }
+    chunks {
+        varchar id PK
+        varchar document_id FK
+        integer chunk_index
+        vector embedding
+    }
+    embedding_jobs {
+        varchar id PK
+        jsonb document_ids "document IDs, no FK"
+        varchar status
+    }
+    config {
+        varchar key PK
+        text value
+        varchar type
+    }

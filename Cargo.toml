@@ -27,6 +27,8 @@ tempfile = "3"
 sha2 = "0.11"
 base64 = "0.23"
 pulldown-cmark = { version = "0.13", default-features = false }
+# Mermaid diagrams in Markdown (Plan T17): the 12 core diagram types, SVG only.
+merman = { version = "0.13.1", default-features = false, features = ["core-diagrams", "svg", "layout-shoal", "native-compact", "parity-svg"] }
 
 [workspace.lints.clippy]
 unwrap_used = "deny"
