@@ -46,6 +46,7 @@ This file is the source of truth for the first implementation round. Read it wit
 | T16 HTML editor: rendered page with an inspector, and source | `app/html` | 2 | now |
 | T17 Mermaid diagrams in Markdown | `app/mermaid` | 2 | now |
 | T19 Add and remove rows and columns in Markdown tables | `app/md-tables` | 2 | now, alongside T17 |
+| T20 Start screen with recent files, and a chat that points to agent settings | `app/start-screen` | 5 | now |
 
 Each task works in its own git worktree on its branch, commits there and reports to the coordinator. The coordinator reviews and merges into `main`. There is no remote.
 
@@ -704,3 +705,36 @@ Acceptance scenarios:
 - Given a table without outer pipes, when a column is added, then the new lines also have no outer pipes.
 
 Evidence: offscreen captures in light and dark of the hover bars and the context menu, byte-diff unit tests for every edit kind (with and without outer pipes, CRLF, escaped pipes), and a gpui test that adds a row through the view.
+
+---
+
+## T20 Start screen with recent files, and a chat that points to agent settings (step 5)
+
+Goal: the window with no tabs shows what the person most likely wants next: their recent files, findable by type and name, plus Open file and New file. Agent choice moves out of the start screen; a chat that has no usable agent says so and opens Settings › Chat.
+
+What exists: the start screen ("Welcome to Margin" in `crates/margin/src/workspace.rs`, around `render_welcome`) has two cards, "Open a file" (Open file, New file, a drop area) and "Default agent" (the detected agents with a radio choice and Other ACP agent). Recent files are kept in `MarginWindow::recent` (`note_recent`, at most 10, saved in the session, shown in File › Open Recent). Settings › Chat chooses the default agent and adds agents (T12). The ⌘N menu (`workspace/new_file.rs`) has the filter-as-you-type pattern to follow.
+
+Scope:
+
+1. Remove the "Default agent" card and the numbered steps from the start screen. Keep the logo, the title and one plain line under it. Remove the footer about switching agents.
+2. A row of two actions at the top: Open file (⌘O) and New file (⌘N), as today, with their key hints. New file opens the ⌘N menu.
+3. Below them, a Recent files list: one row per file with its type icon (the same badge as its tab), the file name, the folder in muted text with the home folder as `~`, and when it was last opened ("Today 14:20", "Yesterday", "3 Dec"). Click opens it in a tab. Missing files are left out. Keep up to 50 recent files (raise the limit from 10; File › Open Recent still shows the newest 10). Store the last-opened time with each entry, and read old session files that have only paths.
+4. Above the list: a search field "Filter by name" (matches the file name and folder, case-insensitive, as you type) and type chips built from the types in the list (for example All, Markdown, Code, Documents, Spreadsheets, Presentations, PDF, Images, HTML), only the ones present. One chip is active at a time; All is the default. ⌘F focuses the field when the start screen shows; arrows move through the list and Return opens the highlighted file. With no matches, one quiet line says so.
+5. With no recent files at all, the list area shows the drop area that is there today ("Or drop a file here"). Dropping a file anywhere on the start screen still opens it.
+6. Chat without an agent: when a file's chat opens and no agent can be used (none installed, or the chosen one is missing), the chat area shows one short message and a button "Set up a chat agent", which opens Settings › Chat. Once an agent becomes usable (installed, edited or added in Settings), the chat starts with it without reopening the file. With a usable agent, nothing changes.
+7. Light and dark, following DESIGN.md, at the window sizes the app supports (from the 720 × 480 minimum).
+
+Out of scope: pinned or favourite files, recent folders, and file previews.
+
+Acceptance scenarios:
+
+- Given 12 recent files of four types, when the window has no tabs, then the start screen shows Open file, New file, the filter field, the chips for those four types plus All, and the 12 files newest first, with no agent section.
+- Given the person types `plan` in the filter, then only files whose name or folder contains "plan" remain; choosing the Markdown chip narrows that to Markdown files.
+- Given the arrow keys and Return, then the highlighted file opens in a tab.
+- Given a recent file was deleted on disk, then it is not listed.
+- Given an old session file with recent paths and no times, when Margin starts, then those files are listed without times and nothing fails.
+- Given no recent files, then the drop area shows, and dropping a file opens it.
+- Given no agent is installed (test with an empty PATH and no agents.json), when a file opens, then its chat shows the set-up message and the button; clicking it opens Settings at Chat.
+- Given that chat, when an agent is added in Settings, then the chat starts with that agent.
+
+Evidence: offscreen captures in light and dark of the start screen with recent files, filtered by name, filtered by a chip, empty, and the chat without an agent; gpui tests for filtering, keyboard opening and the no-agent button.
