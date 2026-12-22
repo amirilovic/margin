@@ -25,6 +25,8 @@ use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 struct Spike {
+    /// The wry web view, when built through wry; owns the WKWebView.
+    _wry: Option<wry::WebView>,
     web: Retained<WKWebView>,
     native: NativeView,
     popover: bool,
@@ -73,13 +75,30 @@ fn main() {
             },
             move |window, cx| {
                 let mtm = MainThreadMarker::new().unwrap_or_else(|| unreachable!());
-                let config = unsafe { WKWebViewConfiguration::new(mtm) };
-                let web = unsafe {
-                    WKWebView::initWithFrame_configuration(
-                        WKWebView::alloc(mtm),
-                        NSRect::new(NSPoint::new(0., 0.), NSSize::new(10., 10.)),
-                        &config,
-                    )
+                let (wry_view, web) = if std::env::var_os("WRY").is_some() {
+                    use wry::WebViewExtMacOS as _;
+                    let built = wry::WebViewBuilder::new()
+                        .with_ipc_handler(|req| println!("ipc: {}", req.body()))
+                        .with_navigation_handler(|url| { println!("navigate: {url}"); true })
+                        .with_initialization_script("window.ipc.postMessage('init script ran')")
+                        .build_as_child(&*window);
+                    let wv = match built {
+                        Ok(wv) => wv,
+                        Err(err) => { eprintln!("wry failed: {err}"); std::process::exit(1) }
+                    };
+                    let web: Retained<WKWebView> = Retained::into_super(wv.webview());
+                    println!("built with wry");
+                    (Some(wv), web)
+                } else {
+                    let config = unsafe { WKWebViewConfiguration::new(mtm) };
+                    let web = unsafe {
+                        WKWebView::initWithFrame_configuration(
+                            WKWebView::alloc(mtm),
+                            NSRect::new(NSPoint::new(0., 0.), NSSize::new(10., 10.)),
+                            &config,
+                        )
+                    };
+                    (None, web)
                 };
                 let url = NSURL::fileURLWithPath(&NSString::from_str(&page2.to_string_lossy()));
                 let dir = page2.parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
@@ -93,7 +112,7 @@ fn main() {
                         std::process::exit(1);
                     }
                 };
-                cx.new(|_| Spike { web, native, popover: false })
+                cx.new(|_| Spike { _wry: wry_view, web, native, popover: false })
             },
         );
         cx.spawn(async move |cx| {
