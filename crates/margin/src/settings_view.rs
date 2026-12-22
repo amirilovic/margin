@@ -217,7 +217,8 @@ impl SettingsDialog {
             .unwrap_or_default()
     }
 
-    /// Opens the Add agent sheet, or the Edit agent sheet for custom agent `editing`.
+    /// Opens the Add agent sheet, or the Edit agent sheet for agent `editing`. Saving an edit of
+    /// a built-in agent writes an `agents.json` entry with its id, which replaces it.
     pub fn open_sheet(
         &mut self,
         editing: Option<String>,
@@ -239,7 +240,34 @@ impl SettingsDialog {
                     .collect::<Vec<_>>()
                     .join("\n"),
             ),
-            None => Default::default(),
+            // A built-in agent: its current command, which the saved entry then replaces.
+            None => editing
+                .as_ref()
+                .and_then(|id| {
+                    AgentHub::global(cx)?
+                        .detected()
+                        .iter()
+                        .find(|a| &a.spec.id == id)
+                        .cloned()
+                })
+                .map(|agent| {
+                    let (command, args) = match &agent.launch {
+                        Some(l) => (l.program.display().to_string(), l.args.clone()),
+                        None => agent
+                            .spec
+                            .launches
+                            .first()
+                            .map(|l| (l.command.clone(), l.args.clone()))
+                            .unwrap_or_default(),
+                    };
+                    (
+                        agent.spec.name,
+                        command,
+                        shell_words::join(&args),
+                        String::new(),
+                    )
+                })
+                .unwrap_or_default(),
         };
         let input =
             |value: String, placeholder: &'static str, window: &mut Window, cx: &mut App| {
@@ -450,7 +478,14 @@ impl SettingsDialog {
             CustomAgent::save(&path, &agents)
         });
         let removed = id.to_string();
+        // Resetting a built-in agent keeps it, so it stays the default if it was.
+        let builtin = margin_agent::registry::builtin_agents()
+            .iter()
+            .any(|a| a.id == id);
         settings::update(cx, |s| {
+            if builtin {
+                return;
+            }
             if s.default_agent.as_ref() == Some(&removed) {
                 s.default_agent = None;
                 s.default_model = None;
@@ -675,6 +710,9 @@ impl SettingsDialog {
             .flex_none()
             .h_full()
             .bg(t.bg_panel)
+            // Children are clipped to a rectangle, not to the dialog's rounded corners.
+            .rounded_tl(px(11.))
+            .rounded_bl(px(11.))
             .border_r_1()
             .border_color(t.border)
             .p(px(8.))
@@ -1233,30 +1271,56 @@ impl SettingsDialog {
     ) -> AnyElement {
         let badge = badge_for(&agent.id);
         let id = agent.id.clone();
+        let builtin = margin_agent::registry::builtin_agents()
+            .iter()
+            .any(|a| a.id == agent.id);
+        let edit_id = id.clone();
+        let edit = icon_button(
+            ("agent-edit", ix),
+            crate::assets::PENCIL,
+            "Edit the command",
+            t.text_2,
+            t,
+        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.open_sheet(Some(edit_id.clone()), window, cx)
+        }))
+        .into_any_element();
         let actions: Vec<AnyElement> = if agent.custom {
-            let edit_id = id.clone();
             let remove_id = id.clone();
+            let (icon, tip, color) = if builtin {
+                (
+                    crate::assets::ROTATE_CCW,
+                    "Reset to the default command",
+                    t.text_2,
+                )
+            } else {
+                (crate::assets::TRASH, "Remove", t.danger)
+            };
             vec![
-                ghost_button(("agent-edit", ix), "Edit", t.text_2, t)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_sheet(Some(edit_id.clone()), window, cx)
-                    }))
-                    .into_any_element(),
-                ghost_button(("agent-remove", ix), "Remove", t.danger, t)
+                edit,
+                icon_button(("agent-remove", ix), icon, tip, color, t)
                     .on_click(cx.listener(move |this, _, _, cx| this.remove_agent(&remove_id, cx)))
                     .into_any_element(),
             ]
         } else {
             let hidden = agent.hidden;
-            vec![
-                ghost_button(
-                    ("agent-hide", ix),
-                    if hidden { "Show" } else { "Hide" },
-                    t.text_2,
-                    t,
+            let (icon, tip) = if hidden {
+                (
+                    crate::assets::EYE_OFF,
+                    "Hidden from the agent picker. Click to show",
                 )
-                .on_click(cx.listener(move |this, _, _, cx| this.set_hidden(&id, !hidden, cx)))
-                .into_any_element(),
+            } else {
+                (
+                    crate::assets::EYE,
+                    "Shown in the agent picker. Click to hide",
+                )
+            };
+            vec![
+                edit,
+                icon_button(("agent-hide", ix), icon, tip, t.text_2, t)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_hidden(&id, !hidden, cx)))
+                    .into_any_element(),
             ]
         };
         div()
@@ -1289,7 +1353,7 @@ impl SettingsDialog {
                                     .gap(px(6.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(agent.name.clone())
-                                    .when(agent.custom, |this| {
+                                    .when(agent.custom && !builtin, |this| {
                                         this.child(
                                             div()
                                                 .px(px(6.))
@@ -1315,17 +1379,24 @@ impl SettingsDialog {
                                     .child(agent.command.clone()),
                             ),
                     )
-                    .child(
+                    .child({
+                        let (icon, tip, color) = if agent.installed {
+                            (crate::assets::CIRCLE_CHECK, "Installed", t.ok)
+                        } else {
+                            (crate::assets::CIRCLE_DASHED, "Not installed", t.text_3)
+                        };
                         div()
+                            .id(("agent-installed", ix))
                             .flex_none()
-                            .text_size(px(12.))
-                            .text_color(if agent.installed { t.ok } else { t.text_3 })
-                            .child(if agent.installed {
-                                "Installed"
-                            } else {
-                                "Not installed"
-                            }),
-                    ),
+                            .size(px(22.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(gpui::svg().path(icon).size(px(15.)).text_color(color))
+                            .tooltip(move |window, cx| {
+                                gpui_component::tooltip::Tooltip::new(tip).build(window, cx)
+                            })
+                    }),
             )
             .child(div().flex().flex_none().gap(px(2.)).children(actions))
             .into_any_element()
@@ -1408,7 +1479,7 @@ impl SettingsDialog {
                     .justify_end()
                     .gap(px(8.))
                     .child(
-                        small_button("sheet-cancel", "Cancel", !checking, t).when(
+                        secondary_button("sheet-cancel", "Cancel", !checking, t).when(
                             !checking,
                             |this| {
                                 this.on_click(cx.listener(|this, _, _, cx| {
@@ -1556,6 +1627,19 @@ fn small_button(
         .child(label)
 }
 
+/// [`small_button`] at [`primary_button`]'s size, for the button beside it.
+fn secondary_button(
+    id: &'static str,
+    label: &'static str,
+    enabled: bool,
+    t: &Tokens,
+) -> gpui::Stateful<gpui::Div> {
+    small_button(id, label, enabled, t)
+        .h(px(26.))
+        .px(px(10.))
+        .text_size(px(12.5))
+}
+
 fn primary_button(
     id: &'static str,
     label: &'static str,
@@ -1578,24 +1662,25 @@ fn primary_button(
         .child(label)
 }
 
-fn ghost_button(
+/// A square button that shows only an icon, with a tooltip saying what it does.
+fn icon_button(
     id: (&'static str, usize),
-    label: &'static str,
+    icon: &'static str,
+    tip: &'static str,
     color: Hsla,
     t: &Tokens,
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
-        .h(px(22.))
-        .px(px(8.))
+        .size(px(22.))
         .flex()
         .items_center()
+        .justify_center()
         .rounded(px(6.))
-        .text_size(px(12.))
-        .text_color(color)
         .cursor_pointer()
         .hover(|s| s.bg(t.fill))
-        .child(label)
+        .child(gpui::svg().path(icon).size(px(15.)).text_color(color))
+        .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip).build(window, cx))
 }
 
 fn dropdown_button(
