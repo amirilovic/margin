@@ -36,7 +36,12 @@ pub enum Command {
     SetModel(String),
     /// Hand the chat to another agent: the transcript stays, the next prompt
     /// starts a new session.
-    SwitchAgent { agent: String, name: String },
+    /// `mark` saves the "Switched to" line, for a switch mid-chat.
+    SwitchAgent {
+        agent: String,
+        name: String,
+        mark: bool,
+    },
     /// Undo a history entry, or the newest undoable one.
     Undo(Option<String>),
     /// Put back the version the file had when it was opened.
@@ -177,11 +182,11 @@ pub async fn run(
                 }
                 _ => wanted_model = Some(model),
             },
-            Command::SwitchAgent { agent, name } => {
+            Command::SwitchAgent { agent, name, mark } => {
                 chat = None;
                 wanted_model = None;
-                let notice = super::switched_text(&name);
-                if let Err(err) = save_agent_choice(&options, &path, &agent, &notice) {
+                let notice = mark.then(|| super::switched_text(&name));
+                if let Err(err) = save_agent_choice(&options, &path, &agent, notice.as_deref()) {
                     log::warn!("cannot save the agent choice: {err:#}");
                 }
                 send(Update::Switched);
@@ -232,15 +237,17 @@ fn save_agent_choice(
     options: &FileChatOptions,
     path: &std::path::Path,
     agent: &str,
-    notice: &str,
+    notice: Option<&str>,
 ) -> anyhow::Result<()> {
     let path = margin_agent::policy::canonical(path);
     let store = ChatStore::new(&options.data);
     let mut record = store.load(&path)?.unwrap_or_else(|| ChatRecord::new(&path));
     record.agent = Some(agent.to_string());
     record.session_id = None;
-    record.apply(&SessionEvent::Notice {
-        text: notice.to_string(),
-    });
+    if let Some(notice) = notice {
+        record.apply(&SessionEvent::Notice {
+            text: notice.to_string(),
+        });
+    }
     store.save(&record)
 }

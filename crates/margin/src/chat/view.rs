@@ -480,6 +480,12 @@ impl Render for ChatPanel {
             if matches!(self.items[ix], ChatItem::Tool { .. }) {
                 let end = group_end(&self.items, ix);
                 rows.push(self.render_tool_group(ix, end, &t, cx));
+                // Thoughts and plan updates between the calls show after the group.
+                for (n, item) in self.items[ix..end].iter().enumerate() {
+                    if !matches!(item, ChatItem::Tool { .. }) {
+                        rows.push(self.render_item(ix + n, item, &t, cx));
+                    }
+                }
                 ix = end;
             } else {
                 rows.push(self.render_item(ix, &self.items[ix], &t, cx));

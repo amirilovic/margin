@@ -11,6 +11,8 @@ mod picker;
 mod tools;
 mod view;
 
+pub use tools::CallClass;
+
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -98,6 +100,8 @@ pub enum ChatItem {
         title: String,
         /// The ACP tool kind: `search`, `read`, `edit`, `execute`, `fetch`, `think`, `other`.
         kind: String,
+        /// What the call did, from its kind, title and input; kept up to date with them.
+        class: CallClass,
         status: ToolStatus,
         input: Option<String>,
         output: Option<String>,
@@ -653,6 +657,7 @@ impl ChatPanel {
                 input,
                 output,
             } => self.items.push(ChatItem::Tool {
+                class: tools::classify(&kind, &title, input.as_deref()),
                 id,
                 title,
                 kind,
@@ -677,6 +682,7 @@ impl ChatPanel {
                         kind: item_kind,
                         input: item_input,
                         output: item_output,
+                        class: item_class,
                         ..
                     } = item
                         && *item_id == id
@@ -696,6 +702,8 @@ impl ChatPanel {
                         if output.is_some() {
                             *item_output = output;
                         }
+                        *item_class =
+                            tools::classify(item_kind, item_title, item_input.as_deref());
                         break;
                     }
                 }
@@ -1210,6 +1218,7 @@ fn items_from_transcript(items: &[TranscriptItem], history: Option<&History>) ->
                 input,
                 output,
             } => ChatItem::Tool {
+                class: tools::classify(kind, title, input.as_deref()),
                 id: id.clone(),
                 title: title.clone(),
                 kind: kind.clone(),

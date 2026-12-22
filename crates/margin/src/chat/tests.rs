@@ -332,6 +332,29 @@ fn selection_becomes_a_chip_and_goes_with_the_prompt(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn switching_before_the_first_message_adds_no_line(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    let (view, cx) = open_window(cx, &f.home, vec![md]);
+    let chat = chat(&view, cx);
+    cx.update(|window, cx| {
+        chat.update(cx, |chat, cx| {
+            chat.toggle_picker(window, cx);
+            chat.pick_agent("fake2", cx);
+            chat.apply_picker(window, cx);
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        chat.read_with(cx, |chat, _| chat.agent().map(str::to_string))
+            .as_deref(),
+        Some("fake2")
+    );
+    assert!(chat.read_with(cx, |chat, _| chat.items().is_empty()));
+}
+
+#[gpui::test]
 fn picker_switches_the_agent_and_sets_the_default(cx: &mut TestAppContext) {
     let f = Fixture::new();
     init(cx, &f.home);

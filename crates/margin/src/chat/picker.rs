@@ -100,15 +100,24 @@ impl ChatPanel {
                 self.close_picker(window, cx);
                 return;
             }
+            // The line marks a switch mid-chat; a chat with no message yet keeps its
+            // empty state.
+            let mark = self
+                .items
+                .iter()
+                .any(|i| matches!(i, super::ChatItem::User { .. }));
             if let Some(commands) = &self.commands {
                 let _ = commands.send(Command::SwitchAgent {
                     agent: agent.clone(),
                     name: chosen.spec.name.clone(),
+                    mark,
                 });
             }
-            self.items.push(super::ChatItem::Switched {
-                text: super::switched_text(&chosen.spec.name),
-            });
+            if mark {
+                self.items.push(super::ChatItem::Switched {
+                    text: super::switched_text(&chosen.spec.name),
+                });
+            }
             self.agent = Some(agent.clone());
             self.canceller = None;
             self.models = AgentHub::global(cx).and_then(|h| h.models_for(&agent).cloned());

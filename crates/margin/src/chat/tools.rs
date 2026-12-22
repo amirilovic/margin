@@ -185,12 +185,35 @@ pub fn working_dots(id: &str, color: Hsla) -> AnyElement {
         .into_any_element()
 }
 
-/// The consecutive tool calls starting at `start`: the index after the last one.
+/// The tool group starting at `start`: the index after its last call. Thoughts and
+/// plan updates between two calls stay inside the group (the transcript draws them
+/// after the group's row); anything else, such as the agent's text, ends it.
 pub fn group_end(items: &[ChatItem], start: usize) -> usize {
-    items[start..]
-        .iter()
-        .position(|item| !matches!(item, ChatItem::Tool { .. }))
-        .map_or(items.len(), |n| start + n)
+    let mut end = start;
+    for (n, item) in items.iter().enumerate().skip(start) {
+        match item {
+            ChatItem::Tool { .. } => end = n + 1,
+            ChatItem::Thought { .. } | ChatItem::Plan { .. } => {}
+            _ => break,
+        }
+    }
+    end
+}
+
+/// Every tool group as `start..end`, in order.
+pub fn tool_groups(items: &[ChatItem]) -> Vec<std::ops::Range<usize>> {
+    let mut groups = Vec::new();
+    let mut ix = 0;
+    while ix < items.len() {
+        if matches!(items[ix], ChatItem::Tool { .. }) {
+            let end = group_end(items, ix);
+            groups.push(ix..end);
+            ix = end;
+        } else {
+            ix += 1;
+        }
+    }
+    groups
 }
 
 /// One call of a group, as the group draws it.
@@ -254,13 +277,9 @@ impl ChatPanel {
             Some(ChatItem::Agent { .. }) => self
                 .last_text_at
                 .is_none_or(|at| at.elapsed() >= TEXT_QUIET),
-            Some(ChatItem::Tool { .. }) => {
-                let start = self.items[..self.items.len() - 1]
-                    .iter()
-                    .rposition(|item| !matches!(item, ChatItem::Tool { .. }))
-                    .map_or(0, |n| n + 1);
-                !self.group_running(start, self.items.len())
-            }
+            Some(ChatItem::Tool { .. }) => self
+                .last_tool_group()
+                .is_none_or(|start| !self.group_running(start, self.items.len())),
             Some(ChatItem::Permission {
                 state: PermissionState::Pending(_),
                 ..
@@ -269,37 +288,29 @@ impl ChatPanel {
         }
     }
 
+    /// The first index of the newest tool group.
+    pub fn last_tool_group(&self) -> Option<usize> {
+        tool_groups(&self.items).last().map(|group| group.start)
+    }
+
     /// Each tool group's first index and its row text, such as
     /// "Searched the web · 1 failed", for tests.
     #[cfg(test)]
     pub fn tool_group_rows(&self, cx: &App) -> Vec<(usize, String)> {
         let mut rows = Vec::new();
-        let mut ix = 0;
-        while ix < self.items.len() {
-            if !matches!(self.items[ix], ChatItem::Tool { .. }) {
-                ix += 1;
-                continue;
-            }
-            let end = group_end(&self.items, ix);
+        for group in tool_groups(&self.items) {
+            let ix = group.start;
             let mut classes = Vec::new();
             let mut failed = 0;
-            for item in &self.items[ix..end] {
-                if let ChatItem::Tool {
-                    kind,
-                    title,
-                    input,
-                    status,
-                    ..
-                } = item
-                {
-                    classes.push(classify(kind, title, input.as_deref()));
+            for item in &self.items[group] {
+                if let ChatItem::Tool { class, status, .. } = item {
+                    classes.push(*class);
                     failed += usize::from(*status == ToolStatus::Failed);
                 }
             }
             let text =
                 summary(&classes, &self.edit_noun(cx)) + &failed_suffix(failed).unwrap_or_default();
             rows.push((ix, text));
-            ix = end;
         }
         rows
     }
@@ -324,7 +335,7 @@ impl ChatPanel {
             .filter_map(|(n, item)| match item {
                 ChatItem::Tool {
                     title,
-                    kind,
+                    class,
                     status,
                     input,
                     output,
@@ -332,7 +343,7 @@ impl ChatPanel {
                     ..
                 } => Some(Call {
                     ix: start + n,
-                    class: classify(kind, title, input.as_deref()),
+                    class: *class,
                     title,
                     status: *status,
                     input,
@@ -440,7 +451,7 @@ impl ChatPanel {
                                 .when(n > 0, |this| this.border_t_1().border_color(t.border))
                                 .child(row)
                                 .when(open, |this| {
-                                    this.child(call_details(input, output, status, t))
+                                    this.child(call_details(input, output, status, running, t))
                                 })
                         })),
                 )
@@ -464,8 +475,11 @@ fn call_details(
     input: &Option<String>,
     output: &Option<String>,
     status: ToolStatus,
+    group_running: bool,
     t: &Tokens,
 ) -> AnyElement {
+    // A call a stopped turn left open is not running any more.
+    let running = group_running && is_running(status);
     let block = |label: &'static str, text: String, color: Hsla| {
         div()
             .flex()
@@ -487,7 +501,7 @@ fn call_details(
     };
     let output_text = match (output, status) {
         (Some(text), _) => Some(clip_lines(text)),
-        (None, s) if is_running(s) => Some("Running…".into()),
+        (None, _) if running => Some("Running…".into()),
         (None, _) => None,
     };
     let output_color = if status == ToolStatus::Failed {
@@ -507,17 +521,14 @@ fn call_details(
         .when_some(output_text, |this, text| {
             this.child(block("Output", text, output_color))
         })
-        .when(
-            input.is_none() && output.is_none() && !is_running(status),
-            |this| {
-                this.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(t.text_3)
-                        .child("The agent sent no input or output for this call."),
-                )
-            },
-        )
+        .when(input.is_none() && output.is_none() && !running, |this| {
+            this.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(t.text_3)
+                    .child("The agent sent no input or output for this call."),
+            )
+        })
         .into_any_element()
 }
 
@@ -604,6 +615,40 @@ mod tests {
         assert_eq!(row_title(Fetch, "Fetch https://x.org"), "https://x.org");
         assert_eq!(row_title(Execute, "cargo test"), "cargo test");
         assert_eq!(row_title(Edit, "mcp__margin__insert_text"), "Insert text");
+    }
+
+    fn call(title: &str) -> ChatItem {
+        ChatItem::Tool {
+            id: title.into(),
+            title: title.into(),
+            kind: "fetch".into(),
+            class: CallClass::WebSearch,
+            status: ToolStatus::Completed,
+            input: None,
+            output: None,
+            open: false,
+        }
+    }
+
+    fn thought() -> ChatItem {
+        ChatItem::Thought {
+            text: "Thinking".into(),
+            open: false,
+        }
+    }
+
+    #[test]
+    fn thoughts_between_calls_stay_in_the_group_and_text_splits_it() {
+        let items = vec![
+            call("a"),
+            thought(),
+            call("b"),
+            thought(),
+            ChatItem::Agent { text: "So".into() },
+            call("c"),
+        ];
+        // The thought after the last call is not part of the group.
+        assert_eq!(tool_groups(&items), [0..3, 5..6]);
     }
 
     #[test]

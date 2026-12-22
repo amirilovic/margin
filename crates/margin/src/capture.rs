@@ -187,17 +187,9 @@ async fn run(
                         .flatten();
                     if let Some(chat) = chat {
                         chat.update(cx, |chat, cx| {
-                            let is_tool = |i: &crate::chat::ChatItem| {
-                                matches!(i, crate::chat::ChatItem::Tool { .. })
-                            };
-                            let items = chat.items();
-                            let Some(last) = items.iter().rposition(is_tool) else {
+                            let Some(start) = chat.last_tool_group() else {
                                 return;
                             };
-                            let start = items[..last]
-                                .iter()
-                                .rposition(|i| !is_tool(i))
-                                .map_or(0, |n| n + 1);
                             match toggle_call {
                                 Some(n) => chat.toggle_tool_call(start + n, cx),
                                 None => chat.toggle_tool_group(start, cx),
