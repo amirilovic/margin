@@ -354,6 +354,12 @@ impl ExtensionView {
         self.dirty
     }
 
+    /// Takes the view as running without a process, so saves can be requested. For tests.
+    #[cfg(test)]
+    pub(crate) fn set_running_for_tests(&mut self) {
+        self.status = Status::Running;
+    }
+
     pub fn selection(&self) -> Option<&Selection> {
         self.selection.as_ref()
     }

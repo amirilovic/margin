@@ -20,12 +20,14 @@ use crate::editors::TextDocument;
 use crate::theme;
 use crate::workspace::{self, MarginWindow, Save};
 
-/// The folder of the test binary's ancestors that holds `name`: cargo puts
-/// workspace binaries in `target/debug`, while this test may run from deeper
-/// inside `target`.
+/// The workspace's `target/debug/<name>`, where cargo puts workspace binaries, or else the
+/// folder of the test binary's ancestors that holds `name`. The test binary may live in a build
+/// directory shared with other checkouts, whose binaries are not this checkout's.
 fn find_bin(name: &str) -> Option<PathBuf> {
+    let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug");
     let exe = std::env::current_exe().ok()?;
-    exe.ancestors()
+    std::iter::once(own.as_path())
+        .chain(exe.ancestors())
         .map(|dir| dir.join(name))
         .find(|candidate| candidate.is_file())
 }
@@ -1578,4 +1580,80 @@ fn a_chat_without_an_agent_points_to_settings_and_starts_once_one_is_added(
     send(&chat, "hello", cx);
     wait_idle(&chat, cx);
     assert!(!agent_text(&chat, cx).is_empty());
+}
+
+#[gpui::test]
+fn an_untitled_tab_has_a_chat_that_follows_it_on_the_first_save(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let (view, cx) = open_window(cx, &f.home, vec![]);
+    let markdown = cx.update(|_, cx| {
+        workspace::new_file_types(cx)
+            .into_iter()
+            .find(|k| k.extension == "md")
+            .unwrap()
+    });
+    view.update_in(cx, |this, window, cx| {
+        this.choose_new_file_type(markdown, window, cx)
+    });
+    cx.run_until_parked();
+    let draft_dir = view.read_with(cx, |this, _| this.tab_draft_dir(0)).unwrap();
+    let draft = canonical(&draft_dir.join("Untitled.md"));
+
+    // The agent works in the draft's folder and edits the text as usual.
+    let chat = chat(&view, cx);
+    send(&chat, "where are you", cx);
+    wait_idle(&chat, cx);
+    let cwd = canonical(&draft_dir);
+    assert!(
+        agent_text(&chat, cx).contains(&format!("Working in {}.", cwd.display())),
+        "{:?}",
+        chat.read_with(cx, |chat, _| format!("{:?}", chat.items()))
+    );
+    // The person typed some notes first.
+    let editor = view
+        .read_with(cx, |this, _| this.active_text_editor())
+        .unwrap();
+    cx.update(|window, cx| {
+        let state = editor.read(cx).state().clone();
+        state.update(cx, |state, cx| state.insert(NOTES, window, cx));
+    });
+    cx.run_until_parked();
+    send(&chat, "add a summary heading", cx);
+    wait_idle(&chat, cx);
+    let text = editor_text(&view, cx);
+    assert!(text.contains("## Summary"), "{text}");
+    // The turn's save went to the draft, and the tab is still untitled.
+    assert_eq!(std::fs::read_to_string(&draft).unwrap(), text);
+    assert!(view.read_with(cx, |this, _| this.tab_untitled(0)));
+
+    // The first save moves the text, the transcript and the history.
+    let target = f.dir.path().join("summary.md");
+    let task = view.update_in(cx, |this, window, cx| {
+        this.save_active_untitled_to(Some(f.dir.path().join("summary")), window, cx)
+    });
+    wait_for(cx, "the save", |_| task.is_ready());
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), text);
+    assert!(!draft_dir.exists());
+    assert!(view.read_with(cx, |this, _| !this.tab_untitled(0)));
+    let data = margin_agent::DataDir::new(&f.home);
+    let target = canonical(&target);
+    let record = ChatStore::new(&data).load(&target).unwrap().unwrap();
+    assert!(format!("{:?}", record.items).contains("add a summary heading"));
+    assert!(ChatStore::new(&data).load(&draft).unwrap().is_none());
+    assert_eq!(History::open(&data, &target).unwrap().entries().len(), 1);
+    assert!(History::open(&data, &draft).unwrap().entries().is_empty());
+    let items = chat.read_with(cx, |chat, _| format!("{:?}", chat.items()));
+    assert!(items.contains("Added a summary heading."), "{items}");
+
+    // The agent works in the new folder from its next turn.
+    send(&chat, "where are you", cx);
+    wait_idle(&chat, cx);
+    let folder = canonical(f.dir.path());
+    assert!(
+        agent_text(&chat, cx).contains(&format!("Working in {}.", folder.display())),
+        "{}",
+        agent_text(&chat, cx)
+    );
 }
