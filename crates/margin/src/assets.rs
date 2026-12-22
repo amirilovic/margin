@@ -107,6 +107,42 @@ const FILES: [(&str, &str); 15] = [
     ),
 ];
 
+/// The agents' logos (see `assets/agents/README.md`), by the paths `agents::badge_for` names.
+const AGENT_LOGOS: [(&str, &str); 8] = [
+    (
+        "icons/agents/claude-code.svg",
+        include_str!("../assets/agents/claude-code.svg"),
+    ),
+    (
+        "icons/agents/codex.svg",
+        include_str!("../assets/agents/codex.svg"),
+    ),
+    (
+        "icons/agents/gemini.svg",
+        include_str!("../assets/agents/gemini.svg"),
+    ),
+    (
+        "icons/agents/opencode.svg",
+        include_str!("../assets/agents/opencode.svg"),
+    ),
+    (
+        "icons/agents/goose.svg",
+        include_str!("../assets/agents/goose.svg"),
+    ),
+    (
+        "icons/agents/copilot.svg",
+        include_str!("../assets/agents/copilot.svg"),
+    ),
+    (
+        "icons/agents/hermes.svg",
+        include_str!("../assets/agents/hermes.svg"),
+    ),
+    (
+        "icons/agents/openclaw.svg",
+        include_str!("../assets/agents/openclaw.svg"),
+    ),
+];
+
 /// Margin's built-in assets.
 pub struct Assets;
 
@@ -115,6 +151,7 @@ impl AssetSource for Assets {
         Ok(FILES
             .iter()
             .chain(crate::preview::ICONS.iter())
+            .chain(AGENT_LOGOS.iter())
             .find(|(name, _)| *name == path)
             .map(|(_, svg)| Cow::Borrowed(svg.as_bytes())))
     }
@@ -123,6 +160,7 @@ impl AssetSource for Assets {
         Ok(FILES
             .iter()
             .chain(crate::preview::ICONS.iter())
+            .chain(AGENT_LOGOS.iter())
             .filter(|(name, _)| name.starts_with(path))
             .map(|(name, _)| SharedString::from(*name))
             .collect())

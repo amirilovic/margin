@@ -273,20 +273,21 @@ fn load_registry(data: &DataDir) -> Registry {
 
 /// The small tile that stands for an agent in the chat and the picker.
 pub struct AgentBadge {
+    /// The agent's logo as an asset path ending in `.svg`, or a letter for an agent without one.
     pub glyph: &'static str,
     pub color: Hsla,
 }
 
 pub fn badge_for(agent: &str) -> AgentBadge {
     let (glyph, color) = match agent {
-        "claude-code" => ("✻", 0xd97757),
-        "codex" => ("◎", 0x1c1c1e),
-        "opencode" => ("▢", 0x3a3a3c),
-        "gemini" => ("✦", 0x7b6cf6),
-        "goose" => ("G", 0x2f6fde),
-        "copilot" => ("◉", 0x24292f),
-        "hermes" => ("H", 0x8a5a2b),
-        "openclaw" => ("✣", 0xe5484d),
+        "claude-code" => ("icons/agents/claude-code.svg", 0xd97757),
+        "codex" => ("icons/agents/codex.svg", 0x1c1c1e),
+        "opencode" => ("icons/agents/opencode.svg", 0x3a3a3c),
+        "gemini" => ("icons/agents/gemini.svg", 0x4c7cf0),
+        "goose" => ("icons/agents/goose.svg", 0x1c1c1e),
+        "copilot" => ("icons/agents/copilot.svg", 0x24292f),
+        "hermes" => ("icons/agents/hermes.svg", 0x3d2a5c),
+        "openclaw" => ("icons/agents/openclaw.svg", 0xe5484d),
         _ => ("A", 0x6e7781),
     };
     AgentBadge {

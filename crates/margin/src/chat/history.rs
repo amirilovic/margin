@@ -339,9 +339,10 @@ fn opened_mark(t: &Tokens) -> impl IntoElement {
         .child(clock_icon(t.text_2, 11.))
 }
 
-/// A tile with an agent's glyph, as in the mockups.
+/// A tile with an agent's logo in white, or its letter for an agent without a logo (see
+/// `agents::AgentBadge::glyph`).
 pub fn agent_tile(glyph: &'static str, color: gpui::Hsla, size: f32) -> impl IntoElement {
-    div()
+    let tile = div()
         .size(px(size))
         .flex_none()
         .rounded(px(size / 4.5))
@@ -349,10 +350,19 @@ pub fn agent_tile(glyph: &'static str, color: gpui::Hsla, size: f32) -> impl Int
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(size * 0.55))
-        .line_height(px(size))
-        .text_color(gpui::white())
-        .child(glyph)
+        .text_color(gpui::white());
+    if glyph.ends_with(".svg") {
+        tile.child(
+            gpui::svg()
+                .path(glyph)
+                .size(px((size * 0.64).round()))
+                .text_color(gpui::white()),
+        )
+    } else {
+        tile.text_size(px(size * 0.55))
+            .line_height(px(size))
+            .child(glyph)
+    }
 }
 
 /// A clock drawn from a ring and two hands.
