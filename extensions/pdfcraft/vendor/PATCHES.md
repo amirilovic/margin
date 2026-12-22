@@ -18,6 +18,10 @@ The host drives the app with `host_before_input`, `host_logic` and `host_ui` (ef
 
 With `embedded` off the app behaves exactly as before.
 
+## The host's file panels and drops
+
+`PdfCraftApp::embedded_with_files(ctx, files)` is `embedded` with the host's `craft::host::Files`, so the pickers the tools ask for (Choose photo, Insert image, stamps, Save as image) are the host's panels. `host_takes_drops` says whether dropped files have a place now: a dialog is up, or the page grid shows. Anywhere else a drop would open other documents, which embedded mode refuses, so the host opens them.
+
 ## The agent tools on the app's session
 
 `Automation::session_mut` gives the tools' engine session mutably, so a host can swap its own session in for a call and take it back after. The tools and the window then edit one document with one undo history.
@@ -76,7 +80,7 @@ index d5ff9df..7856758 100644
          self.injected_panic(crate::frame_guard::FramePart::Ui);
          let ctx = ui.ctx().clone();
 diff --git a/crates/ui-egui/src/app/files.rs b/crates/ui-egui/src/app/files.rs
-index fffd09f..8215faa 100644
+index fffd09f..de80582 100644
 --- a/crates/ui-egui/src/app/files.rs
 +++ b/crates/ui-egui/src/app/files.rs
 @@ -119,6 +119,12 @@ impl PdfCraftApp {
@@ -105,6 +109,19 @@ index fffd09f..8215faa 100644
          let token = self.next_open_token.wrapping_add(1);
          self.next_open_token = token;
          // A new document opens with the remembered Highlight fields, which its scripts read; the
+@@ -727,6 +739,12 @@ impl PdfCraftApp {
+         let _ = ctx;
+         let Some(mut p) = self.password_prompt.take() else { return };
+         let Some(pw) = password.map(zeroize::Zeroizing::new) else {
++            // Margin's patch: embedded, the tab is the protected file, so the prompt stays until the password is given:
++            // with no Home there is nothing else to show.
++            if self.embedded && self.views.is_empty() {
++                self.password_prompt = Some(p);
++                return;
++            }
+             // A cancelled recovery goes back on offer; its snapshot stays in the store and must
+             // not attach itself to whatever document is unlocked next (#813).
+             if let Some(meta) = p.recovered.take() {
 diff --git a/crates/ui-egui/src/app/frame.rs b/crates/ui-egui/src/app/frame.rs
 index a273db8..cd1925b 100644
 --- a/crates/ui-egui/src/app/frame.rs
@@ -366,10 +383,10 @@ index ccf5d40..49cb272 100644
                  self.forget_recovery(id);
 diff --git a/crates/ui-egui/src/embedded.rs b/crates/ui-egui/src/embedded.rs
 new file mode 100644
-index 0000000..878e3ba
+index 0000000..805f1ae
 --- /dev/null
 +++ b/crates/ui-egui/src/embedded.rs
-@@ -0,0 +1,381 @@
+@@ -0,0 +1,402 @@
 +//! Embedded mode (Margin's patch): the app edits the one document a host gave it, inside the
 +//! host's own window, tabs and file handling. [`PdfCraftApp::embedded`] turns it on. The window
 +//! then has no title bar (Home, the document tabs, the theme and Preferences buttons), no menu bar
@@ -419,6 +436,8 @@ index 0000000..878e3ba
 +    "comment.export",
 +    "form.export_data",
 +    "measure.export",
++    // Makes a new document of the comments and shows it in place of the host's.
++    "comment.summarize",
 +    "doc.compare",
 +    "actions.wizard",
 +    "actions.distribution",
@@ -485,6 +504,14 @@ index 0000000..878e3ba
 +    /// kept in memory, and none of the app chrome.
 +    #[cfg(not(target_arch = "wasm32"))]
 +    pub fn embedded(ctx: &egui::Context) -> Self {
++        Self::embedded_with_files(ctx, None)
++    }
++
++    /// [`Self::embedded`] with the host's file service: the file pickers the tools ask for (a
++    /// signature photo, an image, a stamp, where an exported image goes) are the host's panels.
++    /// The host decides which picks it shows; the app still opens no other document.
++    #[cfg(not(target_arch = "wasm32"))]
++    pub fn embedded_with_files(ctx: &egui::Context, files: Option<Arc<dyn craft::host::Files>>) -> Self {
 +        EMBEDDED.store(true, Ordering::Relaxed);
 +        let lang = crate::i18n::Lang::from_pref(crate::i18n::AUTO);
 +        let spec = craft::ui::InstallSpec::new(craft::host::target::ShellInfo::current(), Arc::new(craft::window::system::NoWindows)).app_id("pdfcraft");
@@ -498,7 +525,11 @@ index 0000000..878e3ba
 +        // Nothing is watched: the host owns the file and sends its changes.
 +        let watch = craft::platform::watch::FileWatch::new(wake.clone()).inline();
 +        let services = crate::AppServices::new(wake, clipboard, None, None, intake, watch);
-+        let host = craft::host::Host::builder(crate::APP_INFO).i18n(crate::i18n::host_catalogs()).build();
++        let mut host = craft::host::Host::builder(crate::APP_INFO).i18n(crate::i18n::host_catalogs());
++        if let Some(files) = files {
++            host = host.files(files);
++        }
++        let host = host.build();
 +        let mut app = Self::with_host(Arc::new(host), services);
 +        app.embedded = true;
 +        app.update_check_at_start = false;
@@ -604,6 +635,13 @@ index 0000000..878e3ba
 +        ctx.request_repaint();
 +    }
 +
++    /// Whether files dropped now have a place in the document: a dialog is up (Fill & Sign's Scan
++    /// takes a photo), or the page grid shows (dropped PDFs and images go in as pages). Anywhere
++    /// else a drop would open other documents, which embedded mode refuses, so the host opens them.
++    pub fn host_takes_drops(&self) -> bool {
++        self.modal_open() || self.active.and_then(|i| self.views.get(i)).is_some_and(|view| view.organize)
++    }
++
 +    /// Light or dark, as the host's appearance.
 +    pub fn host_set_dark(&mut self, dark: bool) {
 +        let mode = if dark { craft::theme::ModeChoice::Dark } else { craft::theme::ModeChoice::Light };
@@ -677,7 +715,7 @@ index 0000000..878e3ba
 +    Some(HostSelection {
 +        address: json!({ "page": page + 1, "find": text.lines().next().unwrap_or_default().trim() }),
 +        kind: "text",
-+        label: format!("Page {} · \u{201c}{words}\u{201d}", page + 1),
++        label: format!("Page {} · \"{words}\"", page + 1),
 +        text: Some(text),
 +        page_rect: rect.map(|r| (page, r)),
 +        view_rect: rect.and_then(|r| on_screen(view, page, r)),
@@ -830,10 +868,21 @@ index 8943e43..ad66f58 100644
                  }
              }
 diff --git a/crates/ui-egui/src/panes.rs b/crates/ui-egui/src/panes.rs
-index 4a817f1..dfa93ce 100644
+index 4a817f1..1ffd14b 100644
 --- a/crates/ui-egui/src/panes.rs
 +++ b/crates/ui-egui/src/panes.rs
-@@ -527,6 +527,9 @@ pub(crate) fn page_area(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+@@ -305,6 +305,10 @@ impl PdfCraftApp {
+     /// Show tab `index`'s document in `place` too (a second view of it), or bring forward the
+     /// view of it already there.
+     fn show_twin(&mut self, index: usize, place: Place) {
++        // Margin's patch: embedded, there is no split view.
++        if self.embedded {
++            return;
++        }
+         let Some(view) = self.views.get(index) else { return };
+         let id = view.id;
+         if let Some(there) = self.views.iter().position(|v| v.id == id && v.pane.place == place) {
+@@ -527,6 +531,9 @@ pub(crate) fn page_area(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
  fn main_pane(app: &mut PdfCraftApp, main: Option<usize>, ui: &mut egui::Ui) {
      match main {
          None if app.combine_showing() => crate::combine_ui::page(app, ui),
@@ -843,4 +892,47 @@ index 4a817f1..dfa93ce 100644
          None => crate::home::show(app, ui),
          Some(index) => match crate::compare_ui::side_by_side(app, index) {
              Some((old, new)) => crate::compare_ui::compare_area(app, old, new, ui),
+diff --git a/crates/ui-egui/src/tools/sign_ui.rs b/crates/ui-egui/src/tools/sign_ui.rs
+index cc7bc67..b2af8ae 100644
+--- a/crates/ui-egui/src/tools/sign_ui.rs
++++ b/crates/ui-egui/src/tools/sign_ui.rs
+@@ -655,6 +655,11 @@ impl PdfCraftApp {
+     /// Open saved revision `n` (1 = the oldest) of the active document as a new document.
+     /// A repeat reuses the tab: every click used to open another identical one.
+     pub fn open_revision(&mut self, n: usize) {
++        // Margin's patch: embedded, the tab shows the host's one document; nothing opens beside it.
++        if self.embedded && !self.views.is_empty() {
++            self.notify(crate::embedded::refusal("file.open"));
++            return;
++        }
+         let Some((_, id)) = self.active_ids() else { return };
+         let Some(doc) = self.session.get(id) else { return };
+         // The revision's byte range, as `Session::open_revision` reads it. An unknown `n`
+@@ -711,6 +716,11 @@ impl PdfCraftApp {
+     /// Open the signed version of a signature as a new document (View signed version).
+     /// A repeat reuses the tab: every click used to open another identical one.
+     pub fn view_signed_version(&mut self, len: usize, revision: usize) {
++        // Margin's patch: embedded, the tab shows the host's one document; nothing opens beside it.
++        if self.embedded && !self.views.is_empty() {
++            self.notify(crate::embedded::refusal("file.open"));
++            return;
++        }
+         let Some((_, id)) = self.active_ids() else { return };
+         let Some(doc) = self.session.get(id) else { return };
+         let end = len.min(doc.bytes.len());
+diff --git a/crates/ui-egui/src/workflows/create_ui.rs b/crates/ui-egui/src/workflows/create_ui.rs
+index 84a685f..933a746 100644
+--- a/crates/ui-egui/src/workflows/create_ui.rs
++++ b/crates/ui-egui/src/workflows/create_ui.rs
+@@ -110,6 +110,10 @@ impl PdfCraftApp {
+ 
+     /// Open `bytes`, a PDF the app just made, as a new, unsaved tab called `name`.
+     pub(crate) fn open_new_document(&mut self, name: &str, bytes: Arc<Vec<u8>>) -> Result<(), String> {
++        // Margin's patch: embedded, the tab shows the host's one document; nothing opens beside it.
++        if self.embedded && !self.views.is_empty() {
++            return Err(crate::embedded::refusal("file.open"));
++        }
+         let id = self.session.open_new(name, bytes).map_err(|e| e.to_string())?;
+         // The reading-colours preference is app-wide: the newly created document starts with it.
+         self.session.set_reading_colors(id, self.reading_colors);
 ```

@@ -21,13 +21,17 @@ Two public helpers let a host place an outline over the selection: `WordApp::pag
 
 The change could go upstream as is: with `embedded` off the app behaves exactly as before.
 
+## The host's file panels
+
+`WordApp::with_files(files)` swaps the host's `craft::host::Files` into the app's host, so its pickers are the host's panels. Embedded, a picture chosen for Insert › Picture goes in as its bytes, read through that service, because embedded mode refuses a call that names a file on disk.
+
 ## Diff
 
 `vendor/gen-patches.sh` regenerates it.
 
 ```diff
 diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
-index 498beb9..db31c2a 100644
+index 498beb9..bf40799 100644
 --- a/crates/ui-egui/src/app.rs
 +++ b/crates/ui-egui/src/app.rs
 @@ -149,6 +149,7 @@ impl WordApp {
@@ -38,6 +42,20 @@ index 498beb9..db31c2a 100644
              parked: Default::default(),
              windows: windows::Windows::new(shown_document),
              closing: None,
+@@ -200,6 +201,13 @@ impl WordApp {
+         self
+     }
+ 
++    /// Margin's patch: the app with `files` as its file service and the rest of its host as it
++    /// was. An embedding host shows its own file panels this way.
++    pub fn with_files(mut self, files: std::sync::Arc<dyn craft::host::Files>) -> Self {
++        self.host = std::sync::Arc::new(self.host.with_files(files));
++        self
++    }
++
+     /// Whether saving is a download: the browser keeps the files, so there is no path to write to.
+     pub(crate) fn browser_saves(&self) -> bool {
+         self.host.files().browser_saves()
 diff --git a/crates/ui-egui/src/app/command_board.rs b/crates/ui-egui/src/app/command_board.rs
 index 49026db..644b002 100644
 --- a/crates/ui-egui/src/app/command_board.rs
@@ -267,6 +285,24 @@ index 0000000..bf527db
 +        assert!(!super::blocked_call("insert.picture", &json!({"data": "iVBOR"})));
 +    }
 +}
+diff --git a/crates/ui-egui/src/file_dialogs.rs b/crates/ui-egui/src/file_dialogs.rs
+index 53bc110..a9a94fc 100644
+--- a/crates/ui-egui/src/file_dialogs.rs
++++ b/crates/ui-egui/src/file_dialogs.rs
+@@ -426,6 +426,13 @@ impl WordApp {
+                     self.change_picture_target = None;
+                     return Ok(json!({"cancelled": true}));
+                 };
++                // Margin's patch: embedded, a call that names a file is refused, so the picked
++                // picture goes in as its bytes, read through the host's file service.
++                if self.embedded {
++                    let bytes = self.host.files().read(std::path::Path::new(&path)).map_err(|e| e.to_string())?;
++                    let data = wordcraft_engine::cmd::insert::base64_encode(&bytes);
++                    return self.insert_or_change_picture(json!({"data": data}));
++                }
+                 self.insert_or_change_picture(json!({"path": path}))
+             }
+             #[cfg(not(target_arch = "wasm32"))]
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
 index 856fcab..597206f 100644
 --- a/crates/ui-egui/src/lib.rs

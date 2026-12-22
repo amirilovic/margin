@@ -12,6 +12,7 @@
 //! JSON lines (index, layout, and each shape's id, name and text), for checking what a save wrote.
 
 mod editor;
+mod files;
 mod mcp;
 
 use std::process::ExitCode;
@@ -28,9 +29,9 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some(margin_editor::EDITOR_ARG) => margin_editor::run(
             margin_editor::Options {
-                capabilities: Vec::new(),
+                capabilities: vec![margin_editor::CAP_FILES.into()],
             },
-            |ctx| Box::new(editor::DeckcraftEditor::new(ctx)),
+            |ctx, files| Box::new(editor::DeckcraftEditor::new(ctx, files)),
         ),
         Some("--inspect") => match args.get(1) {
             Some(file) => inspect(file),

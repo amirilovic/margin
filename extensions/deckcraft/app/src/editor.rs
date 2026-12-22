@@ -15,9 +15,10 @@ use std::sync::Arc;
 use deckcraft_engine::cmd::base64_encode;
 use deckcraft_engine::model::{PhType, Presentation, Shape};
 use deckcraft_ui_egui::{Services, SlideApp};
-use margin_editor::{DocRect, Editor, FileInfo, Rect, Selection, ThemeMode};
+use margin_editor::{DocRect, Editor, FileInfo, MarginFiles, Rect, Selection, ThemeMode};
 use serde_json::{Value, json};
 
+use crate::files::Picks;
 use crate::mcp::McpHost;
 
 /// The longest shape text shown in a selection label.
@@ -25,6 +26,8 @@ const LABEL_TEXT: usize = 40;
 
 pub struct DeckcraftEditor {
     app: Rc<RefCell<SlideApp>>,
+    /// Pictures, audio and video picked with Margin's panels, on their way to DeckCraft.
+    picks: Picks,
     ctx: egui::Context,
     mcp: McpHost,
     /// The name Margin gave the file, which tells DeckCraft the format.
@@ -43,15 +46,17 @@ pub struct DeckcraftEditor {
 }
 
 impl DeckcraftEditor {
-    pub fn new(ctx: &egui::Context) -> Self {
+    pub fn new(ctx: &egui::Context, files: MarginFiles) -> Self {
+        let picks = Picks::new(files);
         // The UI runtime DeckCraft's egui UI is hosted by. Margin owns the window, so there is none.
         deckcraft_ui_egui::framework::install_headless(ctx);
-        let mut app = SlideApp::new(deckcraft_engine::Session::default(), services());
+        let mut app = SlideApp::new(deckcraft_engine::Session::default(), services(&picks));
         app.set_embedded(true);
         let app = Rc::new(RefCell::new(app));
         let mcp = McpHost::new(app.clone(), ctx.clone());
         Self {
             app,
+            picks,
             ctx: ctx.clone(),
             mcp,
             name: String::new(),
@@ -139,12 +144,15 @@ impl DeckcraftEditor {
     }
 }
 
-/// DeckCraft's platform services inside Margin: none. Margin owns the file, so there are no
-/// pickers, reads or writes, and a download (an export or a picture) has nowhere to go. One
+/// DeckCraft's platform services inside Margin. Margin owns the file, so there are no reads or
+/// writes, and a download (an export) has nowhere to go. Pictures, audio and video are picked
+/// with Margin's panels and arrive through the inbox (`files.rs`). One
 /// display, so a slide show plays without Presenter View: DeckCraft would draw it over the slides,
 /// because a tab has no second window to put it in.
-fn services() -> Services {
+fn services(picks: &Picks) -> Services {
     Services {
+        open_async: Some(picks.open_async()),
+        inbox: Some(picks.inbox()),
         displays: Some(Box::new(|| Some(1))),
         download: Some(Box::new(|name: &str, _bytes: &[u8]| {
             log::info!("refused a download of {name}: Margin keeps only the open file");
@@ -336,6 +344,7 @@ impl Editor for DeckcraftEditor {
         let Ok(mut app) = self.app.try_borrow_mut() else {
             return;
         };
+        self.picks.poll();
         // What the desktop app's `App::raw_input_hook` does.
         app.raw_input_hook(ctx, raw);
         app.before_input(ctx);

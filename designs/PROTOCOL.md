@@ -1,6 +1,6 @@
 # Margin editor protocol
 
-Status: partly built, 2026-12-22. Task T5 added the `create` field, the one-file-per-tab rules and Margin's shortcuts (see "Manifest" and "One file per tab"). Task T4 built the transport, frames and input, the file lifecycle, selection and MCP pass-through, in `crates/margin-editor-protocol` (messages, framing, Mach channel), `editors/margin-editor` (the editor side) and `crates/margin/src/extensions` (the host side). "What is built" below lists the differences from this proposal. `history`, `highlight`, clipboard and the sandbox are not built yet.
+Status: partly built, 2026-12-22. Task T18 added file panels and file drops (capabilities `files` and `files.drop`, see section 7). Task T5 added the `create` field, the one-file-per-tab rules and Margin's shortcuts (see "Manifest" and "One file per tab"). Task T4 built the transport, frames and input, the file lifecycle, selection and MCP pass-through, in `crates/margin-editor-protocol` (messages, framing, Mach channel), `editors/margin-editor` (the editor side) and `crates/margin/src/extensions` (the host side). "What is built" below lists the differences from this proposal. `history`, `highlight`, clipboard and the sandbox are not built yet.
 
 ## What is built
 
@@ -107,6 +107,38 @@ The editor draws the outline because only it knows how document units such as ce
 ### 6. Theme tokens
 
 `theme.tokens` adds `context` and `context-line` to Band's semantic colours. The values are in `DESIGN.md`.
+
+### 7. File panels and file drops (capabilities `files` and `files.drop`)
+
+An editor never shows a file panel of its own: it has no window to put one on. It asks Margin, which shows the macOS Open or Save panel as a sheet on its own window and hands back the chosen paths. The editor then reads and writes those files with the access its process already has.
+
+| Direction | Message | Meaning |
+|---|---|---|
+| editor → host | `files/pick { doc, id, request: { kind, title?, filters?, directory?, fileName? } }` | Show a panel. `kind` is `open`, `openMany`, `folder` or `save`. `filters` is a list of `{ name, extensions }`, extensions lowercase without the dot. `directory` is where the panel starts; without it, it starts in the folder of the tab's file. `fileName` is a save panel's suggested name |
+| host → editor | `files/picked { doc, id, paths? }` | The answer to `files/pick` `id`: the chosen paths, or no `paths` when the panel was cancelled or could not show |
+| host → editor | `input` event `filesHovered { paths }` | Files from another app are held over the view, at the pointer's last position. An empty list means they left |
+| host → editor | `input` event `filesDropped { x, y, paths }` | Files let go over the view at `x`, `y` in view points |
+| editor → host | `dropRefused { doc, paths }` | Dropped files the editor does not take. Margin opens them as new tabs, as it opens files dropped anywhere else |
+
+Rules:
+- `files/pick` needs the `files` capability in `hello`. A request without it is answered cancelled.
+- One panel at a time per document. A second `files/pick` while one is open is answered cancelled at once.
+- A tab closed, or its document reopened, while its panel is open drops the answer.
+- Filters apply as macOS allows: an Open panel greys out other types, a Save panel adds the first type's extension.
+- Drops go to the editor only with the `files.drop` capability. Without it, files dropped on the editor open as new tabs, as before. With it, the editor gets them and answers `dropRefused` with those it has no place for; Margin opens those as tabs.
+- Picks that would open, save as or create another document stay refused inside the editor and are answered cancelled without a panel, as "One file per tab" requires.
+
+The child library does this for an egui editor. `run` gives each document's editor a `MarginFiles`, a non-blocking file service: `pick` and `save` return an id at once, the answer comes on a later pass through `take_answer`, and later requests wait in order. `save` writes the bytes to the chosen path before it answers. Dropped files arrive as egui's `raw.dropped_files` and `raw.hovered_files`; an editor's `before_input` removes the ones it does not take, and the library sends those back in `dropRefused`. Each ArtCraft extension wraps `MarginFiles` in a small adapter for its own app's file service (`craft::host::Files` at its own craft-libs rev, or the app's `Services`), because the apps pin different versions of those traits.
+
+What each extension takes:
+
+| Extension | Panels through Margin | Drops |
+|---|---|---|
+| PdfCraft | Fill & Sign's Choose photo, Insert image, stamps, a signature's picture, attachments, Snapshot's Save as image and data exports. Open, Save As, combining and creating PDFs from other files stay refused | On a dialog (Scan takes a photo) or the page grid; elsewhere the files go back to Margin |
+| WordCraft | Insert › Picture (the picture goes in as its bytes), objects, fonts, recipient lists, sources. Open, Save As and Save as template stay refused | None |
+| FigCraft | Place image and the other one-file picks; an export asks where to go with the Save panel. Panels for boards and design files stay refused | Pictures go on the board; boards and design files go back to Margin |
+| GridCraft | Insert › Picture | None |
+| DeckCraft | Insert › Pictures, audio and video. Open and theme picks stay refused | None |
 
 ## Manifest
 

@@ -426,6 +426,13 @@ impl WordApp {
                     self.change_picture_target = None;
                     return Ok(json!({"cancelled": true}));
                 };
+                // Margin's patch: embedded, a call that names a file is refused, so the picked
+                // picture goes in as its bytes, read through the host's file service.
+                if self.embedded {
+                    let bytes = self.host.files().read(std::path::Path::new(&path)).map_err(|e| e.to_string())?;
+                    let data = wordcraft_engine::cmd::insert::base64_encode(&bytes);
+                    return self.insert_or_change_picture(json!({"data": data}));
+                }
                 self.insert_or_change_picture(json!({"path": path}))
             }
             #[cfg(not(target_arch = "wasm32"))]
