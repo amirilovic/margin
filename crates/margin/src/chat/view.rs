@@ -364,8 +364,6 @@ impl ChatPanel {
             "This file type has no editor yet, so it has no chat.".to_string()
         } else if AgentHub::global(cx).is_none() {
             "Agents are not available in this window.".to_string()
-        } else if self.agent.is_none() {
-            "No ACP agent is installed. Add one in Settings › Chat (⌘,).".to_string()
         } else if matches!(self.editor, Some(PanelEditor::Preview(_))) {
             format!(
                 "Ask {} about {}. It reads and changes the file with its own tools.",
@@ -393,6 +391,36 @@ impl ChatPanel {
             // A block child with the panel's width, so the line wraps
             // inside the padding instead of taking its one-line width.
             .child(div().w_full().text_center().child(text))
+            .into_any_element()
+    }
+
+    /// No agent can be used: one line and a button that opens Settings › Chat.
+    fn render_agent_setup(&self, t: &Tokens, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .debug_selector(|| "chat-agent-setup".into())
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(12.))
+            .px(px(32.))
+            .py(px(16.))
+            .text_size(px(12.5))
+            .line_height(px(18.))
+            .text_color(t.text_2)
+            .child(
+                div()
+                    .w_full()
+                    .text_center()
+                    .child("No chat agent is set up yet."),
+            )
+            .child(
+                primary_button("set-up-agent", "Set up a chat agent", t)
+                    .debug_selector(|| "set-up-agent".into())
+                    .on_click(cx.listener(|_, _, window, cx| {
+                        window.dispatch_action(Box::new(crate::menus::OpenAgentSettings), cx)
+                    })),
+            )
             .into_any_element()
     }
 
@@ -654,9 +682,21 @@ impl Render for ChatPanel {
                     .into_any_element(),
             );
         }
-        let transcript = if rows.is_empty() {
+        let setup = self.needs_agent_setup(cx);
+        let transcript = if rows.is_empty() && setup {
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .items_center()
+                .child(self.render_agent_setup(&t, cx))
+                .into_any_element()
+        } else if rows.is_empty() {
             self.render_empty(&t, cx)
         } else {
+            if setup {
+                rows.push(self.render_agent_setup(&t, cx));
+            }
             div()
                 .id("transcript")
                 .debug_selector(|| "chat-transcript".into())

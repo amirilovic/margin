@@ -25,12 +25,55 @@ pub struct Session {
     pub active: Option<usize>,
     /// Chat margin width in points.
     pub chat_width: Option<f32>,
-    /// Files opened lately, most recent first, for File › Open Recent.
+    /// Files opened lately, most recent first, for the start screen and File › Open Recent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub recent: Vec<PathBuf>,
+    pub recent: Vec<RecentFile>,
     /// Markdown files last shown as source rather than rendered.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markdown_source: Vec<PathBuf>,
+}
+
+/// A file opened lately, and when it was last opened.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "RecentEntry")]
+pub struct RecentFile {
+    pub path: PathBuf,
+    /// When the file was last opened, in seconds since the Unix epoch. Session files written
+    /// before Margin kept times have only paths.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened: Option<u64>,
+}
+
+impl RecentFile {
+    /// `path`, opened now.
+    pub fn now(path: PathBuf) -> Self {
+        let opened = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|d| d.as_secs());
+        Self { path, opened }
+    }
+}
+
+/// A recent file as saved: a bare path in older session files, or a path with its time.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RecentEntry {
+    Path(PathBuf),
+    Timed {
+        path: PathBuf,
+        #[serde(default)]
+        opened: Option<u64>,
+    },
+}
+
+impl From<RecentEntry> for RecentFile {
+    fn from(entry: RecentEntry) -> Self {
+        match entry {
+            RecentEntry::Path(path) => Self { path, opened: None },
+            RecentEntry::Timed { path, opened } => Self { path, opened },
+        }
+    }
 }
 
 impl Session {
@@ -72,13 +115,46 @@ mod tests {
             tabs: vec![PathBuf::from("/tmp/a.md"), PathBuf::from("/tmp/b.rs")],
             active: Some(1),
             chat_width: Some(420.),
-            recent: vec![PathBuf::from("/tmp/b.rs")],
+            recent: vec![
+                RecentFile {
+                    path: PathBuf::from("/tmp/b.rs"),
+                    opened: Some(1_766_400_000),
+                },
+                RecentFile {
+                    path: PathBuf::from("/tmp/c.md"),
+                    opened: None,
+                },
+            ],
             markdown_source: vec![PathBuf::from("/tmp/a.md")],
         };
         session.save(dir.path())?;
         assert_eq!(Session::load(dir.path()), session);
         std::fs::write(Session::path(dir.path()), b"not json")?;
         assert_eq!(Session::load(dir.path()), Session::default());
+        Ok(())
+    }
+
+    #[test]
+    fn reads_recent_files_saved_as_bare_paths() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(
+            Session::path(dir.path()),
+            br#"{"tabs":[],"active":null,"chat_width":null,"recent":["/x/a.md","/x/b.rs"]}"#,
+        )?;
+        let recent = Session::load(dir.path()).recent;
+        assert_eq!(
+            recent,
+            [
+                RecentFile {
+                    path: PathBuf::from("/x/a.md"),
+                    opened: None
+                },
+                RecentFile {
+                    path: PathBuf::from("/x/b.rs"),
+                    opened: None
+                },
+            ]
+        );
         Ok(())
     }
 }
