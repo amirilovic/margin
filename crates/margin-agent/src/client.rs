@@ -97,7 +97,26 @@ impl AgentConnection {
         launch: &ResolvedLaunch,
         policy: Arc<dyn PermissionPolicy>,
     ) -> anyhow::Result<Arc<Self>> {
-        let agent_id = agent_id.into();
+        Self::start(agent_id.into(), launch, policy, None).await
+    }
+
+    /// [`Self::spawn`], giving up when `initialize` is not answered within `timeout`. On any
+    /// failure the agent's process is stopped.
+    pub async fn spawn_within(
+        agent_id: impl Into<String>,
+        launch: &ResolvedLaunch,
+        policy: Arc<dyn PermissionPolicy>,
+        timeout: std::time::Duration,
+    ) -> anyhow::Result<Arc<Self>> {
+        Self::start(agent_id.into(), launch, policy, Some(timeout)).await
+    }
+
+    async fn start(
+        agent_id: String,
+        launch: &ResolvedLaunch,
+        policy: Arc<dyn PermissionPolicy>,
+        timeout: Option<std::time::Duration>,
+    ) -> anyhow::Result<Arc<Self>> {
         let config = AcpAgentConfig::new(launch.program.clone())
             .args(launch.args.clone())
             .envs(launch.env.clone());
@@ -222,11 +241,30 @@ impl AgentConnection {
             }
         });
 
-        let init = match init_rx.await {
-            Ok(result) => result?,
-            Err(_) => anyhow::bail!(
-                "agent {agent_id} exited before answering initialize; is it installed and signed in?"
-            ),
+        let waited = match timeout {
+            Some(limit) => tokio::time::timeout(limit, init_rx).await.ok(),
+            None => Some(init_rx.await),
+        };
+        let init = match waited {
+            Some(Ok(Ok(init))) => init,
+            Some(Ok(Err(err))) => {
+                // Aborting the connection future kills the agent's process group.
+                task.abort();
+                return Err(err);
+            }
+            Some(Err(_)) => {
+                task.abort();
+                anyhow::bail!(
+                    "agent {agent_id} exited before answering initialize; is it installed and signed in?"
+                )
+            }
+            None => {
+                task.abort();
+                anyhow::bail!(
+                    "agent {agent_id} did not answer initialize within {} seconds",
+                    timeout.map_or(0, |t| t.as_secs())
+                )
+            }
         };
         Ok(Arc::new(Self {
             agent_id,
