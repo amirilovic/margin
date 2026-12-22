@@ -53,6 +53,9 @@ pub fn key_bindings() -> [gpui::KeyBinding; 2] {
     ]
 }
 
+/// Work to run once a replaced surface is no longer read ([`ExtensionView::after_present`]).
+type AfterPresent = Box<dyn FnOnce(&mut ExtensionView, &mut Context<ExtensionView>)>;
+
 /// How long a replaced surface stays reserved when the window draws no frame first: two
 /// refreshes at 60 Hz.
 const PRESENT_DELAY: Duration = Duration::from_millis(34);
@@ -638,8 +641,7 @@ impl ExtensionView {
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
-        let once: Rc<RefCell<Option<Box<dyn FnOnce(&mut Self, &mut Context<Self>)>>>> =
-            Rc::new(RefCell::new(Some(Box::new(f))));
+        let once: Rc<RefCell<Option<AfterPresent>>> = Rc::new(RefCell::new(Some(Box::new(f))));
         let on_frame = once.clone();
         let view = cx.entity().downgrade();
         window.on_next_frame(move |_, cx| {
