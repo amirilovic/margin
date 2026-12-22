@@ -6,11 +6,16 @@
 //! (`gridcraft_ui_egui::control::handle`) directly. Every call is synchronous, so Band's
 //! asynchronous screenshot and its `save_workbook` download are gone. What the wrapper adds:
 //!
-//! - Every engine call goes through [`AppBackend::call`], which refuses file commands (new, open,
-//!   close, save, export, import, revert, print, or any with a `path`), window commands, `app.*`
-//!   and the `ui.*` methods that drive the window or capture it. Margin owns the file and saves
-//!   after each agent turn. The app's single-document mode refuses most of these too; this
-//!   answers with a message meant for the agent and also covers commands that write to a path.
+//! - Every engine call goes through [`AppBackend::call`], which refuses `file.*` commands that
+//!   open, close, save, export, import, revert or print, any `file.*` command with a `path`,
+//!   window commands, `app.*` and the `ui.*` methods that drive the window or capture it. Margin
+//!   owns the file and saves after each agent turn. The app's single-document mode refuses most
+//!   of these too; this answers with a message meant for the agent and also covers commands that
+//!   write to a path. Commands outside `file.*` that read a file into the workbook (for example
+//!   `insert.picture` with a `path`) still run: the agent can read those files anyway.
+//! - It also refuses what the tools hidden in `tools.json` would reach through `execute_command`:
+//!   undo and redo (Margin undoes an agent turn as a whole), and the interface settings (theme,
+//!   interface size, language), which belong to the person.
 //! - `window` and `doc` arguments are dropped: one editor serves one workbook, and Margin's own
 //!   document id is not a GridCraft workbook id.
 
@@ -66,13 +71,19 @@ const FILE_VERBS: &[&str] = &[
     "new", "open", "close", "save", "export", "import", "revert", "print", "recent",
 ];
 
-/// Commands outside `file.*` that make, switch or close windows.
+/// Commands outside `file.*` that make, switch or close windows, undo the person's edits, or
+/// change the person's interface settings.
 const WINDOW_COMMANDS: &[&str] = &[
     "view.newWindow",
     "view.arrangeAll",
     "view.hideWindow",
     "view.unhideWindow",
     "view.switchWindows",
+    "edit.undo",
+    "edit.redo",
+    "view.darkMode",
+    "view.theme",
+    "view.interfaceScale",
 ];
 
 /// Why the control method `method` is refused for the agent, or `None` when it may run.
@@ -99,7 +110,7 @@ fn refused(method: &str, params: &Value) -> Option<String> {
         || command.starts_with("ui.")
         || WINDOW_COMMANDS.contains(&command);
     (file_lifecycle || window || (writes_path && command.starts_with("file.")))
-        .then(|| format!("{command}: Margin owns the file and saves it after your turn, so commands that open, close, save, export or print files, write to a path, or drive windows are not available."))
+        .then(|| format!("{command}: not available in Margin. Margin owns the file, saves it after your turn and undoes a turn as a whole; commands that open, close, save, export or print files, write to a path, undo, drive windows or change the person's interface settings are refused."))
 }
 
 pub struct McpHost {
@@ -187,6 +198,8 @@ mod tests {
         assert!(exec("file.print", json!({})).is_some());
         assert!(exec("window.activate", json!({"index": 1})).is_some());
         assert!(exec("view.newWindow", json!({})).is_some());
+        assert!(exec("edit.undo", json!({})).is_some());
+        assert!(exec("view.darkMode", json!({"on": true})).is_some());
         assert!(refused("ui.screenshot", &json!({})).is_some());
         assert!(refused("ui.click", &json!({"x": 1, "y": 2})).is_some());
         assert!(refused("file.save", &json!({"path": "/tmp/x.xlsx"})).is_some());

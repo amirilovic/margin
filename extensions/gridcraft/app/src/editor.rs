@@ -20,7 +20,8 @@ use serde_json::{Value, json};
 
 use crate::mcp::McpHost;
 
-/// The documents' egui contexts, woken when the system fonts are indexed.
+/// The egui contexts of documents opened before the system fonts were indexed, woken when they
+/// are. Emptied then, so closed documents' contexts are not kept.
 static CONTEXTS: std::sync::Mutex<Vec<egui::Context>> = std::sync::Mutex::new(Vec::new());
 
 /// Starts GridCraft's system font scan and redraws every open document once it is done.
@@ -40,10 +41,12 @@ pub fn scan_fonts_in_background() {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             log::info!("system fonts indexed in {:?}", started.elapsed());
-            let contexts = CONTEXTS
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for ctx in contexts.iter() {
+            let contexts = std::mem::take(
+                &mut *CONTEXTS
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+            for ctx in &contexts {
                 ctx.request_repaint();
             }
         });
@@ -67,6 +70,8 @@ struct SelectionKey {
 
 #[derive(PartialEq, Clone, Copy)]
 struct ViewKey {
+    /// The workbook itself: a sheet zoom or a freeze changes it without a new revision.
+    workbook: usize,
     rect: Option<egui::Rect>,
     scroll: egui::Vec2,
     zoom: f32,
@@ -101,10 +106,13 @@ impl GridcraftEditor {
     pub fn new(ctx: &egui::Context) -> Self {
         // The UI runtime GridCraft's egui UI is hosted by. Margin owns the window, so there is none.
         gridcraft_ui_egui::framework::install_headless(ctx);
-        CONTEXTS
+        let mut contexts = CONTEXTS
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(ctx.clone());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !gridcraft_ui_egui::fonts::scan_done() {
+            contexts.push(ctx.clone());
+        }
+        drop(contexts);
         let want_save = Rc::new(Cell::new(false));
         let mut app = SheetApp::new(Session::new(), services(want_save.clone()));
         // Light or dark follows Margin, which arrives as egui's system theme.
@@ -142,7 +150,14 @@ impl GridcraftEditor {
             self.broken = true;
             return Err("GridCraft is busy".into());
         };
-        // Margin replaces a document only when it has no unsaved edits, or to undo them.
+        // Margin replaces a document only when it has no unsaved edits, or to undo them. A cell or
+        // text box being typed into and an open dialog go first: closing the workbook would
+        // otherwise try to settle them, and a draft that doesn't settle would stop the close.
+        app.editor = None;
+        app.text_box_editor = None;
+        app.dialog = None;
+        app.message = None;
+        app.selected_object = None;
         let open = app.session.documents().len();
         for _ in 0..open {
             if let Err(error) = app.host_run("file.close", json!({"force": true, "document": true}))
@@ -151,11 +166,15 @@ impl GridcraftEditor {
                 break;
             }
         }
-        app.editor = None;
-        app.text_box_editor = None;
-        app.dialog = None;
-        app.message = None;
-        app.selected_object = None;
+        if !app.session.documents().is_empty() {
+            self.broken = true;
+            let why = format!(
+                "couldn't replace {}: the open workbook did not close",
+                self.name
+            );
+            log::error!("{why}");
+            return Err(why);
+        }
         let base64 = gridcraft_engine::io::base64_encode(bytes);
         let opened = app.host_run("file.open", json!({"name": self.name, "base64": base64}));
         self.ctx.request_repaint();
@@ -201,6 +220,15 @@ impl GridcraftEditor {
             .active()
             .map(|d| d.wb.clone())
             .ok_or("no workbook is open")?;
+        // A CSV file holds one sheet, and GridCraft writes the active one: with more than one, a
+        // save would replace the file's data with whichever sheet is showing.
+        if self.format == "csv" && wb.sheets.len() > 1 {
+            return Err(format!(
+                "{} is a CSV file, which holds one sheet, and this workbook now has {}. Move what you need into one sheet and delete the others before saving.",
+                self.name,
+                wb.sheets.len()
+            ));
+        }
         if let Some((cached, bytes)) = &self.encoded
             && Arc::ptr_eq(cached, &wb)
         {
@@ -299,17 +327,9 @@ impl Editor for GridcraftEditor {
         self.want_save.replace(false)
     }
 
+    /// Saves the workbook as it is. A cell still being typed into is not part of it until the
+    /// person finishes it: the save after an agent turn must not end what the person is typing.
     fn save(&mut self) -> Result<Vec<u8>, String> {
-        {
-            let mut app = self
-                .app
-                .try_borrow_mut()
-                .map_err(|_| "GridCraft is busy".to_string())?;
-            // A cell being typed into goes into the workbook first, as Excel does on Save.
-            if !app.commit_edit(0, 0, false, false) {
-                return Err("the cell being edited has an error; fix it or press Escape".into());
-            }
-        }
         let (bytes, wb) = self.encode_workbook()?;
         self.sent.push_back(wb);
         Ok(bytes)
@@ -341,8 +361,17 @@ impl Editor for GridcraftEditor {
             let doc = app.session.active()?;
             let sheet = doc.wb.sheet(doc.wb.active_sheet())?;
             let sel = &doc.selection;
-            let address = format!("{}!{}", quote_sheet(&sheet.name), sel.a1());
-            let cells = sel.ranges.iter().map(|r| r.count()).sum::<u64>();
+            let address = format!(
+                "{}!{}",
+                gridcraft_engine::core::addr::quote_sheet(&sheet.name),
+                sel.a1()
+            );
+            // The cells' text is read for one area only: `sheet.read` takes one range.
+            let cells = if sel.ranges.len() == 1 {
+                sel.current().count()
+            } else {
+                u64::MAX
+            };
             (
                 SelectionKey {
                     uid: doc.uid,
@@ -362,7 +391,7 @@ impl Editor for GridcraftEditor {
                     .active()
                     .is_some_and(|d| d.selection.is_single_cell());
                 let kind = if single { "cell" } else { "range" };
-                let text = (cells <= MAX_TEXT_CELLS && !key.address.contains(','))
+                let text = (cells <= MAX_TEXT_CELLS)
                     .then(|| {
                         app.session
                             .run(
@@ -387,6 +416,10 @@ impl Editor for GridcraftEditor {
             }
         };
         let view = ViewKey {
+            workbook: app
+                .session
+                .active()
+                .map_or(0, |d| Arc::as_ptr(&d.wb) as usize),
             rect: app.grid.rect,
             scroll: app.view().scroll,
             zoom: ctx.zoom_factor(),
@@ -458,15 +491,6 @@ fn is_file_shortcut(event: &egui::Event) -> bool {
     )
 }
 
-/// `Sheet1` stays as it is; `My Sheet` becomes `'My Sheet'`, the form GridCraft's tools accept.
-fn quote_sheet(name: &str) -> String {
-    if name.chars().all(|c| c.is_alphanumeric() || c == '_') {
-        name.to_string()
-    } else {
-        format!("'{}'", name.replace('\'', "''"))
-    }
-}
-
 /// The `values` rows of a `sheet.read` reply as tab-separated text.
 fn tsv(read: &Value) -> String {
     let cell = |v: &Value| match v {
@@ -494,10 +518,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sheet_names_with_spaces_are_quoted() {
+    fn sheet_names_are_quoted_as_in_formulas() {
+        use gridcraft_engine::core::addr::quote_sheet;
         assert_eq!(quote_sheet("Budget"), "Budget");
         assert_eq!(quote_sheet("My Sheet"), "'My Sheet'");
-        assert_eq!(quote_sheet("Bob's"), "'Bob''s'");
+        assert_eq!(quote_sheet("Q1"), "'Q1'");
     }
 
     #[test]
