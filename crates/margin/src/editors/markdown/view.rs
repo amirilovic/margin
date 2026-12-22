@@ -201,6 +201,7 @@ enum BarKind {
     Link {
         spot: Spot,
         range: Range<usize>,
+        generation: u64,
     },
 }
 
@@ -256,6 +257,9 @@ pub struct MarkdownView {
     bar: Option<Bar>,
     /// When the view was made, until its first frame is logged.
     created: Option<std::time::Instant>,
+    /// Counts parses, so work that waited (the link bar, the Open panel) can tell the text
+    /// changed under it.
+    generation: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -308,6 +312,7 @@ impl MarkdownView {
             highlights: RefCell::default(),
             bar: None,
             created: Some(created),
+            generation: 0,
             _subscriptions: subscriptions,
         }
     }
@@ -363,14 +368,18 @@ impl MarkdownView {
     pub fn sync_from_state(&mut self, cx: &mut Context<Self>) {
         let text = self.state.read(cx).text().to_string();
         if text != self.doc.src {
+            // Changed from outside the view: offsets held for later no longer hold.
             self.reparse(text);
             self.conversion = None;
+            self.slash = None;
+            self.end_typing(cx);
         }
         self.sync_selection(cx);
         cx.notify();
     }
 
     fn reparse(&mut self, text: String) {
+        self.generation += 1;
         let old = std::mem::replace(&mut self.doc, Doc::parse(&text));
         // Keep measured heights for the unchanged blocks at either end.
         let new = &self.doc.blocks;
@@ -462,7 +471,7 @@ impl MarkdownView {
         }
     }
 
-    fn end_typing(&mut self, cx: &mut Context<Self>) {
+    pub fn end_typing(&mut self, cx: &mut Context<Self>) {
         if self.typing {
             self.typing = false;
             self.state.update(cx, |state, _| state.end_undo_group());
@@ -471,6 +480,8 @@ impl MarkdownView {
 
     /// Applies `edit` to the text as one undo step and puts the caret where it says.
     fn apply(&mut self, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
+        // ⌘Z shows typed signs only right after the typing that converted them.
+        self.conversion = None;
         let state = self.state.clone();
         state.update(cx, |state, cx| {
             state.begin_undo_group();
@@ -681,7 +692,9 @@ impl MarkdownView {
             multiple: false,
             prompt: Some("Insert image".into()),
         });
+        self.end_typing(cx);
         let base = self.base_dir.clone();
+        let generation = self.generation;
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else {
                 return;
@@ -691,11 +704,16 @@ impl MarkdownView {
             };
             let text = relative_path(&path, base.as_deref());
             let _ = this.update_in(cx, |this, window, cx| {
-                if let Some(edit) =
-                    edit::make_block(&this.doc, ix, command, NewBlock::Image, Some(&text))
-                {
-                    this.apply(edit, window, cx);
+                let edit = (this.generation == generation)
+                    .then(|| edit::make_block(&this.doc, ix, command, NewBlock::Image, Some(&text)))
+                    .flatten();
+                match edit {
+                    Some(edit) => this.apply(edit, window, cx),
+                    // The text changed while the panel was open: the image goes in at the
+                    // caret.
+                    None => this.type_text(&format!("![]({text})"), window, cx),
                 }
+                this.end_typing(cx);
             });
         })
         .detach();
@@ -736,8 +754,6 @@ impl MarkdownView {
                 } else {
                     field.to_source(at)
                 };
-                // Moving right from a boundary steps over hidden signs to the next text.
-                let offset = if !back { field.to_source(at) } else { offset };
                 self.set_head(offset, Some(caret.spot), extend, cx);
             }
             None => {
@@ -1054,6 +1070,7 @@ impl MarkdownView {
             BarKind::Link {
                 spot: caret.spot,
                 range,
+                generation: self.generation,
             },
             "Link address",
             &clipboard,
@@ -1145,10 +1162,15 @@ impl MarkdownView {
         let Some(bar) = &self.bar else { return };
         match bar.kind.clone() {
             BarKind::Find { .. } => self.find_step(back, false, cx),
-            BarKind::Link { spot, range } => {
+            BarKind::Link {
+                spot,
+                range,
+                generation,
+            } => {
                 let url = bar.input.read(cx).value().trim().to_string();
                 self.close_bar(window, cx);
-                if url.is_empty() {
+                // The text changed while the bar was open: the range may be gone.
+                if url.is_empty() || generation != self.generation {
                     return;
                 }
                 if let Some(edit) = edit::format(&self.doc, spot, range, WrapKind::Link, &url) {
@@ -2180,9 +2202,7 @@ fn is_block_sign(head: &str) -> bool {
     let h = head.trim_start();
     (!h.is_empty() && h.len() <= 6 && h.chars().all(|c| c == '#'))
         || matches!(h, "-" | "*" | "+" | ">" | "[ ]" | "[x]")
-        || (h.len() > 1
-            && h[..h.len() - 1].chars().all(|c| c.is_ascii_digit())
-            && h.ends_with(['.', ')']))
+        || super::doc::is_number_sign(h)
 }
 
 /// Whether two blocks look the same, for keeping the list's measured heights.
@@ -2629,6 +2649,11 @@ impl EntityInputHandler for MarkdownView {
             self.head = range.end;
         }
         let start = self.selection().start;
+        // A composition's steps are one undo step with the typing around them.
+        if !self.typing {
+            self.typing = true;
+            self.state.update(cx, |state, _| state.begin_undo_group());
+        }
         if !text.is_empty() || self.anchor != self.head {
             let edit = edit::Edit {
                 changes: vec![edit::Change {
@@ -2721,6 +2746,7 @@ mod tests {
             assert!(is_block_sign(sign), "{sign}");
         }
         assert!(!is_block_sign("hello"));
+        assert!(!is_block_sign("café"));
         assert!(!is_block_sign("#######"));
     }
 }

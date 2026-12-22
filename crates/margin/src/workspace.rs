@@ -954,6 +954,15 @@ impl MarginWindow {
         let path = absolute(&path).unwrap_or(path);
         if let Some(old) = self.tabs[ix].path.replace(path.clone()) {
             self.watcher.unwatch(&old);
+            // A file shown as source stays so under its new name.
+            if self.markdown_source.contains(&old) {
+                self.markdown_source.retain(|p| p != &old);
+                self.markdown_source.push(path.clone());
+            }
+        } else if let TabEditor::Text(editor) = &self.tabs[ix].editor
+            && editor.read(cx).markdown_mode() == Some(MarkdownMode::Source)
+        {
+            self.markdown_source.push(path.clone());
         }
         self.watcher.watch(&path);
         if let TabEditor::Text(editor) = &self.tabs[ix].editor {

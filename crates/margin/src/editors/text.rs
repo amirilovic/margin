@@ -124,6 +124,8 @@ impl TextEditor {
             return;
         }
         let had_focus = self.focus_handle(cx).contains_focused(window, cx);
+        // Typing in the rendered view ends with it, so source edits are steps of their own.
+        view.update(cx, |view, cx| view.end_typing(cx));
         self.mode = mode;
         match mode {
             MarkdownMode::Source => {

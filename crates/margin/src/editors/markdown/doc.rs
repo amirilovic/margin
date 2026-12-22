@@ -79,16 +79,27 @@ impl Field {
         }
     }
 
-    /// A field that shows `range` of `src` as it is.
+    /// A field that shows `range` of `src` as it is. A `\r\n` line end shows as one line
+    /// break the caret can not stop inside.
     fn verbatim(src: &str, range: Range<usize>) -> Self {
         let mut field = Self::empty(range.start);
-        if !range.is_empty() {
-            field.text = src[range.clone()].to_string();
-            field.segs.push(Seg {
-                display: 0..field.text.len(),
-                source: range,
-                verbatim: true,
-            });
+        let mut at = range.start;
+        let style = Style::default();
+        while at < range.end {
+            match src[at..range.end].find("\r\n") {
+                Some(0) => {
+                    field.push("\n", at..at + 2, false, style, None);
+                    at += 2;
+                }
+                Some(n) => {
+                    field.push(&src[at..at + n], at..at + n, true, style, None);
+                    at += n;
+                }
+                None => {
+                    field.push(&src[at..range.end], at..range.end, true, style, None);
+                    at = range.end;
+                }
+            }
         }
         field
     }
@@ -379,14 +390,7 @@ impl Doc {
         let lead = text.len() - content.len();
         let is_sign = match block.kind {
             Kind::Heading(_) => !content.is_empty() && content.chars().all(|c| c == '#'),
-            _ => {
-                matches!(content, "-" | "*" | "+")
-                    || (content.len() > 1
-                        && content[..content.len() - 1]
-                            .chars()
-                            .all(|c| c.is_ascii_digit())
-                        && content.ends_with(['.', ')']))
-            }
+            _ => matches!(content, "-" | "*" | "+") || is_number_sign(content),
         };
         if !is_sign || block.range.end != start + text.len() {
             return block;
@@ -415,9 +419,7 @@ impl Doc {
         let lead = text.len() - content.len();
         let sign = content.trim_end();
         let bullet = matches!(sign, "-" | "*" | "+");
-        let ordered = sign.len() > 1
-            && sign[..sign.len() - 1].chars().all(|c| c.is_ascii_digit())
-            && sign.ends_with(['.', ')']);
+        let ordered = is_number_sign(sign);
         if !(bullet || ordered) || content.len() == sign.len() {
             return vec![block];
         }
@@ -1411,6 +1413,12 @@ impl<'a> Builder<'a> {
     }
 }
 
+/// Whether `text` is an ordered list sign: digits and a `.` or `)`.
+pub fn is_number_sign(text: &str) -> bool {
+    text.strip_suffix(['.', ')'])
+        .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()))
+}
+
 /// The alt text and target of `![alt](target "title")`.
 fn image_parts(source: &str) -> (String, String) {
     let alt = source
@@ -1663,9 +1671,29 @@ mod tests {
     }
 
     #[test]
+    fn text_with_wide_characters_parses() {
+        for src in [
+            "Hello\ncafé\n",
+            "Done\nshipped ✅\n",
+            "- > é\n",
+            "- - é\n",
+            "1. ü\n2) ö\n",
+        ] {
+            let doc = Doc::parse(src);
+            assert!(!doc.blocks.is_empty(), "{src:?}");
+        }
+        assert!(is_number_sign("12."));
+        assert!(!is_number_sign("é."));
+        assert!(!is_number_sign("."));
+    }
+
+    #[test]
     fn crlf_files_keep_their_line_end() {
         let doc = Doc::parse("A\r\n\r\nB\r\n");
         assert_eq!(doc.nl, "\r\n");
+        let raw = Doc::parse("<div>\r\nx\r\n</div>\r\n");
+        assert_eq!(raw.blocks[0].fields[0].text, "<div>\nx\n</div>");
+        assert_eq!(raw.blocks[0].fields[0].to_source(6), 7);
         assert_eq!(doc.blocks[0].fields[0].text, "A");
         assert_eq!(doc.blocks[1].fields[0].text, "B");
     }

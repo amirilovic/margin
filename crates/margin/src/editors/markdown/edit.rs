@@ -106,7 +106,104 @@ pub fn insert(doc: &Doc, spot: Spot, selection: Range<usize>, text: &str) -> Edi
             return Edit::one(at..at, format!("{text}{}", doc.nl), caret);
         }
     }
+    if let Some(changes) = delete_in_field(doc, spot, selection.clone()) {
+        return with_text_at_start(changes, text, selection.start);
+    }
     Edit::one(selection.clone(), text, selection.start + text.len())
+}
+
+/// The changes that delete a selection inside one field: the shown characters only, so the
+/// signs of formatting that keeps some of its text stay. A formatted run selected whole goes
+/// with its signs. `None` when the selection leaves the field.
+fn delete_in_field(doc: &Doc, spot: Spot, selection: Range<usize>) -> Option<Vec<Change>> {
+    let f = doc.field(spot)?;
+    if selection.is_empty() || selection.start < f.start() || selection.end > f.end() {
+        return None;
+    }
+    let shown = f.to_display(selection.start)..f.to_display(selection.end);
+    if shown.is_empty() {
+        return None;
+    }
+    // Formatted runs inside the selection, outermost only.
+    let covered: Vec<Range<usize>> = f
+        .wraps
+        .iter()
+        .filter(|w| {
+            !w.display.is_empty() && shown.start <= w.display.start && w.display.end <= shown.end
+        })
+        .map(|w| w.source.clone())
+        .collect();
+    let outer: Vec<Range<usize>> = covered
+        .iter()
+        .filter(|r| {
+            !covered
+                .iter()
+                .any(|o| o != *r && o.start <= r.start && r.end <= o.end)
+        })
+        .cloned()
+        .collect();
+    let mut changes: Vec<Change> = Vec::new();
+    for seg in &f.segs {
+        let start = seg.display.start.max(shown.start);
+        let end = seg.display.end.min(shown.end);
+        if start >= end {
+            continue;
+        }
+        let source = if seg.verbatim {
+            seg.source.start + (start - seg.display.start)
+                ..seg.source.start + (end - seg.display.start)
+        } else {
+            seg.source.clone()
+        };
+        if outer
+            .iter()
+            .any(|o| o.start <= source.start && source.end <= o.end)
+        {
+            continue;
+        }
+        changes.push(Change {
+            range: source,
+            text: String::new(),
+        });
+    }
+    changes.extend(outer.into_iter().map(|range| Change {
+        range,
+        text: String::new(),
+    }));
+    // Pieces that touch become one change.
+    changes.sort_by_key(|c| c.range.start);
+    let mut merged: Vec<Change> = Vec::new();
+    for change in changes {
+        match merged.last_mut() {
+            Some(last) if last.range.end >= change.range.start => {
+                last.range.end = last.range.end.max(change.range.end);
+            }
+            _ => merged.push(change),
+        }
+    }
+    (!merged.is_empty()).then_some(merged)
+}
+
+/// `changes` (deletions, in order) with `text` typed where the first one starts.
+fn with_text_at_start(mut changes: Vec<Change>, text: &str, fallback: usize) -> Edit {
+    let at = changes.first().map_or(fallback, |c| c.range.start);
+    if let Some(first) = changes.first_mut() {
+        first.text = text.to_string();
+    }
+    Edit {
+        changes,
+        caret: at + text.len(),
+        select_back: 0,
+    }
+}
+
+/// Deletes a selection: inside one field it keeps formatting signs, across blocks it removes
+/// the source between the ends.
+fn delete_selection(doc: &Doc, spot: Spot, selection: Range<usize>) -> Edit {
+    match delete_in_field(doc, spot, selection.clone()) {
+        Some(changes) => with_text_at_start(changes, "", selection.start),
+        None => Edit::one(selection.clone(), "", selection.start),
+    }
 }
 
 /// Typing into an empty paragraph: the text gets blank lines around it, so it stays its own
@@ -211,9 +308,26 @@ pub fn after_divider(doc: &Doc, caret: usize) -> Option<Edit> {
 pub fn empty_after(doc: &Doc, ix: usize) -> Edit {
     let end = subtree_end(doc, ix);
     let nl = doc.nl;
-    let len_after = doc.src.len() + nl.len();
-    let caret = (end + 2 * nl.len()).min(len_after);
-    Edit::one(end..end, nl, caret)
+    let after = &doc.src[end.min(doc.src.len())..];
+    match after.strip_prefix(nl) {
+        // The end of the file: one line end makes the empty last line.
+        None if after.is_empty() => Edit::one(end..end, nl, end + nl.len()),
+        // The next block follows on the next line: a blank line and the empty paragraph.
+        Some(rest)
+            if !rest.is_empty()
+                && !rest
+                    .trim_start_matches([' ', '\t'])
+                    .starts_with(['\n', '\r']) =>
+        {
+            Edit::one(end..end, format!("{nl}{nl}"), end + 2 * nl.len())
+        }
+        // A blank line follows already: one more line for the paragraph.
+        _ => Edit::one(
+            end..end,
+            nl,
+            (end + 2 * nl.len()).min(doc.src.len() + nl.len()),
+        ),
+    }
 }
 
 /// The end of block `ix` with the list items nested in it.
@@ -423,7 +537,7 @@ fn line_to_empty(doc: &Doc, ix: usize) -> Edit {
 /// Backspace with the caret at `caret` and the selection `selection`.
 pub fn backspace(doc: &Doc, caret: Caret, selection: Range<usize>) -> Action {
     if !selection.is_empty() {
-        return Action::Edit(Edit::one(selection.clone(), "", selection.start));
+        return Action::Edit(delete_selection(doc, caret.spot, selection));
     }
     let Some(block) = doc.blocks.get(caret.spot.block) else {
         return Action::None;
@@ -455,7 +569,12 @@ pub fn backspace(doc: &Doc, caret: Caret, selection: Range<usize>) -> Action {
                 .map_or(at - nl, |f| f.end().min(at - nl));
             Action::Edit(Edit::one(at - nl..at, "", caret_to))
         }
-        Kind::Heading(_) => Action::Edit(Edit::one(line_start..start, "", line_start)),
+        Kind::Heading(_) => {
+            // The hashes go; quote signs before them stay.
+            let quote = continuation_quote(&doc.src[line_start..start]);
+            let from = line_start + quote.len();
+            Action::Edit(Edit::one(from..start, "", from))
+        }
         Kind::Item { .. } if f.text.is_empty() => end_item(doc, caret.spot.block),
         Kind::Item { .. } => {
             if block.indent > 1 {
@@ -529,7 +648,7 @@ fn merge_back(doc: &Doc, spot: Spot) -> Action {
             let Some(pf) = previous.field() else {
                 return Action::None;
             };
-            let end = pf.end().max(previous.range.end.min(pf.end()));
+            let end = pf.end();
             Action::Edit(Edit::one(end..f.start(), "", end))
         }
         Kind::Rule | Kind::Image { .. } => {
@@ -644,7 +763,7 @@ fn delete_shown(f: &Field, range: Range<usize>) -> Edit {
 /// Forward Delete.
 pub fn delete(doc: &Doc, caret: Caret, selection: Range<usize>) -> Action {
     if !selection.is_empty() {
-        return Action::Edit(Edit::one(selection.clone(), "", selection.start));
+        return Action::Edit(delete_selection(doc, caret.spot, selection));
     }
     let Some(block) = doc.blocks.get(caret.spot.block) else {
         return Action::None;
@@ -872,6 +991,12 @@ pub fn format(
     url: &str,
 ) -> Option<Edit> {
     let f = field(doc, spot)?;
+    if range.end > f.text.len()
+        || !f.text.is_char_boundary(range.start)
+        || !f.text.is_char_boundary(range.end)
+    {
+        return None;
+    }
     let range = if range.is_empty() {
         word_at(&f.text, range.start)
     } else {
@@ -956,6 +1081,13 @@ pub fn make_block(
 ) -> Option<Edit> {
     let block = doc.blocks.get(ix)?;
     let f = block.field()?;
+    // The command must still be there: a `/` inside this block.
+    if !doc.src.get(command.clone())?.starts_with('/')
+        || command.start < f.start()
+        || command.end > block.range.end.max(f.end())
+    {
+        return None;
+    }
     let nl = doc.nl;
     let rest_empty = doc.src[f.start()..command.start].trim().is_empty()
         && doc.src[command.end..f.end().max(command.end)]
@@ -1069,10 +1201,12 @@ pub fn move_block(doc: &Doc, from: usize, to: usize) -> Option<Edit> {
         Some(_) => (target_start, format!("{moved}{sep}")),
         None => {
             let ends_nl = doc.src.ends_with(nl);
-            let lead = if ends_nl {
-                nl.to_string()
-            } else {
-                format!("{nl}{nl}")
+            let after_item = doc.blocks.last().is_some_and(tight) && tight(block);
+            let lead = match (ends_nl, after_item) {
+                (true, true) => String::new(),
+                (true, false) => nl.to_string(),
+                (false, true) => nl.to_string(),
+                (false, false) => format!("{nl}{nl}"),
             };
             (
                 doc.src.len(),
@@ -1107,9 +1241,11 @@ pub fn move_block(doc: &Doc, from: usize, to: usize) -> Option<Edit> {
     } else {
         insert_at
     };
+    // The moved text may come after the line ends that separate it.
+    let lead = text.find(moved.as_str()).unwrap_or(0);
     Some(Edit {
         changes,
-        caret: caret + moved.len(),
+        caret: caret + lead + moved.len(),
         select_back: 0,
     })
 }
@@ -1361,6 +1497,47 @@ mod tests {
         let doc = Doc::parse(src);
         let edit = move_block(&doc, 0, 3).map(|e| e.apply(src));
         assert_eq!(edit.as_deref(), Some("- b\n- c\n- a\n"));
+    }
+
+    #[test]
+    fn deleting_a_selection_keeps_formatting_signs() {
+        let src = "**bold** text\n";
+        let doc = Doc::parse(src);
+        let spot = Spot { block: 0, field: 0 };
+        // "ld te": the end of the bold run and the start of the plain text.
+        let sel = 4..11;
+        assert_eq!(&src[sel.clone()], "ld** te");
+        let edit = match backspace(&doc, Caret { spot, at: 2 }, sel) {
+            Action::Edit(e) => e.apply(src),
+            other => format!("{other:?}"),
+        };
+        assert_eq!(edit, "**bo**xt\n");
+        // The whole bold run goes with its signs.
+        let edit = insert(&doc, spot, 0..9, "A ").apply(src);
+        assert_eq!(edit, "A text\n");
+    }
+
+    #[test]
+    fn a_new_paragraph_after_a_block_with_no_blank_line() {
+        let src = "# H\ntext\n";
+        let doc = Doc::parse(src);
+        let edit = empty_after(&doc, 0);
+        let out = edit.apply(src);
+        assert_eq!(out, "# H\n\n\ntext\n");
+        let doc = Doc::parse(&out);
+        let spot = doc.spot_for(edit.caret, None);
+        assert_eq!(
+            spot.map(|s| doc.blocks[s.block].kind.clone()),
+            Some(Kind::Empty)
+        );
+    }
+
+    #[test]
+    fn backspace_in_a_quoted_heading_keeps_the_quote() {
+        assert_eq!(
+            run("> # |Title\n", |d, c| backspace(d, c, 0..0)),
+            "> |Title\n"
+        );
     }
 
     #[test]
