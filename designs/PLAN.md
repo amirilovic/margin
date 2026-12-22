@@ -324,6 +324,14 @@ Scope:
 6. The "+" menu lists built-in types and installed extensions' `create` entries, and then, under "More", the catalog's `create` entries for extensions not installed yet; choosing one installs it first.
 7. Opening from Finder. Dropping files from Finder onto the window (title bar, tabs, editor or chat) opens each as a tab, or focuses its tab; a file type that needs an extension shows the install card. Finder's Open With > Margin and double-click (for types Margin is the default for) open the file in the running Margin, or start Margin with it. Margin handles the macOS open-documents event, including several files at once and files opened while Margin starts. T2 wired drops and `on_open_urls` but could not test them; test them now with the bundle.
 8. The Extensions dialog (screen 04) is out of scope except for one thing: a way to remove an installed extension, so the first-run path can be tested again. A menu item "Remove extension…" listing installed ones is enough.
+9. Standard macOS menu bar. Margin has only "Margin › Quit" and a short File menu now. Give it the menus a Mac app is expected to have, with the standard titles, order and shortcuts, each shown next to its item:
+   - Margin: About Margin, Settings… (⌘, , disabled until settings exist), Services, Hide Margin (⌘H), Hide Others (⌥⌘H), Show All, Quit Margin (⌘Q).
+   - File: New File… (⌘N, the "+" menu's list as a submenu or the same picker), Open… (⌘O), Open Recent (the session's recent files, plus Clear Menu), Close Tab (⌘W), Save (⌘S), Save As… (⇧⌘S), Revert to Saved.
+   - Edit: Undo (⌘Z), Redo (⇧⌘Z), Cut, Copy, Paste, Paste and Match Style where the editor supports it, Delete, Select All (⌘A), Find… (⌘F), Find Next (⌘G), Find Previous (⇧⌘G), and the system's Emoji & Symbols, AutoFill and Start Dictation items, which macOS adds to a menu titled Edit.
+   - View: Show or Hide Chat, Show History (⌘Y), Zoom In, Zoom Out and Actual Size where the editor supports them, Enter Full Screen (⌃⌘F).
+   - Window: Minimize (⌘M), Zoom, the open tabs with ⌘1 to ⌘9, Show Next Tab (⌃⇥) and Show Previous Tab (⌃⇧⇥), Bring All to Front. Register it as the window menu so macOS manages it.
+   - Help: Margin Help (opens the README or the docs page for now). macOS adds the search field.
+   Edit items act on whatever has focus: the text and code editors, the chat composer, or an extension editor. For an extension tab, Margin forwards the item as the key event the editor already handles (⌘Z, ⌘C and so on), so FigCraft, WordCraft, GridCraft and DeckCraft get their own undo, copy and paste. Items the focused view can't perform are disabled. Edit › Undo is the editor's own undo, not undoing an agent turn; that stays on the Edited card and in History. A key pressed directly and the same menu item must do the same thing, and Margin's `margin_owns` shortcut list stays the single source of which keys Margin keeps.
 
 Acceptance scenarios:
 
@@ -337,6 +345,11 @@ Acceptance scenarios:
 - Given "Remove extension…", then the chosen extension is gone and its files show the install card again.
 - Given files dropped from Finder onto the window (one, and three at once, including one already open), then each opens as a tab or focuses its tab.
 - Given Finder's Open With > Margin on a `.md`, a `.xlsx` and a `.figcraft`, with Margin running and with Margin quit, then each opens in a tab, and the `.xlsx` shows the install card on a fresh Margin.
+
+- Given the menu bar, then Margin, File, Edit, View, Window and Help are present in that order, with the standard items and shortcuts listed in item 9.
+- Given a selection in a Markdown tab, in the chat composer, and in a board tab, when the person uses Edit › Copy and then Edit › Paste, then each pastes into the same view, and Edit › Undo undoes the last edit in that view.
+- Given no tab open, then Save, Close Tab and the Edit items are disabled, and New File… and Open… work.
+- Given three tabs, then the Window menu lists them, and choosing one switches to it.
 
 Evidence: a real screen capture of the Finder icon and of the install card if the screen is unlocked, otherwise offscreen renders, plus the icon PNG.
 
@@ -359,6 +372,7 @@ Scope:
 7. No agent name in the transcript. Remove the agent's name and icon row above its replies ("Claude Code", "Fake agent"). The agent shows only in the composer's dropdown. When the person switches agents mid-chat, one quiet line in `text-3` ("Switched to Codex") marks it.
 9. Attachments. The composer gets an attach button (a paperclip, left of the agent dropdown) that opens the macOS Open panel for one or more files, and it accepts files dropped onto the chat and images pasted with ⌘V (screenshots from the clipboard, for example after ⇧⌘⌃4). Each attachment shows as a chip in the composer with its name (or "Screenshot" and a small thumbnail for images) and an ×. On send, images go to the agent as ACP image content blocks when the agent supports images (check `promptCapabilities.image` from `initialize`), other files as resource links (or embedded text resources for small text files), and the message in the transcript shows its attachments. If the agent can't take images, the chip says so before sending. Pasted images are saved under Margin's data folder for that chat so a restored transcript still shows them. Attachments never change which file the chat belongs to.
 8. Composer area (`ref-23.png`). Remove the separator line above the composer and its different background: the area around the composer has the chat panel's own background, so the panel is one surface. No top margin or padding above the composer box; it sits directly under the transcript, keeping only its side and bottom inset. The composer box itself (its border, chips, input, agent dropdown and send button) stays as it is.
+10. Send and Stop buttons (`ref-25.png`). The send button shows a paper plane icon (Lucide `send`, or gpui-component's matching icon) instead of the current glyph. While a turn runs, the same spot shows Stop as an icon only, a filled square, with no "Stop" label, in the same size and shape as the send button, with a "Stop" tooltip and an accessible name. ⌘. and Esc still stop the turn.
 
 Acceptance scenarios:
 
@@ -372,6 +386,7 @@ Acceptance scenarios:
 - Given the paperclip, when the person picks two files, then two chips show and the agent receives both as resources; a file dropped on the chat does the same.
 - Given an agent without image support, then the image chip warns before sending.
 - Given the chat panel, then there is no line and no background change above the composer, and no gap between the transcript's scroll area and the composer box beyond the box's own border, in light and dark.
+- Given an idle composer, then the send button is a paper plane; given a running turn, then the button is a square stop icon with no text, and clicking it stops the turn.
 - Given any agent reply, then no agent name or icon shows above it; after switching agents, one "Switched to <agent>" line shows at the switch.
 
 Evidence: offscreen captures in light and dark of the dots, a collapsed group, an expanded group and an expanded call.
