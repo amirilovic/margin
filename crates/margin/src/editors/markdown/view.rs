@@ -251,6 +251,8 @@ pub struct MarkdownView {
     base_dir: Option<PathBuf>,
     highlights: RefCell<HashMap<(String, String), Vec<(Range<usize>, gpui::HighlightStyle)>>>,
     bar: Option<Bar>,
+    /// When the view was made, until its first frame is logged.
+    created: Option<std::time::Instant>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -263,8 +265,15 @@ impl MarkdownView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let created = std::time::Instant::now();
         let text = state.read(cx).text().to_string();
         let doc = Doc::parse(&text);
+        log::info!(
+            "markdown: parsed {} lines into {} blocks in {:.1} ms",
+            doc.line_count(),
+            doc.blocks.len(),
+            created.elapsed().as_secs_f64() * 1000.
+        );
         let list = ListState::new(doc.blocks.len(), ListAlignment::Top, px(600.));
         let subscriptions = vec![
             cx.subscribe(&state, |this: &mut Self, _, event: &InputEvent, cx| {
@@ -295,6 +304,7 @@ impl MarkdownView {
             base_dir,
             highlights: RefCell::default(),
             bar: None,
+            created: Some(created),
             _subscriptions: subscriptions,
         }
     }
@@ -332,8 +342,15 @@ impl MarkdownView {
         }
     }
 
-    /// Selects from source byte `anchor` to `head`. For captures and tests.
-    pub fn select_source(&mut self, anchor: usize, head: usize, cx: &mut Context<Self>) {
+    /// Selects from source byte `anchor` to `head`, with the focus. For captures and tests.
+    pub fn select_source(
+        &mut self,
+        anchor: usize,
+        head: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
         self.end_typing(cx);
         self.anchor = anchor.min(self.doc.src.len());
         self.set_head(head, None, true, cx);
@@ -1952,6 +1969,7 @@ impl MarkdownView {
             table = table.child(row);
         }
         div()
+            .flex()
             .text_size(t.prose_size * (14. / 15.))
             .line_height(px(20.))
             .py(px(4.))
@@ -1996,6 +2014,16 @@ impl MarkdownView {
     fn render_slash(&self, t: &Tokens, cx: &mut Context<Self>) -> Option<AnyElement> {
         let slash = self.slash.as_ref()?;
         let caret = (*self.caret_bounds.borrow())?;
+        // The menu lines up with the `/`, as typed.
+        let anchor_x = self
+            .doc
+            .spot_for(slash.at, self.hint)
+            .and_then(|spot| {
+                let field = self.doc.field(spot)?;
+                let painted = self.painted_for(spot)?;
+                Some(painted.position_for(field.to_display(slash.at)).x)
+            })
+            .unwrap_or(caret.left());
         let query = self.slash_query().unwrap_or_default();
         let matches = slash_matches(&query);
         if matches.is_empty() {
@@ -2077,7 +2105,7 @@ impl MarkdownView {
         Some(
             deferred(
                 anchored()
-                    .position(point(caret.left(), caret.bottom() + px(6.)))
+                    .position(point(anchor_x, caret.bottom() + px(6.)))
                     .snap_to_window_with_margin(px(8.))
                     .child(menu),
             )
@@ -2301,12 +2329,14 @@ impl Focusable for MarkdownView {
 
 impl Render for MarkdownView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.painted.borrow_mut().clear();
         let t = theme::tokens(cx).clone();
         let entity = cx.entity();
         let focus = self.focus.clone();
+        // The slash menu places itself from the last frame's text, before that is cleared.
         let slash = self.render_slash(&t, cx);
         let bar = self.render_bar(&t);
+        self.painted.borrow_mut().clear();
+        let first_frame = self.created.take();
         if self.list.item_count() != self.doc.blocks.len() {
             self.list.reset(self.doc.blocks.len());
         }
@@ -2478,6 +2508,12 @@ impl Render for MarkdownView {
                 canvas(
                     |bounds, _, _| bounds,
                     move |bounds, _, window, cx| {
+                        if let Some(created) = first_frame {
+                            log::info!(
+                                "markdown: first frame {:.1} ms after the view was made",
+                                created.elapsed().as_secs_f64() * 1000.
+                            );
+                        }
                         window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
                     },
                 )

@@ -352,7 +352,7 @@ async fn run(
                             let (a, b) = arg.split_once("..").unwrap_or((&arg, &arg));
                             let a = a.trim().parse().unwrap_or(0);
                             let b = b.trim().parse().unwrap_or(a);
-                            md.select_source(a, b, cx);
+                            md.select_source(a, b, window, cx);
                         }
                     });
                 })?;
