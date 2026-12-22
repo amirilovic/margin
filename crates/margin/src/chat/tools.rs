@@ -267,8 +267,8 @@ impl ChatPanel {
     }
 
     /// Whether the working dots show at the end of the transcript: a turn runs,
-    /// no text is streaming in, no tool group shows its own dots and no
-    /// permission card waits for the person.
+    /// no text is streaming in and no permission card waits for the person. They
+    /// show under a tool group too, never inside its row.
     pub fn working_dots_visible(&self) -> bool {
         if !self.running {
             return false;
@@ -277,9 +277,6 @@ impl ChatPanel {
             Some(ChatItem::Agent { .. }) => self
                 .last_text_at
                 .is_none_or(|at| at.elapsed() >= TEXT_QUIET),
-            Some(ChatItem::Tool { .. }) => self
-                .last_tool_group()
-                .is_none_or(|start| !self.group_running(start, self.items.len())),
             Some(ChatItem::Permission {
                 state: PermissionState::Pending(_),
                 ..
@@ -378,9 +375,6 @@ impl ChatPanel {
                         .text_color(t.danger)
                         .child(suffix.trim_start().to_string()),
                 )
-            })
-            .when(running, |this| {
-                this.child(working_dots(&format!("group-{start}"), t.text_3))
             })
             .child(chevron(open, t))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_tool_group(start, cx)));
