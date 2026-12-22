@@ -14,7 +14,6 @@ use gpui::{
     MouseMoveEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     Task, Window, div, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, rgb,
 };
-use gpui_component::Sizable as _;
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
 use margin_agent::registry::{DetectedAgent, ResolvedLaunch, find_program};
 
@@ -364,7 +363,7 @@ impl SettingsDialog {
                     this.fail(
                         format!(
                             "{short} did not answer the ACP initialize request, so nothing was saved. {}",
-                            sentence(&format!("{err:#}"))
+                            probe_reason(&format!("{err:#}"))
                         ),
                         cx,
                     )
@@ -499,6 +498,24 @@ fn parse_env(text: &str) -> Result<BTreeMap<String, String>, String> {
         }
     }
     Ok(env)
+}
+
+/// Why a probe failed, in a sentence: the common cases in plain words, otherwise the first line
+/// of the error.
+fn probe_reason(error: &str) -> String {
+    if error.contains("within") && error.contains("seconds") {
+        format!(
+            "It gave no answer within {} seconds.",
+            PROBE_TIMEOUT.as_secs()
+        )
+    } else if error.contains("transport_closed")
+        || error.contains("exited before answering")
+        || error.contains("connection ended")
+    {
+        "It exited before answering.".to_string()
+    } else {
+        sentence(error.lines().next().unwrap_or(error).trim_end_matches([':', '{', ' ']))
+    }
 }
 
 /// An error as a sentence: first letter up, a full stop at the end.
@@ -900,6 +917,7 @@ impl SettingsDialog {
                             .h(px(26.))
                             .p(px(2.))
                             .flex()
+                            .self_start()
                             .rounded(px(6.))
                             .bg(t.fill)
                             .child(side(ChatSide::Left, "Left", cx))
@@ -1290,7 +1308,6 @@ impl SettingsDialog {
         };
         let input = |state: &Entity<InputState>, mono: bool| {
             Input::new(state)
-                .small()
                 .when(mono, |this| this.font_family(t.mono_font.clone()))
                 .into_any_element()
         };
@@ -1388,6 +1405,7 @@ impl SettingsDialog {
                 .inset_0()
                 .bg(gpui::black().opacity(if t.is_dark() { 0.30 } else { 0.12 }))
                 .flex()
+                .items_start()
                 .justify_center()
                 .pt(px(36.))
                 .child(card)
@@ -1625,6 +1643,19 @@ mod tests {
         assert_eq!(env.get("A").map(String::as_str), Some("1"));
         assert_eq!(env.get("B").map(String::as_str), Some(" two=2"));
         assert_eq!(parse_env("JUSTKEY"), Err("JUSTKEY".to_string()));
+    }
+
+    #[test]
+    fn probe_failures_read_plainly() {
+        assert_eq!(
+            probe_reason("initialize: Incoming transport closed: {\n \"reason\": \"incoming_transport_closed\"\n}"),
+            "It exited before answering."
+        );
+        assert_eq!(
+            probe_reason("agent probe did not answer initialize within 10 seconds"),
+            "It gave no answer within 10 seconds."
+        );
+        assert_eq!(probe_reason("spawn failed: no such file"), "Spawn failed: no such file.");
     }
 
     #[test]
