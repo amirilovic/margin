@@ -1006,9 +1006,6 @@ impl Render for ExtensionView {
             .on_action(
                 cx.listener(|this, _: &menus::FindPrevious, _, _| this.press("g", CMD_SHIFT)),
             )
-            .on_action(cx.listener(|this, _: &menus::ZoomIn, _, _| this.press("=", CMD)))
-            .on_action(cx.listener(|this, _: &menus::ZoomOut, _, _| this.press("-", CMD)))
-            .on_action(cx.listener(|this, _: &menus::ActualSize, _, _| this.press("0", CMD)))
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up));
 
