@@ -3373,6 +3373,10 @@ mod tests {
             (Box::new(menus::ShowNextTab), "ctrl-tab"),
             (Box::new(menus::ShowPreviousTab), "ctrl-shift-tab"),
             (Box::new(ActivateTab1), "cmd-1"),
+            (Box::new(menus::ZoomIn), "cmd-+"),
+            (Box::new(menus::ZoomIn), "cmd-="),
+            (Box::new(menus::ZoomOut), "cmd--"),
+            (Box::new(menus::ActualSize), "cmd-0"),
         ] {
             let found = keys(action.as_ref(), cx);
             assert!(
@@ -3381,6 +3385,77 @@ mod tests {
                 action.name()
             );
         }
+    }
+
+    #[gpui::test]
+    fn cmd_plus_and_minus_step_the_zoom_and_actual_size_resets_it(cx: &mut TestAppContext) {
+        use crate::menus::{ActualSize, ZoomIn, ZoomOut};
+        use crate::zoom::{INDICATOR, Zoom};
+        init(cx);
+        let f = Fixture::new();
+        std::fs::write(f.home.join("settings.json"), br#"{"default_agent":"x"}"#).unwrap();
+        cx.update(|cx| Zoom::init(&f.home, cx));
+        let doc = f.file("a.md", b"hello");
+        let (_view, cx) = {
+            let (view, cx, _tx) = open(cx, &f.home, vec![doc]);
+            (view, cx)
+        };
+        let percent = |cx: &mut VisualTestContext| cx.update(|_, cx| Zoom::percent(cx));
+        let showing = |cx: &mut VisualTestContext| cx.update(|_, cx| Zoom::showing(cx));
+        assert_eq!(percent(cx), 100);
+        assert!(!showing(cx));
+        // The menu shows ⌘+, the first binding.
+        let first = cx.update(|_, cx| {
+            cx.key_bindings()
+                .borrow()
+                .bindings_for_action(&ZoomIn)
+                .next()
+                .map(|b| b.keystrokes()[0].unparse(gpui::OperatingSystem::Mac))
+        });
+        assert_eq!(first.as_deref(), Some("cmd-+"));
+
+        assert!(
+            !available(&ActualSize, cx),
+            "Actual Size is disabled at 100%"
+        );
+        // ⌘= and ⌘+ (⇧⌘=) both step up: 110, then 125, then 150.
+        cx.simulate_keystrokes("cmd-=");
+        assert_eq!(percent(cx), 110);
+        cx.simulate_keystrokes("cmd-shift-=");
+        assert_eq!(percent(cx), 125);
+        cx.simulate_keystrokes("cmd-=");
+        assert_eq!(percent(cx), 150);
+        cx.simulate_keystrokes("cmd--");
+        assert_eq!(percent(cx), 125);
+        assert!(showing(cx), "the level shows after a change");
+        assert!(available(&ActualSize, cx));
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(f.home.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(saved["zoom"], 125);
+        assert_eq!(saved["default_agent"], "x", "other settings are kept");
+
+        // The level goes away after a moment, and nothing keeps running.
+        cx.executor()
+            .advance_clock(INDICATOR + std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        assert!(!showing(cx));
+
+        cx.simulate_keystrokes("cmd--");
+        assert_eq!(percent(cx), 110);
+        cx.simulate_keystrokes("cmd-0");
+        assert_eq!(percent(cx), 100);
+        assert!(!available(&ActualSize, cx));
+        for _ in 0..20 {
+            dispatch(ZoomOut, cx);
+        }
+        assert_eq!(percent(cx), 50);
+        assert!(!available(&ZoomOut, cx), "Zoom Out is disabled at 50%");
+        for _ in 0..20 {
+            dispatch(ZoomIn, cx);
+        }
+        assert_eq!(percent(cx), 200);
+        assert!(!available(&ZoomIn, cx), "Zoom In is disabled at 200%");
+        assert_eq!(crate::zoom::load(&f.home), 200);
     }
 
     #[gpui::test]
@@ -3401,7 +3476,7 @@ mod tests {
             ("Find", Box::new(input::Search)),
             ("Find Next", Box::new(crate::menus::FindNext)),
             ("Hide Chat", Box::new(crate::menus::ToggleChat)),
-            ("Zoom In", Box::new(crate::menus::ZoomIn)),
+            ("Actual Size", Box::new(crate::menus::ActualSize)),
             ("Settings", Box::new(crate::menus::OpenSettings)),
         ] {
             assert!(!available(action.as_ref(), cx), "{name} should be disabled");
@@ -3411,6 +3486,8 @@ mod tests {
             ("Open", Box::new(OpenFile)),
             ("About", Box::new(crate::menus::About)),
             ("Minimize", Box::new(crate::menus::Minimize)),
+            ("Zoom In", Box::new(crate::menus::ZoomIn)),
+            ("Zoom Out", Box::new(crate::menus::ZoomOut)),
         ] {
             assert!(available(action.as_ref(), cx), "{name} should be enabled");
         }

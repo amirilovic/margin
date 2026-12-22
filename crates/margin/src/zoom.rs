@@ -194,8 +194,9 @@ mod tests {
         assert_eq!(zoom_out(50), 50);
         assert_eq!(zoom_out(100), 90);
         assert_eq!(zoom_in(100), 110);
-        // Three steps up from 100 is 125.
-        assert_eq!(zoom_in(zoom_in(zoom_in(100))), 125);
+        // Two steps up from 100 is 125 and three is 150, as in Chrome.
+        assert_eq!(zoom_in(zoom_in(100)), 125);
+        assert_eq!(zoom_in(zoom_in(zoom_in(100))), 150);
     }
 
     #[test]

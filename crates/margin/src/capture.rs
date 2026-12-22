@@ -14,6 +14,8 @@
 //! - `undo` undoes the active chat's last agent turn, like the Edited card.
 //! - `shot:<png>` renders the window offscreen to a PNG.
 //! - `zoom:<percent>` sets the window zoom, as ⌘+ and ⌘− do.
+//! - `nsclick:<x>,<y>` clicks through AppKit at window point x, y (points from the top left),
+//!   so the platform layer converts the position as it does for a real click.
 //!
 //! Board (extension editor) steps act on the active tab's extension view and go through the
 //! same GPUI handlers real input takes (`Window::dispatch_event` and the input handler):
@@ -395,6 +397,23 @@ async fn run(
                     }
                 })?;
             }
+            "nsclick" => {
+                // `x,y`: a click AppKit delivers at window point x, y (points from the top left,
+                // where the pointer is on screen), through the platform layer's conversion.
+                let (x, y) = arg
+                    .split_once(',')
+                    .ok_or_else(|| anyhow!("nsclick needs x,y"))?;
+                let (x, y): (f64, f64) = (x.trim().parse()?, y.trim().parse()?);
+                let view = cx.update_window(window, |_, window, _| ns_view(window))??;
+                for kind in [NS_MOUSE_MOVED, NS_LEFT_MOUSE_DOWN, NS_LEFT_MOUSE_UP] {
+                    // With no App borrow held, as AppKit delivers it: this task runs on the main
+                    // thread between updates.
+                    send_mouse_event(view, kind, x, y);
+                    cx.background_executor()
+                        .timer(Duration::from_millis(40))
+                        .await;
+                }
+            }
             "move" => {
                 // `x,y`: the pointer moves to window point x, y, for hover states and tooltips.
                 let (x, y) = arg
@@ -533,6 +552,17 @@ async fn run(
                         "y": bounds.origin.y.as_f32(),
                         "width": bounds.size.width.as_f32(),
                         "height": bounds.size.height.as_f32(),
+                        "zoomPercent": crate::zoom::Zoom::percent(cx),
+                        // What the platform layer applies to this window: 1 while presenting.
+                        // SAFETY: the window's own live content view, on the main thread.
+                        "windowZoom": ns_view(window)
+                            .map(|v| unsafe { gpui_platform_macos::window_zoom(v) })
+                            .unwrap_or(1.0),
+                        "scaleFactor": window.scale_factor(),
+                        "viewport": [
+                            window.viewport_size().width.as_f32(),
+                            window.viewport_size().height.as_f32(),
+                        ],
                     });
                     anyhow::Ok(state)
                 })??;
@@ -546,6 +576,54 @@ async fn run(
         }
     }
     Ok(())
+}
+
+const NS_LEFT_MOUSE_DOWN: usize = 1;
+const NS_LEFT_MOUSE_UP: usize = 2;
+const NS_MOUSE_MOVED: usize = 5;
+
+/// The window's content view, the `NSView` GPUI draws into.
+fn ns_view(window: &gpui::Window) -> Result<std::ptr::NonNull<std::ffi::c_void>> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let handle = HasWindowHandle::window_handle(window).map_err(|e| anyhow!("{e:?}"))?;
+    match handle.as_raw() {
+        RawWindowHandle::AppKit(appkit) => Ok(appkit.ns_view),
+        _ => Err(anyhow!("not an AppKit window")),
+    }
+}
+
+/// Sends a mouse event of `kind` at `x`, `y` points from the content view's top left to the
+/// view's window, as AppKit sends a real click.
+fn send_mouse_event(view: std::ptr::NonNull<std::ffi::c_void>, kind: usize, x: f64, y: f64) {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_core_foundation::{CGPoint, CGRect};
+    // SAFETY: `view` is the live content view of Margin's window; this runs on the main thread.
+    unsafe {
+        let view = view.cast::<AnyObject>().as_ptr();
+        let ns_window: *mut AnyObject = msg_send![view, window];
+        if ns_window.is_null() {
+            return;
+        }
+        let frame: CGRect = msg_send![view, frame];
+        let location = CGPoint::new(x, frame.size.height - y);
+        let number: isize = msg_send![ns_window, windowNumber];
+        let event: *mut AnyObject = msg_send![
+            class!(NSEvent),
+            mouseEventWithType: kind,
+            location: location,
+            modifierFlags: 0usize,
+            timestamp: 0.0f64,
+            windowNumber: number,
+            context: std::ptr::null_mut::<AnyObject>(),
+            eventNumber: 0isize,
+            clickCount: if kind == NS_MOUSE_MOVED { 0isize } else { 1isize },
+            pressure: if kind == NS_MOUSE_MOVED { 0.0f32 } else { 1.0f32 }
+        ];
+        if !event.is_null() {
+            let _: () = msg_send![ns_window, sendEvent: event];
+        }
+    }
 }
 
 /// Moves to the points in turn with the button down from the first to the last: a click for one
