@@ -16,16 +16,18 @@ use std::sync::{Arc, Mutex};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, ClientCapabilities, ContentBlock, FileSystemCapabilities, Implementation,
+    CancelNotification, ClientCapabilities, ContentBlock, EmbeddedResource,
+    EmbeddedResourceResource, FileSystemCapabilities, ImageContent, Implementation,
     InitializeRequest, InitializeResponse, LoadSessionRequest, LoadSessionResponse, McpServer,
     NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse, ReadTextFileRequest,
     ReadTextFileResponse, RequestPermissionRequest, ResourceLink, SessionConfigOptionValue,
     SessionId, SessionNotification, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse,
-    TextContent, WriteTextFileRequest, WriteTextFileResponse,
+    TextContent, TextResourceContents, WriteTextFileRequest, WriteTextFileResponse,
 };
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, Client, LineDirection};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::chat_store::Attachment;
 use crate::document::{TextBuffer, lock};
 use crate::events::{ChangeVia, SessionEvent};
 use crate::policy::{PermissionAsk, PermissionPolicy, is_document_edit, response_for, same_file};
@@ -244,6 +246,19 @@ impl AgentConnection {
         &self.init
     }
 
+    /// Whether the agent takes image content blocks in a prompt.
+    pub fn takes_images(&self) -> bool {
+        self.init.agent_capabilities.prompt_capabilities.image
+    }
+
+    /// Whether the agent takes embedded resources in a prompt.
+    pub fn takes_embedded(&self) -> bool {
+        self.init
+            .agent_capabilities
+            .prompt_capabilities
+            .embedded_context
+    }
+
     /// Whether the agent supports `session/load`.
     pub fn supports_load(&self) -> bool {
         self.init.agent_capabilities.load_session
@@ -336,9 +351,30 @@ impl AgentConnection {
         context: Option<&str>,
         document: Option<&Path>,
     ) -> anyhow::Result<PromptResponse> {
+        self.prompt_with_attachments(session_id, text, context, &[], document)
+            .await
+    }
+
+    /// Like [`Self::prompt_with_context`], with files and images the person
+    /// attached. They go before the document's link, which stays last.
+    pub async fn prompt_with_attachments(
+        &self,
+        session_id: &str,
+        text: &str,
+        context: Option<&str>,
+        attachments: &[Attachment],
+        document: Option<&Path>,
+    ) -> anyhow::Result<PromptResponse> {
         let mut blocks = vec![ContentBlock::Text(TextContent::new(text))];
         if let Some(context) = context {
             blocks.push(ContentBlock::Text(TextContent::new(context)));
+        }
+        for attachment in attachments {
+            blocks.push(attachment_block(
+                attachment,
+                self.takes_images(),
+                self.takes_embedded(),
+            ));
         }
         if let Some(path) = document {
             let name = path
@@ -522,6 +558,44 @@ fn read_regular_file(path: &Path) -> std::io::Result<String> {
 
 /// A `file://` URI for an absolute path, percent-encoding everything but
 /// unreserved characters and `/`.
+/// The most of a text file Margin embeds in a prompt; larger files go as links.
+const EMBED_LIMIT: usize = 64 * 1024;
+
+/// The content block for an attachment: an image block when the agent takes
+/// images, the text of a small text file when it takes embedded resources,
+/// otherwise a link to the file.
+pub fn attachment_block(attachment: &Attachment, images: bool, embedded: bool) -> ContentBlock {
+    let uri = file_uri(&attachment.path);
+    let link =
+        || ContentBlock::ResourceLink(ResourceLink::new(attachment.name.clone(), uri.clone()));
+    if let Some(mime) = &attachment.image {
+        if !images {
+            return link();
+        }
+        return match std::fs::read(&attachment.path) {
+            Ok(bytes) => {
+                use base64::Engine as _;
+                let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+                ContentBlock::Image(ImageContent::new(data, mime.clone()).uri(uri.clone()))
+            }
+            Err(err) => {
+                log::warn!("cannot read {}: {err}", attachment.path.display());
+                link()
+            }
+        };
+    }
+    if embedded
+        && let Ok(meta) = std::fs::metadata(&attachment.path)
+        && meta.len() as usize <= EMBED_LIMIT
+        && let Ok(text) = std::fs::read_to_string(&attachment.path)
+    {
+        return ContentBlock::Resource(EmbeddedResource::new(
+            EmbeddedResourceResource::TextResourceContents(TextResourceContents::new(text, uri)),
+        ));
+    }
+    link()
+}
+
 pub fn file_uri(path: &Path) -> String {
     let mut out = String::from("file://");
     for byte in path.as_os_str().as_encoded_bytes() {

@@ -20,6 +20,9 @@ pub enum TranscriptItem {
         /// `Lines 14–18`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context: Option<String>,
+        /// Files and images the person attached. Older transcripts have none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Attachment>,
     },
     Agent {
         text: String,
@@ -79,9 +82,20 @@ impl ChatRecord {
 
     /// Add the person's prompt and the label of the context sent with it.
     pub fn push_user_with_context(&mut self, text: &str, context: Option<&str>) {
+        self.push_user_with_attachments(text, context, &[]);
+    }
+
+    /// Add the person's prompt, its context label and its attachments.
+    pub fn push_user_with_attachments(
+        &mut self,
+        text: &str,
+        context: Option<&str>,
+        attachments: &[Attachment],
+    ) {
         self.items.push(TranscriptItem::User {
             text: text.into(),
             context: context.map(str::to_string),
+            attachments: attachments.to_vec(),
         });
     }
 
@@ -182,6 +196,50 @@ impl ChatRecord {
             _ => {}
         }
     }
+}
+
+/// A file or image the person attached to a prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    /// What the chip and the message show: the file name, or "Screenshot".
+    pub name: String,
+    /// The file. A pasted image lives in Margin's data folder, under the chat's
+    /// attachments folder, so a restored transcript still finds it.
+    pub path: PathBuf,
+    /// The image's MIME type, such as `image/png`; `None` for other files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+}
+
+impl Attachment {
+    /// An attachment for a file on disk; images are recognised by extension.
+    pub fn file(path: &Path) -> Self {
+        Self {
+            name: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string()),
+            path: path.to_path_buf(),
+            image: image_mime(path).map(str::to_string),
+        }
+    }
+}
+
+/// The MIME type of an image file, from its extension.
+pub fn image_mime(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        _ => return None,
+    })
+}
+
+/// The folder for a chat's pasted images, under Margin's data folder.
+pub fn attachments_dir(data: &DataDir, path: &Path) -> PathBuf {
+    data.root().join("attachments").join(path_key(path))
 }
 
 /// Reads and writes saved chats.

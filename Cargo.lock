@@ -3804,6 +3804,7 @@ version = "0.1.0"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
+ "base64",
  "futures",
  "log",
  "rmcp",
@@ -3819,6 +3820,7 @@ version = "0.1.0"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
+ "base64",
  "log",
  "margin-agent",
  "rmcp",

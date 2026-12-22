@@ -13,7 +13,10 @@
 //! - `probe`: lists the MCP tools it was given and reads the document.
 //! - `permission`: asks permission to run a shell command.
 //! - `recall`: lists the earlier prompts of this session.
-//! - `echo`: replies with every text block of the prompt, joined by ` | `.
+//! - `echo`: replies with every text block of the prompt, joined by ` | `, then names the
+//!   attachments: `[image image/png, 1234 bytes]`, `[embedded notes.txt]`, `[link a.pdf]`.
+//!
+//! It takes images and embedded resources, unless `MARGIN_FAKE_AGENT_NO_IMAGES` is set.
 //! - `slow`: waits up to 10 s, or until the turn is cancelled.
 //! - `search`: makes three web searches, 600 ms each, then answers. With `failing`, the second
 //!   search fails.
@@ -30,14 +33,15 @@ use std::time::Duration;
 
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    AgentCapabilities, CancelNotification, ContentBlock, ContentChunk, InitializeRequest,
-    InitializeResponse, LoadSessionRequest, LoadSessionResponse, McpServer, NewSessionRequest,
-    NewSessionResponse, PermissionOption, PermissionOptionKind, Plan, PlanEntry, PlanEntryPriority,
-    PlanEntryStatus, PromptRequest, PromptResponse, ReadTextFileRequest, RequestPermissionOutcome,
-    RequestPermissionRequest, SessionConfigOption, SessionConfigOptionCategory,
-    SessionConfigSelectOption, SessionId, SessionNotification, SessionUpdate,
-    SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason, TextContent,
-    ToolCall, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind, WriteTextFileRequest,
+    AgentCapabilities, CancelNotification, ContentBlock, ContentChunk, EmbeddedResourceResource,
+    InitializeRequest, InitializeResponse, LoadSessionRequest, LoadSessionResponse, McpServer,
+    NewSessionRequest, NewSessionResponse, PermissionOption, PermissionOptionKind, Plan, PlanEntry,
+    PlanEntryPriority, PlanEntryStatus, PromptCapabilities, PromptRequest, PromptResponse,
+    ReadTextFileRequest, RequestPermissionOutcome, RequestPermissionRequest, SessionConfigOption,
+    SessionConfigOptionCategory, SessionConfigSelectOption, SessionId, SessionNotification,
+    SessionUpdate, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason,
+    TextContent, ToolCall, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+    WriteTextFileRequest,
 };
 use agent_client_protocol::{Agent, Client, Stdio};
 use rmcp::ServiceExt;
@@ -126,8 +130,17 @@ async fn main() -> agent_client_protocol::Result<()> {
         .on_receive_request(
             async move |req: InitializeRequest, responder, _cx| {
                 responder.respond(
-                    InitializeResponse::new(req.protocol_version)
-                        .agent_capabilities(AgentCapabilities::new().load_session(true)),
+                    InitializeResponse::new(req.protocol_version).agent_capabilities(
+                        AgentCapabilities::new()
+                            .load_session(true)
+                            .prompt_capabilities(
+                                PromptCapabilities::new()
+                                    .image(
+                                        std::env::var_os("MARGIN_FAKE_AGENT_NO_IMAGES").is_none(),
+                                    )
+                                    .embedded_context(true),
+                            ),
+                    ),
                 )
             },
             agent_client_protocol::on_receive_request!(),
@@ -264,8 +277,26 @@ async fn run_turn(
     let mut prompt = String::new();
     let mut texts: Vec<String> = Vec::new();
     let mut document: Option<PathBuf> = None;
+    // Every attachment, with the document's own link last; that one is dropped below.
+    let mut attached: Vec<String> = Vec::new();
     for block in &req.prompt {
         match block {
+            ContentBlock::Image(image) => {
+                use base64::Engine as _;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(&image.data)
+                    .map_or(0, |b| b.len());
+                attached.push(format!("[image {}, {bytes} bytes]", image.mime_type));
+            }
+            ContentBlock::Resource(resource) => {
+                let uri = match &resource.resource {
+                    EmbeddedResourceResource::TextResourceContents(t) => t.uri.clone(),
+                    EmbeddedResourceResource::BlobResourceContents(b) => b.uri.clone(),
+                    _ => String::new(),
+                };
+                let name = uri.rsplit('/').next().unwrap_or_default().to_string();
+                attached.push(format!("[embedded {}]", decode(&name)));
+            }
             ContentBlock::Text(t) => {
                 if texts.is_empty() {
                     prompt.push_str(&t.text);
@@ -273,6 +304,7 @@ async fn run_turn(
                 texts.push(t.text.clone());
             }
             ContentBlock::ResourceLink(link) => {
+                attached.push(format!("[link {}]", link.name));
                 document = link
                     .uri
                     .strip_prefix("file://")
@@ -280,6 +312,10 @@ async fn run_turn(
             }
             _ => {}
         }
+    }
+    // The last link is the open document, not an attachment.
+    if let Some(n) = attached.iter().rposition(|a| a.starts_with("[link ")) {
+        attached.remove(n);
     }
     let lower = prompt.to_lowercase();
     let session = &req.session_id;
@@ -291,7 +327,11 @@ async fn run_turn(
 
     let mut stop = StopReason::EndTurn;
     let reply: String = if lower.contains("echo") {
-        format!("You sent: {}", texts.join(" | "))
+        let mut reply = format!("You sent: {}", texts.join(" | "));
+        if !attached.is_empty() {
+            reply.push_str(&format!(" Attachments: {}", attached.join(" ")));
+        }
+        reply
     } else if lower.contains("recall") {
         let earlier: Vec<String> = live.saved.turns.iter().map(|(u, _)| u.clone()).collect();
         format!(
