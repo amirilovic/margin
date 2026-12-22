@@ -27,6 +27,8 @@ use crate::extensions::view::Status;
 use crate::extensions::{ExtensionHost, ExtensionView, ExtensionViewEvent};
 use crate::icons;
 use crate::session::Session;
+use crate::settings::ChatSide;
+use crate::settings_view::{Section, SettingsDialog, SettingsDialogEvent};
 use crate::theme::{self, CHAT_MAX, CHAT_MIN, CHAT_WIDTH, TITLEBAR_HEIGHT, Tokens};
 use crate::watcher::FileWatcher;
 
@@ -214,6 +216,9 @@ pub struct MarginWindow {
     chat_hidden: bool,
     /// What the menu bar shows now, so it is set again only when that changes.
     menu_state: Option<crate::menus::MenuState>,
+    /// Margin › Settings…, while it is open.
+    settings_dialog: Option<Entity<SettingsDialog>>,
+    _settings_dialog_events: Option<Subscription>,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -255,6 +260,8 @@ impl MarginWindow {
             recent: session.recent.clone(),
             chat_hidden: false,
             menu_state: None,
+            settings_dialog: None,
+            _settings_dialog_events: None,
             _tasks: Vec::new(),
             _subscriptions: Vec::new(),
         };
@@ -329,6 +336,25 @@ impl MarginWindow {
             .push(cx.observe_window_appearance(window, |_, window, cx| {
                 theme::apply_for_window(window.appearance(), cx);
             }));
+        // Settings changed in the dialog or in settings.json: theme, accent and text size apply
+        // to every view, and the chat moves to its side.
+        this._subscriptions.push(cx.observe_global_in::<crate::settings::SettingsStore>(
+            window,
+            |_, window, cx| {
+                theme::apply_for_window(window.appearance(), cx);
+                cx.notify();
+            },
+        ));
+        // macOS has no notification GPUI passes on for the accent colour: read it again when the
+        // person comes back from System Settings.
+        this._subscriptions
+            .push(cx.observe_window_activation(window, |_, window, cx| {
+                if window.is_window_active()
+                    && crate::settings::get(cx).accent == crate::settings::AccentChoice::System
+                {
+                    theme::apply_for_window(window.appearance(), cx);
+                }
+            }));
         let view = cx.entity().downgrade();
         cx.set_global(QuitTarget {
             view,
@@ -345,6 +371,44 @@ impl MarginWindow {
             false
         });
         this
+    }
+
+    /// Opens Settings at `section`, or switches the open dialog to it.
+    pub fn open_settings(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dialog) = &self.settings_dialog {
+            dialog.update(cx, |dialog, cx| dialog.set_section(section, cx));
+            dialog.read(cx).focus_handle(cx).focus(window, cx);
+            return;
+        }
+        let dialog = cx.new(|cx| SettingsDialog::new(section, cx));
+        self._settings_dialog_events = Some(cx.subscribe_in(
+            &dialog,
+            window,
+            |this, _, event: &SettingsDialogEvent, window, cx| match event {
+                SettingsDialogEvent::Close => this.close_settings(window, cx),
+            },
+        ));
+        dialog.read(cx).focus_handle(cx).focus(window, cx);
+        self.settings_dialog = Some(dialog);
+        cx.notify();
+    }
+
+    pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_dialog = None;
+        self._settings_dialog_events = None;
+        // Focus goes back to the tab's editor.
+        match self.active.and_then(|ix| self.tabs.get(ix)) {
+            Some(tab) => match tab.focus_handle(cx) {
+                Some(focus) => focus.focus(window, cx),
+                None => self.focus.focus(window, cx),
+            },
+            None => self.focus.focus(window, cx),
+        }
+        cx.notify();
+    }
+
+    pub fn settings_dialog(&self) -> Option<Entity<SettingsDialog>> {
+        self.settings_dialog.clone()
     }
 
     /// The active tab's text editor, when it has one. T3a and T3b reach the
@@ -2147,80 +2211,89 @@ impl MarginWindow {
         };
         let max_chat = (window.viewport_size().width.as_f32() - 320.).max(CHAT_MIN);
         let chat_width = self.chat_width.min(max_chat);
+        let side = crate::settings::get(cx).chat_side;
+        let editor_pane = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .when(tab.disk_changed, |this| {
+                this.child(self.render_banner(tab, &t, cx))
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .capture_action(cx.listener(
+                        |this, _: &gpui_component::input::Undo, _, cx| {
+                            if this.undo_last_turn(cx) {
+                                cx.stop_propagation();
+                            }
+                        },
+                    ))
+                    .capture_action(cx.listener(
+                        |this, _: &gpui_component::input::Redo, _, cx| {
+                            if this.redo_last_turn(cx) {
+                                cx.stop_propagation();
+                            }
+                        },
+                    ))
+                    .child(editor),
+            )
+            .into_any_element();
+        if self.chat_hidden {
+            return div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .child(editor_pane)
+                .into_any_element();
+        }
+        // The split handle: a hairline with a wider grab area, between the editor and the chat.
+        let handle = div()
+            .w(px(1.))
+            .h_full()
+            .flex_none()
+            .bg(t.border)
+            .relative()
+            .child(
+                div()
+                    .id("split")
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(-3.))
+                    .w(px(7.))
+                    .cursor_col_resize()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.resizing_chat = true;
+                            cx.stop_propagation();
+                        }),
+                    ),
+            )
+            .into_any_element();
+        let chat_pane = div()
+            .id("chat-pane")
+            .debug_selector(|| "chat-pane".into())
+            .w(px(chat_width))
+            .flex_none()
+            .h_full()
+            .overflow_hidden()
+            .child(tab.chat.clone())
+            .into_any_element();
+        let panes = match side {
+            ChatSide::Right => vec![editor_pane, handle, chat_pane],
+            ChatSide::Left => vec![chat_pane, handle, editor_pane],
+        };
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_row()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .when(tab.disk_changed, |this| {
-                        this.child(self.render_banner(tab, &t, cx))
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .capture_action(cx.listener(
-                                |this, _: &gpui_component::input::Undo, _, cx| {
-                                    if this.undo_last_turn(cx) {
-                                        cx.stop_propagation();
-                                    }
-                                },
-                            ))
-                            .capture_action(cx.listener(
-                                |this, _: &gpui_component::input::Redo, _, cx| {
-                                    if this.redo_last_turn(cx) {
-                                        cx.stop_propagation();
-                                    }
-                                },
-                            ))
-                            .child(editor),
-                    ),
-            )
-            .when(!self.chat_hidden, |this| {
-                this.child(
-                    // The split handle: a hairline with a wider grab area.
-                    div()
-                        .w(px(1.))
-                        .h_full()
-                        .flex_none()
-                        .bg(t.border)
-                        .relative()
-                        .child(
-                            div()
-                                .id("split")
-                                .absolute()
-                                .top_0()
-                                .bottom_0()
-                                .left(px(-3.))
-                                .w(px(7.))
-                                .cursor_col_resize()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.resizing_chat = true;
-                                        cx.stop_propagation();
-                                    }),
-                                ),
-                        ),
-                )
-            })
-            .when(!self.chat_hidden, |this| {
-                this.child(
-                    div()
-                        .w(px(chat_width))
-                        .flex_none()
-                        .h_full()
-                        .overflow_hidden()
-                        .child(tab.chat.clone()),
-                )
-            })
+            .children(panes)
             .into_any_element()
     }
 }
@@ -2321,6 +2394,12 @@ impl Render for MarginWindow {
             .on_action(
                 cx.listener(|this, _: &menus::About, window, cx| this.show_about(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &menus::OpenSettings, window, cx| {
+                this.open_settings(Section::Appearance, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &menus::OpenAgentSettings, window, cx| {
+                this.open_settings(Section::Chat, window, cx)
+            }))
             .on_action(cx.listener(|this, action: &menus::OpenRecent, window, cx| {
                 this.open_paths(vec![action.path.clone()], window, cx)
             }))
@@ -2362,7 +2441,11 @@ impl Render for MarginWindow {
             .on_action(cx.listener(|this, _: &ActivateTab9, w, cx| this.activate_number(9, w, cx)))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 if this.resizing_chat {
-                    let width = window.viewport_size().width.as_f32() - event.position.x.as_f32();
+                    let x = event.position.x.as_f32();
+                    let width = match crate::settings::get(cx).chat_side {
+                        ChatSide::Right => window.viewport_size().width.as_f32() - x,
+                        ChatSide::Left => x,
+                    };
                     this.chat_width = width.clamp(CHAT_MIN, CHAT_MAX);
                     cx.notify();
                 }
@@ -2381,7 +2464,11 @@ impl Render for MarginWindow {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.open_paths(paths.paths().to_vec(), window, cx);
             }))
+            .relative()
             .children(content)
+            .when_some(self.settings_dialog.clone(), |this, dialog| {
+                this.child(gpui::deferred(dialog).with_priority(2))
+            })
     }
 }
 
@@ -3352,7 +3439,6 @@ mod tests {
             ("Find Next", Box::new(crate::menus::FindNext)),
             ("Hide Chat", Box::new(crate::menus::ToggleChat)),
             ("Zoom In", Box::new(crate::menus::ZoomIn)),
-            ("Settings", Box::new(crate::menus::OpenSettings)),
         ] {
             assert!(!available(action.as_ref(), cx), "{name} should be disabled");
         }
@@ -3361,6 +3447,7 @@ mod tests {
             ("Open", Box::new(OpenFile)),
             ("About", Box::new(crate::menus::About)),
             ("Minimize", Box::new(crate::menus::Minimize)),
+            ("Settings", Box::new(crate::menus::OpenSettings)),
         ] {
             assert!(available(action.as_ref(), cx), "{name} should be enabled");
         }

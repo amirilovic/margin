@@ -427,7 +427,7 @@ fn the_agent_menu_switches_the_agent(cx: &mut TestAppContext) {
     let saved = format!("{:?}", record.items);
     assert!(saved.contains("Switched to Second fake"), "{saved}");
 
-    // A file opened next starts with the new default.
+    // A file opened next starts with the default from Settings, not the menu's choice.
     let other = f.file("other.md", "x\n");
     view.update_in(cx, |this, window, cx| this.open_path(&other, window, cx))
         .unwrap();
@@ -435,7 +435,7 @@ fn the_agent_menu_switches_the_agent(cx: &mut TestAppContext) {
     assert_eq!(
         chat.read_with(cx, |chat, _| chat.agent().map(str::to_string))
             .as_deref(),
-        Some("fake2")
+        Some("fake")
     );
 }
 
@@ -1189,4 +1189,272 @@ fn a_file_link_in_the_chat_opens_the_file_in_a_tab(cx: &mut TestAppContext) {
     assert_ne!(opened, chat_a);
     let path = opened.read_with(cx, |chat, _| chat.path.clone()).unwrap();
     assert_eq!(canonical(&path), canonical(&b));
+}
+
+// Settings (T12).
+
+fn settings_dialog(
+    view: &Entity<MarginWindow>,
+    cx: &mut VisualTestContext,
+) -> Option<Entity<crate::settings_view::SettingsDialog>> {
+    view.read_with(cx, |this, _| this.settings_dialog())
+}
+
+fn raw_settings(home: &Path) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(Settings::path(home)).unwrap()).unwrap()
+}
+
+#[gpui::test]
+fn settings_apply_at_once_and_are_saved(cx: &mut TestAppContext) {
+    use crate::settings::{AccentChoice, ChatSide, ThemeChoice};
+    use crate::settings_view::Section;
+    let f = Fixture::new();
+    // A key another Margin wrote stays in the file.
+    let mut raw = raw_settings(&f.home);
+    raw["zoom"] = serde_json::json!(1.25);
+    std::fs::write(Settings::path(&f.home), raw.to_string()).unwrap();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    let (view, cx) = open_window(cx, &f.home, vec![md]);
+
+    // ⌘, opens the dialog at Appearance.
+    cx.dispatch_action(crate::menus::OpenSettings);
+    cx.run_until_parked();
+    let dialog = settings_dialog(&view, cx).expect("Settings opened");
+    assert_eq!(
+        dialog.read_with(cx, |d, _| d.section()),
+        Section::Appearance
+    );
+
+    dialog.update(cx, |d, cx| d.set_theme(ThemeChoice::Dark, cx));
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| theme::tokens(cx).is_dark()));
+    assert_eq!(raw_settings(&f.home)["theme"], "dark");
+    assert_eq!(raw_settings(&f.home)["zoom"], 1.25);
+
+    dialog.update(cx, |d, cx| {
+        d.set_text_size(18., cx);
+        d.set_accent(AccentChoice::Purple, cx);
+        d.set_chat_side(ChatSide::Left, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let t = theme::tokens(cx);
+        assert_eq!(t.chat_size, gpui::px(18.));
+        assert_eq!(t.prose_size, gpui::px(18.));
+        assert_eq!(t.code_size, gpui::px(18.));
+        assert_eq!(
+            gpui::Rgba::from(t.accent),
+            gpui::Rgba::from(gpui::Hsla::from(gpui::rgb(0xa550a7)))
+        );
+    });
+    let raw = raw_settings(&f.home);
+    assert_eq!(raw["text_size"], 18.0);
+    assert_eq!(raw["accent"], "purple");
+    assert_eq!(raw["chat_side"], "left");
+
+    // The chat pane is left of the editor.
+    let chat_x = cx
+        .debug_bounds("chat-pane")
+        .map(|b| b.origin.x)
+        .unwrap_or_default();
+    assert!(chat_x < gpui::px(1.), "chat at {chat_x:?}");
+
+    // Esc closes the dialog.
+    cx.simulate_keystrokes("escape");
+    assert!(settings_dialog(&view, cx).is_none());
+
+    // A change on disk applies too, and a restart reads it.
+    let mut raw = raw_settings(&f.home);
+    raw["theme"] = serde_json::json!("light");
+    std::fs::write(Settings::path(&f.home), raw.to_string()).unwrap();
+    cx.update(|_, cx| crate::settings::reload(cx));
+    cx.run_until_parked();
+    assert!(!cx.update(|_, cx| theme::tokens(cx).is_dark()));
+    let again = Settings::load(&f.home);
+    assert_eq!(again.theme, ThemeChoice::Light);
+    assert_eq!(again.chat_side, ChatSide::Left);
+    assert_eq!(again.text_size(), 18.);
+}
+
+#[gpui::test]
+fn new_files_start_with_the_default_agent_and_model(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    let (view, cx) = open_window(cx, &f.home, vec![md]);
+    // The default agent's models are known once it has started in a chat.
+    let chat_a = chat(&view, cx);
+    send(&chat_a, "echo hi", cx);
+    wait_idle(&chat_a, cx);
+    let models = chat_a.read_with(cx, |c, _| c.models().cloned()).unwrap();
+    let other = models
+        .options
+        .iter()
+        .find(|o| o.id != models.current)
+        .unwrap()
+        .id
+        .clone();
+
+    view.update_in(cx, |this, window, cx| {
+        this.open_settings(crate::settings_view::Section::Chat, window, cx)
+    });
+    let dialog = settings_dialog(&view, cx).unwrap();
+    dialog.update(cx, |d, cx| {
+        d.set_default_agent("fake2", cx);
+        d.set_default_model(Some(other.clone()), cx);
+    });
+    let saved = Settings::load(&f.home);
+    assert_eq!(saved.default_agent.as_deref(), Some("fake2"));
+    assert_eq!(saved.default_model.as_deref(), Some(other.as_str()));
+
+    let next = f.file("next.md", "x\n");
+    view.update_in(cx, |this, window, cx| this.open_path(&next, window, cx))
+        .unwrap();
+    let chat_b = chat(&view, cx);
+    assert_eq!(
+        chat_b.read_with(cx, |c, _| c.agent().map(str::to_string)).as_deref(),
+        Some("fake2")
+    );
+    send(&chat_b, "which model", cx);
+    wait_idle(&chat_b, cx);
+    assert!(
+        agent_text(&chat_b, cx).contains(&format!("running as {other}")),
+        "{}",
+        agent_text(&chat_b, cx)
+    );
+}
+
+#[gpui::test]
+fn add_agent_checks_initialize_before_saving(cx: &mut TestAppContext) {
+    use crate::settings_view::SheetStatus;
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    let (view, cx) = open_window(cx, &f.home, vec![md]);
+    view.update_in(cx, |this, window, cx| {
+        this.open_settings(crate::settings_view::Section::Chat, window, cx)
+    });
+    let dialog = settings_dialog(&view, cx).unwrap();
+    let before = std::fs::read(f.home.join("agents.json")).unwrap();
+
+    // A command that is not an ACP agent: it exits without answering.
+    cx.update(|window, cx| {
+        dialog.update(cx, |d, cx| {
+            d.open_sheet(None, window, cx);
+            d.fill_sheet("Not an agent", "/usr/bin/true", "", "", window, cx);
+            d.check_and_save(cx);
+        })
+    });
+    wait_for(cx, "the check to fail", |cx| {
+        dialog.read_with(cx, |d, _| {
+            matches!(d.sheet_status(), Some(SheetStatus::Failed(_)))
+        })
+    });
+    let message = dialog.read_with(cx, |d, _| match d.sheet_status() {
+        Some(SheetStatus::Failed(m)) => m.clone(),
+        _ => String::new(),
+    });
+    assert!(message.contains("did not answer the ACP initialize"), "{message}");
+    assert!(message.contains("nothing was saved"), "{message}");
+    assert_eq!(std::fs::read(f.home.join("agents.json")).unwrap(), before);
+
+    // A real ACP agent is saved and shows in the list and in the composer's menu.
+    let (fake, _) = agent_bins();
+    let state = f.dir.path().join("fake-state");
+    let env = format!("MARGIN_FAKE_AGENT_STATE={}", state.display());
+    let fake = fake.display().to_string();
+    cx.update(|window, cx| {
+        dialog.update(cx, |d, cx| {
+            d.fill_sheet("Third fake", &fake, "", &env, window, cx);
+            d.check_and_save(cx);
+        })
+    });
+    wait_for(cx, "the agent to be saved", |cx| {
+        dialog.read_with(cx, |d, _| d.sheet_status().is_none())
+    });
+    let saved = crate::agents::CustomAgent::load(&f.home.join("agents.json")).unwrap();
+    let added = saved.iter().find(|a| a.id == "third-fake").unwrap();
+    assert_eq!(added.name.as_deref(), Some("Third fake"));
+    assert!(added.env.contains_key("MARGIN_FAKE_AGENT_STATE"));
+
+    cx.update(|_, cx| dialog.update(cx, |d, cx| d.close(cx)));
+    let chat = chat(&view, cx);
+    cx.update(|window, cx| chat.update(cx, |c, cx| c.toggle_picker(window, cx)));
+    let items = cx.update(|_, cx| chat.read(cx).picker_items(cx));
+    assert!(items.iter().any(
+        |i| matches!(i, super::PickerItem::Agent { id, name } if id == "third-fake" && name == "Third fake")
+    ));
+
+    // Removing it takes it out of agents.json.
+    view.update_in(cx, |this, window, cx| {
+        this.open_settings(crate::settings_view::Section::Chat, window, cx)
+    });
+    let dialog = settings_dialog(&view, cx).unwrap();
+    dialog.update(cx, |d, cx| d.remove_agent("third-fake", cx));
+    let saved = crate::agents::CustomAgent::load(&f.home.join("agents.json")).unwrap();
+    assert!(saved.iter().all(|a| a.id != "third-fake"));
+}
+
+#[gpui::test]
+fn the_agent_menu_lists_agents_and_models_and_opens_settings(cx: &mut TestAppContext) {
+    use super::PickerItem;
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    let (view, cx) = open_window(cx, &f.home, vec![md]);
+    let chat = chat(&view, cx);
+    send(&chat, "echo hi", cx);
+    wait_idle(&chat, cx);
+
+    cx.update(|window, cx| chat.update(cx, |c, cx| c.toggle_picker(window, cx)));
+    let items = cx.update(|_, cx| chat.read(cx).picker_items(cx));
+    let agents: Vec<&str> = items
+        .iter()
+        .filter_map(|i| match i {
+            PickerItem::Agent { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    // Agents installed on this Mac come first; the menu starts on this chat's agent.
+    assert!(agents.ends_with(&["fake", "fake2"]), "{agents:?}");
+    let models: Vec<&PickerItem> = items
+        .iter()
+        .filter(|i| matches!(i, PickerItem::Model { .. }))
+        .collect();
+    assert_eq!(models.len(), 2);
+    assert_eq!(items.last(), Some(&PickerItem::Settings));
+
+    // Hidden agents leave the menu.
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.hidden_agents = vec!["fake2".into()]));
+    let items = cx.update(|_, cx| chat.read(cx).picker_items(cx));
+    assert!(!items.iter().any(|i| matches!(i, PickerItem::Agent { id, .. } if id == "fake2")));
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.hidden_agents.clear()));
+
+    // Arrows and Return pick the second model.
+    let second = match models[1] {
+        PickerItem::Model { id, .. } => id.clone(),
+        _ => unreachable!(),
+    };
+    cx.simulate_keystrokes("down down down");
+    cx.simulate_keystrokes("enter");
+    assert!(!chat.read_with(cx, |c, _| c.picker_open()));
+    assert_eq!(
+        chat.read_with(cx, |c, _| c.models().map(|m| m.current.clone())),
+        Some(second)
+    );
+
+    // "Agent settings…" opens Settings at Chat.
+    cx.update(|window, cx| chat.update(cx, |c, cx| c.toggle_picker(window, cx)));
+    let last = cx.update(|_, cx| chat.read(cx).picker_items(cx).len() - 1);
+    for _ in 0..last {
+        cx.simulate_keystrokes("down");
+    }
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let dialog = settings_dialog(&view, cx).expect("Settings opened");
+    assert_eq!(
+        dialog.read_with(cx, |d, _| d.section()),
+        crate::settings_view::Section::Chat
+    );
 }
