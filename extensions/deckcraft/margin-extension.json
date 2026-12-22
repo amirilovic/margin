@@ -1,0 +1,23 @@
+{
+  "id": "deckcraft",
+  "name": "DeckCraft",
+  "version": "0.20.0",
+  "marginApi": 1,
+  "contributes": {
+    "fileEditors": [
+      {
+        "id": "deck",
+        "label": "DeckCraft",
+        "selector": ["*.pptx"],
+        "writes": ["*.pptx"],
+        "create": [
+          { "label": "Presentation", "extension": "pptx", "template": "templates/presentation.pptx" }
+        ],
+        "default": true,
+        "binary": true,
+        "tools": "tools.json",
+        "executable": { "macos-arm64": "bin/deckcraft-margin" }
+      }
+    ]
+  }
+}

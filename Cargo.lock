@@ -3788,6 +3788,7 @@ dependencies = [
  "margin-agent",
  "margin-editor-protocol",
  "notify 8.2.2",
+ "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
  "objc2-core-video",
  "objc2-io-surface",

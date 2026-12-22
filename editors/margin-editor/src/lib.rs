@@ -81,6 +81,10 @@ pub trait Editor {
 
     fn set_theme(&mut self, _mode: ThemeMode) {}
 
+    /// Margin left presentation mode on its own (Esc twice, or the window left full screen): end
+    /// the slide show or whatever asked for `ViewportCommand::Fullscreen(true)`.
+    fn present_ended(&mut self) {}
+
     /// Runs before each frame with the input about to go in.
     fn before_input(&mut self, _ctx: &egui::Context, _raw: &mut egui::RawInput) {}
 

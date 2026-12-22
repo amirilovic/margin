@@ -472,6 +472,7 @@ fn cursor_style(shape: CursorShape) -> CursorStyle {
         CursorShape::ResizeH => CursorStyle::ResizeLeftRight,
         CursorShape::ResizeV => CursorStyle::ResizeUpDown,
         CursorShape::NotAllowed => CursorStyle::OperationNotAllowed,
+        CursorShape::Hidden => CursorStyle::Arrow,
     }
 }
 

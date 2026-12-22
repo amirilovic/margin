@@ -56,6 +56,14 @@ pub fn key(name: &str) -> Option<egui::Key> {
         "pageup" => "PageUp",
         "pagedown" => "PageDown",
         "insert" => "Insert",
+        // Function keys: GPUI says `f5`, egui `F5`.
+        function
+            if function.len() > 1
+                && function.starts_with('f')
+                && function[1..].bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            return egui::Key::from_name(&function.to_ascii_uppercase());
+        }
         other => {
             let mut chars = other.chars();
             return match (chars.next(), chars.next()) {
@@ -207,6 +215,9 @@ mod tests {
         assert_eq!(key("a"), Some(egui::Key::A));
         assert_eq!(key("7"), Some(egui::Key::Num7));
         assert_eq!(key("f13-not-a-key"), None);
+        assert_eq!(key("f5"), Some(egui::Key::F5));
+        assert_eq!(key("f12"), Some(egui::Key::F12));
+        assert_eq!(key("f"), Some(egui::Key::F));
     }
 
     #[test]

@@ -183,6 +183,11 @@ pub struct MarginWindow {
     chat_width: f32,
     resizing_chat: bool,
     moving_window: bool,
+    /// Presentation mode: the tab whose editor presents, whether Margin put the window into full
+    /// screen for it (and so takes it out again), and whether the window has been seen full
+    /// screen since.
+    presenting: Option<Presenting>,
+    present_screen: PresentScreen,
     focus: FocusHandle,
     /// The "+" menu of file types, while it is open.
     new_file_menu: Option<new_file::NewFileMenu>,
@@ -226,6 +231,8 @@ impl MarginWindow {
                 .clamp(CHAT_MIN, CHAT_MAX),
             resizing_chat: false,
             moving_window: false,
+            presenting: None,
+            present_screen: PresentScreen::default(),
             focus: cx.focus_handle(),
             new_file_menu: None,
             new_file_focus: cx.focus_handle(),
@@ -302,6 +309,10 @@ impl MarginWindow {
                     this.extensions_changed(window, cx);
                 }),
             );
+        this._subscriptions
+            .push(cx.observe_window_bounds(window, |this, window, cx| {
+                this.check_presenting_fullscreen(window, cx);
+            }));
         this._subscriptions
             .push(cx.observe_window_appearance(window, |_, window, cx| {
                 theme::apply(theme::Appearance::from_window(window.appearance()), cx);
@@ -595,8 +606,14 @@ impl MarginWindow {
         if ix >= self.tabs.len() {
             return;
         }
-        self.active = Some(ix);
         let id = self.tabs[ix].id;
+        // Another tab ends a presentation: the window shows only the presenting editor.
+        if let Some(presenting) = self.presenting.as_ref().map(|p| p.tab)
+            && presenting != id
+        {
+            self.end_presenting(presenting, window, cx);
+        }
+        self.active = Some(ix);
         // Extension editors draw only while their tab shows.
         for (i, tab) in self.tabs.iter().enumerate() {
             if let TabEditor::Extension(view) = &tab.editor {
@@ -642,6 +659,8 @@ impl MarginWindow {
 
     fn remove_tab(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.index_of(id) else { return };
+        // A presenting tab gives the window back first.
+        self.end_presenting(id, window, cx);
         let tab = self.tabs.remove(ix);
         if let Some(path) = &tab.path {
             self.watcher.unwatch(path);
@@ -1122,7 +1141,140 @@ impl MarginWindow {
             ExtensionViewEvent::DirtyChanged(_) | ExtensionViewEvent::SelectionChanged => {
                 cx.notify()
             }
+            ExtensionViewEvent::PresentChanged(on) => self.set_presenting(id, *on, window, cx),
         }
+    }
+
+    /// An extension editor entered or left presentation mode. Entering puts the window into
+    /// macOS full screen (unless the person already had it there) with only that tab's editor in
+    /// it; leaving restores the window as it was.
+    fn set_presenting(&mut self, id: TabId, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if on {
+            let Some(ix) = self.index_of(id) else { return };
+            if self.active != Some(ix) {
+                self.activate(ix, window, cx);
+            }
+            // Full screen the person chose stays theirs; otherwise Margin owes taking it out.
+            let owns = self.present_screen.wants.is_some() || !window.is_fullscreen();
+            if owns {
+                self.present_screen.wants = Some(true);
+            }
+            self.presenting = Some(Presenting {
+                tab: id,
+                owns,
+                seen_fullscreen: false,
+            });
+            if let TabEditor::Extension(view) = &self.tabs[ix].editor {
+                window.focus(&view.focus_handle(cx), cx);
+            }
+        } else if let Some(presenting) = self.presenting.take_if(|p| p.tab == id)
+            && presenting.owns
+        {
+            self.present_screen.wants = Some(false);
+        }
+        self.reconcile_fullscreen(window, cx);
+        cx.notify();
+    }
+
+    /// Ends the presentation of the tab `id`, if it presents, and tells its editor.
+    fn end_presenting(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.presenting.as_ref().is_none_or(|p| p.tab != id) {
+            return;
+        }
+        if let Some(ix) = self.index_of(id)
+            && let TabEditor::Extension(view) = &self.tabs[ix].editor
+        {
+            view.update(cx, |view, cx| view.end_presenting(cx));
+        }
+        self.set_presenting(id, false, window, cx);
+    }
+
+    /// Moves the window toward the full screen state presentation mode wants, one toggle at a
+    /// time: a toggle animates, and another one during it would undo it.
+    fn reconcile_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(wants) = self.present_screen.wants else {
+            return;
+        };
+        let is = window.is_fullscreen();
+        if let Some(target) = self.present_screen.toggling {
+            if is != target {
+                // AppKit drops a toggle that arrives during another full screen animation: ask
+                // again when it has not taken effect after one.
+                if self
+                    .present_screen
+                    .toggled_at
+                    .is_some_and(|at| at.elapsed() >= TOGGLE_RETRY)
+                {
+                    window.toggle_fullscreen();
+                    self.present_screen.toggled_at = Some(std::time::Instant::now());
+                }
+                return;
+            }
+            self.present_screen.toggling = None;
+        }
+        if is != wants {
+            window.toggle_fullscreen();
+            self.present_screen.toggling = Some(wants);
+            self.present_screen.toggled_at = Some(std::time::Instant::now());
+            self.watch_fullscreen_toggle(window, cx);
+        } else if !wants {
+            // Restored: nothing is owed any more.
+            self.present_screen.wants = None;
+        }
+    }
+
+    /// Checks the window every 100 ms until the toggle it started is done and nothing more is
+    /// owed: the window reports no bounds change at the end of a full screen animation, and a
+    /// presentation that ended during one still owes leaving it.
+    fn watch_fullscreen_toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.present_screen.watching {
+            return;
+        }
+        self.present_screen.watching = true;
+        cx.spawn_in(window, async move |this, cx| {
+            // A full screen animation takes under a second; give up after 6 s.
+            for _ in 0..60 {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(100))
+                    .await;
+                let done = this.update_in(cx, |this, window, cx| {
+                    this.check_presenting_fullscreen(window, cx);
+                    let screen = &this.present_screen;
+                    screen.toggling.is_none() && screen.wants != Some(false)
+                });
+                if done.unwrap_or(true) {
+                    break;
+                }
+            }
+            let _ = this.update(cx, |this, _| this.present_screen.watching = false);
+        })
+        .detach();
+    }
+
+    /// The window's bounds changed: finish a full screen toggle presentation mode owes, and end
+    /// the presentation when the window left full screen another way (the green button, or
+    /// Ctrl+Cmd+F), as Esc would.
+    fn check_presenting_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reconcile_fullscreen(window, cx);
+        let settled = self.present_screen.toggling.is_none();
+        let Some(presenting) = self.presenting.as_mut() else {
+            return;
+        };
+        if !settled {
+            return;
+        }
+        if window.is_fullscreen() {
+            presenting.seen_fullscreen = true;
+            return;
+        }
+        if !presenting.seen_fullscreen {
+            return;
+        }
+        let id = presenting.tab;
+        // The window is out already, so nothing is owed.
+        self.present_screen.wants = None;
+        self.end_presenting(id, window, cx);
+        cx.notify();
     }
 
     /// Writes the bytes an extension editor encoded for the person's save. A format the editor
@@ -1949,8 +2101,28 @@ impl Focusable for MarginWindow {
 impl Render for MarginWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::tokens(cx).clone();
-        let titlebar = self.render_titlebar(window, cx);
-        let body = self.render_body(window, cx);
+        // Presentation mode shows only the presenting editor, filling the window.
+        let presenting = self
+            .presenting
+            .as_ref()
+            .and_then(|p| self.index_of(p.tab))
+            .and_then(|ix| match &self.tabs[ix].editor {
+                TabEditor::Extension(view) => Some(view.clone()),
+                _ => None,
+            });
+        let content: Vec<AnyElement> = match presenting {
+            Some(view) => vec![
+                div()
+                    .size_full()
+                    .bg(gpui::black())
+                    .child(view)
+                    .into_any_element(),
+            ],
+            None => vec![
+                self.render_titlebar(window, cx).into_any_element(),
+                self.render_body(window, cx),
+            ],
+        };
         div()
             .id("margin")
             .key_context("Margin")
@@ -2018,10 +2190,35 @@ impl Render for MarginWindow {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.open_paths(paths.paths().to_vec(), window, cx);
             }))
-            .child(titlebar)
-            .child(body)
+            .children(content)
     }
 }
+
+/// An extension editor's presentation mode ([`MarginWindow::set_presenting`]).
+struct Presenting {
+    tab: TabId,
+    /// Margin put the window into full screen for it, and takes it out again.
+    owns: bool,
+    /// The window has been full screen since; leaving full screen then ends the presentation.
+    seen_fullscreen: bool,
+}
+
+/// The full screen state presentation mode owes the window ([`MarginWindow::reconcile_fullscreen`]).
+#[derive(Default)]
+struct PresentScreen {
+    /// Full screen (`true`) while Margin presents in a window it put there, out of it (`false`)
+    /// until the window is restored after that; `None` when nothing is owed.
+    wants: Option<bool>,
+    /// A toggle Margin started and the window has not finished: to full screen (`true`) or out.
+    toggling: Option<bool>,
+    /// When the last toggle was asked for.
+    toggled_at: Option<std::time::Instant>,
+    /// [`MarginWindow::watch_fullscreen_toggle`] runs.
+    watching: bool,
+}
+
+/// How long a full screen toggle may take before Margin asks again: longer than the animation.
+const TOGGLE_RETRY: std::time::Duration = std::time::Duration::from_millis(1200);
 
 #[derive(Clone, Copy)]
 enum ButtonStyle {
