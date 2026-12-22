@@ -14,7 +14,6 @@ use gpui::{
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div,
     linear_color_stop, linear_gradient, prelude::FluentBuilder, px, rgb,
 };
-use gpui_component::Sizable as _;
 use gpui_component::button::Button;
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -1097,7 +1096,7 @@ impl SettingsDialog {
                 .into(),
             t,
         )
-        .min_w(px(180.))
+        .min_w(px(200.))
         .dropdown_menu(move |mut menu, _, _| {
             for (id, name) in &agents_list {
                 let badge = badge_for(id);
@@ -1131,7 +1130,7 @@ impl SettingsDialog {
         });
         let chosen_model = s.default_model.clone();
         let model_button = dropdown_button("default-model", None, model_label, t)
-            .min_w(px(160.))
+            .min_w(px(180.))
             .dropdown_menu(move |menu, _, _| {
                 let pick = view.clone();
                 let mut menu = menu
@@ -1177,7 +1176,7 @@ impl SettingsDialog {
         div()
             .flex()
             .flex_col()
-            .child(row(
+            .child(row_at(
                 "New files start with",
                 div()
                     .flex()
@@ -1195,6 +1194,7 @@ impl SettingsDialog {
                         t,
                     )),
                 true,
+                px(6.),
                 t,
             ))
             .child(
@@ -1496,12 +1496,23 @@ impl SettingsDialog {
 
 /// A settings row: the label on the left, the control on the right.
 fn row(label: &'static str, control: impl IntoElement, first: bool, t: &Tokens) -> gpui::Div {
+    row_at(label, control, first, px(4.), t)
+}
+
+/// [`row`] with the label `label_top` from the top, to centre it on a control's first line.
+fn row_at(
+    label: &'static str,
+    control: impl IntoElement,
+    first: bool,
+    label_top: gpui::Pixels,
+    t: &Tokens,
+) -> gpui::Div {
     div()
         .flex()
         .gap(px(16.))
         .py(px(14.))
         .when(!first, |this| this.border_t_1().border_color(t.border))
-        .child(div().w(px(LABEL_W)).flex_none().pt(px(4.)).child(label))
+        .child(div().w(px(LABEL_W)).flex_none().pt(label_top).child(label))
         .child(div().flex_1().min_w_0().child(control))
 }
 
@@ -1663,12 +1674,12 @@ fn dropdown_button(
 ) -> Button {
     Button::new(id)
         .outline()
-        .small()
+        .h(px(30.))
         .dropdown_caret(true)
-        .text_size(px(12.5))
+        .text_size(px(13.))
         .bg(t.bg_editor)
         .when_some(tile, |this, (glyph, color)| {
-            this.child(agent_tile(glyph, color, 14.))
+            this.child(agent_tile(glyph, color, 16.))
         })
         .child(div().flex_1().text_left().child(label))
 }
