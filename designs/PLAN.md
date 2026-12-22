@@ -322,7 +322,8 @@ Scope:
 4. Installed extensions live in `~/Library/Application Support/Margin/extensions/<id>/<version>/`. Margin loads installed extensions at start. `MARGIN_EXTENSIONS_DIR` still works for development and wins over installed ones.
 5. First start has no extensions. Opening a file whose type no installed editor handles, but the catalog does: the tab shows an install card in place of the editor (the extension's name, what it opens, its size, and Install), and nothing is spawned yet. Install downloads the archive, checks its sha256, unpacks into a temporary folder, moves it into place, then the tab opens the file with it. Failures (checksum, unpack, missing executable) show in the card with Retry. A file type nobody handles keeps the existing placeholder.
 6. The "+" menu lists built-in types and installed extensions' `create` entries, and then, under "More", the catalog's `create` entries for extensions not installed yet; choosing one installs it first.
-7. The Extensions dialog (screen 04) is out of scope except for one thing: a way to remove an installed extension, so the first-run path can be tested again. A menu item "Remove extension…" listing installed ones is enough.
+7. Opening from Finder. Dropping files from Finder onto the window (title bar, tabs, editor or chat) opens each as a tab, or focuses its tab; a file type that needs an extension shows the install card. Finder's Open With > Margin and double-click (for types Margin is the default for) open the file in the running Margin, or start Margin with it. Margin handles the macOS open-documents event, including several files at once and files opened while Margin starts. T2 wired drops and `on_open_urls` but could not test them; test them now with the bundle.
+8. The Extensions dialog (screen 04) is out of scope except for one thing: a way to remove an installed extension, so the first-run path can be tested again. A menu item "Remove extension…" listing installed ones is enough.
 
 Acceptance scenarios:
 
@@ -334,6 +335,8 @@ Acceptance scenarios:
 - Given a new file, when the person edits it and presses ⌘S, then the file on disk has the change. Check one built-in and one extension type.
 - Given Margin started from Finder, then the agent picker finds the agents installed in the person's shell `PATH`.
 - Given "Remove extension…", then the chosen extension is gone and its files show the install card again.
+- Given files dropped from Finder onto the window (one, and three at once, including one already open), then each opens as a tab or focuses its tab.
+- Given Finder's Open With > Margin on a `.md`, a `.xlsx` and a `.figcraft`, with Margin running and with Margin quit, then each opens in a tab, and the `.xlsx` shows the install card on a fresh Margin.
 
 Evidence: a real screen capture of the Finder icon and of the install card if the screen is unlocked, otherwise offscreen renders, plus the icon PNG.
 
@@ -354,6 +357,7 @@ Scope:
 5. Collapsed is the default, also for transcripts restored from disk. Expanded state is per group and need not survive a restart.
 6. The Edited card, thoughts and the person's messages stay as they are.
 7. No agent name in the transcript. Remove the agent's name and icon row above its replies ("Claude Code", "Fake agent"). The agent shows only in the composer's dropdown. When the person switches agents mid-chat, one quiet line in `text-3` ("Switched to Codex") marks it.
+9. Attachments. The composer gets an attach button (a paperclip, left of the agent dropdown) that opens the macOS Open panel for one or more files, and it accepts files dropped onto the chat and images pasted with ⌘V (screenshots from the clipboard, for example after ⇧⌘⌃4). Each attachment shows as a chip in the composer with its name (or "Screenshot" and a small thumbnail for images) and an ×. On send, images go to the agent as ACP image content blocks when the agent supports images (check `promptCapabilities.image` from `initialize`), other files as resource links (or embedded text resources for small text files), and the message in the transcript shows its attachments. If the agent can't take images, the chip says so before sending. Pasted images are saved under Margin's data folder for that chat so a restored transcript still shows them. Attachments never change which file the chat belongs to.
 8. Composer area (`ref-23.png`). Remove the separator line above the composer and its different background: the area around the composer has the chat panel's own background, so the panel is one surface. No top margin or padding above the composer box; it sits directly under the transcript, keeping only its side and bottom inset. The composer box itself (its border, chips, input, agent dropdown and send button) stays as it is.
 
 Acceptance scenarios:
@@ -364,6 +368,9 @@ Acceptance scenarios:
 - Given one call in a group fails, then the group row and that call's row show the failure.
 - Given the real Claude Code agent searches the web for an answer, then its searches collapse as in `ref-18.png`.
 - Given a restored transcript, then its tool groups show collapsed.
+- Given a screenshot on the clipboard, when the person presses ⌘V in the composer and sends, then a Screenshot chip with a thumbnail shows, the agent receives an image block (the fake agent echoes it), and the sent message shows the image.
+- Given the paperclip, when the person picks two files, then two chips show and the agent receives both as resources; a file dropped on the chat does the same.
+- Given an agent without image support, then the image chip warns before sending.
 - Given the chat panel, then there is no line and no background change above the composer, and no gap between the transcript's scroll area and the composer box beyond the box's own border, in light and dark.
 - Given any agent reply, then no agent name or icon shows above it; after switching agents, one "Switched to <agent>" line shows at the switch.
 
