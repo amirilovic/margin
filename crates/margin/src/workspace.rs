@@ -1461,30 +1461,39 @@ impl MarginWindow {
     /// Puts `path` first in File › Open Recent.
     fn note_recent(&mut self, path: &Path) {
         const RECENT_MAX: usize = 10;
+        // Restoring the last session reopens files; it doesn't open them anew. Help is not a file
+        // of the person's.
+        if self.restoring || path == crate::menus::help_path() {
+            return;
+        }
         self.recent.retain(|p| p != path);
         self.recent.insert(0, path.to_path_buf());
         self.recent.truncate(RECENT_MAX);
     }
 
     /// What the menu bar shows for this window now.
-    pub fn menu_state(&self, cx: &App) -> crate::menus::MenuState {
+    pub fn menu_state(&self, window: &Window, cx: &App) -> crate::menus::MenuState {
+        // ⌘Z undoes a turn only in the editor pane; in the composer it is the composer's own.
+        let editor_focused = self
+            .active
+            .and_then(|ix| self.tabs.get(ix))
+            .and_then(|tab| tab.focus_handle(cx))
+            .is_some_and(|handle| handle.contains_focused(window, cx));
+        let chat = self.active_chat().filter(|_| editor_focused);
         crate::menus::MenuState {
             tabs: self.tabs.iter().map(Tab::name).collect(),
             active: self.active,
-            recent: self.recent.clone(),
+            // A file that is gone would open as a new, empty file.
+            recent: self.recent.iter().filter(|p| p.exists()).cloned().collect(),
             chat_hidden: self.chat_hidden,
-            undo_agent: self
-                .active_chat()
-                .is_some_and(|c| c.read(cx).can_undo_turn(cx)),
-            redo_agent: self
-                .active_chat()
-                .is_some_and(|c| c.read(cx).can_redo_turn(cx)),
+            undo_agent: chat.as_ref().is_some_and(|c| c.read(cx).can_undo_turn(cx)),
+            redo_agent: chat.as_ref().is_some_and(|c| c.read(cx).can_redo_turn(cx)),
         }
     }
 
     /// Sets the menu bar again when the tabs, the recent files or the chat's visibility changed.
-    fn update_menus(&mut self, cx: &mut Context<Self>) {
-        let state = self.menu_state(cx);
+    fn update_menus(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let state = self.menu_state(window, cx);
         if self.menu_state.as_ref() != Some(&state) {
             cx.set_menus(crate::menus::app_menus(&state));
             self.menu_state = Some(state);
@@ -2191,7 +2200,7 @@ impl Focusable for MarginWindow {
 impl Render for MarginWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::menus;
-        self.update_menus(cx);
+        self.update_menus(window, cx);
         let has_tab = self.active.is_some_and(|ix| ix < self.tabs.len());
         let can_revert = self
             .active
@@ -2281,11 +2290,13 @@ impl Render for MarginWindow {
             .on_action(cx.listener(|this, action: &menus::OpenRecent, window, cx| {
                 this.open_paths(vec![action.path.clone()], window, cx)
             }))
-            .on_action(cx.listener(|this, _: &menus::ClearRecent, _, cx| {
-                this.recent.clear();
-                this.save_session();
-                cx.notify();
-            }))
+            .when(!self.recent.is_empty(), |this| {
+                this.on_action(cx.listener(|this, _: &menus::ClearRecent, _, cx| {
+                    this.recent.clear();
+                    this.save_session();
+                    cx.notify();
+                }))
+            })
             .on_action(
                 cx.listener(|this, action: &menus::ActivateTabAt, window, cx| {
                     if action.index < this.tabs.len() {
@@ -2626,6 +2637,7 @@ mod tests {
             gpui_component::init(cx);
             theme::apply(theme::Appearance::Light, cx);
             bind_keys(cx);
+            crate::menus::bind_keys(cx);
         });
     }
 
@@ -3332,7 +3344,7 @@ mod tests {
             f.file("c.md", b"c"),
         ];
         let (view, cx, _tx) = open(cx, &f.home, paths.clone());
-        let state = view.read_with(cx, |this, cx| this.menu_state(cx));
+        let state = cx.update(|window, cx| view.read(cx).menu_state(window, cx));
         assert_eq!(state.tabs, ["a.md", "b.md", "c.md"]);
         assert_eq!(state.active, Some(2));
         // Recent files, newest first.
@@ -3349,7 +3361,7 @@ mod tests {
         view.read_with(cx, |this, _| assert_eq!(this.active, Some(2)));
         // View › Hide Chat, and the item's title follows.
         dispatch(crate::menus::ToggleChat, cx);
-        assert!(view.read_with(cx, |this, cx| this.menu_state(cx).chat_hidden));
+        assert!(cx.update(|window, cx| view.read(cx).menu_state(window, cx).chat_hidden));
         // Open Recent reopens a closed file.
         dispatch(CloseTab, cx);
         assert_eq!(tab_names(&view, cx), ["a.md", "b.md"]);
@@ -3463,6 +3475,21 @@ mod tests {
                 .collect()
         });
         assert_eq!(keys, ["cmd-c", "cmd-v", "cmd-z", "cmd-shift-z"]);
+
+        // A pressed key is bound to the same action, so it reaches the editor once, and macOS
+        // finds it handled and does not also run the menu item with that key equivalent.
+        cx.update(|window, cx| board_view.read(cx).focus_handle(cx).focus(window, cx));
+        cx.simulate_keystrokes("cmd-v cmd-g");
+        let downs = board_view.read_with(cx, |b, _| {
+            b.forwarded_keys()
+                .iter()
+                .filter(|e| {
+                    matches!(e, margin_editor_protocol::protocol::InputEvent::KeyDown { key, mods, .. }
+                        if mods.cmd && (key == "v" || key == "g"))
+                })
+                .count()
+        });
+        assert_eq!(downs, 3, "one more cmd-v and one cmd-g");
     }
 
     #[gpui::test]

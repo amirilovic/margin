@@ -78,7 +78,8 @@ const INPUT_CONTEXT: &str = "Input";
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         // Margin's own, window-wide.
-        KeyBinding::new("cmd-,", OpenSettings, None),
+        // Shown next to the disabled item only: ⌘, still reaches the editors' own preferences.
+        KeyBinding::new("cmd-,", OpenSettings, Some(MENU_ONLY)),
         KeyBinding::new("cmd-h", HideMargin, None),
         KeyBinding::new("alt-cmd-h", HideOthers, None),
         KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
@@ -99,6 +100,22 @@ pub fn bind_keys(cx: &mut App) {
         ),
         // ⌘C itself stays gpui-base's input::Copy; see the Copy item.
         KeyBinding::new("cmd-c", Copy, Some(MENU_ONLY)),
+    ]);
+    // In an extension editor the Edit keys are bound to the Edit items' actions, which the view
+    // forwards as the same key. Unbound, the key would go to the editor and then, reported as
+    // unhandled, also to the menu item with that key equivalent, and act twice.
+    let ext = Some(crate::extensions::view::KEY_CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("cmd-z", input::Undo, ext),
+        KeyBinding::new("cmd-shift-z", input::Redo, ext),
+        KeyBinding::new("cmd-x", input::Cut, ext),
+        KeyBinding::new("cmd-c", input::Copy, ext),
+        KeyBinding::new("cmd-v", input::Paste, ext),
+        KeyBinding::new("cmd-a", input::SelectAll, ext),
+        KeyBinding::new("delete", input::Delete, ext),
+        KeyBinding::new("cmd-f", input::Search, ext),
+        KeyBinding::new("cmd-g", FindNext, ext),
+        KeyBinding::new("cmd-shift-g", FindPrevious, ext),
     ]);
 }
 

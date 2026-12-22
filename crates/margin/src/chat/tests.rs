@@ -512,12 +512,20 @@ fn edit_menu_undo_and_redo_take_back_and_put_back_the_whole_turn(cx: &mut TestAp
         .unwrap();
     cx.update(|window, cx| editor.focus_handle(cx).focus(window, cx));
     let labels = |cx: &mut gpui::VisualTestContext| {
-        view.read_with(cx, |this, cx| {
-            let state = this.menu_state(cx);
+        cx.update(|window, cx| {
+            let state = view.read(cx).menu_state(window, cx);
             (state.undo_agent, state.redo_agent)
         })
     };
     // Right after the turn the item reads "Undo Agent Edit".
+    assert_eq!(labels(cx), (true, false));
+    // In the composer ⌘Z is the composer's own, and the item says plain "Undo".
+    let composer = chat.read_with(cx, |chat, _| chat.composer().clone());
+    cx.update(|window, cx| composer.read(cx).focus_handle(cx).focus(window, cx));
+    cx.run_until_parked();
+    assert_eq!(labels(cx), (false, false));
+    cx.update(|window, cx| editor.focus_handle(cx).focus(window, cx));
+    cx.run_until_parked();
     assert_eq!(labels(cx), (true, false));
 
     // Edit › Undo, as the menu dispatches it: the whole turn goes.

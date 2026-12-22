@@ -501,7 +501,7 @@ async fn run(
                     // Availability follows the last drawn frame's focus path.
                     window.refresh();
                     window.draw(cx).clear(cx);
-                    let state = view.read_with(cx, |this, cx| this.menu_state(cx))?;
+                    let state = view.read_with(cx, |this, cx| this.menu_state(window, cx))?;
                     let menus = crate::menus::app_menus(&state);
                     let mut enabled = serde_json::Map::new();
                     for (name, action) in crate::menus::menu_actions(&menus) {

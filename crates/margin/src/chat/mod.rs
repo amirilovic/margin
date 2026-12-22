@@ -375,6 +375,7 @@ impl ChatPanel {
         self.connecting = false;
         self.undo_turn = None;
         self.redo_turn = None;
+        self.pending_turn_op = None;
         self.items.clear();
         self.attachments.clear();
         self.open_groups.clear();
@@ -1232,7 +1233,7 @@ impl ChatPanel {
     /// ⌘Z right after an agent turn: undo that turn when the editor has had
     /// no edit since. Returns whether it did.
     pub fn undo_last_turn(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.can_undo_turn(cx) {
+        if !self.can_undo_turn(cx) || self.commands.is_none() {
             return false;
         }
         let Some((id, after)) = self.undo_turn.take() else {
@@ -1265,13 +1266,13 @@ impl ChatPanel {
     /// ⇧⌘Z right after ⌘Z undid a turn: put the turn's text back, as a step of its own.
     /// Returns whether it did.
     pub fn redo_last_turn(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(commands) = &self.commands else {
+            return false;
+        };
         if !self.can_redo_turn(cx) {
             return false;
         }
         let Some((after, _)) = self.redo_turn.take() else {
-            return false;
-        };
-        let Some(commands) = &self.commands else {
             return false;
         };
         let _ = commands.send(Command::Restore {
