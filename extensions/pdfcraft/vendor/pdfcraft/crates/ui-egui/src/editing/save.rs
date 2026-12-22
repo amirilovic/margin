@@ -522,7 +522,7 @@ impl PdfCraftApp {
     /// The bytes a save of document `id` writes, with the document's name; `None` (with a notice
     /// when something failed) when nothing should be written. Commits what is typed and runs the
     /// document's Will Save actions first. `dest` is the file being written, when known.
-    fn document_bytes(&mut self, ctx: &egui::Context, id: DocId, target: SaveTarget, dest: Option<&str>) -> Option<(String, Arc<Vec<u8>>)> {
+    pub(crate) fn document_bytes(&mut self, ctx: &egui::Context, id: DocId, target: SaveTarget, dest: Option<&str>) -> Option<(String, Arc<Vec<u8>>)> {
         // Save As answers on a later pass: commit what was typed meanwhile, too (#166), even if
         // another tab is active by then.
         if !self.commit_typing_in(ctx, id) || !self.flatten_fill_sign_for_save(ctx, id) {
@@ -555,7 +555,7 @@ impl PdfCraftApp {
 
     /// The document `id` was written as `bytes`: it is saved now, under `path` when it takes a new
     /// file. Returns `true` unless reopening the written bytes failed.
-    fn finish_save(&mut self, ctx: &egui::Context, id: DocId, bytes: Arc<Vec<u8>>, path: Option<String>) -> bool {
+    pub(crate) fn finish_save(&mut self, ctx: &egui::Context, id: DocId, bytes: Arc<Vec<u8>>, path: Option<String>) -> bool {
         match self.session.mark_saved(id, bytes, path) {
             Ok(()) => {
                 self.forget_recovery(id);

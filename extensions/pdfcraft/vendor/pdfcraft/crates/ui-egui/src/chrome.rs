@@ -32,7 +32,10 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let modes_visible = !hidden.mode_bar(app.native_menu.is_some());
     let window_ui = !hidden.window_ui;
     let fallback_rail = window_ui && side_panels::rail_anchor(app).is_none();
-    let out = AppShell::new(WindowKey::main())
+    // Margin's patch: embedded, the shell sits inside the host's window, which has the title bar; its screen modes
+    // never ask the OS window for anything.
+    let shell = if app.embedded { AppShell::embedded(WindowKey::main()) } else { AppShell::new(WindowKey::main()) };
+    let out = shell
         .toast_alignment(egui::Align2::CENTER_BOTTOM)
         .screen_mode(Bind::given(app.screen_mode))
         // A presentation shows the page and nothing else, so no reveal brings the bars back.
@@ -40,7 +43,8 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         // macOS with a right-to-left system language puts the traffic lights at the right: the title bar mirrors
         // with them, Home beside the lights and the tabs reading from the right (production 4448ee940).
         .title_follows_lights(true)
-        .title_bar(|ui, _, app: &mut PdfCraftApp| title_bar(app, ui))
+        // Margin's patch: embedded, no title bar (Home, the document tabs, theme and Preferences).
+        .title_bar_if(!app.embedded, |ui, _, app: &mut PdfCraftApp| title_bar(app, ui))
         .top(Slot::new("modes").visible(modes_visible), |ui, _, app: &mut PdfCraftApp| mode_bar::show(app, ui))
         .start(
             Slot::new("view-rail-start").visible(fallback_rail && app.rail_side == craft::behavior::DockSide::Start),

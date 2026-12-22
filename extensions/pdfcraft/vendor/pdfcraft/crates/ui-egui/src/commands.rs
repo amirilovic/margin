@@ -77,6 +77,10 @@ impl PdfCraftApp {
             self.offer_clip_content(pasted);
         }
         let id = fired.command.id.as_str();
+        // Margin's patch: embedded, commands for files, tabs and windows do nothing.
+        if self.embedded && crate::embedded::blocked(id) {
+            return;
+        }
         // A Save shortcut pressed on one frame fires at the start of the next frame; if another
         // document became active meanwhile, the shortcut belongs to the first document, not the new one.
         if fired.source == craft::ui::runtime::commands::FireSource::Key
@@ -318,6 +322,11 @@ impl PdfCraftApp {
     /// Last-resort guard (app-agents.md rule 13): a command that panics is reported and the app, with its
     /// open documents, keeps running. Edits are applied to a copy, so the document is unchanged.
     pub fn execute(&mut self, ctx: &egui::Context, id: &str) -> bool {
+        // Margin's patch: embedded, commands for files, tabs and windows are refused, whoever asks.
+        if self.embedded && crate::embedded::blocked(id) {
+            self.notify(crate::embedded::refusal(id));
+            return false;
+        }
         let done = match pdfcraft_engine::guard(|| self.execute_unguarded(ctx, id)) {
             Ok(done) => done,
             Err(m) => {

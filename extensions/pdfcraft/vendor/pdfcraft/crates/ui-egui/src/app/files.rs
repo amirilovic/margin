@@ -119,6 +119,12 @@ impl PdfCraftApp {
         bytes: Vec<u8>,
         activate: bool,
     ) -> Result<(), String> {
+        // Margin's patch: embedded, the app shows the one document the host opened.
+        if self.embedded && !self.views.is_empty() {
+            let refused = crate::embedded::refusal("file.open");
+            self.notify(refused.clone());
+            return Err(refused);
+        }
         // Files opened before the first frame (the ones named at startup) are drawn once, in the
         // interface language, rather than in English and again when the frame applies it.
         self.apply_status_captions(i18n::Lang::from_pref(&self.language));
@@ -137,6 +143,12 @@ impl PdfCraftApp {
     /// returned token.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn schedule_open(&mut self, request: OpenRequest) -> u64 {
+        // Margin's patch: embedded, the app shows the one document the host opened, and nothing else opens once it
+        // has (its password retry goes through here first). The token names no open, so nothing ever answers it.
+        if self.embedded && !self.views.is_empty() {
+            self.notify(crate::embedded::refusal("file.open"));
+            return 0;
+        }
         let token = self.next_open_token.wrapping_add(1);
         self.next_open_token = token;
         // A new document opens with the remembered Highlight fields, which its scripts read; the

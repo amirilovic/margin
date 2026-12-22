@@ -100,8 +100,10 @@ fn tool_row(g: &'static ToolGroup, pinned: bool) -> ListRow<'static> {
     row.tooltip(tip)
 }
 
-fn visible_tools(expanded: bool) -> &'static [ToolGroup] {
-    if expanded { TOOL_GROUPS } else { &TOOL_GROUPS[..COLLAPSED_TOOLS.min(TOOL_GROUPS.len())] }
+fn visible_tools(expanded: bool) -> Vec<&'static ToolGroup> {
+    let shown = if expanded { TOOL_GROUPS } else { &TOOL_GROUPS[..COLLAPSED_TOOLS.min(TOOL_GROUPS.len())] };
+    // Margin's patch: embedded, the AI assistant's tools are not listed (`crate::embedded::hides_group`).
+    shown.iter().filter(|g| !crate::embedded::hides_group(g.id)).collect()
 }
 
 /// The natural sidebar width of all localized rows, including icons, badges, pins and the dock body's two insets.
@@ -113,7 +115,8 @@ pub(super) fn all_tools_width(ui: &egui::Ui, expanded: bool) -> f32 {
     {
         return width;
     }
-    let rows = visible_tools(expanded).iter().map(|group| tool_row(group, true).measure_in(ui, craft::behavior::Proposal::Ideal).x);
+    let shown = visible_tools(expanded);
+    let rows = shown.iter().map(|group| tool_row(group, true).measure_in(ui, craft::behavior::Proposal::Ideal).x);
     let width = (rows.fold(0.0, f32::max) + 2.0 * env.tokens.space.pad.regular).ceil();
     ui.data_mut(|data| data.insert_temp(cache, (std::sync::Arc::clone(&env.tokens), width)));
     width
@@ -141,12 +144,12 @@ fn all_tools_body(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     for event in out.events {
         match event {
             CollectionEvent::Activate(at) => {
-                if let Some(g) = TOOL_GROUPS.get(at) {
+                if let Some(g) = shown.get(at) {
                     app.select_tool(ui.ctx(), g.id);
                 }
             }
             CollectionEvent::Item(at, RowEvent::Trailing { part, .. }) if part == PIN => {
-                if let Some(g) = TOOL_GROUPS.get(at) {
+                if let Some(g) = shown.get(at) {
                     app.toggle_pin_tool(g.id);
                 }
             }

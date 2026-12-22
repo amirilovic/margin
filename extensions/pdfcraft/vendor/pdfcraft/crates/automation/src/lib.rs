@@ -165,6 +165,13 @@ impl Automation {
         &self.session
     }
 
+    /// The session the tools act on, to swap in another one (Margin's patch): a host that runs the
+    /// tools on the documents its own window shows puts its session here for each call and takes
+    /// it back after, so the tools and the window edit one document with one undo history.
+    pub fn session_mut(&mut self) -> &mut Session {
+        &mut self.session
+    }
+
     /// Save `bytes` that a caller writes on the session's behalf, such as `pdfcraft-cli run`
     /// saving a rendered page. With a root, it is confined like a tool's own output (a relative
     /// path resolves inside it). Written atomically either way (#2166), except to something

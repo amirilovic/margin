@@ -40,6 +40,8 @@ mod chrome;
 pub use combine_ui::{CombineView, Lock as CombineLock, SortKey};
 mod commands;
 pub mod control;
+/// Margin's patch: one document inside a host's window, with no app chrome.
+pub mod embedded;
 mod menus;
 mod properties_session;
 /// Header & footer / watermark / background dialog types (tests and automation).
@@ -217,6 +219,8 @@ struct PendingDestination {
 }
 
 pub struct PdfCraftApp {
+    /// Margin's patch: the app is embedded in a host that owns the file and the window ([`embedded`]).
+    pub embedded: bool,
     /// The app's services: jobs, files, settings sections, commands. Every queue is built from it.
     pub(crate) host: std::sync::Arc<craft::host::Host>,
     host_date_language: Option<String>,

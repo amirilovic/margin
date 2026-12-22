@@ -191,6 +191,10 @@ fn has_content(app: &PdfCraftApp, panel: crate::RightPanel) -> bool {
 
 /// Whether a command can run now.
 fn enabled(app: &PdfCraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+    // Margin's patch: embedded, commands for files, tabs and windows are off in every menu, panel and key.
+    if app.embedded && crate::embedded::blocked(&command.id) {
+        return false;
+    }
     let view = app.active.and_then(|i| app.views.get(i));
     let organize = view.is_some_and(|v| v.organize);
     let has_doc = view.is_some();

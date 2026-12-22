@@ -45,7 +45,8 @@ impl ItemSource<usize> for ModeTabs {}
 /// Draw the menus, the mode strip and the buttons after it, then the command palette over them.
 pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let hidden = app.hidden_interface();
-    let menus = app.native_menu.is_none() && !hidden.menubar;
+    // Margin's patch: embedded, the host's menu bar is the app's (macOS shows PdfCraft's in the menu bar too).
+    let menus = app.native_menu.is_none() && !hidden.menubar && !app.embedded;
     Row::new().show(ui, |ui, _| {
         if menus {
             // The mode bar insets its controls by the control pad. Give the menu titles the same inset.
@@ -56,6 +57,7 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         // Below room for the current mode, the search icon and the three document buttons, the buttons give way
         // (their commands stay in the menus and on their shortcuts) so the search never lands on the strip.
         let document_buttons = ui.available_width() >= 200.0;
+        let embedded = app.embedded;
         // A tab shows its tools panel. With the panel closed, no tab is selected, so the
         // framework can select the same workspace again by pointer, keyboard, or accessibility.
         let shown = MODES.iter().position(|(mode, _)| app.left_open() && *mode == app.mode);
@@ -72,8 +74,11 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 // Production puts the search first and the document buttons at the right edge.
                 if document_buttons {
                     IconButton::command(IconId::new("info"), "file.properties").show(ui);
-                    IconButton::command(IconId::new("save"), "file.save").show(ui);
-                    IconButton::command(IconId::new("printer"), "print.dialog").show(ui);
+                    // Margin's patch: embedded, the host saves the file, and nothing prints.
+                    if !embedded {
+                        IconButton::command(IconId::new("save"), "file.save").show(ui);
+                        IconButton::command(IconId::new("printer"), "print.dialog").show(ui);
+                    }
                 }
             })
             .show(ui, |ui, _| {
@@ -108,7 +113,8 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 /// that are not commands of their own.
 fn palette_entries(app: &PdfCraftApp, ctx: &egui::Context) -> Vec<HelpEntry> {
     let mut entries = app.menu_bar(ctx).help_entries(crate::menus::shell_target(ctx), &crate::menus::layout_options());
-    for group in TOOL_GROUPS {
+    // Margin's patch: embedded, the AI assistant's tools are not offered.
+    for group in TOOL_GROUPS.iter().filter(|g| !crate::embedded::hides_group(g.id)) {
         if group.availability == Availability::Ready {
             let select = CommandRef::with_params("tool.group", serde_json::json!({ "group": group.id }));
             entries.push(HelpEntry::new(select, tl!(group.label)).with_path([tl!("Tool")]));
