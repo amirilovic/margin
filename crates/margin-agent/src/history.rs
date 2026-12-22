@@ -141,6 +141,29 @@ impl History {
         Ok(std::fs::read(self.mark_path(id))?)
     }
 
+    /// The document bytes right after entry `id`. History keeps only the bytes before each step,
+    /// so this is the snapshot of a later step that started from what `id` left. `None` when no
+    /// later step kept them, for example for the newest step, which is the file itself.
+    pub fn version_after(&self, id: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        let pos = self
+            .index
+            .entries
+            .iter()
+            .position(|e| e.id == id)
+            .ok_or_else(|| anyhow::anyhow!("no history entry `{id}`"))?;
+        let Some(hash) = &self.index.entries[pos].after_hash else {
+            return Ok(None);
+        };
+        for later in &self.index.entries[pos + 1..] {
+            if let Ok(bytes) = self.mark(&later.id)
+                && hash_hex(&bytes) == *hash
+            {
+                return Ok(Some(bytes));
+            }
+        }
+        Ok(None)
+    }
+
     /// The newest change entry that has not been undone, the default target
     /// for undo.
     pub fn last_undoable(&self) -> Option<&HistoryEntry> {
@@ -262,7 +285,8 @@ impl History {
     }
 }
 
-fn hash_hex(bytes: &[u8]) -> String {
+/// The hash history stores for a version of a file, as in [`HistoryEntry::after_hash`].
+pub fn hash_hex(bytes: &[u8]) -> String {
     format!("{:016x}", fnv64(bytes))
 }
 
@@ -328,6 +352,23 @@ mod tests {
         let h = History::open(&data, path).unwrap();
         assert_eq!(h.entries().len(), 2);
         assert_eq!(h.mark(&undo.id).unwrap(), b"v2");
+    }
+
+    #[test]
+    fn version_after_finds_an_undone_step() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = DataDir::new(tmp.path());
+        let mut h = History::open(&data, Path::new("/x/poem.md")).unwrap();
+        let poem = h
+            .record(agent(), EntryKind::Change, "write a poem", b"", b"a poem")
+            .unwrap();
+        // The newest step is the file itself, so no snapshot holds it yet.
+        assert_eq!(h.version_after(&poem.id).unwrap(), None);
+        let (restored, undo) = h.undo(&poem.id, b"a poem", Author::Person).unwrap();
+        assert_eq!(restored, b"");
+        assert_eq!(h.version_after(&poem.id).unwrap().unwrap(), b"a poem");
+        assert_eq!(h.version_after(&undo.id).unwrap(), None);
+        assert_eq!(undo.after_hash, Some(hash_hex(b"")));
     }
 
     #[test]

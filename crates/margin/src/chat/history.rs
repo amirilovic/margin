@@ -79,14 +79,19 @@ impl ChatPanel {
             })
             .collect();
         let mut rows: Vec<AnyElement> = Vec::new();
-        let first_undoable = entries.iter().position(|e| {
+        // Entries are newest first, so the first one is the file as it is now.
+        let current = entries.first().and_then(|e| e.after_hash.clone());
+        // Undo only where it can work: the newest step, when it is the agent's and not undone.
+        // Every other version gets Restore, which records a new step and loses nothing.
+        let undoable = entries.first().filter(|e| {
             e.kind == EntryKind::Change && e.is_agent() && !undone.contains(&e.id.as_str())
         });
         for (ix, entry) in entries.iter().enumerate() {
-            // Undo is offered per agent step, as the brief asks.
-            let can_undo = entry.kind == EntryKind::Change
-                && entry.is_agent()
-                && !undone.contains(&entry.id.as_str());
+            let can_undo = ix == 0 && undoable.is_some();
+            let can_restore = ix > 0
+                && entry.kind == EntryKind::Change
+                && entry.after_hash.is_some()
+                && entry.after_hash != current;
             let who = match &entry.by {
                 Author::Agent { agent } => {
                     AgentHub::global(cx).map_or_else(|| agent.clone(), |h| h.agent_name(agent))
@@ -94,28 +99,32 @@ impl ChatPanel {
                 Author::Person => "You".into(),
             };
             let size = size_words(entry);
-            let meta = format!(
+            let mut meta = format!(
                 "{who} \u{00b7} {} \u{00b7} {size}",
                 ago(entry_time(entry), now)
             );
+            if undone.contains(&entry.id.as_str()) {
+                meta.push_str(" \u{00b7} undone");
+            }
             let id = entry.id.clone();
             let action = if can_undo {
                 Some(
-                    small_button(("undo-step", ix), "Undo", first_undoable == Some(ix), &t)
+                    small_button(("undo-step", ix), "Undo", true, &t)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.undo(Some(id.clone()), cx);
                         }))
                         .into_any_element(),
                 )
-            } else if entry.kind != EntryKind::Change || !entry.is_agent() {
-                None
-            } else {
+            } else if can_restore {
                 Some(
-                    div()
-                        .text_color(t.text_3)
-                        .child("Undone")
+                    small_button(("restore-step", ix), "Restore", false, &t)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.restore_step(&id, cx);
+                        }))
                         .into_any_element(),
                 )
+            } else {
+                None
             };
             rows.push(
                 history_row(
@@ -123,24 +132,28 @@ impl ChatPanel {
                     entry.summary.clone(),
                     meta,
                     action,
-                    first_undoable == Some(ix),
+                    can_undo,
                     &t,
                 )
                 .into_any_element(),
             );
         }
-        if let Some((_, opened_at)) = &self.opened {
+        if let Some((opened_bytes, opened_at)) = &self.opened {
             let meta = format!("{} \u{00b7} as saved on disk", ago(*opened_at, now));
+            // No Restore when the file already is the opened version.
+            let is_current = current
+                .as_ref()
+                .is_none_or(|hash| *hash == margin_agent::history::hash_hex(opened_bytes));
             rows.push(
                 history_row(
                     opened_mark(&t).into_any_element(),
                     format!("Opened {}", self.file_name),
                     meta,
-                    Some(
+                    (!is_current).then(|| {
                         small_button("restore", "Restore", false, &t)
                             .on_click(cx.listener(|this, _, _, cx| this.restore_opened(cx)))
-                            .into_any_element(),
-                    ),
+                            .into_any_element()
+                    }),
                     false,
                     &t,
                 )
@@ -223,7 +236,7 @@ impl ChatPanel {
                     .line_height(px(16.))
                     .text_color(t.text_2)
                     .child(
-                        "Undo reverts one step while nothing has changed after it. Restore puts back the file as it was when you opened it.",
+                        "Undo reverts the latest step. Restore puts back the file as it was after that step, as a new step, so nothing is lost.",
                     ),
             );
         deferred(

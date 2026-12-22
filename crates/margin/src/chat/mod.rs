@@ -1301,6 +1301,38 @@ impl ChatPanel {
         cx.notify();
     }
 
+    /// Puts the file back as it was right after history step `id`, as a new step, so nothing
+    /// after it is lost: the versions it replaces stay in the history.
+    pub fn restore_step(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.running {
+            self.history_message = Some("Wait for the turn to end, then restore.".into());
+            cx.notify();
+            return;
+        }
+        let (Some(path), Some(hub)) = (&self.path, AgentHub::global(cx)) else {
+            return;
+        };
+        let found = History::open(hub.data(), &canonical(path)).and_then(|history| {
+            let summary = history.entry(id).map(|e| e.summary.clone());
+            Ok(history.version_after(id)?.zip(summary))
+        });
+        match found {
+            Ok(Some((bytes, summary))) => {
+                if let Some(commands) = &self.commands {
+                    let _ = commands.send(Command::Restore {
+                        bytes,
+                        summary: format!("Restored the version after \"{summary}\""),
+                    });
+                }
+            }
+            Ok(None) => {
+                self.history_message = Some("That version is no longer kept.".into());
+            }
+            Err(err) => self.history_message = Some(format!("{err:#}")),
+        }
+        cx.notify();
+    }
+
     /// Records the person's save as a step in the file's history, so the
     /// history popover lists it. `before` is what was on disk.
     pub fn record_person_save(&self, before: &[u8], after: &[u8], cx: &App) {
