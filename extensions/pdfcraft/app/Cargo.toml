@@ -1,0 +1,32 @@
+[package]
+name = "pdfcraft-margin"
+description = "PdfCraft PDFs as a Margin extension editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "pdfcraft-margin"
+path = "src/main.rs"
+
+[[bin]]
+name = "tools-json"
+path = "src/tools_json.rs"
+
+[dependencies]
+margin-editor.workspace = true
+pdfcraft-engine.workspace = true
+pdfcraft-render.workspace = true
+pdfcraft-automation.workspace = true
+pdfcraft-ui-egui.workspace = true
+craft.workspace = true
+egui.workspace = true
+anyhow.workspace = true
+log.workspace = true
+serde_json.workspace = true
+env_logger.workspace = true
+base64 = "0.23"
+
+[lints]
+workspace = true
