@@ -410,6 +410,9 @@ impl MarginWindow {
             rows.push(separator(t));
             rows.push(self.group_row(MORE_GROUP, open_group, &more, 200, t, cx));
         }
+        // Last, opening an existing file, as File › Open does.
+        rows.push(separator(t));
+        rows.push(self.open_file_row(t, cx));
         let panel = menu_panel("new-file-menu", t)
             .track_focus(&self.new_file_focus)
             .key_context("NewFileMenu")
@@ -449,6 +452,35 @@ impl MarginWindow {
                 cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.choose_new_file_type(chosen.clone(), window, cx)
+                }),
+            )
+            .into_any_element()
+    }
+
+    /// "Open file…" with its ⌘O hint: closes the menu and shows the Open panel.
+    fn open_file_row(&self, t: &Tokens, cx: &mut Context<Self>) -> AnyElement {
+        let fill = t.fill;
+        div()
+            .id("new-file-open")
+            .debug_selector(|| "new-file-open".into())
+            .mx(px(4.))
+            .px(px(8.))
+            .h(px(28.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .rounded(px(5.))
+            .cursor_pointer()
+            .hover(move |s| s.bg(fill))
+            .child(badge("↗", t.text_2, t))
+            .child(div().flex_1().child("Open file…"))
+            .child(div().text_size(px(12.)).text_color(t.text_3).child("⌘O"))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.close_new_file_menu(window, cx);
+                    this.prompt_open(window, cx);
                 }),
             )
             .into_any_element()

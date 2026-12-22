@@ -16,6 +16,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, actions, div,
     prelude::FluentBuilder, px, relative,
 };
+use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 
 use crate::agents::{AgentHub, badge_for as agent_badge, display_path};
 use crate::chat::{ChatPanel, ChatPanelEvent, PanelEditor};
@@ -1694,6 +1695,7 @@ impl MarginWindow {
                 this.close_tab(id, window, cx);
             }));
 
+        let file_path = tab.path.clone();
         // The tooltip shows the full path (an untitled tab, its name). There is no breadcrumb bar.
         let full_path: SharedString = tab
             .path
@@ -1748,6 +1750,31 @@ impl MarginWindow {
                     this.move_tab(dragged.id, to, cx);
                 }
             }))
+            // Right click: show the file in Finder or copy its path. An untitled tab has neither.
+            .context_menu(move |menu, _, _| {
+                let reveal = file_path.clone();
+                let copy = file_path.clone();
+                menu.item(
+                    PopupMenuItem::new("Show in Finder")
+                        .disabled(reveal.is_none())
+                        .on_click(move |_, _, cx| {
+                            if let Some(path) = &reveal {
+                                cx.reveal_path(path);
+                            }
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Copy Path")
+                        .disabled(copy.is_none())
+                        .on_click(move |_, _, cx| {
+                            if let Some(path) = &copy {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    path.display().to_string(),
+                                ));
+                            }
+                        }),
+                )
+            })
     }
 
     fn render_banner(&self, tab: &Tab, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {

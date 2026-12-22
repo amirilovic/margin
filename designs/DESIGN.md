@@ -55,7 +55,8 @@ System fonts only. GPUI renders these through Core Text.
 | `title` | SF Pro | 15 / 20 | 600, dialog and empty-state headings |
 | `display` | SF Pro | 22 / 28 | 600, first launch only |
 | `mono` | SF Mono (`ui-monospace`) | 12.5 / 20 | 400, code, cell values, key hints |
-| `prose` | SF Pro | 15 / 24 | 400, Markdown body in the editor |
+| `prose` | SF Pro | 14 / 21 | 400, Markdown body in the editor, the same size as `chat` |
+| `code` | SF Mono (`ui-monospace`) | 14 / 21 | 400, source in the code and plain text editors, the same size as `chat` |
 
 Labels are sentence case everywhere: "Open file", "Make this the default", never "Open File".
 

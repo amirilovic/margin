@@ -37,6 +37,8 @@ This file is the source of truth for the first implementation round. Read it wit
 | T9 App bundle, icon and extensions installed on demand | `app/install` | 5 | after T5 is merged; final checks after T6 to T8 |
 | T10 Chat polish: working dots and collapsed tool calls | `app/chat-polish` | 3 | now |
 | T11 Markdown block editor, rendered and editable | `app/markdown-blocks` | 2 | now |
+| T12 Settings dialog, and a simpler agent picker | `app/settings` | 5 | now |
+| T13 Zoom the whole window with ⌘+ and ⌘− | `app/zoom` | 5 | now |
 
 Each task works in its own git worktree on its branch, commits there and reports to the coordinator. The coordinator reviews and merges into `main`. There is no remote.
 
@@ -402,7 +404,7 @@ What exists: Markdown opens in gpui-component's code editor (`crates/margin/src/
 
 Scope:
 
-1. Mockup first. Before building, draw the rendered mode and the slash menu as HTML in `designs/11-markdown-blocks-light.html` and `-dark.html` with PNGs at 1440×900, following `DESIGN.md` (the `prose` token, 15/24, for body text; headings, lists, quotes and code blocks in Margin's colours, not GitHub's). Send the PNG paths to the coordinator and wait for approval.
+1. Mockup first. Before building, draw the rendered mode and the slash menu as HTML in `designs/11-markdown-blocks-light.html` and `-dark.html` with PNGs at 1440×900, following `DESIGN.md` (the `prose` token, 14/21, for body text; headings, lists, quotes and code blocks in Margin's colours, not GitHub's). Send the PNG paths to the coordinator and wait for approval.
 2. Rendered mode is the default for `.md` and `.markdown` files. Each Markdown block shows formatted: headings 1 to 6, paragraphs with bold, italic, strikethrough, inline code and links, bulleted, numbered and task lists (nested), block quotes, fenced code blocks with syntax colours (the tree-sitter grammars Margin already has), tables, horizontal rules, and images from relative or absolute local paths. Front matter and raw HTML blocks show as a quiet source block that edits as text.
 3. Editing in place. Click anywhere and type. A caret moves across blocks with the arrow keys; Return splits a block (a new list item inside a list, a new paragraph after a heading); Backspace at the start of a block merges it into the one before or turns a list item or heading back into a paragraph; Tab and Shift+Tab nest and unnest list items. Selection can span blocks; Copy gives Markdown, Paste of Markdown gives blocks, Paste of rich text from other apps converts to Markdown. Undo and redo cover every edit. ⌘B, ⌘I, ⌘E (inline code), ⇧⌘X (strikethrough) and ⌘K (link) format the selection.
 4. Markdown signs as you type. At the start of a paragraph, `# ` to `###### ` make headings, `- `, `* ` and `+ ` a bulleted list, `1. ` a numbered list, `[ ] ` and `[x] ` a task, `> ` a quote, ```` ``` ```` (optionally with a language) a code block, and `---` a divider. Inline, closing `**bold**`, `*italic*`, `` `code` ``, `~~strike~~` and `[text](url)` turns them into formatting. ⌘Z right after a conversion puts back the typed signs.
@@ -429,3 +431,70 @@ Acceptance scenarios:
 - Given a 5,000-line file, then the first frame comes within 300 ms warm, and idle CPU over 10 s is 0.
 
 Evidence: offscreen captures in light and dark of the rendered document, the slash menu, a nested list, a code block and Source mode, byte diffs for the round-trip scenarios, and the agent scenario with the real Claude Code agent.
+
+---
+
+## T12 Settings dialog, and a simpler agent picker (step 5)
+
+Goal: Margin has a Settings dialog for its look and for the chat's agents, and the agent picker in the composer becomes a quick switch because defaults and new agents live in Settings.
+
+What exists: `settings.json` in Margin's data folder holds `default_agent` and `catalog_url` (`crates/margin/src/agents.rs`, `Settings`). The theme follows the system appearance (`theme::apply`, `Appearance::from_window`) with fixed tokens in `crates/margin/src/theme.rs`. Margin › Settings… (⌘,) exists in the menu bar but is disabled (T9). The agent picker (`crates/margin/src/chat/picker.rs`, screen 03 and `ref-41.png`) lists installed ACP agents, a Model column, "Add an ACP agent" and "Make this the default for files I open next".
+
+Scope:
+
+1. Mockup first. Draw the Settings dialog (both sections) and the simplified picker as HTML in `designs/12-settings-light.html` and `-dark.html` with PNGs at 1440×900, following `DESIGN.md` (dialogs have a 12 radius, controls 26 high, sentence-case labels). Send the PNG paths to the coordinator and wait for approval.
+2. The dialog. Margin › Settings… (⌘,) opens one dialog over the window, with a sidebar of two sections, Appearance and Chat. Changes apply at once and are saved to `settings.json`; there is no Save button. Esc or the close button closes it.
+3. Appearance:
+   - Theme: System, Light or Dark. System follows macOS and switches live when macOS does. Every open editor follows, including extension editors (they already get light and dark from Margin).
+   - Chat side: Left or Right. The chat margin moves to that side of the editor in every tab; its width and resize handle move with it.
+   - Text size: one setting for Margin's reading text, with steps from 12 to 20 pt and a Default button. It scales the chat messages and input (14 pt today), the Markdown and code editors (14 pt prose and 14 pt code today, the same as the chat), and leaves the UI chrome (tabs, menus, buttons) at 13 pt. Extension editors keep their own sizes.
+   - Accent colour: the macOS accent colours as swatches (Multicolour/System, blue, purple, pink, red, orange, yellow, green, graphite). System follows the macOS accent colour. The accent drives the focus ring, caret, selection, the send button, the active tab mark, the selection chip and links, in light and dark.
+4. Chat:
+   - Default agent and model for files opened next: a dropdown of installed agents, and next to it the model dropdown for that agent (the agent's own models, listed once it has started; until then "Agent's default").
+   - Agents: the list of ACP agents Margin knows, each with its icon, name, command and whether it is installed. "Add agent…" adds a custom agent with a name, the command and its arguments, and optional environment variables; Margin checks that it starts and answers ACP `initialize` before saving it. Custom agents can be edited and removed; built-in registry agents can be hidden.
+5. The simpler picker. The composer's agent dropdown becomes a compact menu: the installed agents (with a check on the current one) and, for the current agent, its models (with a check on the current model). Choosing one switches this file's chat as today. At the bottom, "Agent settings…" opens Settings at the Chat section. The Model column, "Add an ACP agent" and "Make this the default for files I open next" go, since Settings covers them. Keyboard use stays: arrows, Return, Esc.
+6. Settings are read at start and when `settings.json` changes on disk, and unknown keys in the file are kept when Margin writes it.
+
+Coordinate with T11 (branch `app/markdown-blocks`), which is building the Markdown block editor at the same time: the text size setting has to reach its rendered view. Put the size in the theme tokens (a `prose` and `mono` size that both editors read) rather than in either editor, and tell the coordinator the token names early so T11 can read them.
+
+Acceptance scenarios:
+
+- Given Settings, when the person picks Dark, then the window and every open tab, including a GridCraft tab, switch to dark at once, and the choice is in `settings.json` after a restart; with System, toggling macOS appearance switches Margin live.
+- Given Chat side Left, then the chat margin shows left of the editor in every tab, resizes from its right edge, and stays left after a restart.
+- Given Text size 18, then chat messages, the chat input, a Markdown tab and a code tab grow in proportion, and tabs and menus stay at 13 pt.
+- Given the purple accent, then the focus ring, caret, send button, active tab mark and selection chip are purple, in light and dark.
+- Given default agent Codex with a model chosen, when the person opens a new file, then its chat starts with Codex and that model.
+- Given "Add agent…" with a command that is not an ACP agent, then Settings says it did not answer `initialize` and saves nothing; with a working one, it appears in the agents list and in the composer's menu.
+- Given the composer's agent menu, then it lists the installed agents and the current agent's models with checks, has "Agent settings…", and has no Model column, add row or default checkbox; choosing another agent switches the chat as before.
+
+Evidence: offscreen captures in light and dark of both Settings sections, the simplified menu, a dark GridCraft tab after the switch, the chat on the left, text size 18, and the purple accent.
+
+---
+
+## T13 Zoom the whole window with ⌘+ and ⌘− (step 5)
+
+Goal: ⌘+ and ⌘− make everything in the window bigger or smaller, as zooming a page in Chrome or the UI in Herdr: tabs, menus drawn by Margin, editors, chat and extension editors, all at once. ⌘0 goes back to 100%.
+
+What exists: Margin's views size themselves with `px()` literals (about 440 of them) and no `rems`, so GPUI's `set_rem_size` would not scale them. View › Zoom In, Zoom Out and Actual Size exist (T9, `crates/margin/src/menus.rs`) and today only forward ⌘=, ⌘− and ⌘0 to an extension editor for its own content zoom. Margin vendors `gpui_platform_apple` (`vendor/gpui_platform_apple`), the macOS window and Metal renderer. Extension editors draw into surfaces sized in device pixels and are told the scale factor through the editor protocol.
+
+Scope:
+
+1. Zoom levels as in Chrome: 50, 67, 75, 80, 90, 100, 110, 125, 150, 175 and 200%. ⌘+ (and ⌘=) steps up, ⌘− steps down, ⌘0 resets. View › Zoom In, Zoom Out and Actual Size do the same, with Actual Size disabled at 100%. The level is one value for the app, saved in `settings.json` and applied at start.
+2. Everything scales, without changing each view's code. Recommended way: a zoom factor in the vendored macOS platform layer, so GPUI sees a scale factor of display scale × zoom and a window size in logical pixels divided by zoom, with mouse positions, IME rects and drag-and-drop positions converted the same way. Then every `px()` value, every font and the hit testing scale together, and the drawable stays at the display's real resolution so text stays sharp. If that does not work cleanly, say why and propose the alternative before switching (converting Margin's sizes to `rems` and using `set_rem_size`).
+3. Extension editors zoom with the window: their surfaces stay in device pixels and they receive the zoomed scale factor, so egui draws their UI larger or smaller (FigCraft, WordCraft, GridCraft and DeckCraft). Input coordinates sent to them stay correct. Their own content zoom (a sheet's zoom slider, a slide's zoom) stays theirs, reachable from their own controls; ⌘+ and ⌘− now mean window zoom everywhere.
+4. A small, quiet zoom indicator: when the level changes, the title bar shows the percentage for about 1.5 s (or in a short toast), as Chrome's zoom bubble does, and nothing at 100% otherwise.
+5. Presentation mode (T8) ignores zoom: a slideshow always fills the display at its real resolution.
+6. The window keeps its size and position when the zoom changes; only the content scales. The chat margin's width and other saved sizes are kept in logical pixels at 100% and scale with zoom.
+
+T12 is adding a Text size setting at the same time, which scales only reading text through theme tokens. Zoom multiplies on top of it. Do not touch the theme tokens; keep your changes to the platform layer, `menus.rs`, the zoom setting and the extension host's scale factor.
+
+Acceptance scenarios:
+
+- Given a Markdown tab and the chat, when the person presses ⌘+ three times, then tabs, text, the chat and its input all grow to 125%, the window size does not change, and clicks, text selection and drag-and-drop land where the pointer is.
+- Given a GridCraft tab at 150%, then its ribbon and grid draw 1.5 times larger and sharp, and clicking a cell selects that cell.
+- Given 80% and a restart, then Margin opens at 80%.
+- Given ⌘0, then the zoom returns to 100%, and View › Actual Size is disabled.
+- Given a deck at 150% and F5, then the slideshow fills the display at its real resolution, and leaving it returns to 150%.
+- Given any zoom change, then the percentage shows briefly and goes away, and an idle window uses 0% CPU.
+
+Evidence: offscreen captures at 80%, 100%, 125% and 150% of a Markdown tab with the chat and a GridCraft tab, plus a test that clicks at a known point at 150% and hits the right element.
