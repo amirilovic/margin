@@ -14,7 +14,10 @@ use gpui::{
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div,
     linear_color_stop, linear_gradient, prelude::FluentBuilder, px, rgb,
 };
+use gpui_component::Sizable as _;
+use gpui_component::button::Button;
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use margin_agent::registry::{DetectedAgent, ResolvedLaunch, find_program};
 
 use crate::agents::{AgentHub, CustomAgent, badge_for, display_path};
@@ -31,13 +34,6 @@ pub const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 pub enum Section {
     Appearance,
     Chat,
-}
-
-/// The dropdown open in the Chat section.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Dropdown {
-    Agent,
-    Model,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -66,7 +62,6 @@ pub enum SettingsDialogEvent {
 pub struct SettingsDialog {
     section: Section,
     focus: FocusHandle,
-    dropdown: Option<Dropdown>,
     sheet: Option<AgentSheet>,
     /// A problem reading or writing `agents.json`, shown above the list.
     agents_error: Option<String>,
@@ -105,7 +100,6 @@ impl SettingsDialog {
         Self {
             section,
             focus: cx.focus_handle(),
-            dropdown: None,
             sheet: None,
             agents_error: None,
             dragging_size: false,
@@ -119,7 +113,6 @@ impl SettingsDialog {
 
     pub fn set_section(&mut self, section: Section, cx: &mut Context<Self>) {
         self.section = section;
-        self.dropdown = None;
         cx.notify();
     }
 
@@ -132,9 +125,7 @@ impl SettingsDialog {
     }
 
     fn on_escape(&mut self, cx: &mut Context<Self>) {
-        if self.dropdown.take().is_some() {
-            cx.notify();
-        } else if self
+        if self
             .sheet
             .as_ref()
             .is_some_and(|s| s.status != SheetStatus::Checking)
@@ -175,7 +166,6 @@ impl SettingsDialog {
                 s.default_model = None;
             }
         });
-        self.dropdown = None;
         cx.notify();
     }
 
@@ -188,7 +178,6 @@ impl SettingsDialog {
             s.default_agent = agent;
             s.default_model = model;
         });
-        self.dropdown = None;
         cx.notify();
     }
 
@@ -288,7 +277,6 @@ impl SettingsDialog {
             state
         });
         name.update(cx, |state, cx| state.focus(window, cx));
-        self.dropdown = None;
         self.sheet = Some(AgentSheet {
             editing,
             name,
@@ -1092,6 +1080,12 @@ impl SettingsDialog {
             (Some(model), None) => model.clone().into(),
             (None, _) => "Agent's default".into(),
         };
+        let view = cx.entity().downgrade();
+        let agents_list: Vec<(String, SharedString)> = available
+            .iter()
+            .map(|(id, name)| (id.clone(), name.clone().into()))
+            .collect();
+        let chosen_agent = default_agent.clone();
         let agent_button = dropdown_button(
             "default-agent",
             default_agent
@@ -1101,90 +1095,78 @@ impl SettingsDialog {
             default_name
                 .unwrap_or_else(|| "No agent installed".into())
                 .into(),
-            self.dropdown == Some(Dropdown::Agent),
             t,
         )
         .min_w(px(180.))
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.dropdown = match this.dropdown {
-                Some(Dropdown::Agent) => None,
-                _ => Some(Dropdown::Agent),
-            };
-            cx.notify();
-        }));
-        let model_button = dropdown_button(
-            "default-model",
-            None,
-            model_label,
-            self.dropdown == Some(Dropdown::Model),
-            t,
-        )
-        .min_w(px(160.))
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.dropdown = match this.dropdown {
-                Some(Dropdown::Model) => None,
-                _ => Some(Dropdown::Model),
-            };
-            cx.notify();
-        }));
-        let agent_menu = (self.dropdown == Some(Dropdown::Agent)).then(|| {
-            menu(
-                available
-                    .iter()
-                    .enumerate()
-                    .map(|(ix, (id, name))| {
-                        let checked = default_agent.as_deref() == Some(id.as_str());
-                        let badge = badge_for(id);
-                        let id = id.clone();
-                        menu_item(("default-agent-item", ix), checked, t)
+        .dropdown_menu(move |mut menu, _, _| {
+            for (id, name) in &agents_list {
+                let badge = badge_for(id);
+                let name = name.clone();
+                let view = view.clone();
+                let pick = id.clone();
+                menu = menu.item(
+                    PopupMenuItem::element(move |_, _| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
                             .child(agent_tile(badge.glyph, badge.color, 16.))
                             .child(name.clone())
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.set_default_agent(&id, cx)),
-                            )
-                            .into_any_element()
                     })
-                    .collect(),
-                t,
-            )
-        });
-        let model_menu = (self.dropdown == Some(Dropdown::Model)).then(|| {
-            let mut items = vec![
-                menu_item(("default-model-item", 0), s.default_model.is_none(), t)
-                    .child("Agent's default")
-                    .on_click(cx.listener(|this, _, _, cx| this.set_default_model(None, cx)))
-                    .into_any_element(),
-            ];
-            match &models {
-                Some(models) => {
-                    items.extend(models.options.iter().enumerate().map(|(ix, option)| {
-                        let id = option.id.clone();
-                        menu_item(
-                            ("default-model-item", ix + 1),
-                            s.default_model.as_deref() == Some(option.id.as_str()),
-                            t,
-                        )
-                        .child(option.name.clone())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_default_model(Some(id.clone()), cx)
-                        }))
-                        .into_any_element()
-                    }))
-                }
-                None => items.push(
-                    div()
-                        .px(px(8.))
-                        .py(px(4.))
-                        .max_w(px(240.))
-                        .text_size(px(12.))
-                        .line_height(px(16.))
-                        .text_color(t.text_2)
-                        .child("The agent lists its models once it has started in a chat.")
-                        .into_any_element(),
-                ),
+                    .checked(chosen_agent.as_deref() == Some(id.as_str()))
+                    .on_click(move |_, _, cx| {
+                        view.update(cx, |this, cx| this.set_default_agent(&pick, cx))
+                            .ok();
+                    }),
+                );
             }
-            menu(items, t)
+            menu.min_w(px(200.))
         });
+        let view = cx.entity().downgrade();
+        let model_options: Option<Vec<(String, SharedString)>> = models.as_ref().map(|m| {
+            m.options
+                .iter()
+                .map(|o| (o.id.clone(), o.name.clone().into()))
+                .collect()
+        });
+        let chosen_model = s.default_model.clone();
+        let model_button = dropdown_button("default-model", None, model_label, t)
+            .min_w(px(160.))
+            .dropdown_menu(move |menu, _, _| {
+                let pick = view.clone();
+                let mut menu = menu
+                    .item(
+                        PopupMenuItem::new("Agent's default")
+                            .checked(chosen_model.is_none())
+                            .on_click(move |_, _, cx| {
+                                pick.update(cx, |this, cx| this.set_default_model(None, cx))
+                                    .ok();
+                            }),
+                    )
+                    .separator();
+                match &model_options {
+                    Some(options) => {
+                        for (id, name) in options {
+                            let pick = view.clone();
+                            let model = id.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(name.clone())
+                                    .checked(chosen_model.as_deref() == Some(id.as_str()))
+                                    .on_click(move |_, _, cx| {
+                                        pick.update(cx, |this, cx| {
+                                            this.set_default_model(Some(model.clone()), cx)
+                                        })
+                                        .ok();
+                                    }),
+                            );
+                        }
+                    }
+                    None => {
+                        menu = menu.label("Models show once the agent has started in a chat");
+                    }
+                }
+                menu.min_w(px(200.))
+            });
         let rows: Vec<AnyElement> = self
             .agent_rows(cx)
             .into_iter()
@@ -1205,18 +1187,8 @@ impl SettingsDialog {
                         div()
                             .flex()
                             .gap(px(8.))
-                            .child(
-                                div()
-                                    .relative()
-                                    .child(agent_button)
-                                    .when_some(agent_menu, |this, menu| this.child(menu)),
-                            )
-                            .child(
-                                div()
-                                    .relative()
-                                    .child(model_button)
-                                    .when_some(model_menu, |this, menu| this.child(menu)),
-                            ),
+                            .child(agent_button)
+                            .child(model_button),
                     )
                     .child(hint(
                         "Files that are open keep their agent. Change one file's agent from the menu under its chat.",
@@ -1687,85 +1659,18 @@ fn dropdown_button(
     id: &'static str,
     tile: Option<(&'static str, Hsla)>,
     label: SharedString,
-    open: bool,
     t: &Tokens,
-) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .h(px(26.))
-        .px(px(8.))
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(if open { t.accent } else { t.border_strong })
-        .bg(t.bg_editor)
+) -> Button {
+    Button::new(id)
+        .outline()
+        .small()
+        .dropdown_caret(true)
         .text_size(px(12.5))
-        .cursor_pointer()
+        .bg(t.bg_editor)
         .when_some(tile, |this, (glyph, color)| {
             this.child(agent_tile(glyph, color, 14.))
         })
-        .child(label)
-        .child(
-            div()
-                .ml_auto()
-                .pl(px(8.))
-                .text_size(px(9.))
-                .text_color(t.text_3)
-                .child("▾"),
-        )
-}
-
-/// A dropdown's list, under its button. It is deferred so it draws over the rows after it, and
-/// anchored so the scrolling body does not clip it; a long list scrolls.
-fn menu(items: Vec<AnyElement>, t: &Tokens) -> AnyElement {
-    gpui::deferred(
-        gpui::anchored()
-            .position(gpui::point(px(0.), px(30.)))
-            .position_mode(gpui::AnchoredPositionMode::Local)
-            .snap_to_window_with_margin(px(8.))
-            .child(
-                div()
-                    .id("settings-dropdown-list")
-                    .occlude()
-                    .min_w(px(200.))
-                    .max_h(px(26. * 10. + 10.))
-                    .overflow_y_scroll()
-                    .p(px(5.))
-                    .flex()
-                    .flex_col()
-                    .bg(t.bg_elevated)
-                    .border_1()
-                    .border_color(t.border_strong)
-                    .rounded(px(8.))
-                    .shadow(theme::popover_shadow(t))
-                    .children(items),
-            ),
-    )
-    .with_priority(3)
-    .into_any_element()
-}
-
-fn menu_item(id: (&'static str, usize), checked: bool, t: &Tokens) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .h(px(26.))
-        .px(px(8.))
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .rounded(px(5.))
-        .whitespace_nowrap()
-        .cursor_pointer()
-        .hover(|s| s.bg(t.selection))
-        .child(
-            div()
-                .w(px(12.))
-                .text_size(px(12.))
-                .text_color(t.accent_text)
-                .when(checked, |this| this.child("✓")),
-        )
+        .child(div().flex_1().text_left().child(label))
 }
 
 #[cfg(test)]
