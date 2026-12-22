@@ -42,6 +42,7 @@ impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
         Ok(FILES
             .iter()
+            .chain(crate::preview::ICONS.iter())
             .find(|(name, _)| *name == path)
             .map(|(_, svg)| Cow::Borrowed(svg.as_bytes())))
     }
@@ -49,6 +50,7 @@ impl AssetSource for Assets {
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
         Ok(FILES
             .iter()
+            .chain(crate::preview::ICONS.iter())
             .filter(|(name, _)| name.starts_with(path))
             .map(|(name, _)| SharedString::from(*name))
             .collect())

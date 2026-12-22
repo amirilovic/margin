@@ -430,13 +430,27 @@ pub fn human_size(bytes: u64) -> String {
 /// A packed extension `id` at `version`, as `package-extensions.sh` makes it, and the catalog
 /// that lists it. `exe` false leaves the executable out.
 pub(crate) fn packed_for_tests(dir: &Path, id: &str, version: &str, exe: bool) -> Catalog {
+    packed_with_selector_for_tests(dir, id, version, exe, &["*.xlsx", "*.csv"])
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+/// [`packed_for_tests`] for an extension that opens the files `selector` matches.
+pub(crate) fn packed_with_selector_for_tests(
+    dir: &Path,
+    id: &str,
+    version: &str,
+    exe: bool,
+    selector: &[&str],
+) -> Catalog {
+    let selector_json = serde_json::to_string(selector).unwrap();
     let src = dir.join(format!("src-{id}"));
     std::fs::create_dir_all(src.join("bin")).unwrap();
     std::fs::write(
         src.join(MANIFEST),
         format!(
             r#"{{"id":"{id}","name":"Grid","version":"{version}","marginApi":1,
-            "contributes":{{"fileEditors":[{{"id":"sheet","label":"Grid","selector":["*.xlsx","*.csv"],
+            "contributes":{{"fileEditors":[{{"id":"sheet","label":"Grid","selector":{selector_json},
                 "create":[{{"label":"Spreadsheet","extension":"xlsx","init":"empty"}}],
             "executable":{{"macos-arm64":"bin/{id}-margin"}}}}]}}}}"#
         ),
@@ -460,7 +474,7 @@ pub(crate) fn packed_for_tests(dir: &Path, id: &str, version: &str, exe: bool) -
     let index = serde_json::json!({
         "extensions": [{
             "id": id, "name": "Grid", "version": version, "description": "Sheets",
-            "selector": ["*.xlsx", "*.csv"],
+            "selector": selector,
             "create": [{"label": "Spreadsheet", "extension": "xlsx"}],
             "platforms": {"macos-arm64": {
                 "url": format!("{id}-{version}.tar.gz"),

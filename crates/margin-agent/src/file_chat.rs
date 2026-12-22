@@ -290,7 +290,11 @@ impl FileChat {
         }
         store.save(&record)?;
 
-        let known_disk = std::fs::read(&path).ok();
+        let known_disk = if buffer.tracks_document() {
+            std::fs::read(&path).ok()
+        } else {
+            None
+        };
         Ok(Self {
             path,
             write_to: None,
@@ -417,8 +421,17 @@ impl FileChat {
         // A change on disk since Margin last saw the file: reload it when the
         // document has no unsaved edits; otherwise the turn's end treats it
         // as a conflict.
-        let disk_now = std::fs::read(&self.path).ok();
-        let doc_now = self.buffer.bytes()?;
+        let tracks = self.buffer.tracks_document();
+        let disk_now = if tracks {
+            std::fs::read(&self.path).ok()
+        } else {
+            self.known_disk.clone()
+        };
+        let doc_now = if tracks {
+            self.buffer.bytes()?
+        } else {
+            Vec::new()
+        };
         if disk_now != self.known_disk
             && let Some(disk) = &disk_now
             && self.known_disk.as_deref() == Some(doc_now.as_slice())
@@ -442,7 +455,11 @@ impl FileChat {
         // because of unsaved edits, the disk differs from this and the end of
         // the turn keeps the disk version in history before saving.
         let disk_before = self.known_disk.clone();
-        let mark = self.buffer.bytes()?;
+        let mark = if tracks {
+            self.buffer.bytes()?
+        } else {
+            Vec::new()
+        };
         while self.activity.try_recv().is_ok() {}
 
         self.record.push_user_with_attachments(
@@ -528,6 +545,10 @@ impl FileChat {
             external_reload: false,
             external_conflict: false,
         };
+        // A document the core does not follow has nothing to reload, save or record.
+        if !self.buffer.tracks_document() {
+            return Ok(outcome);
+        }
         let disk_after = std::fs::read(&self.path).ok();
         if disk_after.as_deref() != disk_before
             && let Some(disk) = &disk_after
