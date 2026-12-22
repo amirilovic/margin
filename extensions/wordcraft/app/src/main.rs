@@ -11,6 +11,7 @@
 //! extension gives (`.docx`, `.odt`, `.rtf`), for test fixtures.
 
 mod editor;
+mod files;
 mod mcp;
 
 use std::process::ExitCode;
@@ -23,9 +24,9 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some(margin_editor::EDITOR_ARG) => margin_editor::run(
             margin_editor::Options {
-                capabilities: Vec::new(),
+                capabilities: vec![margin_editor::CAP_FILES.into()],
             },
-            |ctx| Box::new(editor::WordcraftEditor::new(ctx)),
+            |ctx, files| Box::new(editor::WordcraftEditor::new(ctx, files)),
         ),
         Some("--inspect") => match args.get(1) {
             Some(file) => inspect(file),

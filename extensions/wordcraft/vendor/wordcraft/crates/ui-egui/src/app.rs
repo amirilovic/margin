@@ -201,6 +201,13 @@ impl WordApp {
         self
     }
 
+    /// Margin's patch: the app with `files` as its file service and the rest of its host as it
+    /// was. An embedding host shows its own file panels this way.
+    pub fn with_files(mut self, files: std::sync::Arc<dyn craft::host::Files>) -> Self {
+        self.host = std::sync::Arc::new(self.host.with_files(files));
+        self
+    }
+
     /// Whether saving is a download: the browser keeps the files, so there is no path to write to.
     pub(crate) fn browser_saves(&self) -> bool {
         self.host.files().browser_saves()

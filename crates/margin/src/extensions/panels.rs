@@ -59,6 +59,13 @@ pub fn set_panels(panels: Rc<dyn FilePanels>, cx: &mut App) {
     cx.set_global(Panels(panels));
 }
 
+/// Shows AppKit's panels again after [`set_panels`].
+pub fn clear_panels(cx: &mut App) {
+    if cx.has_global::<Panels>() {
+        cx.remove_global::<Panels>();
+    }
+}
+
 /// The extensions of every filter, lowercase, without dots and repeats.
 fn extensions(filters: &[FileFilter]) -> Vec<String> {
     let mut all: Vec<String> = Vec::new();

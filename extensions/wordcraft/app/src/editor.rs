@@ -14,6 +14,8 @@
 //!   document encodes to the same bytes.
 //! - The selection carries its rectangle in view points, for the "In chat" outline.
 //! - Band's compact reading view is gone: Margin has no compact layout.
+//! - File pickers are Margin's panels (`files.rs`): Insert › Picture and the other one-file
+//!   tools work; Open and Save As stay refused.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -24,12 +26,13 @@ use craft::host::target::ShellInfo;
 use craft::ui::InstallSpec;
 use craft::ui::shell::embed;
 use craft::window::system::NoWindows;
-use margin_editor::{DocRect, Editor, FileInfo, Rect, Selection, ThemeMode};
+use margin_editor::{DocRect, Editor, FileInfo, MarginFiles, Rect, Selection, ThemeMode};
 use serde_json::{Value, json};
 use wordcraft_engine::Session;
 use wordcraft_ui_egui::theme::Appearance;
 use wordcraft_ui_egui::{Services, WordApp};
 
+use crate::files::CraftFiles;
 use crate::mcp::McpHost;
 
 /// The longest heading or selected text shown in a chip label.
@@ -58,7 +61,7 @@ pub struct WordcraftEditor {
 }
 
 impl WordcraftEditor {
-    pub fn new(ctx: &egui::Context) -> Self {
+    pub fn new(ctx: &egui::Context, files: MarginFiles) -> Self {
         // The craft UI runtime WordCraft's interface needs, with no native windows: Margin owns the
         // window. Clipboard and the system reader keep the runtime's defaults.
         let lang = wordcraft_ui_egui::i18n::Lang::from_pref("");
@@ -68,9 +71,10 @@ impl WordcraftEditor {
         }
         let mut session = Session::new(wordcraft_engine::doc::Document::new());
         session.system_region = wordcraft_ui_egui::i18n::system_region();
-        // The default host: no file pickers (every pick is cancelled) and in-memory settings, so
+        // The default host with Margin's file panels (`files.rs`) and in-memory settings, so
         // nothing in the person's own WordCraft settings changes.
-        let mut app = WordApp::new(session, Services::default());
+        let files: Arc<dyn craft::host::Files> = Arc::new(CraftFiles::new(files));
+        let mut app = WordApp::new(session, Services::default()).with_files(files);
         app.embedded = true;
         app.autosave = false;
         app.ui.start_screen = false;

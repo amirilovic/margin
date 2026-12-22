@@ -43,6 +43,11 @@
 //! - `surface:<png>` writes the frame on screen (the IOSurface) as a PNG.
 //! - `open:<path>` opens a file in a tab.
 //! - `drop:<x>,<y>,<path>|<path>…` drops files from Finder at window point x, y.
+//! - `panelanswer:<path>|<path>…` answers the next file panel an extension asks for with these
+//!   paths instead of showing AppKit's (a script cannot click inside a real panel without
+//!   accessibility access); `panelanswer:` with nothing shows real panels again.
+//! - `sheetok:<name>` ends the file panel shown as a sheet on the window as its default button
+//!   does, after typing `<name>` into a save panel's name field.
 //! - `install:<id>` presses Install on the card for extension `id`; `remove:<id>` removes it, as
 //!   "Remove extension…" does once its alert is answered; `iwait` waits until no install runs.
 //! - `menus:<json>` writes the menu bar and which of its items the focused view enables.
@@ -657,6 +662,29 @@ async fn run(
                     }
                 })?;
             }
+            "panelanswer" => {
+                let paths: Vec<std::path::PathBuf> = arg
+                    .split('|')
+                    .filter(|p| !p.is_empty())
+                    .map(std::path::PathBuf::from)
+                    .collect();
+                cx.update(|cx| {
+                    if paths.is_empty() {
+                        crate::extensions::panels::clear_panels(cx);
+                    } else {
+                        crate::extensions::panels::set_panels(
+                            std::rc::Rc::new(AnswerPanels(paths)),
+                            cx,
+                        );
+                    }
+                });
+            }
+            "sheetok" => {
+                let name = arg.to_string();
+                cx.update_window(window, move |_, window, _| -> Result<()> {
+                    press_sheet_ok(ns_view(window)?, &name)
+                })??;
+            }
             "nsclick" | "nsdrag" => {
                 // `x,y` (a click) or `x1,y1,x2,y2` (a drag) at window points (points from the
                 // top left, where the pointer is on screen), sent through AppKit so the platform
@@ -1017,6 +1045,56 @@ const NS_LEFT_MOUSE_DOWN: usize = 1;
 const NS_LEFT_MOUSE_UP: usize = 2;
 const NS_MOUSE_MOVED: usize = 5;
 const NS_LEFT_MOUSE_DRAGGED: usize = 6;
+
+/// Answers every file panel with the same paths, for `panelanswer`.
+struct AnswerPanels(Vec<std::path::PathBuf>);
+
+impl crate::extensions::panels::FilePanels for AnswerPanels {
+    fn show(
+        &self,
+        request: crate::extensions::panels::PanelRequest,
+        _: &mut gpui::Window,
+        _: &mut gpui::App,
+    ) -> futures::channel::oneshot::Receiver<Option<Vec<std::path::PathBuf>>> {
+        log::info!("capture answers the panel {request:?} with {:?}", self.0);
+        let (tx, rx) = futures::channel::oneshot::channel();
+        let _ = tx.send(Some(self.0.clone()));
+        rx
+    }
+}
+
+/// Presses OK on the panel attached to the view's window as a sheet, after typing `name` into a
+/// save panel's name field.
+fn press_sheet_ok(view: std::ptr::NonNull<std::ffi::c_void>, name: &str) -> Result<()> {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyObject, Bool};
+    // SAFETY: `view` is the live content view of Margin's window, on the main thread, and the
+    // sheet is the live panel AppKit attached to it.
+    unsafe {
+        let view = view.cast::<AnyObject>().as_ptr();
+        let ns_window: *mut AnyObject = msg_send![view, window];
+        if ns_window.is_null() {
+            return Err(anyhow!("the view has no window"));
+        }
+        let sheet: *mut AnyObject = msg_send![ns_window, attachedSheet];
+        if sheet.is_null() {
+            return Err(anyhow!("no sheet is attached to the window"));
+        }
+        if !name.is_empty() {
+            let field = objc2_foundation::NSString::from_str(name);
+            let _: () = msg_send![sheet, setNameFieldStringValue: &*field];
+        }
+        let is_panel: Bool = msg_send![sheet, isKindOfClass: objc2::class!(NSSavePanel)];
+        if !is_panel.as_bool() {
+            return Err(anyhow!("the sheet is not a file panel"));
+        }
+        // The panel's own `ok:` is not implemented on current macOS: ending the sheet with the
+        // OK response is what its default button does.
+        const OK: isize = 1;
+        let _: () = msg_send![ns_window, endSheet: sheet, returnCode: OK];
+    }
+    Ok(())
+}
 
 /// The window's content view, the `NSView` GPUI draws into.
 fn ns_view(window: &gpui::Window) -> Result<std::ptr::NonNull<std::ffi::c_void>> {
