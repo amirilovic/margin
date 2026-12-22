@@ -15,6 +15,12 @@ use tree_sitter::{Node, Parser, Tree};
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 pub struct PathStep(pub String, pub usize);
 
+/// Elements with no content or end tag.
+const VOID: [&str; 13] = [
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track",
+    "wbr",
+];
+
 /// Elements the HTML parser adds to the DOM when the source leaves them out.
 const IMPLIED: [&str; 4] = ["html", "head", "body", "tbody"];
 
@@ -174,6 +180,28 @@ impl<'a> HtmlSource<'a> {
         self.text.get(name.byte_range())
     }
 
+    /// The source ranges child `node` takes out of its parent's text. The parser puts text that
+    /// follows a void element such as `<br>` inside that element, where the browser makes it the
+    /// parent's text, so a void element splits only at its tag (and at anything else in it).
+    fn push_splits(&self, node: Node<'_>, splits: &mut Vec<Range<usize>>) {
+        let void = node.kind() == "element"
+            && self
+                .tag_name(node)
+                .is_some_and(|name| VOID.iter().any(|v| v.eq_ignore_ascii_case(name)));
+        if !void {
+            splits.push(node.byte_range());
+            return;
+        }
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            match child.kind() {
+                "text" | "entity" => {}
+                "start_tag" | "self_closing_tag" => splits.push(child.byte_range()),
+                _ => self.push_splits(child, splits),
+            }
+        }
+    }
+
     fn element(&self, node: Node<'_>) -> SourceElement {
         let mut cursor = node.walk();
         let mut start = None;
@@ -188,7 +216,7 @@ impl<'a> HtmlSource<'a> {
                 "text" | "entity" => {}
                 _ => {
                     text_only = false;
-                    splits.push(child.byte_range());
+                    self.push_splits(child, &mut splits);
                 }
             }
         }
@@ -586,6 +614,31 @@ mod tests {
         assert!(
             src.find(&path(&[("html", 1), ("body", 1), ("nav", 1)]))
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn text_after_a_line_break_is_its_parents_text() {
+        // The parser puts the text after `<br>` inside the `<br>` element; the page has it in the div.
+        let page =
+            "<div><h4>Summary</h4><br>It was a call.<br><h4>Decisions</h4><br>None.<br></div>";
+        let src = HtmlSource::parse(page).unwrap();
+        let div = src
+            .find(&path(&[("html", 1), ("body", 1), ("div", 1)]))
+            .unwrap();
+        // h4, br, br, h4, br, br: seven gaps, the text in gaps 2 and 5.
+        assert_eq!(div.gaps.len(), 7);
+        let (range, with) = gap_edit(page, &div, 2, "It was a call.", "It was a short call.")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            apply(page, range, &with),
+            "<div><h4>Summary</h4><br>It was a short call.<br><h4>Decisions</h4><br>None.<br></div>"
+        );
+        let (range, with) = gap_edit(page, &div, 5, "None.", "One.").unwrap().unwrap();
+        assert_eq!(
+            apply(page, range, &with),
+            "<div><h4>Summary</h4><br>It was a call.<br><h4>Decisions</h4><br>One.<br></div>"
         );
     }
 
