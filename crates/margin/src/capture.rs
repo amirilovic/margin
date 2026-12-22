@@ -49,6 +49,9 @@
 //! - `action:<name>` also takes `undo`, `redo`, `copy`, `paste`, `selectall` and `hidechat`, as
 //!   the menu items dispatch them.
 //! - `moremenu` opens the "+" menu's "More" submenu.
+//! - `create:<label>` chooses the "+" menu's type `label`, which opens an untitled tab of it.
+//! - `saveto:<path>` saves the active untitled tab as if the Save panel answered `path`;
+//!   `saveto-cancel` as if it was cancelled.
 //! - `kill` ends the editor's process; `restart` presses Restart.
 //! - `state:<json>` writes the window's tabs, dirty marks, selections and chat chips.
 //! - `preview:<json>` writes the active tab's media preview: kind, player and zoom.
@@ -786,25 +789,30 @@ async fn run(
                     view.update(cx, |this, cx| this.open_code_submenu(cx))
                 })??;
             }
-            "create" | "create-cancel" => {
-                // The "+" menu's type `label`, and what the Save panel answered: a path, or
-                // nothing for Cancel. The native panel itself can't be driven from here.
-                let (label, path) = match arg.split_once('=') {
-                    Some((label, path)) => {
-                        (label.to_string(), Some(std::path::PathBuf::from(path)))
-                    }
-                    None => (arg.to_string(), None),
-                };
-                let path = path.filter(|_| verb == "create");
+            "create" => {
+                // Chooses the "+" menu's type `label`, which opens an untitled tab of it.
+                let label = arg.to_string();
                 let view = view.clone();
                 cx.update_window(window, move |_, window, cx| {
                     let kind = crate::workspace::new_file_types(cx)
                         .into_iter()
                         .find(|k| k.label == label)
                         .ok_or_else(|| anyhow!("the + menu has no {label}"))?;
-                    view.update(cx, |this, cx| this.new_file_chosen(&kind, path, window, cx))?;
+                    view.update(cx, |this, cx| this.choose_new_file_type(kind, window, cx))?;
                     anyhow::Ok(())
                 })??;
+            }
+            "saveto" | "saveto-cancel" => {
+                // The first save of the active untitled tab, as if the Save panel answered
+                // `path`, or Cancel. The native panel itself can't be driven from here.
+                let path = (verb == "saveto").then(|| std::path::PathBuf::from(arg));
+                let view = view.clone();
+                let task = cx.update_window(window, move |_, window, cx| {
+                    view.update(cx, |this, cx| {
+                        this.save_active_untitled_to(path, window, cx)
+                    })
+                })??;
+                task.await?;
             }
             "preview" => {
                 // The active tab's media preview: what it shows, the player and the zoom.

@@ -36,7 +36,9 @@ use crate::watcher::FileWatcher;
 
 mod install;
 mod new_file;
+mod untitled;
 pub use new_file::{NewFileType, new_file_types};
+pub use untitled::with_type_extension;
 
 actions!(
     margin,
@@ -112,6 +114,9 @@ struct Tab {
     path: Option<PathBuf>,
     /// Name shown for an untitled file.
     untitled_name: String,
+    /// An untitled tab's draft. An editor that reads from disk has `path` set to the draft's
+    /// file, but the tab shows and saves as untitled.
+    draft: Option<untitled::Draft>,
     editor: TabEditor,
     chat: Entity<ChatPanel>,
     /// The file changed on disk while the tab had unsaved edits.
@@ -129,13 +134,31 @@ struct Tab {
 
 impl Tab {
     fn name(&self) -> String {
-        match &self.path {
+        match self.file_path() {
             Some(path) => file_name(path),
             None => self.untitled_name.clone(),
         }
     }
 
+    /// The person's file: `None` for an untitled tab, even when its editor reads a draft.
+    fn file_path(&self) -> Option<&Path> {
+        self.path.as_deref().filter(|_| self.draft.is_none())
+    }
+
+    fn draft_dir(&self) -> Option<&Path> {
+        self.draft.as_ref().map(|d| d.dir.as_path())
+    }
+
+    /// Whether the tab shows the dirty mark: it has unsaved changes, or it is untitled.
     fn is_dirty(&self, cx: &App) -> bool {
+        self.draft.is_some() || self.has_changes(cx)
+    }
+
+    /// Whether closing the tab would lose something, so it asks first.
+    fn has_changes(&self, cx: &App) -> bool {
+        if self.draft.as_ref().is_some_and(|d| d.changed) {
+            return true;
+        }
         match &self.editor {
             TabEditor::Text(editor) => editor.read(cx).is_dirty(),
             TabEditor::Extension(view) => view.read(cx).is_dirty(),
@@ -194,7 +217,6 @@ pub struct MarginWindow {
     tabs: Vec<Tab>,
     active: Option<usize>,
     next_id: u64,
-    untitled_count: usize,
     chat_width: f32,
     resizing_chat: bool,
     moving_window: bool,
@@ -250,7 +272,6 @@ impl MarginWindow {
             tabs: Vec::new(),
             active: None,
             next_id: 0,
-            untitled_count: 0,
             chat_width: session
                 .chat_width
                 .unwrap_or(CHAT_WIDTH)
@@ -292,6 +313,8 @@ impl MarginWindow {
                 Err(err) => log::warn!("not restoring {}: {err:#}", path.display()),
             }
         }
+        // Untitled tabs left over from a crash come back.
+        this.reopen_drafts(window, cx);
         if let Some(active) = restored_active {
             this.activate(active, window, cx);
         }
@@ -582,17 +605,10 @@ impl MarginWindow {
     }
 
     fn new_markdown_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.untitled_count += 1;
-        let name = if self.untitled_count == 1 {
-            "Untitled.md".to_string()
-        } else {
-            format!("Untitled {}.md", self.untitled_count)
+        let Some(markdown) = new_file_types(cx).into_iter().find(|k| k.extension == "md") else {
+            return;
         };
-        let spec = EditorSpec {
-            id: "markdown".into(),
-            kind: EditorKind::Text(TextKind::Markdown),
-        };
-        self.push_tab(None, name, spec, String::new(), window, cx);
+        self.choose_new_file_type(markdown, window, cx);
     }
 
     fn push_tab(
@@ -625,20 +641,26 @@ impl MarginWindow {
                     }
                     editor
                 });
-                let subscription =
-                    cx.subscribe_in(&editor, window, |this: &mut Self, _, event, window, cx| {
-                        match event {
-                            TextEditorEvent::DirtyChanged(_)
-                            | TextEditorEvent::SelectionChanged => {
-                                cx.notify();
+                let subscription = cx.subscribe_in(
+                    &editor,
+                    window,
+                    move |this: &mut Self, _, event, window, cx| match event {
+                        TextEditorEvent::DirtyChanged(dirty) => {
+                            if *dirty {
+                                this.note_draft_change(id, window, cx);
                             }
-                            TextEditorEvent::OpenPath(path) => {
-                                if let Err(err) = this.open_path(path, window, cx) {
-                                    log::warn!("cannot open {}: {err:#}", path.display());
-                                }
+                            cx.notify();
+                        }
+                        TextEditorEvent::SelectionChanged => {
+                            cx.notify();
+                        }
+                        TextEditorEvent::OpenPath(path) => {
+                            if let Err(err) = this.open_path(path, window, cx) {
+                                log::warn!("cannot open {}: {err:#}", path.display());
                             }
                         }
-                    });
+                    },
+                );
                 (TabEditor::Text(editor), Some(subscription))
             }
             EditorKind::Extension(index) => match (ExtensionHost::editor(index, cx), &path) {
@@ -687,6 +709,8 @@ impl MarginWindow {
             window,
             move |this: &mut Self, _, event: &ChatPanelEvent, window, cx| match event {
                 ChatPanelEvent::FileSaved => {
+                    // An agent turn saved an untitled tab's draft: it has something to lose now.
+                    this.note_draft_change(id, window, cx);
                     if let Some(ix) = this.index_of(id) {
                         let tab = &mut this.tabs[ix];
                         tab.disk_changed = false;
@@ -712,6 +736,7 @@ impl MarginWindow {
             id,
             path,
             untitled_name,
+            draft: None,
             editor,
             chat,
             disk_changed: false,
@@ -814,6 +839,10 @@ impl MarginWindow {
         if let Some(path) = &tab.path {
             self.watcher.unwatch(path);
         }
+        // An untitled tab closed without saving leaves nothing behind.
+        if let Some(draft) = &tab.draft {
+            self.discard_draft(draft, cx);
+        }
         if let TabEditor::Preview(preview) = &tab.editor {
             preview.update(cx, |preview, _| preview.stop());
         }
@@ -836,7 +865,7 @@ impl MarginWindow {
     /// Closes a tab, asking first when it has unsaved changes.
     fn close_tab(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.index_of(id) else { return };
-        if !self.tabs[ix].is_dirty(cx) {
+        if !self.tabs[ix].has_changes(cx) {
             self.remove_tab(id, window, cx);
             return;
         }
@@ -889,6 +918,10 @@ impl MarginWindow {
         let Some(ix) = self.index_of(id) else {
             return Task::ready(Ok(false));
         };
+        // An untitled tab's first save asks where, then moves its draft there.
+        if self.tabs[ix].draft.is_some() {
+            return self.save_draft(id, window, cx);
+        }
         if let TabEditor::Extension(view) = &self.tabs[ix].editor {
             // During a turn the agent core saves the board when the turn ends, with every edit
             // in it. A save of its own now could land on disk before or after that one, or move
@@ -1055,11 +1088,12 @@ impl MarginWindow {
         let dirty: Vec<TabId> = self
             .tabs
             .iter()
-            .filter(|t| t.is_dirty(cx))
+            .filter(|t| t.has_changes(cx))
             .map(|t| t.id)
             .collect();
         if dirty.is_empty() {
             self.save_session();
+            self.discard_drafts(cx);
             self.quit_confirmed = true;
             cx.quit();
             return;
@@ -1096,6 +1130,7 @@ impl MarginWindow {
             }
             this.update(cx, |this, cx| {
                 this.save_session();
+                this.discard_drafts(cx);
                 this.quit_confirmed = true;
                 cx.quit();
             })
@@ -1115,7 +1150,11 @@ impl MarginWindow {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        for tab in self.tabs.iter().filter(|tab| tab.is_dirty(cx)) {
+        for (ix, tab) in self.tabs.iter().enumerate() {
+            // An untitled tab's draft keeps it, and it comes back on the next start.
+            if self.keep_draft_text(ix, cx) || !tab.has_changes(cx) {
+                continue;
+            }
             let TabEditor::Text(editor) = &tab.editor else {
                 continue;
             };
@@ -1324,9 +1363,13 @@ impl MarginWindow {
                 }
                 cx.notify();
             }
-            ExtensionViewEvent::DirtyChanged(_) | ExtensionViewEvent::SelectionChanged => {
+            ExtensionViewEvent::DirtyChanged(dirty) => {
+                if *dirty {
+                    self.note_draft_change(id, window, cx);
+                }
                 cx.notify()
             }
+            ExtensionViewEvent::SelectionChanged => cx.notify(),
             ExtensionViewEvent::PresentChanged(on) => self.set_presenting(id, *on, window, cx),
         }
     }
@@ -1519,11 +1562,14 @@ impl MarginWindow {
                 tab.known_bytes = Some(bytes.clone());
                 tab.disk_stamp = DiskStamp::of(&target);
                 if target == path {
-                    tab.chat.read(cx).record_person_save(
-                        before.as_deref().unwrap_or_default(),
-                        &bytes,
-                        cx,
-                    );
+                    // A draft brought up to date is not a step in the file's history.
+                    if tab.draft.is_none() {
+                        tab.chat.read(cx).record_person_save(
+                            before.as_deref().unwrap_or_default(),
+                            &bytes,
+                            cx,
+                        );
+                    }
                 } else {
                     self.move_tab_file(id, target, window, cx);
                 }
@@ -1586,6 +1632,10 @@ impl MarginWindow {
         let tab = &mut self.tabs[ix];
         tab.disk_stamp = DiskStamp::of(&path);
         tab.disk_changed = false;
+        // A draft saved by the agent in another format stays a draft, in its own folder.
+        if let Some(draft) = &mut tab.draft {
+            draft.file = path.clone();
+        }
         match &tab.editor {
             TabEditor::Extension(view) => {
                 tab.known_bytes = std::fs::read(&path).ok();
@@ -1613,11 +1663,16 @@ impl MarginWindow {
         if self.restoring {
             return;
         }
-        let tabs: Vec<PathBuf> = self.tabs.iter().filter_map(|t| t.path.clone()).collect();
+        // Untitled tabs come back from their drafts, not from the session.
+        let tabs: Vec<PathBuf> = self
+            .tabs
+            .iter()
+            .filter_map(|t| t.file_path().map(Path::to_path_buf))
+            .collect();
         let active = self
             .active
             .and_then(|ix| self.tabs.get(ix))
-            .and_then(|tab| tab.path.as_ref())
+            .and_then(|tab| tab.file_path())
             .and_then(|path| tabs.iter().position(|p| p == path));
         let session = Session {
             tabs,
@@ -2039,11 +2094,10 @@ impl MarginWindow {
                 this.close_tab(id, window, cx);
             }));
 
-        let file_path = tab.path.clone();
+        let file_path = tab.file_path().map(Path::to_path_buf);
         // The tooltip shows the full path (an untitled tab, its name). There is no breadcrumb bar.
         let full_path: SharedString = tab
-            .path
-            .as_ref()
+            .file_path()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| tab.name())
             .into();
@@ -2568,7 +2622,9 @@ impl Render for MarginWindow {
         let can_revert = self
             .active
             .and_then(|ix| self.tabs.get(ix))
-            .is_some_and(|tab| tab.path.is_some() && (tab.is_dirty(cx) || tab.disk_changed));
+            .is_some_and(|tab| {
+                tab.file_path().is_some() && (tab.has_changes(cx) || tab.disk_changed)
+            });
         let t = theme::tokens(cx).clone();
         let settings_open = self.settings_dialog.is_some();
         // Presentation mode shows only the presenting editor, filling the window.
@@ -4376,14 +4432,10 @@ mod tests {
             assert_eq!(menu.query, "pyt");
             assert_eq!(menu.highlight, 0);
         });
-        // Return chooses the first match, Python, and the Save panel makes the file.
-        let target = f.dir.path().join("tool.py");
-        let chosen = target.clone();
+        // Return chooses the first match, Python, which opens untitled at once.
         cx.simulate_keystrokes("enter");
-        cx.simulate_new_path_selection(move |_| Some(chosen));
         cx.run_until_parked();
-        assert!(target.is_file());
-        assert_eq!(tab_names(&view, cx), ["tool.py"]);
+        assert_eq!(tab_names(&view, cx), ["Untitled.py"]);
         // Escape clears a filter first, then closes the menu.
         cx.simulate_keystrokes("cmd-n");
         cx.simulate_input("zz");
@@ -4393,8 +4445,24 @@ mod tests {
         assert!(view.read_with(cx, |this, _| !this.new_file_menu_open()));
     }
 
+    fn draft_dirs(home: &Path) -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = std::fs::read_dir(home.join("drafts"))
+            .map(|d| d.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
+        dirs.sort();
+        dirs
+    }
+
+    fn untitled(view: &Entity<MarginWindow>, cx: &mut VisualTestContext) -> Vec<bool> {
+        view.read_with(cx, |this, _| {
+            (0..this.tabs.len())
+                .map(|ix| this.tab_untitled(ix))
+                .collect()
+        })
+    }
+
     #[gpui::test]
-    fn new_file_menu_creates_the_file_on_disk_and_opens_it(cx: &mut TestAppContext) {
+    fn a_new_text_file_opens_untitled_and_asks_where_on_the_first_save(cx: &mut TestAppContext) {
         init(cx);
         let f = Fixture::new();
         let (view, cx, _tx) = open(cx, &f.home, vec![]);
@@ -4402,30 +4470,197 @@ mod tests {
         assert!(view.read_with(cx, |this, _| this.new_file_menu_open()));
         let markdown = cx.update(|_, cx| new_file_types(cx).remove(0));
         assert_eq!(markdown.extension, "md");
-        // A cancelled Save panel creates nothing.
+
+        // No panel: an untitled tab, in memory, with the dirty mark.
         view.update_in(cx, |this, window, cx| {
             this.choose_new_file_type(markdown.clone(), window, cx)
         });
-        cx.simulate_new_path_selection(|_| None);
         cx.run_until_parked();
+        assert!(!cx.did_prompt_for_new_path());
         assert!(view.read_with(cx, |this, _| !this.new_file_menu_open()));
+        assert_eq!(tab_names(&view, cx), ["Untitled.md"]);
+        assert_eq!(untitled(&view, cx), [true]);
+        assert!(active_dirty(&view, cx));
+        assert_eq!(view.read_with(cx, |this, _| this.tab_path(0)), None);
+        let drafts = draft_dirs(&f.home);
+        assert_eq!(drafts.len(), 1);
+        // The text stays in memory: nothing is written in the draft folder.
+        assert_eq!(std::fs::read_dir(&drafts[0]).unwrap().count(), 0);
+
+        // With no changes since it opened, it closes without asking and leaves nothing.
+        cx.simulate_keystrokes("cmd-w");
+        assert!(!cx.has_pending_prompt());
         assert!(tab_names(&view, cx).is_empty());
-        // A name without the extension gets it; the file is on disk before anything is typed.
-        let target = f.dir.path().join("draft.md");
-        let typed = f.dir.path().join("draft");
+        assert!(draft_dirs(&f.home).is_empty());
+
+        // A second one, typed in: a cancelled Save panel keeps it untitled and dirty.
         view.update_in(cx, |this, window, cx| {
             this.choose_new_file_type(markdown.clone(), window, cx)
         });
-        cx.simulate_new_path_selection(move |_| Some(typed));
         cx.run_until_parked();
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "");
-        assert_eq!(tab_names(&view, cx), ["draft.md"]);
         type_text(&view, "# Draft\n", cx);
         cx.simulate_keystrokes("cmd-s");
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
+        assert_eq!(tab_names(&view, cx), ["Untitled.md"]);
+        assert!(active_dirty(&view, cx));
+        assert_eq!(draft_dirs(&f.home).len(), 1);
+
+        // A name without the extension gets it.
+        let target = f.dir.path().join("draft.md");
+        let typed = f.dir.path().join("draft");
+        cx.simulate_keystrokes("cmd-s");
+        cx.simulate_new_path_selection(move |_| Some(typed));
         cx.run_until_parked();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "# Draft\n");
+        assert_eq!(tab_names(&view, cx), ["draft.md"]);
+        assert_eq!(untitled(&view, cx), [false]);
         assert!(!active_dirty(&view, cx));
+        assert!(draft_dirs(&f.home).is_empty());
         assert_eq!(Session::load(&f.home).tabs, vec![target]);
+    }
+
+    /// An extension editor for `.board` files that creates them from a template. Its executable
+    /// is missing, so its tabs stop, which is enough for the draft's life.
+    fn board_editor(f: &Fixture, cx: &mut TestAppContext) {
+        let template = f.file("template.board", b"empty board");
+        let editor = crate::extensions::manifest::FileEditor {
+            id: "test.board".into(),
+            extension: "test".into(),
+            label: "Test".into(),
+            extensions: vec!["board".into()],
+            file_names: Vec::new(),
+            writes: Vec::new(),
+            executable: f.dir.path().join("missing"),
+            tools: Vec::new(),
+            create: vec![crate::extensions::manifest::CreateEntry {
+                label: "Board".into(),
+                extension: "board".into(),
+                template: Some(template),
+            }],
+        };
+        cx.update(|cx| ExtensionHost::init_with(vec![editor], cx));
+    }
+
+    fn new_board(view: &Entity<MarginWindow>, cx: &mut VisualTestContext) {
+        let board = cx.update(|_, cx| {
+            new_file_types(cx)
+                .into_iter()
+                .find(|k| k.label == "Board")
+                .unwrap()
+        });
+        view.update_in(cx, |this, window, cx| {
+            this.choose_new_file_type(board, window, cx)
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn an_extension_type_opens_a_draft_that_moves_on_the_first_save(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        board_editor(&f, cx);
+        let (view, cx, _tx) = open(cx, &f.home, vec![]);
+        new_board(&view, cx);
+        new_board(&view, cx);
+        assert!(!cx.did_prompt_for_new_path());
+        assert_eq!(tab_names(&view, cx), ["Untitled.board", "Untitled 2.board"]);
+        assert_eq!(untitled(&view, cx), [true, true]);
+        assert_eq!(editor_kinds(&view, cx), ["extension", "extension"]);
+        // The editor opens the draft file, which starts as the template.
+        let draft = view.read_with(cx, |this, _| this.tab_path(1)).unwrap();
+        let dir = view.read_with(cx, |this, _| this.tab_draft_dir(1)).unwrap();
+        assert_eq!(draft, dir.join("Untitled.board"));
+        assert_eq!(std::fs::read(&draft).unwrap(), b"empty board");
+        let ext = view
+            .read_with(cx, |this, _| this.extension_view_at(1))
+            .unwrap();
+        assert_eq!(ext.read_with(cx, |v, _| v.path().to_path_buf()), draft);
+        // The session keeps no draft, and Open Recent does not list it.
+        assert!(Session::load(&f.home).tabs.is_empty());
+        assert!(view.read_with(cx, |this, _| this.recent.is_empty()));
+
+        // A clean one closes without asking and leaves nothing behind.
+        cx.simulate_keystrokes("cmd-w");
+        assert!(!cx.has_pending_prompt());
+        assert!(!dir.exists());
+        assert_eq!(tab_names(&view, cx), ["Untitled.board"]);
+
+        // One with changes asks; Don't save deletes its draft.
+        let dir = view.read_with(cx, |this, _| this.tab_draft_dir(0)).unwrap();
+        let id = view.read_with(cx, |this, _| this.tabs[0].id);
+        view.update_in(cx, |this, window, cx| {
+            this.note_draft_change(id, window, cx)
+        });
+        cx.simulate_keystrokes("cmd-w");
+        let (message, _) = cx.pending_prompt().expect("a save prompt");
+        assert_eq!(
+            message,
+            "Do you want to save the changes you made to Untitled.board?"
+        );
+        cx.simulate_prompt_answer("Don't save");
+        cx.run_until_parked();
+        assert!(tab_names(&view, cx).is_empty());
+        assert!(!dir.exists());
+        assert!(draft_dirs(&f.home).is_empty());
+
+        // The first save moves the draft, as the editor last wrote it, to the chosen place.
+        new_board(&view, cx);
+        let draft = view.read_with(cx, |this, _| this.tab_path(0)).unwrap();
+        let dir = view.read_with(cx, |this, _| this.tab_draft_dir(0)).unwrap();
+        std::fs::write(&draft, b"a board with a title").unwrap();
+        let typed = f.dir.path().join("plan");
+        cx.simulate_keystrokes("cmd-s");
+        cx.simulate_new_path_selection(move |_| Some(typed));
+        cx.run_until_parked();
+        let target = f.dir.path().join("plan.board");
+        assert_eq!(std::fs::read(&target).unwrap(), b"a board with a title");
+        assert!(!dir.exists());
+        assert_eq!(tab_names(&view, cx), ["plan.board"]);
+        assert_eq!(untitled(&view, cx), [false]);
+        assert!(!active_dirty(&view, cx));
+        assert_eq!(
+            view.read_with(cx, |this, _| this.tab_path(0)),
+            Some(target.clone())
+        );
+        let ext = view
+            .read_with(cx, |this, _| this.extension_view_at(0))
+            .unwrap();
+        assert_eq!(ext.read_with(cx, |v, _| v.path().to_path_buf()), target);
+        assert_eq!(Session::load(&f.home).tabs, vec![target]);
+    }
+
+    #[gpui::test]
+    fn drafts_left_from_a_crash_come_back_and_old_ones_go(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        board_editor(&f, cx);
+        let drafts = f.home.join("drafts");
+        let left = drafts.join("leftover");
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::write(left.join("Untitled.board"), b"typed before the crash").unwrap();
+        let old = drafts.join("old");
+        std::fs::create_dir_all(&old).unwrap();
+        let old_file = std::fs::File::create(old.join("Untitled.board")).unwrap();
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(31 * 86400);
+        old_file.set_modified(long_ago).unwrap();
+        let empty = drafts.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+
+        let (view, cx, _tx) = open(cx, &f.home, vec![]);
+        assert_eq!(tab_names(&view, cx), ["Untitled.board"]);
+        assert_eq!(untitled(&view, cx), [true]);
+        assert_eq!(draft_dirs(&f.home), vec![left.clone()]);
+        assert_eq!(
+            view.read_with(cx, |this, _| this.tab_path(0)),
+            Some(left.join("Untitled.board"))
+        );
+        // It has something to lose, so closing it asks.
+        cx.simulate_keystrokes("cmd-w");
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(left.exists());
     }
 
     #[gpui::test]
