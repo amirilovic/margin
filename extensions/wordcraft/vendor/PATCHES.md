@@ -11,8 +11,11 @@ A new public field `WordApp::embedded`, off by default, for a host that owns the
 - the title bar is not drawn (AutoSave, the Quick Access Toolbar, the document title, search and account), and neither is Backstage;
 - the ribbon has no File tab and no Share button (Share opens Backstage's Export page);
 - every command that creates, opens, closes, saves, prints, exports or switches documents or windows is disabled in the ribbon and refused by `WordApp::run` and by the control channel: every `file.*` command except the few that only read or change the open document, and the `ui.*` and `view.*` commands listed in `src/embedded.rs`.
+- the Mailings commands that make a new document (Finish & Merge, Print Documents, Labels, and Envelopes unless added to this document) are refused too, and so is any command call that names a file on disk with `path` or `original` (Insert Picture from a path, Compare with a file, recipients from a file, Finish & Merge to a file). The forms that pass the content itself (`data`, `text`) keep working.
 
 - the caret blinks for 5.3 seconds after it last moved, then stays on, so an editor nobody touches asks for no frames (`src/canvas/caret.rs`).
+
+`WordApp::flush_drafts` writes comment text still being typed into the document, and `WordApp::has_unsaved_changes` counts it, so a host's save matches WordCraft's own.
 
 Two public helpers let a host place an outline over the selection: `WordApp::page_rect_on_screen` maps a rectangle on a page to egui points, and `WordApp::canvas_rect_on_screen` is the area the pages show in.
 
@@ -60,14 +63,14 @@ index 49026db..644b002 100644
          return (false, None);
      }
 diff --git a/crates/ui-egui/src/app/commands.rs b/crates/ui-egui/src/app/commands.rs
-index b882e80..75ee3fd 100644
+index b882e80..8101a9e 100644
 --- a/crates/ui-egui/src/app/commands.rs
 +++ b/crates/ui-egui/src/app/commands.rs
 @@ -39,6 +39,9 @@ impl WordApp {
      /// Close, Envelopes, Labels and Finish & Merge on a document with unsaved changes first ask
      /// Save / Don't Save / Cancel, and the command runs once that is answered (`ui.saveChanges`).
      pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
-+        if self.embedded && crate::embedded::blocked(id) {
++        if self.embedded && crate::embedded::blocked_call(id, &params) {
 +            return Err(crate::embedded::refusal(id));
 +        }
          if id == "file.close"
@@ -77,7 +80,7 @@ index b882e80..75ee3fd 100644
      }
  
      fn execute_command(&mut self, id: &str, params: Value, bitmap_if_empty: bool) -> Result<Value, String> {
-+        if self.embedded && crate::embedded::blocked(id) {
++        if self.embedded && crate::embedded::blocked_call(id, &params) {
 +            return Err(crate::embedded::refusal(id));
 +        }
          self.clear_command_targets(id);
@@ -125,15 +128,17 @@ index 5b79d9c..ad94802 100644
      }
 diff --git a/crates/ui-egui/src/embedded.rs b/crates/ui-egui/src/embedded.rs
 new file mode 100644
-index 0000000..bf771ff
+index 0000000..bf527db
 --- /dev/null
 +++ b/crates/ui-egui/src/embedded.rs
-@@ -0,0 +1,96 @@
+@@ -0,0 +1,135 @@
 +//! Embedded mode (Margin's patch): the app edits the one document a host gave it, inside the
 +//! host's own window, tabs and file handling. [`WordApp::embedded`] turns it on. The window then
 +//! has no title bar, no File tab or Backstage, and no Share button, and every command that
 +//! creates, opens, closes, saves, prints, exports or switches documents or windows is disabled
-+//! and refused, from the ribbon, from shortcuts and from the control channel alike.
++//! and refused, from the ribbon, from shortcuts and from the control channel alike. So is every
++//! command call that names a file on disk (`path`, `original`): the host hands the app its
++//! document's bytes, and the app reads and writes no other file.
 +//!
 +//! [`WordApp::embedded`]: crate::WordApp::embedded
 +
@@ -178,7 +183,14 @@ index 0000000..bf771ff
 +    "view.arrangeAll",
 +    "view.sideBySide",
 +    "view.syncScroll",
++    // These make a new document and show it in place of the open one.
++    "mailings.finish",
++    "mailings.printDocuments",
++    "mailings.labels",
 +];
++
++/// Parameters that name a file on disk to read or write.
++const PATH_PARAMS: &[&str] = &["path", "original"];
 +
 +/// How long the caret blinks after it last moved, in milliseconds: ten blink phases. Then it stays
 +/// on and the editor asks for no more frames until something changes.
@@ -190,6 +202,14 @@ index 0000000..bf771ff
 +        return !FILE_ALLOWED.contains(&id);
 +    }
 +    BLOCKED.contains(&id)
++}
++
++/// Whether embedded mode refuses this call of command `id`: a refused command, a call that names
++/// a file on disk, or Envelopes made as a new document rather than added to this one.
++pub fn blocked_call(id: &str, params: &serde_json::Value) -> bool {
++    let names_a_file = PATH_PARAMS.iter().any(|k| params.get(*k).is_some_and(|v| !v.is_null()));
++    let new_envelope = id == "mailings.envelopes" && params.get("add").and_then(serde_json::Value::as_bool) != Some(true);
++    blocked(id) || names_a_file || new_envelope
 +}
 +
 +/// The refusal for a blocked command.
@@ -205,6 +225,17 @@ index 0000000..bf771ff
 +        let placed = self.canvas.shown.pages.iter().find(|placed| placed.page == page)?;
 +        let point = |p: egui::Pos2| placed.to_screen(craft::behavior::kurbo::Point::new(f64::from(p.x), f64::from(p.y)));
 +        Some(egui::Rect::from_two_pos(point(rect.min), point(rect.max)))
++    }
++
++    /// Writes comment text still being typed into the document, as a save does first. An error
++    /// means the document refused a draft; the rest is written.
++    pub fn flush_drafts(&mut self) -> Result<(), String> {
++        crate::panes::flush_comment_drafts(self)
++    }
++
++    /// Whether the document or a comment still being typed has unsaved changes.
++    pub fn has_unsaved_changes(&self) -> bool {
++        self.session.dirty || crate::panes::has_comment_drafts(self)
 +    }
 +
 +    /// The canvas body on screen in the last pass, where the pages show.
@@ -223,6 +254,17 @@ index 0000000..bf771ff
 +        for id in ["text.insert", "edit.undo", "file.properties", "view.zoom", "format.bold"] {
 +            assert!(!super::blocked(id), "{id}");
 +        }
++    }
++
++    #[test]
++    fn refuses_calls_that_name_a_file_or_make_a_document() {
++        use serde_json::json;
++        assert!(super::blocked_call("insert.picture", &json!({"path": "/tmp/x.png"})));
++        assert!(super::blocked_call("review.compare", &json!({"original": "/tmp/a.docx", "text": "b"})));
++        assert!(super::blocked_call("mailings.envelopes", &json!({"address": "A"})));
++        assert!(!super::blocked_call("mailings.envelopes", &json!({"address": "A", "add": true})));
++        assert!(!super::blocked_call("review.compare", &json!({"text": "revised"})));
++        assert!(!super::blocked_call("insert.picture", &json!({"data": "iVBOR"})));
 +    }
 +}
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs

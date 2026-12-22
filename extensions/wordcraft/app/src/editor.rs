@@ -51,10 +51,10 @@ pub struct WordcraftEditor {
     opened_at: Option<String>,
     /// Margin refused the last save, so the document stays dirty.
     failed: bool,
-    /// The session revision of each `save` that Margin has not answered yet, oldest first.
-    sent: VecDeque<u64>,
-    /// The last encoding and the revision it encodes.
-    encoded: Option<(u64, Vec<u8>)>,
+    /// The version of each `save` that Margin has not answered yet, oldest first.
+    sent: VecDeque<Version>,
+    /// The last encoding and the version it encodes.
+    encoded: Option<(Version, Vec<u8>)>,
 }
 
 impl WordcraftEditor {
@@ -136,19 +136,23 @@ impl WordcraftEditor {
         }
     }
 
-    /// The document's bytes and the revision they encode.
-    fn encode_doc(&mut self) -> Result<(Vec<u8>, u64), String> {
+    /// The document's bytes and the version they encode. Comment text still being typed is
+    /// written into the document first, as WordCraft's own Save does.
+    fn encode_doc(&mut self) -> Result<(Vec<u8>, Version), String> {
         if self.broken {
             return Err(format!(
                 "{} did not open, so it is not saved: saving would replace the file with what is on screen",
                 self.name
             ));
         }
-        let app = self
+        let mut app = self
             .app
-            .try_borrow()
+            .try_borrow_mut()
             .map_err(|_| "WordCraft is busy".to_string())?;
-        let rev = app.session.rev();
+        if let Err(why) = app.flush_drafts() {
+            log::warn!("a comment draft was not written: {why}");
+        }
+        let rev = version(&app);
         if let Some((at, bytes)) = &self.encoded
             && *at == rev
         {
@@ -190,7 +194,11 @@ impl Editor for WordcraftEditor {
     }
 
     fn is_dirty(&self) -> bool {
-        self.failed || self.app.try_borrow().is_ok_and(|app| app.session.dirty)
+        self.failed
+            || self
+                .app
+                .try_borrow()
+                .is_ok_and(|app| app.has_unsaved_changes())
     }
 
     fn save(&mut self) -> Result<Vec<u8>, String> {
@@ -207,7 +215,7 @@ impl Editor for WordcraftEditor {
         // Edits made since the save stay unsaved: only the document as sent counts as saved.
         if saved
             && let Ok(mut app) = self.app.try_borrow_mut()
-            && app.session.rev() == rev
+            && version(&app) == rev
         {
             app.session.dirty = false;
         }
@@ -263,6 +271,21 @@ impl Editor for WordcraftEditor {
     }
 }
 
+/// Which document and which revision of it: the cache key for encodings and what a save marks
+/// saved. The revision alone is per document.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Version {
+    document: u64,
+    rev: u64,
+}
+
+fn version(app: &WordApp) -> Version {
+    Version {
+        document: app.session.document_id(),
+        rev: app.session.rev(),
+    }
+}
+
 fn extension(name: &str) -> String {
     name.rsplit_once('.')
         .map(|(_, e)| e.to_ascii_lowercase())
@@ -301,9 +324,16 @@ fn selection(app: &mut WordApp, ctx: &egui::Context) -> Option<Selection> {
     };
     let doc = &app.session.doc;
     let block_label = |i: usize| -> String {
-        let para = doc
-            .block(wordcraft_doc::StoryRef::Body, &wordcraft_doc::Path::top(i))
-            .and_then(wordcraft_doc::Block::as_para);
+        let block = doc.block(wordcraft_doc::StoryRef::Body, &wordcraft_doc::Path::top(i));
+        if block.is_some_and(|b| b.as_para().is_none()) {
+            let tables = doc
+                .body
+                .iter()
+                .take(i + 1)
+                .filter(|b| b.as_para().is_none());
+            return format!("Table {}", tables.count());
+        }
+        let para = block.and_then(wordcraft_doc::Block::as_para);
         // A heading (outline levels 1 to 9) or the title goes by its own text.
         let heading = para.and_then(|p| {
             let outline = doc
@@ -325,25 +355,26 @@ fn selection(app: &mut WordApp, ctx: &egui::Context) -> Option<Selection> {
         format!("Paragraphs {} to {}", first + 1, last + 1)
     };
     let collapsed = sel.anchor == sel.focus;
-    let text = if collapsed {
-        doc.block(
+    let caret_para = doc
+        .block(
             wordcraft_doc::StoryRef::Body,
             &wordcraft_doc::Path::top(first),
         )
         .and_then(wordcraft_doc::Block::as_para)
-        .map(wordcraft_doc::Paragraph::plain_text)
-    } else {
-        Some(app.session.selected_text())
+        .filter(|_| collapsed);
+    let text = match caret_para {
+        Some(para) => Some(para.plain_text()),
+        None if collapsed => None,
+        None => Some(app.session.selected_text()),
     };
-    // The outline: the selected text, or with a caret the whole paragraph it is in.
-    let (from, to) = if collapsed {
-        let len = text.as_deref().map_or(0, |t| t.chars().count());
-        (
+    // The outline: the selected text, or with a caret in a paragraph the whole paragraph.
+    // Offsets are in bytes.
+    let (from, to) = match caret_para {
+        Some(para) => (
             wordcraft_doc::Pos::body(first, 0),
-            wordcraft_doc::Pos::body(first, len),
-        )
-    } else {
-        (sel.anchor.clone(), sel.focus.clone())
+            wordcraft_doc::Pos::body(first, para.len()),
+        ),
+        None => (sel.anchor.clone(), sel.focus.clone()),
     };
     let layout = app.session.layout();
     let rects = layout.selection_rects(&app.session.doc, &from, &to, 0);

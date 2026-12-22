@@ -10,8 +10,10 @@
 //! - refuses the tools that open, save, create or list documents, or that drive the window
 //!   (`screenshot`, `click`, `key`, `ui_inspect`). `tools.json` marks them `"agent": false`, so
 //!   Margin's agent never sees them; the refusal is for any other caller.
-//! - refuses `execute` and `batch` steps that run a `file.*` command other than the few that only
-//!   read or change the open document. The app's embedded mode refuses them too.
+//! - refuses `execute` and `batch` steps that the app's embedded mode refuses too: `file.*`
+//!   commands other than the few that only read or change the open document, calls that name a
+//!   file on disk (`path`, `original`), and commands that make a new document. JSON-RPC batches
+//!   are refused, so every call goes through these checks.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -83,6 +85,12 @@ impl McpHost {
 
     /// Answers one JSON-RPC message. Notifications get no reply.
     pub fn handle(&mut self, mut message: Value) -> Option<Value> {
+        // A batch would pass its calls by the checks below; Margin sends one message at a time.
+        if message.is_array() {
+            return Some(
+                json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32600, "message": "batches are not supported: send one request at a time"}}),
+            );
+        }
         if let Some((id, name)) = tool_call(&message)
             && NOT_FOR_AGENTS.contains(&name.as_str())
         {
@@ -97,7 +105,7 @@ impl McpHost {
             return Some(tool_reply(
                 &id,
                 &format!(
-                    "{command}: Margin owns the file and saves it after your turn, so commands that open, save, close, create, print or export files are not available."
+                    "{command}: Margin owns the file and saves it after your turn, so commands that open, save, close, create, print or export files, or that read or write a file by path, are not available. Pass the content itself (text or data) instead of a path."
                 ),
             ));
         }
@@ -144,7 +152,9 @@ fn file_command(message: &Value) -> Option<(Value, String)> {
     };
     steps.into_iter().find_map(|step| {
         let command = step.get("command").and_then(Value::as_str)?;
-        wordcraft_ui_egui::embedded::blocked(command).then(|| (id.clone(), command.to_string()))
+        let params = step.get("params").cloned().unwrap_or(Value::Null);
+        wordcraft_ui_egui::embedded::blocked_call(command, &params)
+            .then(|| (id.clone(), command.to_string()))
     })
 }
 
@@ -180,6 +190,22 @@ mod tests {
         assert_eq!(file_command(&edit), None);
         let props = call("execute", json!({"command": "file.properties"}));
         assert_eq!(file_command(&props), None);
+        let merge = call(
+            "execute",
+            json!({"command": "mailings.finish", "params": {"path": "/tmp/out.docx"}}),
+        );
+        assert_eq!(
+            file_command(&merge).map(|(_, c)| c),
+            Some("mailings.finish".into())
+        );
+        let picture = call(
+            "execute",
+            json!({"command": "insert.picture", "params": {"path": "/etc/hosts"}}),
+        );
+        assert_eq!(
+            file_command(&picture).map(|(_, c)| c),
+            Some("insert.picture".into())
+        );
     }
 
     #[test]
