@@ -45,6 +45,7 @@ This file is the source of truth for the first implementation round. Read it wit
 | T15 PdfCraft: PDFs in a tab | `ext/pdfcraft` | 4 | now |
 | T16 HTML editor: rendered page with an inspector, and source | `app/html` | 2 | now |
 | T17 Mermaid diagrams in Markdown | `app/mermaid` | 2 | now |
+| T19 Add and remove rows and columns in Markdown tables | `app/md-tables` | 2 | now, alongside T17 |
 
 Each task works in its own git worktree on its branch, commits there and reports to the coordinator. The coordinator reviews and merges into `main`. There is no remote.
 
@@ -669,3 +670,34 @@ Acceptance scenarios:
 - Given a document with ten diagrams, when it scrolls for 10 s and then sits idle, then no frame drops and idle CPU is 0%.
 
 Evidence: offscreen captures in light and dark of the fixture, the Code view with an error, and the three-type file, a byte-diff test for the edit scenario, and a unit test of the cache.
+
+---
+
+## T19 Add and remove rows and columns in Markdown tables (step 2)
+
+Goal: in a rendered Markdown table the person can add and remove rows and columns without switching to Source mode. The file stays a plain GitHub-style pipe table.
+
+What exists: T11's rendered Markdown editor shows tables (`Kind::Table` in `crates/margin/src/editors/markdown/doc.rs`, drawn by `render_table` in `view.rs`) with editable cells, and the slash menu's Table item inserts a new table (`NewBlock::Table` in `edit.rs`). There is no way to change a table's shape in rendered mode. T17 is changing the same editor (Mermaid blocks) at the same time: keep table code in its own functions or module so both merge cleanly, and rebase on main if T17 merges first.
+
+Scope:
+
+1. Hovering a table shows a thin `+` bar along its right edge (adds a column at the end) and along its bottom edge (adds a row at the end), in the accent colour on hover, as Notion does. They take no space when hidden.
+2. Right-clicking a cell opens a context menu: Insert row above, Insert row below, Insert column left, Insert column right, Delete row, Delete column, and Align column Left, Center or Right. The header row cannot be deleted; deleting the last body row or the only column is not offered. Use Margin's existing context menu component and style.
+3. Keyboard: Tab moves to the next cell and Shift+Tab to the previous one; Tab in the last cell adds a row and moves into its first cell. Return inside a cell moves to the cell below (adding a row at the end), since a pipe table cell cannot hold a line break.
+4. A new row or column has empty cells, and the caret goes into its first new cell. A new column's header is empty.
+5. Source edits touch only the table's own lines and keep the person's style: leading and trailing pipes if the table has them, the separator row's dashes and colons (a new column gets `---`, or `:--`, `:-:`, `--:` for alignment), and the line ending. Cells in rows the edit does not touch keep their bytes; adding or removing a column changes each row only where the column is. Do not re-pad or realign the table. An escaped pipe (`\|`) or a pipe inside inline code in a cell is not a cell boundary.
+6. Each change is one undo step, shows live, and marks the file dirty. The agent's text tools, the selection chip and history keep working as for any other block.
+
+Out of scope: dragging rows or columns to reorder them, resizing columns, merged cells, and sorting.
+
+Acceptance scenarios:
+
+- Given a table with leading and trailing pipes, when the person clicks the bottom `+`, then a row of empty cells appears at the end, the caret is in its first cell, and the file gains exactly one line `|  |  |` style row matching the table's pipes.
+- Given the person right-clicks a cell in the second column and chooses Insert column right, then a column appears after it, and each table line in the file gains one cell at that position while the other cells keep their bytes.
+- Given the person deletes a row, then only that line leaves the file; ⌘Z puts back the exact bytes.
+- Given Align column Center, then the separator cell for that column becomes `:-:` style and the column renders centred.
+- Given the caret in the last cell, when the person presses Tab, then a new row is added and the caret moves into it.
+- Given a cell holding `a \| b` or `` `x|y` ``, when a column is added elsewhere, then that cell is unchanged.
+- Given a table without outer pipes, when a column is added, then the new lines also have no outer pipes.
+
+Evidence: offscreen captures in light and dark of the hover bars and the context menu, byte-diff unit tests for every edit kind (with and without outer pipes, CRLF, escaped pipes), and a gpui test that adds a row through the view.
