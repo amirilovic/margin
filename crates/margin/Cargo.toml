@@ -15,6 +15,8 @@ path = "src/main.rs"
 [dependencies]
 gpui.workspace = true
 gpui_platform.workspace = true
+gpui_platform_macos.workspace = true
+raw-window-handle = "0.6"
 gpui-component = { workspace = true, features = [
     "tree-sitter-rust",
     "tree-sitter-toml",
@@ -45,10 +47,11 @@ objc2-io-surface = "0.3"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSCursor"] }
 
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+objc2 = { version = "0.6", optional = true }
 
 [features]
 # Offscreen screenshots for evidence: `MARGIN_CAPTURE` steps, see `capture.rs`.
-capture = ["dep:image", "gpui/test-support", "gpui_platform/test-support"]
+capture = ["dep:image", "dep:objc2", "gpui/test-support", "gpui_platform/test-support"]
 
 [dev-dependencies]
 base64.workspace = true

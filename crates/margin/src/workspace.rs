@@ -326,6 +326,8 @@ impl MarginWindow {
                 this.check_presenting_fullscreen(window, cx);
             }));
         this._subscriptions
+            .push(cx.observe_global::<crate::zoom::Zoom>(|_, cx| cx.notify()));
+        this._subscriptions
             .push(cx.observe_window_appearance(window, |_, window, cx| {
                 theme::apply(theme::Appearance::from_window(window.appearance()), cx);
             }));
@@ -1540,8 +1542,12 @@ impl MarginWindow {
             .bg(t.bg_titlebar)
             .border_b_1()
             .border_color(t.border);
-        // Room for the traffic lights, which also moves the window.
-        let lights = self.window_drag_area(div().id("lights").w(px(84.)).h_full().flex_none(), cx);
+        // Room for the traffic lights, which also moves the window. AppKit draws them at the
+        // same size at any zoom, so the room is 84 points, not 84 pixels.
+        let zoom = crate::zoom::Zoom::percent(cx) as f32 / 100.0;
+        let lights_width = px(84. / zoom);
+        let lights =
+            self.window_drag_area(div().id("lights").w(lights_width).h_full().flex_none(), cx);
         if !has_tabs {
             let title = self.window_drag_area(
                 div()
@@ -1561,7 +1567,16 @@ impl MarginWindow {
             return bar
                 .child(lights)
                 .child(title)
-                .child(div().w(px(84.)).flex_none())
+                .child(
+                    div()
+                        .w(lights_width)
+                        .flex_none()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .children(self.render_zoom_indicator(&t, cx)),
+                )
                 .into_any_element();
         }
         let mut tabs: Vec<AnyElement> = (0..self.tabs.len())
@@ -1619,9 +1634,31 @@ impl MarginWindow {
                     .px(px(10.))
                     .flex()
                     .items_center()
+                    .gap(px(6.))
+                    .children(self.render_zoom_indicator(&t, cx))
                     .child(history_button),
             )
             .into_any_element()
+    }
+
+    /// The zoom level, for a moment after it changes, as Chrome's zoom bubble.
+    fn render_zoom_indicator(&self, t: &Tokens, cx: &App) -> Option<AnyElement> {
+        if !crate::zoom::Zoom::showing(cx) {
+            return None;
+        }
+        Some(
+            div()
+                .id("zoom-indicator")
+                .px(px(7.))
+                .py(px(2.))
+                .rounded(px(5.))
+                .bg(t.fill_strong)
+                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(t.text_2)
+                .child(format!("{}%", crate::zoom::Zoom::percent(cx)))
+                .into_any_element(),
+        )
     }
 
     /// Lets the person drag the window by `element`, and zoom it with a
@@ -2228,6 +2265,9 @@ impl Render for MarginWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::menus;
         self.update_menus(window, cx);
+        // A presentation fills the display at its real resolution, whatever the zoom.
+        crate::zoom::sync_window(window, self.presenting.is_some(), cx);
+        let zoom = crate::zoom::Zoom::percent(cx);
         let has_tab = self.active.is_some_and(|ix| ix < self.tabs.len());
         let can_revert = self
             .active
@@ -2331,6 +2371,23 @@ impl Render for MarginWindow {
                     }
                 }),
             )
+            .when(zoom < *crate::zoom::LEVELS.last().unwrap_or(&200), |this| {
+                this.on_action(|_: &menus::ZoomIn, _, cx| {
+                    crate::zoom::Zoom::set(crate::zoom::zoom_in(crate::zoom::Zoom::percent(cx)), cx)
+                })
+            })
+            .when(zoom > crate::zoom::LEVELS[0], |this| {
+                this.on_action(|_: &menus::ZoomOut, _, cx| {
+                    crate::zoom::Zoom::set(
+                        crate::zoom::zoom_out(crate::zoom::Zoom::percent(cx)),
+                        cx,
+                    )
+                })
+            })
+            // Disabled at 100%, so the menu item is too.
+            .when(zoom != 100, |this| {
+                this.on_action(|_: &menus::ActualSize, _, cx| crate::zoom::Zoom::set(100, cx))
+            })
             .on_action(cx.listener(|_, _: &menus::Minimize, window, _| window.minimize_window()))
             .on_action(cx.listener(|_, _: &menus::Zoom, window, _| window.zoom_window()))
             .on_action(
@@ -3316,6 +3373,10 @@ mod tests {
             (Box::new(menus::ShowNextTab), "ctrl-tab"),
             (Box::new(menus::ShowPreviousTab), "ctrl-shift-tab"),
             (Box::new(ActivateTab1), "cmd-1"),
+            (Box::new(menus::ZoomIn), "cmd-+"),
+            (Box::new(menus::ZoomIn), "cmd-="),
+            (Box::new(menus::ZoomOut), "cmd--"),
+            (Box::new(menus::ActualSize), "cmd-0"),
         ] {
             let found = keys(action.as_ref(), cx);
             assert!(
@@ -3324,6 +3385,77 @@ mod tests {
                 action.name()
             );
         }
+    }
+
+    #[gpui::test]
+    fn cmd_plus_and_minus_step_the_zoom_and_actual_size_resets_it(cx: &mut TestAppContext) {
+        use crate::menus::{ActualSize, ZoomIn, ZoomOut};
+        use crate::zoom::{INDICATOR, Zoom};
+        init(cx);
+        let f = Fixture::new();
+        std::fs::write(f.home.join("settings.json"), br#"{"default_agent":"x"}"#).unwrap();
+        cx.update(|cx| Zoom::init(&f.home, cx));
+        let doc = f.file("a.md", b"hello");
+        let (_view, cx) = {
+            let (view, cx, _tx) = open(cx, &f.home, vec![doc]);
+            (view, cx)
+        };
+        let percent = |cx: &mut VisualTestContext| cx.update(|_, cx| Zoom::percent(cx));
+        let showing = |cx: &mut VisualTestContext| cx.update(|_, cx| Zoom::showing(cx));
+        assert_eq!(percent(cx), 100);
+        assert!(!showing(cx));
+        // The menu shows ⌘+, the first binding.
+        let first = cx.update(|_, cx| {
+            cx.key_bindings()
+                .borrow()
+                .bindings_for_action(&ZoomIn)
+                .next()
+                .map(|b| b.keystrokes()[0].unparse(gpui::OperatingSystem::Mac))
+        });
+        assert_eq!(first.as_deref(), Some("cmd-+"));
+
+        assert!(
+            !available(&ActualSize, cx),
+            "Actual Size is disabled at 100%"
+        );
+        // ⌘= and ⌘+ (⇧⌘=) both step up: 110, then 125, then 150.
+        cx.simulate_keystrokes("cmd-=");
+        assert_eq!(percent(cx), 110);
+        cx.simulate_keystrokes("cmd-shift-=");
+        assert_eq!(percent(cx), 125);
+        cx.simulate_keystrokes("cmd-=");
+        assert_eq!(percent(cx), 150);
+        cx.simulate_keystrokes("cmd--");
+        assert_eq!(percent(cx), 125);
+        assert!(showing(cx), "the level shows after a change");
+        assert!(available(&ActualSize, cx));
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(f.home.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(saved["zoom"], 125);
+        assert_eq!(saved["default_agent"], "x", "other settings are kept");
+
+        // The level goes away after a moment, and nothing keeps running.
+        cx.executor()
+            .advance_clock(INDICATOR + std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        assert!(!showing(cx));
+
+        cx.simulate_keystrokes("cmd--");
+        assert_eq!(percent(cx), 110);
+        cx.simulate_keystrokes("cmd-0");
+        assert_eq!(percent(cx), 100);
+        assert!(!available(&ActualSize, cx));
+        for _ in 0..20 {
+            dispatch(ZoomOut, cx);
+        }
+        assert_eq!(percent(cx), 50);
+        assert!(!available(&ZoomOut, cx), "Zoom Out is disabled at 50%");
+        for _ in 0..20 {
+            dispatch(ZoomIn, cx);
+        }
+        assert_eq!(percent(cx), 200);
+        assert!(!available(&ZoomIn, cx), "Zoom In is disabled at 200%");
+        assert_eq!(crate::zoom::load(&f.home), 200);
     }
 
     #[gpui::test]
@@ -3344,7 +3476,7 @@ mod tests {
             ("Find", Box::new(input::Search)),
             ("Find Next", Box::new(crate::menus::FindNext)),
             ("Hide Chat", Box::new(crate::menus::ToggleChat)),
-            ("Zoom In", Box::new(crate::menus::ZoomIn)),
+            ("Actual Size", Box::new(crate::menus::ActualSize)),
             ("Settings", Box::new(crate::menus::OpenSettings)),
         ] {
             assert!(!available(action.as_ref(), cx), "{name} should be disabled");
@@ -3354,6 +3486,8 @@ mod tests {
             ("Open", Box::new(OpenFile)),
             ("About", Box::new(crate::menus::About)),
             ("Minimize", Box::new(crate::menus::Minimize)),
+            ("Zoom In", Box::new(crate::menus::ZoomIn)),
+            ("Zoom Out", Box::new(crate::menus::ZoomOut)),
         ] {
             assert!(available(action.as_ref(), cx), "{name} should be enabled");
         }
@@ -3517,6 +3651,44 @@ mod tests {
                 .count()
         });
         assert_eq!(downs, 3, "one more cmd-v and one cmd-g");
+    }
+
+    #[gpui::test]
+    fn new_file_menu_moves_with_arrows_and_filters_as_you_type(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        let (view, cx, _tx) = open(cx, &f.home, vec![]);
+        cx.simulate_keystrokes("cmd-n");
+        // Markdown is highlighted; down twice reaches the Code file row, → opens it on Rust.
+        cx.simulate_keystrokes("down down right");
+        view.read_with(cx, |this, _| {
+            let menu = this.new_file_menu.as_ref().unwrap();
+            assert_eq!(menu.highlight, 2);
+            assert_eq!(menu.sub_highlight, Some(0));
+        });
+        // ← leaves the submenu, and typing filters the whole list.
+        cx.simulate_keystrokes("left");
+        cx.simulate_input("pyt");
+        view.read_with(cx, |this, _| {
+            let menu = this.new_file_menu.as_ref().unwrap();
+            assert_eq!(menu.query, "pyt");
+            assert_eq!(menu.highlight, 0);
+        });
+        // Return chooses the first match, Python, and the Save panel makes the file.
+        let target = f.dir.path().join("tool.py");
+        let chosen = target.clone();
+        cx.simulate_keystrokes("enter");
+        cx.simulate_new_path_selection(move |_| Some(chosen));
+        cx.run_until_parked();
+        assert!(target.is_file());
+        assert_eq!(tab_names(&view, cx), ["tool.py"]);
+        // Escape clears a filter first, then closes the menu.
+        cx.simulate_keystrokes("cmd-n");
+        cx.simulate_input("zz");
+        cx.simulate_keystrokes("escape");
+        assert!(view.read_with(cx, |this, _| this.new_file_menu_open()));
+        cx.simulate_keystrokes("escape");
+        assert!(view.read_with(cx, |this, _| !this.new_file_menu_open()));
     }
 
     #[gpui::test]
