@@ -100,10 +100,22 @@ impl ChatPanel {
                 self.close_picker(window, cx);
                 return;
             }
+            // The line marks a switch mid-chat; a chat with no message yet keeps its
+            // empty state.
+            let mark = self
+                .items
+                .iter()
+                .any(|i| matches!(i, super::ChatItem::User { .. }));
             if let Some(commands) = &self.commands {
                 let _ = commands.send(Command::SwitchAgent {
                     agent: agent.clone(),
                     name: chosen.spec.name.clone(),
+                    mark,
+                });
+            }
+            if mark {
+                self.items.push(super::ChatItem::Switched {
+                    text: super::switched_text(&chosen.spec.name),
                 });
             }
             self.agent = Some(agent.clone());
@@ -118,6 +130,8 @@ impl ChatPanel {
                 let _ = commands.send(Command::SetModel(model));
             }
         }
+        // An image chip already in the composer learns whether the new agent takes it.
+        self.learn_image_support(cx);
         if picker.make_default && cx.has_global::<AgentHub>() {
             cx.global_mut::<AgentHub>().set_default_agent(&agent);
         }

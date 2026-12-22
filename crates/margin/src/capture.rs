@@ -174,6 +174,54 @@ async fn run(
                     }
                 })?;
             }
+            "attach" | "pasteimg" => {
+                // `attach:a,b` attaches files as the paperclip would; `pasteimg:x.png`
+                // pastes that image into the composer, as ⌘V with a screenshot would.
+                let verb = verb.to_string();
+                let arg = arg.to_string();
+                let view = view.clone();
+                cx.update_window(window, move |_, _, cx| {
+                    let chat = view
+                        .read_with(cx, |this, _| this.active_chat())
+                        .ok()
+                        .flatten();
+                    if let Some(chat) = chat {
+                        chat.update(cx, |chat, cx| {
+                            if verb == "attach" {
+                                let paths = arg.split(',').map(std::path::PathBuf::from).collect();
+                                chat.attach_paths(paths, cx);
+                            } else if let Ok(bytes) = std::fs::read(&arg) {
+                                let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes);
+                                chat.paste(&gpui::ClipboardItem::new_image(&image), cx);
+                            }
+                        });
+                    }
+                })?;
+            }
+            "toolgroup" | "toolcall" => {
+                // Expands the last tool group, or the call `arg` (from 0) inside it.
+                let toggle_call = (verb == "toolcall")
+                    .then(|| arg.parse::<usize>())
+                    .transpose()?;
+                let view = view.clone();
+                cx.update_window(window, move |_, _, cx| {
+                    let chat = view
+                        .read_with(cx, |this, _| this.active_chat())
+                        .ok()
+                        .flatten();
+                    if let Some(chat) = chat {
+                        chat.update(cx, |chat, cx| {
+                            let Some(start) = chat.last_tool_group() else {
+                                return;
+                            };
+                            match toggle_call {
+                                Some(n) => chat.toggle_tool_call(start + n, cx),
+                                None => chat.toggle_tool_group(start, cx),
+                            }
+                        });
+                    }
+                })?;
+            }
             "copy" => {
                 let (from, to) = arg.split_once('=').context("copy needs <from>=<to>")?;
                 std::fs::copy(from, to).with_context(|| format!("copying {from}"))?;

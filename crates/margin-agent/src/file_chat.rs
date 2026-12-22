@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
-use crate::chat_store::{ChatRecord, ChatStore};
+use crate::chat_store::{Attachment, ChatRecord, ChatStore};
 use crate::client::{AgentConnection, SessionRoute};
 use crate::data_dir::{DataDir, write_atomic};
 use crate::document::TextBuffer;
@@ -394,6 +394,24 @@ impl FileChat {
         &mut self,
         text: &str,
         context: Option<&PromptContext>,
+        on_event: impl FnMut(&SessionEvent),
+    ) -> anyhow::Result<TurnOutcome> {
+        self.prompt_with_attachments(text, context, &[], on_event)
+            .await
+    }
+
+    /// Whether the agent takes images in a prompt.
+    pub fn takes_images(&self) -> bool {
+        self.conn.takes_images()
+    }
+
+    /// Run one turn with context and attachments. The transcript keeps the
+    /// context's label and the attachments.
+    pub async fn prompt_with_attachments(
+        &mut self,
+        text: &str,
+        context: Option<&PromptContext>,
+        attachments: &[Attachment],
         mut on_event: impl FnMut(&SessionEvent),
     ) -> anyhow::Result<TurnOutcome> {
         // A change on disk since Margin last saw the file: reload it when the
@@ -427,8 +445,11 @@ impl FileChat {
         let mark = self.buffer.bytes()?;
         while self.activity.try_recv().is_ok() {}
 
-        self.record
-            .push_user_with_context(text, context.map(|c| c.label.as_str()));
+        self.record.push_user_with_attachments(
+            text,
+            context.map(|c| c.label.as_str()),
+            attachments,
+        );
         self.store.save(&self.record)?;
 
         let conn = self.conn.clone();
@@ -436,11 +457,13 @@ impl FileChat {
         let prompt_text = text.to_string();
         let context_text = context.map(|c| c.text.clone());
         let document = self.path.clone();
+        let attachments = attachments.to_vec();
         let mut prompt = tokio::spawn(async move {
-            conn.prompt_with_context(
+            conn.prompt_with_attachments(
                 &session_id,
                 &prompt_text,
                 context_text.as_deref(),
+                &attachments,
                 Some(&document),
             )
             .await
