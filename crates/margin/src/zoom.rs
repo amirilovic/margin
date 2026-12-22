@@ -70,11 +70,16 @@ pub fn load(dir: &Path) -> u32 {
 /// Saves the level under its own key, keeping every other key in the file.
 pub fn save(dir: &Path, percent: u32) -> Result<()> {
     let path = settings_path(dir);
-    let mut settings = std::fs::read(&path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .filter(serde_json::Value::is_object)
-        .unwrap_or_else(|| serde_json::json!({}));
+    // A file that is there but not a JSON object (a hand edit gone wrong) is left alone rather
+    // than replaced, so the person's other settings survive.
+    let mut settings = match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()
+            .filter(serde_json::Value::is_object)
+            .with_context(|| format!("{} is not a JSON object; not saving", path.display()))?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(err) => return Err(err).with_context(|| format!("reading {}", path.display())),
+    };
     settings[KEY] = percent.into();
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     margin_agent::data_dir::write_atomic(&path, &serde_json::to_vec_pretty(&settings)?)
@@ -232,8 +237,15 @@ mod tests {
             std::fs::write(settings_path(dir.path()), format!("{{\"zoom\":{raw}}}"))?;
             assert_eq!(load(dir.path()), want, "{raw}");
         }
-        std::fs::write(settings_path(dir.path()), b"{")?;
+        std::fs::write(settings_path(dir.path()), b"{\"default_agent\": \"x\",}")?;
         assert_eq!(load(dir.path()), 100);
+        // A broken file is not replaced: the person can still fix it by hand.
+        assert!(save(dir.path(), 125).is_err());
+        assert_eq!(
+            std::fs::read(settings_path(dir.path()))?,
+            b"{\"default_agent\": \"x\",}"
+        );
+        std::fs::remove_file(settings_path(dir.path()))?;
         save(dir.path(), 125)?;
         assert_eq!(load(dir.path()), 125);
         Ok(())

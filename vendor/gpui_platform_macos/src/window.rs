@@ -716,8 +716,9 @@ struct MacWindowState {
     // The parent window if this window is a sheet (Dialog kind)
     sheet_parent: Option<*mut AnyObject>,
     native_views: native_views::NativeViews,
-    // Margin: the window's zoom, see `crate::zoom`.
+    // Margin: the window's zoom, see `crate::zoom`, and one set but not yet applied.
     zoom: f32,
+    pending_zoom: Option<f32>,
 }
 
 impl MacWindowState {
@@ -1245,6 +1246,7 @@ impl MacWindow {
                     app_owns_titlebar_drag,
                     fullscreen_restore_bounds: Bounds::default(),
                     zoom: crate::zoom::default_zoom(),
+                    pending_zoom: None,
                     is_exiting_fullscreen: false,
                     simple_fullscreen_state: None,
                     move_tab_to_new_window_callback: None,
@@ -1285,9 +1287,11 @@ impl MacWindow {
             let _: () = msg_send![native_window, setMovable: is_movable.to_objc()];
 
             if let Some(window_min_size) = window_min_size {
+                // Margin: the minimum is in GPUI pixels, so in points it grows with the zoom.
+                let zoom = f64::from(crate::zoom::default_zoom());
                 let _: () = msg_send![native_window, setContentMinSize: NSSize {
-                    width: window_min_size.width.to_f64(),
-                    height: window_min_size.height.to_f64(),
+                    width: window_min_size.width.to_f64() * zoom,
+                    height: window_min_size.height.to_f64() * zoom,
                 }];
             }
 
@@ -3563,17 +3567,37 @@ pub unsafe fn set_window_zoom(ns_view: NonNull<c_void>, zoom: f32) {
     };
     let zoom = crate::zoom::clamp(zoom);
     let mut lock = window_state.lock();
-    if lock.zoom == zoom {
+    if lock.pending_zoom.unwrap_or(lock.zoom) == zoom {
         return;
     }
-    lock.zoom = zoom;
-    lock.move_traffic_light();
+    lock.pending_zoom = Some(zoom);
     let executor = lock.foreground_executor.clone();
     drop(lock);
-    // Called from inside a GPUI window update, the resize callback could not reach the window;
-    // deliver it after that update completes.
+    // Called from inside a GPUI window update, the resize callback could not reach the window, so
+    // the new zoom applies after that update completes. Input keeps the old zoom until then, which
+    // matches the hitboxes GPUI laid out for it.
     executor
         .spawn(async move {
+            let mut lock = window_state.lock();
+            let Some(zoom) = lock.pending_zoom.take() else {
+                return;
+            };
+            let old = lock.zoom;
+            if old == zoom {
+                return;
+            }
+            lock.zoom = zoom;
+            lock.move_traffic_light();
+            // The minimum content size is in GPUI pixels too.
+            unsafe {
+                let min: NSSize = msg_send![lock.native_window, contentMinSize];
+                let ratio = f64::from(zoom / old);
+                let _: () = msg_send![lock.native_window, setContentMinSize: NSSize {
+                    width: min.width * ratio,
+                    height: min.height * ratio,
+                }];
+            }
+            drop(lock);
             update_window_scale_factor(&window_state);
         })
         .detach();

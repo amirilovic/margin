@@ -13,8 +13,8 @@
 //! - `picker` and `history` open the agent picker and the history popover.
 //! - `undo` undoes the active chat's last agent turn, like the Edited card.
 //! - `shot:<png>` renders the window offscreen to a PNG.
-//! - `zoom:<percent>` sets the window zoom, as ⌘+ and ⌘− do, and draws a frame.
-//! - `frame` draws the frame a window on screen would draw next, for example after `key:cmd-=`.
+//! - `zoom:<percent>` sets the window zoom, as ⌘+ and ⌘− do, and draws the frames that apply it.
+//! - `frame` draws the frames a window on screen would draw next, for example after `key:cmd-=`.
 //! - `nsclick:<x>,<y>` clicks through AppKit at window point x, y (points from the top left),
 //!   so the platform layer converts the position as it does for a real click; `nsdrag:<x1>,<y1>,
 //!   <x2>,<y2>` drags with the button down the same way.
@@ -253,9 +253,19 @@ async fn run(
                 // `zoom:<percent>` sets the window zoom, as ⌘+ and ⌘− do.
                 let percent: u32 = arg.parse().context("zoom needs a percentage")?;
                 cx.update(|cx| crate::zoom::Zoom::set(percent, cx));
+                // The first frame hands the level to the platform layer, which applies it on
+                // the next turn of the main loop; the second is laid out at the new level.
+                draw_frame(window, cx)?;
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
                 draw_frame(window, cx)?;
             }
             "frame" => {
+                draw_frame(window, cx)?;
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
                 draw_frame(window, cx)?;
             }
             "shot" => {
