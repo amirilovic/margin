@@ -10,11 +10,19 @@
         "label": "WordCraft",
         "selector": [
           "*.docx",
+          "*.docm",
+          "*.dotx",
+          "*.dotm",
+          "*.doc",
+          "*.dot",
           "*.odt",
           "*.rtf"
         ],
         "writes": [
           "*.docx",
+          "*.docm",
+          "*.dotx",
+          "*.dotm",
           "*.odt",
           "*.rtf"
         ],
