@@ -1632,24 +1632,34 @@ fn dropdown_button(
         )
 }
 
-/// A dropdown's list, under its button.
+/// A dropdown's list, under its button. It is deferred so it draws over the rows after it, and
+/// anchored so the scrolling body does not clip it; a long list scrolls.
 fn menu(items: Vec<AnyElement>, t: &Tokens) -> AnyElement {
-    div()
-        .absolute()
-        .top(px(30.))
-        .left_0()
-        .min_w(px(200.))
-        .max_h(px(26. * 10. + 10.))
-        .p(px(5.))
-        .flex()
-        .flex_col()
-        .bg(t.bg_elevated)
-        .border_1()
-        .border_color(t.border_strong)
-        .rounded(px(8.))
-        .shadow(theme::popover_shadow(t))
-        .children(items)
-        .into_any_element()
+    gpui::deferred(
+        gpui::anchored()
+            .position(gpui::point(px(0.), px(30.)))
+            .position_mode(gpui::AnchoredPositionMode::Local)
+            .snap_to_window_with_margin(px(8.))
+            .child(
+                div()
+                    .id("settings-dropdown-list")
+                    .occlude()
+                    .min_w(px(200.))
+                    .max_h(px(26. * 10. + 10.))
+                    .overflow_y_scroll()
+                    .p(px(5.))
+                    .flex()
+                    .flex_col()
+                    .bg(t.bg_elevated)
+                    .border_1()
+                    .border_color(t.border_strong)
+                    .rounded(px(8.))
+                    .shadow(theme::popover_shadow(t))
+                    .children(items),
+            ),
+    )
+    .with_priority(3)
+    .into_any_element()
 }
 
 fn menu_item(id: (&'static str, usize), checked: bool, t: &Tokens) -> gpui::Stateful<gpui::Div> {
