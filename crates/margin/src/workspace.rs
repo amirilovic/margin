@@ -60,6 +60,8 @@ actions!(
 );
 
 pub fn bind_keys(cx: &mut App) {
+    // The rendered Markdown view's own keys.
+    crate::editors::markdown::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new("cmd-o", OpenFile, None),
         KeyBinding::new("cmd-.", crate::chat::StopTurn, Some("ChatPanel")),
@@ -3907,6 +3909,7 @@ mod tests {
             active: Some(1),
             chat_width: None,
             recent: Vec::new(),
+            markdown_source: Vec::new(),
         }
         .save(&f.home)
         .unwrap();

@@ -155,7 +155,6 @@ fn main() -> std::process::ExitCode {
         margin::extensions::ExtensionHost::init(&extensions_dir, &catalog_url, cx);
         workspace::bind_keys(cx);
         menus::bind_keys(cx);
-        margin::editors::markdown::bind_keys(cx);
         menus::register_global_actions(cx);
         cx.on_action(|_: &Quit, cx| workspace::quit_app(cx));
         // The window sets the menus again whenever its tabs or recent files change.

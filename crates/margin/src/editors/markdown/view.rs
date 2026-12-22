@@ -1201,8 +1201,8 @@ impl MarkdownView {
         ));
     }
 
-    fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = super::paste::clipboard_markdown(cx);
+    fn paste(&mut self, plain: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let text = super::paste::clipboard_markdown(plain, cx);
         let Some(text) = text else { return };
         let text = text.replace("\r\n", "\n");
         let text = if self.doc.nl == "\r\n" {
@@ -2456,13 +2456,23 @@ impl Render for MarkdownView {
                     );
                 }
             }))
-            .on_action(cx.listener(|this, _: &input::Paste, window, cx| this.paste(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &input::Paste, window, cx| this.paste(false, window, cx)),
+            )
             .on_action(
                 cx.listener(|this, _: &crate::menus::PasteAndMatchStyle, window, cx| {
-                    this.paste(window, cx)
+                    this.paste(true, window, cx)
                 }),
             )
             .on_action(cx.listener(|this, _: &input::SelectAll, _, cx| this.select_all(cx)))
+            .on_action(
+                cx.listener(|this, _: &input::MoveToEnd, _, cx| {
+                    this.move_doc_edge(true, false, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &input::MoveToStart, _, cx| {
+                this.move_doc_edge(false, false, cx)
+            }))
             .on_action(cx.listener(|this, _: &input::Search, window, cx| {
                 let selected = this.doc.src[this.selection()].to_string();
                 let value = if selected.contains('\n') {
