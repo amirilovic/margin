@@ -24,6 +24,10 @@
 //! - `mark:<text>` and `commit:<text>` are AppKit's `setMarkedText:` and `insertText:`.
 //! - `surface:<png>` writes the frame on screen (the IOSurface) as a PNG.
 //! - `open:<path>` opens a file in a tab.
+//! - `drop:<x>,<y>,<path>|<path>…` drops files from Finder at window point x, y.
+//! - `install:<id>` presses Install on the card for extension `id`; `remove:<id>` removes it, as
+//!   "Remove extension…" does once its alert is answered; `iwait` waits until no install runs.
+//! - `moremenu` opens the "+" menu's "More" submenu.
 //! - `kill` ends the editor's process; `restart` presses Restart.
 //! - `state:<json>` writes the window's tabs, dirty marks, selections and chat chips.
 //! - `quit` quits.
@@ -307,7 +311,8 @@ async fn run(
                 log::info!("wrote the surface to {arg}");
             }
             "drop" => {
-                // `x,y,path`: a file from Finder let go at window point x, y.
+                // `x,y,path`: a file from Finder let go at window point x, y. Several files are
+                // separated by `|`.
                 let mut parts = arg.splitn(3, ',');
                 let (Some(x), Some(y), Some(path)) = (parts.next(), parts.next(), parts.next())
                 else {
@@ -315,7 +320,7 @@ async fn run(
                 };
                 let position = gpui::point(gpui::px(x.parse()?), gpui::px(y.parse()?));
                 let paths =
-                    gpui::ExternalPaths(std::iter::once(std::path::PathBuf::from(path)).collect());
+                    gpui::ExternalPaths(path.split('|').map(std::path::PathBuf::from).collect());
                 cx.update_window(window, move |_, window, cx| {
                     for event in [
                         gpui::FileDropEvent::Entered { position, paths },
@@ -342,6 +347,41 @@ async fn run(
                         cx,
                     );
                 })?;
+            }
+            "moremenu" => {
+                let view = view.clone();
+                cx.update_window(window, move |_, _, cx| {
+                    view.update(cx, |this, cx| this.open_more_submenu(cx))
+                })??;
+            }
+            "install" => {
+                let id = arg.to_string();
+                cx.update(|cx| drop(crate::extensions::ExtensionHost::install(&id, cx)));
+            }
+            "iwait" => {
+                let started = std::time::Instant::now();
+                while cx.update(|cx| {
+                    let catalog = crate::extensions::ExtensionHost::catalog(cx);
+                    catalog.is_some_and(|c| {
+                        c.extensions.iter().any(|e| {
+                            crate::extensions::ExtensionHost::install_status(&e.id, cx)
+                                == Some(crate::extensions::InstallStatus::Installing)
+                        })
+                    })
+                }) && started.elapsed() < Duration::from_secs(120)
+                {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(100))
+                        .await;
+                }
+                log::info!("installs done after {} ms", started.elapsed().as_millis());
+            }
+            "remove" => {
+                let id = arg.to_string();
+                let view = view.clone();
+                cx.update_window(window, move |_, window, cx| {
+                    view.update(cx, |this, cx| this.remove_extension(&id, window, cx))
+                })??;
             }
             "codemenu" => {
                 let view = view.clone();
@@ -523,6 +563,7 @@ fn state_json(this: &MarginWindow, cx: &App) -> serde_json::Value {
         });
         tabs.push(serde_json::json!({
             "path": this.tab_path(ix),
+            "editor": this.tab_editor_kind(ix),
             "historyBreaks": breaks,
             "dirty": this.tab_dirty(ix, cx),
             "chip": chat.selection_chip().map(|c| c.label.clone()),
@@ -539,5 +580,17 @@ fn state_json(this: &MarginWindow, cx: &App) -> serde_json::Value {
             .map(|k| format!("{} .{}", k.label, k.extension))
             .collect::<Vec<_>>(),
         "tabs": tabs,
+        "installed": crate::extensions::ExtensionHost::installed(cx)
+            .iter()
+            .map(|e| format!("{} {} at {}", e.id, e.version, e.folder.display()))
+            .collect::<Vec<_>>(),
+        "env": {
+            "PATH": std::env::var("PATH").unwrap_or_default(),
+        },
+        "agents": crate::agents::AgentHub::global(cx).map(|hub| hub
+            .detected()
+            .iter()
+            .map(|a| format!("{}: {}", a.spec.id, a.launch.as_ref().map_or("not found".to_string(), |l| format!("{l:?}").chars().take(160).collect())))
+            .collect::<Vec<_>>()),
     })
 }

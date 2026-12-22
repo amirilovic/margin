@@ -1,0 +1,129 @@
+#!/bin/bash
+# Builds dist/Margin.app: the margin binary, Info.plist with the document types of every built-in
+# format and every format an extension in the catalog opens, and the icon. Signed ad hoc.
+#
+# Usage: scripts/bundle.sh
+#
+# Environment:
+#   CARGO_TARGET_DIR   where margin is built (default: target/ in this repo).
+#   PROFILE            debug or release (default: debug).
+#   FEATURES           cargo features for margin, for example `capture` for evidence builds.
+#   DIST               output folder (default: dist).
+#   BUNDLE_ID, APP_NAME  default dev.margin.Margin and Margin; an evidence build uses others, so
+#                      Finder never offers it in place of the real app.
+#
+# The catalog's file types come from dist/catalog/index.json (scripts/package-extensions.sh);
+# without one, from the manifests in extensions/*.
+set -euo pipefail
+shopt -s nullglob
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+TARGET=${CARGO_TARGET_DIR:-$ROOT/target}
+PROFILE=${PROFILE:-debug}
+FEATURES=${FEATURES:-}
+DIST=${DIST:-$ROOT/dist}
+BUNDLE_ID=${BUNDLE_ID:-dev.margin.Margin}
+APP_NAME=${APP_NAME:-Margin}
+ICON=$ROOT/designs/icon/Margin.icns
+CATALOG=$ROOT/dist/catalog/index.json
+
+die() {
+  echo "bundle: $*" >&2
+  exit 1
+}
+command -v jq >/dev/null || die "needs jq"
+[ -f "$ICON" ] || die "$ICON is missing; run scripts/icon.sh"
+
+case $PROFILE in
+  debug) flags=() ;;
+  release) flags=(--release) ;;
+  *) die "PROFILE is debug or release" ;;
+esac
+if [ -n "$FEATURES" ]; then flags+=(--features "$FEATURES"); fi
+cargo build --manifest-path "$ROOT/Cargo.toml" --target-dir "$TARGET" -p margin --bin margin ${flags[@]+"${flags[@]}"}
+BIN=$TARGET/$PROFILE/margin
+[ -x "$BIN" ] || die "$BIN is not built"
+
+VERSION=$(cargo metadata --manifest-path "$ROOT/Cargo.toml" --no-deps --format-version 1 |
+  jq -r '.packages[] | select(.name == "margin") | .version')
+
+APP=$DIST/$APP_NAME.app
+rm -rf -- "${APP:?}"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$BIN" "$APP/Contents/MacOS/margin"
+cp "$ICON" "$APP/Contents/Resources/Margin.icns"
+printf 'APPL????' > "$APP/Contents/PkgInfo"
+
+# One document type: name, then its file extensions.
+doc_type() {
+  local name=$1
+  shift
+  printf '    <dict>\n      <key>CFBundleTypeName</key><string>%s</string>\n' "$name"
+  printf '      <key>CFBundleTypeRole</key><string>Editor</string>\n'
+  printf '      <key>LSHandlerRank</key><string>Alternate</string>\n'
+  printf '      <key>CFBundleTypeExtensions</key>\n      <array>\n'
+  local ext
+  for ext in "$@"; do printf '        <string>%s</string>\n' "$ext"; done
+  printf '      </array>\n    </dict>\n'
+}
+
+# name<TAB>extensions, one extension per catalog or manifest entry.
+extension_types() {
+  if [ -f "$CATALOG" ]; then
+    jq -r '.extensions[] | [.name, ([.selector[] | select(startswith("*.")) | ltrimstr("*.")] | join(" "))] | @tsv' "$CATALOG"
+  else
+    for manifest in "$ROOT"/extensions/*/margin-extension.json; do
+      jq -r '[.name, ([.contributes.fileEditors[].selector[] | select(startswith("*.")) | ltrimstr("*.")] | unique | join(" "))] | @tsv' "$manifest"
+    done
+  fi
+}
+
+types=$(
+  doc_type "Markdown" md markdown
+  doc_type "Plain text" txt text
+  doc_type "Rust" rs
+  doc_type "TOML" toml
+  doc_type "JSON" json jsonc
+  doc_type "JavaScript" js mjs cjs jsx
+  doc_type "TypeScript" ts mts cts tsx
+  doc_type "Python" py pyi
+  doc_type "Shell script" sh bash zsh
+  while IFS=$'\t' read -r name exts; do
+    [ -n "$exts" ] || continue
+    # shellcheck disable=SC2086
+    doc_type "$name document" $exts
+  done < <(extension_types)
+)
+
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
+  <key>CFBundleName</key><string>$APP_NAME</string>
+  <key>CFBundleDisplayName</key><string>$APP_NAME</string>
+  <key>CFBundleExecutable</key><string>margin</string>
+  <key>CFBundleIconFile</key><string>Margin</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
+  <key>CFBundleVersion</key><string>$VERSION</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+$types
+  </array>
+</dict>
+</plist>
+PLIST
+plutil -lint "$APP/Contents/Info.plist" >/dev/null
+
+codesign --force --sign - "$APP" 2>/dev/null
+codesign --verify "$APP"
+echo "bundle: $APP ($VERSION, $PROFILE${FEATURES:+, features $FEATURES})"
+plutil -extract CFBundleDocumentTypes json -o - "$APP/Contents/Info.plist" |
+  jq -r '.[] | "  \(.CFBundleTypeName): \(.CFBundleTypeExtensions | join(" "))"'

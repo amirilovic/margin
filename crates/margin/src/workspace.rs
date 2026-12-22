@@ -366,6 +366,16 @@ impl MarginWindow {
         self.tabs.get(ix)?.path.clone()
     }
 
+    /// What the tab at `ix` shows: `text`, `extension`, `install <id>` or `none`. For captures.
+    pub fn tab_editor_kind(&self, ix: usize) -> Option<String> {
+        Some(match &self.tabs.get(ix)?.editor {
+            TabEditor::Text(_) => "text".into(),
+            TabEditor::Extension(_) => "extension".into(),
+            TabEditor::Install(id) => format!("install {id}"),
+            TabEditor::Unsupported => "none".into(),
+        })
+    }
+
     /// Whether the tab at `ix` has unsaved changes.
     pub fn tab_dirty(&self, ix: usize, cx: &App) -> bool {
         self.tabs.get(ix).is_some_and(|tab| tab.is_dirty(cx))

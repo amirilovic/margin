@@ -16,7 +16,7 @@ The messages are the Rust types in `crates/margin-editor-protocol/src/protocol.r
 - Open question 1 is answered by the bootstrap-name rendezvous (T1). Open question 2 by the vendored BGRA patch of GPUI (T1).
 - Every message carries `doc`. One process serves every tab of its editor type, and the Mach surface channel keeps pairs that arrive for another document until their `init` or `resize` asks for them.
 
-Margin's development extensions folder is `MARGIN_EXTENSIONS_DIR`. Each folder in it with a `margin-extension.json` is an extension; there is no install step yet.
+Margin's development extensions folder is `MARGIN_EXTENSIONS_DIR`. Each folder in it with a `margin-extension.json` is an extension. Installed extensions come from the catalog (see "Catalog"); an extension in the development folder wins over an installed one with the same id.
 
 Margin hosts each file-type editor as a native child process. The protocol is Band's editor protocol (extension API 1, `band-extensions/crates/band-editor`) with Margin's additions. An editor built for Band keeps its `Editor` trait implementation and its MCP server. What changes is the transport, plus a few messages for drawing, input, history and highlighting.
 
@@ -146,6 +146,39 @@ The editor draws the outline because only it knows how document units such as ce
 - An entry needs one of the two. One with neither, or with a template that is missing, is skipped with a warning.
 
 Choosing an entry shows the macOS Save panel with `Untitled.<extension>`, writes the new file there and opens it in a new tab with its own chat. A name typed without the extension gets it. Cancel creates nothing. A tab is always a file on disk, so auto-save and history work from the first agent turn.
+
+## Catalog
+
+Margin installs extensions from a catalog: one `index.json` at a URL. The URL is `catalog_url` in Margin's `settings.json`. Without one, Margin reads `catalog/index.json` next to `Margin.app`, or else the source tree's `dist/catalog/index.json`. `file://`, `http://` and `https://` URLs work. Margin fetches nothing but this URL and the archive URLs in it.
+
+```json
+{
+  "catalogVersion": 1,
+  "extensions": [{
+    "id": "gridcraft",
+    "name": "GridCraft",
+    "version": "0.20.0",
+    "description": "Spreadsheets with formulas, charts and pivot tables.",
+    "selector": ["*.csv", "*.xlsx"],
+    "create": [{ "label": "Spreadsheet", "extension": "xlsx" }],
+    "platforms": {
+      "macos-arm64": {
+        "url": "gridcraft-0.20.0-macos-arm64.tar.gz",
+        "sha256": "9f2c…",
+        "size": 48213077
+      }
+    }
+  }]
+}
+```
+
+- `selector` is every selector of the extension's file editors, and `create` their `create` entries without the template. Margin shows them before the extension is installed: the install card for a file it opens, and "More" in the "+" menu.
+- `platforms` has one archive per platform key, the same keys as the manifest's `executable`. An extension with no archive for this Mac is left out. `url` is absolute or relative to the catalog's URL. `size` is the archive's size in bytes, shown on the install card.
+- The archive is a `.tar.gz` of the extension folder: `margin-extension.json` at its root, `tools.json`, the templates the `create` entries name, and the executables the manifest names for that platform.
+
+Installing checks the archive's sha256 against the catalog, unpacks it into a temporary folder inside the install folder, loads the manifest and checks that the id matches and the executable is there, and only then moves the folder to `~/Library/Application Support/Margin/extensions/<id>/<version>/`. A failure at any step leaves nothing installed. At start Margin loads the highest version of each installed extension.
+
+`scripts/package-extensions.sh` builds every extension in `extensions/` and writes the archives and `index.json` to `dist/catalog/`.
 
 ## One file per tab
 
