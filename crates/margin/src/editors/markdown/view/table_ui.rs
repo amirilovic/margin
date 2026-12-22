@@ -3,9 +3,9 @@
 //! [`crate::editors::markdown::table`].
 
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, StatefulInteractiveElement, Styled, Window, deferred, div, font,
-    prelude::FluentBuilder, px,
+    AnyElement, App, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, KeyBinding,
+    MouseButton, MouseDownEvent, ParentElement, StatefulInteractiveElement, Styled, Window,
+    actions, deferred, div, font, prelude::FluentBuilder, px,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 
@@ -14,6 +14,78 @@ use crate::editors::markdown::doc::{Align, Block, Kind, Spot};
 use crate::editors::markdown::edit::Caret;
 use crate::editors::markdown::table::{self, TableOp};
 use crate::theme::Tokens;
+
+actions!(
+    markdown_tables,
+    [
+        InsertRowBelow,
+        InsertRowAbove,
+        InsertColumnRight,
+        InsertColumnLeft,
+        DeleteRow,
+        DeleteColumn,
+        AlignColumnLeft,
+        AlignColumnCenter,
+        AlignColumnRight,
+    ]
+);
+
+/// The table keys, in the Markdown view's key context. ⌘↩ and ⇧⌘⌫ are Typora's keys for a
+/// row below and deleting a row; the others follow from them.
+pub(super) fn bind_keys(cx: &mut App) {
+    let c = Some(super::KEY_CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("cmd-enter", InsertRowBelow, c),
+        KeyBinding::new("cmd-shift-enter", InsertRowAbove, c),
+        KeyBinding::new("alt-cmd-right", InsertColumnRight, c),
+        KeyBinding::new("alt-cmd-left", InsertColumnLeft, c),
+        KeyBinding::new("cmd-shift-backspace", DeleteRow, c),
+        KeyBinding::new("alt-cmd-shift-backspace", DeleteColumn, c),
+    ]);
+}
+
+/// The table commands, by what they do at the caret's cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Command {
+    RowBelow,
+    RowAbove,
+    ColumnRight,
+    ColumnLeft,
+    DeleteRow,
+    DeleteColumn,
+    Align(Align),
+}
+
+/// Registers the table actions on the view's root element.
+pub(super) fn on_actions<E: InteractiveElement>(el: E, cx: &mut Context<MarkdownView>) -> E {
+    el.on_action(cx.listener(|this, _: &InsertRowBelow, window, cx| {
+        this.table_command(Command::RowBelow, window, cx)
+    }))
+    .on_action(cx.listener(|this, _: &InsertRowAbove, window, cx| {
+        this.table_command(Command::RowAbove, window, cx)
+    }))
+    .on_action(cx.listener(|this, _: &InsertColumnRight, window, cx| {
+        this.table_command(Command::ColumnRight, window, cx)
+    }))
+    .on_action(cx.listener(|this, _: &InsertColumnLeft, window, cx| {
+        this.table_command(Command::ColumnLeft, window, cx)
+    }))
+    .on_action(cx.listener(|this, _: &DeleteRow, window, cx| {
+        this.table_command(Command::DeleteRow, window, cx)
+    }))
+    .on_action(cx.listener(|this, _: &DeleteColumn, window, cx| {
+        this.table_command(Command::DeleteColumn, window, cx)
+    }))
+    .on_action(cx.listener(|this, _: &AlignColumnLeft, window, cx| {
+        this.table_command(Command::Align(Align::Left), window, cx)
+    }))
+    .on_action(cx.listener(|this, _: &AlignColumnCenter, window, cx| {
+        this.table_command(Command::Align(Align::Center), window, cx)
+    }))
+    .on_action(cx.listener(|this, _: &AlignColumnRight, window, cx| {
+        this.table_command(Command::Align(Align::Right), window, cx)
+    }))
+}
 
 impl MarkdownView {
     #[allow(clippy::too_many_arguments)]
@@ -49,8 +121,6 @@ impl MarkdownView {
         let explicit: Vec<Option<Align>> = (0..cols)
             .map(|col| table::column_align(&self.doc, ix, col))
             .collect();
-        let view = cx.entity().downgrade();
-        let generation = self.generation;
         let base = font(t.ui_font.clone());
         let mut bold = base.clone();
         bold.weight = FontWeight::SEMIBOLD;
@@ -87,71 +157,52 @@ impl MarkdownView {
                     .when(align == Align::Right, |this| this.justify_end())
                     .when(align == Align::Center, |this| this.justify_center())
                     .child(self.field_element(spot, f, runs, focused, t));
-                let view = view.clone();
                 let current = explicit.get(col).copied().flatten();
-                let menu =
-                    div()
-                        .id(("md-cell", field))
-                        .child(cell)
-                        .context_menu(move |menu, _, _| {
-                            let item = |label: &'static str, op: TableOp, enabled: bool| {
-                                let view = view.clone();
-                                PopupMenuItem::new(label).disabled(!enabled).on_click(
-                                    move |_, window, cx| {
-                                        let _ = view.update(cx, |this, cx| {
-                                            if this.generation == generation {
-                                                this.run_table_op(
-                                                    ix,
-                                                    op,
-                                                    (row_ix, col),
-                                                    window,
-                                                    cx,
-                                                );
-                                            }
-                                        });
-                                    },
-                                )
-                            };
-                            let align = |label: &'static str, align: Align| {
-                                item(label, TableOp::Align { col, align }, true)
-                                    .checked(current == Some(align))
-                            };
-                            menu.item(item(
-                                "Insert row above",
-                                TableOp::InsertRow { at: row_ix },
-                                offer.insert_above,
-                            ))
-                            .item(item(
-                                "Insert row below",
-                                TableOp::InsertRow { at: row_ix + 1 },
-                                true,
-                            ))
-                            .item(item(
-                                "Insert column left",
-                                TableOp::InsertColumn { at: col },
-                                true,
-                            ))
-                            .item(item(
-                                "Insert column right",
-                                TableOp::InsertColumn { at: col + 1 },
-                                true,
-                            ))
+                let focus = self.focus.clone();
+                let menu = div()
+                    .id(("md-cell", field))
+                    .child(cell)
+                    // A right click puts the caret in the cell, which the menu acts on.
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                            this.caret_to_cell(spot, window, cx);
+                        }),
+                    )
+                    .context_menu(move |menu, _, _| {
+                        let item = |label: &'static str, action: Box<dyn gpui::Action>| {
+                            PopupMenuItem::new(label).action(action)
+                        };
+                        menu.action_context(focus.clone())
+                            .item(
+                                item("Insert row above", Box::new(InsertRowAbove))
+                                    .disabled(!offer.insert_above),
+                            )
+                            .item(item("Insert row below", Box::new(InsertRowBelow)))
+                            .item(item("Insert column left", Box::new(InsertColumnLeft)))
+                            .item(item("Insert column right", Box::new(InsertColumnRight)))
                             .separator()
-                            .item(item(
-                                "Delete row",
-                                TableOp::DeleteRow { row: row_ix },
-                                offer.delete_row,
-                            ))
-                            .item(item(
-                                "Delete column",
-                                TableOp::DeleteColumn { col },
-                                offer.delete_column,
-                            ))
+                            .item(
+                                item("Delete row", Box::new(DeleteRow)).disabled(!offer.delete_row),
+                            )
+                            .item(
+                                item("Delete column", Box::new(DeleteColumn))
+                                    .disabled(!offer.delete_column),
+                            )
                             .separator()
-                            .item(align("Align column left", Align::Left))
-                            .item(align("Align column center", Align::Center))
-                            .item(align("Align column right", Align::Right))
-                        });
+                            .item(
+                                item("Align column left", Box::new(AlignColumnLeft))
+                                    .checked(current == Some(Align::Left)),
+                            )
+                            .item(
+                                item("Align column center", Box::new(AlignColumnCenter))
+                                    .checked(current == Some(Align::Center)),
+                            )
+                            .item(
+                                item("Align column right", Box::new(AlignColumnRight))
+                                    .checked(current == Some(Align::Right)),
+                            )
+                    });
                 row = row.child(menu);
             }
             field_ix += count;
@@ -222,6 +273,45 @@ impl MarkdownView {
             deferred(right).with_priority(1).into_any_element(),
             deferred(bottom).with_priority(1).into_any_element(),
         ]
+    }
+
+    /// Puts the caret at the end of the cell at `spot`, unless it is in that cell already.
+    fn caret_to_cell(&mut self, spot: Spot, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        if self.caret().is_some_and(|c| c.spot == spot) {
+            return;
+        }
+        if let Some(end) = self.doc.field(spot).map(|f| f.end()) {
+            self.end_typing(cx);
+            self.set_head(end, Some(spot), false, cx);
+        }
+    }
+
+    /// A table command from the keyboard or the context menu, at the caret's cell. Outside a
+    /// table the key goes on to other handlers.
+    fn table_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        let cell = self.caret().and_then(|caret| {
+            let block = self.doc.blocks.get(caret.spot.block)?;
+            let Kind::Table { rows, .. } = &block.kind else {
+                return None;
+            };
+            Some((caret.spot.block, table::cell_of(rows, caret.spot.field)?))
+        });
+        let Some((ix, (row, col))) = cell else {
+            cx.propagate();
+            return;
+        };
+        let op = match command {
+            Command::RowBelow => TableOp::InsertRow { at: row + 1 },
+            Command::RowAbove if row == 0 => return,
+            Command::RowAbove => TableOp::InsertRow { at: row },
+            Command::ColumnRight => TableOp::InsertColumn { at: col + 1 },
+            Command::ColumnLeft => TableOp::InsertColumn { at: col },
+            Command::DeleteRow => TableOp::DeleteRow { row },
+            Command::DeleteColumn => TableOp::DeleteColumn { col },
+            Command::Align(align) => TableOp::Align { col, align },
+        };
+        self.run_table_op(ix, op, (row, col), window, cx);
     }
 
     /// The bottom `+`: an empty row at the end, with the caret in its first cell.
@@ -500,38 +590,84 @@ mod tests {
     }
 
     #[gpui::test]
-    fn menu_operations_edit_through_the_view(cx: &mut TestAppContext) {
+    fn shortcuts_add_and_remove_rows_and_columns(cx: &mut TestAppContext) {
         let (view, cx) = open(SRC, cx);
-        cx.run_until_parked();
-        let ix = table_ix(&view, cx);
-        view.update_in(cx, |md, window, cx| {
-            md.run_table_op(ix, TableOp::InsertColumn { at: 2 }, (1, 1), window, cx)
-        });
-        cx.run_until_parked();
+        let at = SRC.find("1 |").unwrap();
+        view.update_in(cx, |md, window, cx| md.select_source(at, at, window, cx));
+        // ⌘↩: a row below, the caret in it in the same column.
+        cx.simulate_keystrokes("cmd-enter");
+        assert_eq!(source(&view, cx), format!("{SRC}|  |  |\n"));
+        assert_eq!(caret_cell(&view, cx), (2, 0));
+        // ⇧⌘⌫ deletes it again; ⇧⌘↩ adds one above.
+        cx.simulate_keystrokes("cmd-shift-backspace");
+        assert_eq!(source(&view, cx), SRC);
+        assert_eq!(caret_cell(&view, cx), (1, 0));
+        cx.simulate_keystrokes("cmd-shift-enter");
+        assert_eq!(
+            source(&view, cx),
+            "Intro\n\n| a | b |\n|---|---|\n|  |  |\n| 1 | 2 |\n"
+        );
+        assert_eq!(caret_cell(&view, cx), (1, 0));
+        dispatch(input::Undo, cx);
+        assert_eq!(source(&view, cx), SRC);
+        // ⌥⌘→ and ⌥⌘←: columns right and left of the caret's, the caret in its row.
+        let at = SRC.find("2 |").unwrap();
+        view.update_in(cx, |md, window, cx| md.select_source(at, at, window, cx));
+        cx.simulate_keystrokes("alt-cmd-right");
         assert_eq!(
             source(&view, cx),
             "Intro\n\n| a | b |  |\n|---|---|---|\n| 1 | 2 |  |\n"
         );
-        assert_eq!(caret_cell(&view, cx), (0, 2));
-        view.update_in(cx, |md, window, cx| {
-            md.run_table_op(
-                ix,
-                TableOp::Align {
-                    col: 0,
-                    align: Align::Center,
-                },
-                (1, 0),
-                window,
-                cx,
-            )
-        });
-        cx.run_until_parked();
+        assert_eq!(caret_cell(&view, cx), (1, 2));
+        cx.simulate_keystrokes("alt-cmd-left");
         assert_eq!(
             source(&view, cx),
-            "Intro\n\n| a | b |  |\n|:-:|---|---|\n| 1 | 2 |  |\n"
+            "Intro\n\n| a | b |  |  |\n|---|---|---|---|\n| 1 | 2 |  |  |\n"
         );
-        dispatch(input::Undo, cx);
-        dispatch(input::Undo, cx);
+        assert_eq!(caret_cell(&view, cx), (1, 2));
+        // ⌥⇧⌘⌫ deletes the caret's column.
+        cx.simulate_keystrokes("alt-cmd-shift-backspace");
+        assert_eq!(
+            source(&view, cx),
+            "Intro\n\n| a | b |  |\n|---|---|---|\n| 1 | 2 |  |\n"
+        );
+        dispatch(AlignColumnCenter, cx);
+        assert_eq!(
+            source(&view, cx),
+            "Intro\n\n| a | b |  |\n|---|---|:-:|\n| 1 | 2 |  |\n"
+        );
+        // Each change is one undo step.
+        for _ in 0..4 {
+            dispatch(input::Undo, cx);
+        }
         assert_eq!(source(&view, cx), SRC);
+    }
+
+    #[gpui::test]
+    fn outside_a_table_the_keys_do_nothing(cx: &mut TestAppContext) {
+        let (view, cx) = open(SRC, cx);
+        view.update_in(cx, |md, window, cx| md.select_source(2, 2, window, cx));
+        cx.simulate_keystrokes("cmd-enter alt-cmd-right cmd-shift-backspace");
+        assert_eq!(source(&view, cx), SRC);
+    }
+
+    #[gpui::test]
+    fn a_right_click_puts_the_caret_in_the_cell(cx: &mut TestAppContext) {
+        let (view, cx) = open(SRC, cx);
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        let ix = table_ix(&view, cx);
+        let spot = Spot {
+            block: ix,
+            field: 3,
+        };
+        let bounds = view
+            .read_with(cx, |md, _| md.painted_for(spot).map(|p| p.bounds))
+            .unwrap();
+        cx.simulate_mouse_down(bounds.center(), MouseButton::Right, Default::default());
+        cx.simulate_mouse_up(bounds.center(), MouseButton::Right, Default::default());
+        cx.run_until_parked();
+        assert_eq!(caret_cell(&view, cx), (1, 1));
     }
 }

@@ -126,6 +126,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-g", crate::menus::FindNext, c),
         KeyBinding::new("cmd-shift-g", crate::menus::FindPrevious, c),
     ]);
+    table_ui::bind_keys(cx);
 }
 
 /// The slash menu's entries: label, aliases to match, the Markdown sign shown as a hint, and
@@ -3097,6 +3098,7 @@ impl Render for MarkdownView {
             .on_action(cx.listener(|this, _: &crate::menus::FindPrevious, _, cx| {
                 this.find_step(true, true, cx)
             }))
+            .map(|this| table_ui::on_actions(this, cx))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))

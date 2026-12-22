@@ -38,7 +38,8 @@ pub enum TableOp {
     },
 }
 
-/// A table edit and the cell the caret goes to after it, as (row, column).
+/// A table edit and the cell the caret goes to after it, as (row, column): for a new row or
+/// column, its cell in the column or row the person acted from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TableEdit {
     pub edit: Edit,
@@ -237,7 +238,7 @@ pub fn edit(doc: &Doc, ix: usize, op: TableOp, from: (usize, usize)) -> Option<T
     let table = Table::new(doc, block)?;
     let (changes, cell) = match op {
         TableOp::InsertRow { at } => (insert_row(&table, at)?, (at, from.1.min(table.cols - 1))),
-        TableOp::InsertColumn { at } => (insert_column(&table, at)?, (0, at)),
+        TableOp::InsertColumn { at } => (insert_column(&table, at)?, (from.0, at)),
         TableOp::DeleteRow { row } => {
             let changes = delete_row(&table, row)?;
             let rows = table.rows.len() - 1;
@@ -825,7 +826,7 @@ mod tests {
         let line = doc.line_of(f.start());
         assert_eq!(doc.line_text(line), "|  |  |");
         let (_, edit) = run_from(PIPED, TableOp::InsertColumn { at: 1 }, (2, 0)).unwrap();
-        assert_eq!(edit.cell, (0, 1));
+        assert_eq!(edit.cell, (2, 1));
         let (_, edit) = run_from(PIPED, TableOp::DeleteRow { row: 2 }, (2, 1)).unwrap();
         assert_eq!(edit.cell, (1, 1));
         let (_, edit) = run_from(PIPED, TableOp::DeleteColumn { col: 1 }, (1, 1)).unwrap();
