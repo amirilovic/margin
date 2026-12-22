@@ -44,6 +44,7 @@ This file is the source of truth for the first implementation round. Read it wit
 | T14 Preview images, video and audio when no editor is installed | `app/media-preview` | 2 | now |
 | T15 PdfCraft: PDFs in a tab | `ext/pdfcraft` | 4 | now |
 | T16 HTML editor: rendered page with an inspector, and source | `app/html` | 2 | now |
+| T17 Mermaid diagrams in Markdown | `app/mermaid` | 2 | now |
 
 Each task works in its own git worktree on its branch, commits there and reports to the coordinator. The coordinator reviews and merges into `main`. There is no remote.
 
@@ -592,3 +593,79 @@ Acceptance scenarios:
 - Given nothing changes for 10 s with a static page, then Margin uses 0% CPU.
 
 Evidence: offscreen captures of both modes in light and dark (or real window captures if the web view does not draw offscreen; say which), byte-diff tests for in-place edits, and a gpui test that opens an HTML file and checks the editor kind.
+
+---
+
+## T17 Mermaid diagrams in Markdown (step 2)
+
+Goal: a fenced ` ```mermaid ` block in a Markdown tab shows the diagram, drawn in Margin's colours, and the diagram's code is one click away for editing. The file stays plain Markdown.
+
+What exists: T11's rendered Markdown editor (`crates/margin/src/editors/markdown/`) shows every fenced code block as highlighted code, including `mermaid` blocks. GPUI can draw an SVG as a full-colour image (`img()` with an `Image` of `ImageFormat::Svg`, rendered by resvg). Margin has no web view in the Markdown editor and must not get one for this.
+
+Scope:
+
+1. Pick a pure Rust renderer that outputs SVG. Candidates: `mermaid-rs-renderer` 0.3.1 (MIT, 23 diagram types) and `merman` 0.13.1 (MIT or Apache-2.0, a headless port of Mermaid). Check their `rust-version` against our toolchain, their dependency count and their build size. Render the fixture below with both, plus a flowchart, a sequence diagram and a class diagram. Send the coordinator the SVGs as PNGs, the numbers and your choice, and wait for an answer before building the rest. If neither handles the ER fixture correctly, say so and propose another way.
+2. A `mermaid` code block (the info string `mermaid`, any case) shows the rendered diagram instead of the code, centred and scaled down to the editor width (never scaled up past 100%). A small `mermaid` label and a Code button sit at the block's top right, as the language label does today. Code shows the source below the diagram for editing, with the diagram updating as you type, debounced by about 300 ms and rendered off the main thread. The block shows the last good diagram while the source has an error, with the parser's message in a quiet line under it. Clicking outside the block, or Esc, hides the source again.
+3. Colours follow the theme: background transparent on the code block's surface, lines and text in Margin's foreground and muted colours, fills from DESIGN.md's surface tokens, in light and dark. Text uses the `prose` font. Switching the theme redraws open diagrams.
+4. Rendering is cached per block by source text and theme, so scrolling and typing elsewhere never re-render a diagram. A diagram that takes longer than 2 s to render shows a message instead and does not block the editor.
+5. Nothing else changes: the bytes on disk, Source mode, the selection chip with `Lines a–b`, the agent's text tools, history, undo and find all treat the block as the code it is. Selecting the diagram selects the whole block.
+
+Out of scope: Mermaid in the chat, Mermaid in the HTML editor, exporting diagrams, editing a diagram by dragging its shapes, and diagram types the chosen crate does not support (show those as code with a one-line note).
+
+Fixture, an ER diagram from a real document that today shows as code:
+
+```
+erDiagram
+    sources ||--o{ sync_history : "has runs (cascade)"
+    sources |o--o{ documents : "provides (set null)"
+    documents ||--o{ chunks : "split into (cascade)"
+    embedding_jobs }o..|{ documents : "lists IDs in JSONB (no FK)"
+
+    sources {
+        varchar id PK
+        varchar name
+        varchar type
+        boolean enabled
+    }
+    sync_history {
+        serial id PK
+        varchar source_id FK
+        varchar status
+        varchar global_sync_run_id
+    }
+    documents {
+        varchar id PK
+        varchar connector_source_id FK "nullable"
+        varchar source_type "unique with source_id"
+        varchar source_id "external ID, not an FK"
+        varchar title
+    }
+    chunks {
+        varchar id PK
+        varchar document_id FK
+        integer chunk_index
+        vector embedding
+    }
+    embedding_jobs {
+        varchar id PK
+        jsonb document_ids "document IDs, no FK"
+        varchar status
+    }
+    config {
+        varchar key PK
+        text value
+        varchar type
+    }
+```
+
+Acceptance scenarios:
+
+- Given a Markdown file with the fixture, when it opens, then the ER diagram shows with its six tables, their columns and the four relationships (the last one dotted), in light and dark.
+- Given the diagram, when the person clicks Code and changes `title` to `name`, then the diagram updates within about half a second, and the file's bytes differ only in that word.
+- Given the person types an error into the source, then the last good diagram stays with the error message under it, and fixing the error redraws it.
+- Given the agent changes the diagram through the text tools, then the diagram updates during the turn and Undo restores the exact bytes.
+- Given ⌥⌘U, then Source mode shows the fenced block as text.
+- Given a file with a flowchart, a sequence diagram and an unsupported diagram type, then the first two render and the third shows as code with a note.
+- Given a document with ten diagrams, when it scrolls for 10 s and then sits idle, then no frame drops and idle CPU is 0%.
+
+Evidence: offscreen captures in light and dark of the fixture, the Code view with an error, and the three-type file, a byte-diff test for the edit scenario, and a unit test of the cache.
