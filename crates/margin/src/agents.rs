@@ -15,7 +15,7 @@ use gpui::{App, Global, Hsla, rgb};
 use margin_agent::client::AgentPool;
 use margin_agent::mcp::ShimCommand;
 use margin_agent::policy::{BoxFuture, Decision, PermissionAsk, PermissionPolicy, canonical};
-use margin_agent::registry::{DetectedAgent, Registry};
+use margin_agent::registry::{DetectedAgent, Registry, ResolvedLaunch};
 use margin_agent::{DataDir, FileChatOptions};
 use serde::{Deserialize, Serialize};
 
@@ -24,51 +24,7 @@ use crate::chat::actor::Update;
 /// The `margin` binary's hidden mode that runs the MCP stdio shim.
 pub const SHIM_ARG: &str = "mcp-shim";
 
-/// Settings shared by every chat, kept in `settings.json`.
-#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Settings {
-    /// Registry id of the agent new files start with.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_agent: Option<String>,
-    /// Where the extension catalog's `index.json` is: a `file://` or `https://` URL. Unset means
-    /// [`crate::extensions::catalog::default_url`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub catalog_url: Option<String>,
-}
-
-impl Settings {
-    /// The catalog URL to read.
-    pub fn catalog_url(&self) -> String {
-        self.catalog_url
-            .clone()
-            .filter(|url| !url.trim().is_empty())
-            .unwrap_or_else(crate::extensions::catalog::default_url)
-    }
-}
-
-impl Settings {
-    pub fn path(dir: &Path) -> PathBuf {
-        dir.join("settings.json")
-    }
-
-    /// Reads the settings. A missing or unreadable file gives the defaults.
-    pub fn load(dir: &Path) -> Self {
-        let path = Self::path(dir);
-        match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|err| {
-                log::warn!("ignoring {}: {err}", path.display());
-                Self::default()
-            }),
-            Err(_) => Self::default(),
-        }
-    }
-
-    pub fn save(&self, dir: &Path) -> Result<()> {
-        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-        margin_agent::data_dir::write_atomic(&Self::path(dir), &serde_json::to_vec_pretty(self)?)
-            .with_context(|| format!("writing {}", Self::path(dir).display()))
-    }
-}
+pub use crate::settings::Settings;
 
 /// Answers permission requests: edits of the open document and calls to
 /// Margin's own tools are allowed, as in T3a. Everything else goes to the
@@ -147,7 +103,6 @@ pub struct AgentHub {
     policy: Arc<AppPolicy>,
     data: DataDir,
     shim: ShimCommand,
-    settings: Settings,
     /// Agents as last detected, in registry order.
     detected: Vec<DetectedAgent>,
     /// Models each agent offered in its last session, for the picker.
@@ -178,7 +133,6 @@ impl AgentHub {
             policy,
             data,
             shim,
-            settings: Settings::load(support_dir),
             detected: registry.detect(),
             models: HashMap::new(),
             images: HashMap::new(),
@@ -259,26 +213,36 @@ impl AgentHub {
             .unwrap_or_else(|| id.to_string())
     }
 
+    /// Installed agents the person did not hide, for the composer's menu and the default.
+    pub fn available<'a>(
+        &'a self,
+        settings: &'a Settings,
+    ) -> impl Iterator<Item = &'a DetectedAgent> + 'a {
+        self.installed().filter(|a| !settings.is_hidden(&a.spec.id))
+    }
+
     /// The agent new files start with: the saved default when it is still
-    /// installed, otherwise the first installed agent.
-    pub fn default_agent(&self) -> Option<String> {
-        self.settings
+    /// installed and shown, otherwise the first such agent.
+    pub fn default_agent(&self, settings: &Settings) -> Option<String> {
+        settings
             .default_agent
             .clone()
-            .filter(|id| self.installed().any(|a| &a.spec.id == id))
-            .or_else(|| self.installed().next().map(|a| a.spec.id.clone()))
+            .filter(|id| self.available(settings).any(|a| &a.spec.id == id))
+            .or_else(|| self.available(settings).next().map(|a| a.spec.id.clone()))
     }
 
-    pub fn saved_default(&self) -> Option<&str> {
-        self.settings.default_agent.as_deref()
-    }
-
-    /// Makes `agent` the default for files opened next, and saves it.
-    pub fn set_default_agent(&mut self, agent: &str) {
-        self.settings.default_agent = Some(agent.to_string());
-        if let Err(err) = self.settings.save(self.data.root()) {
-            log::warn!("cannot save the default agent: {err:#}");
-        }
+    /// Checks that `launch` starts and answers ACP `initialize` within `timeout`, then stops it.
+    pub fn probe(
+        &self,
+        launch: ResolvedLaunch,
+        timeout: std::time::Duration,
+    ) -> tokio::task::JoinHandle<Result<()>> {
+        let policy: Arc<dyn PermissionPolicy> = self.policy.clone();
+        self.runtime.spawn(async move {
+            margin_agent::client::AgentConnection::spawn_within("probe", &launch, policy, timeout)
+                .await
+                .map(drop)
+        })
     }
 
     pub fn models_for(&self, agent: &str) -> Option<&margin_agent::events::ModelSelector> {
@@ -344,22 +308,89 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// An agent the person added, as one entry of `agents.json`. Fields Margin does not know are
+/// kept.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CustomAgent {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub env: std::collections::BTreeMap<String, String>,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl CustomAgent {
+    pub fn display_name(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.id)
+    }
+
+    /// Reads `agents.json`. A missing file is an empty list.
+    pub fn load(path: &Path) -> Result<Vec<Self>> {
+        match std::fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .with_context(|| format!("reading {}", path.display())),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(err) => Err(err).with_context(|| format!("reading {}", path.display())),
+        }
+    }
+
+    pub fn save(path: &Path, agents: &[Self]) -> Result<()> {
+        let mut bytes = serde_json::to_vec_pretty(agents)?;
+        bytes.push(b'\n');
+        margin_agent::data_dir::write_atomic(path, &bytes)
+            .with_context(|| format!("writing {}", path.display()))
+    }
+
+    /// An id for a new agent called `name`: its letters in lower case with dashes, made unique
+    /// against `taken`.
+    pub fn new_id(name: &str, taken: &[String]) -> String {
+        let mut base = String::new();
+        for c in name.trim().chars() {
+            if c.is_ascii_alphanumeric() {
+                base.push(c.to_ascii_lowercase());
+            } else if !base.ends_with('-') && !base.is_empty() {
+                base.push('-');
+            }
+        }
+        let base = base.trim_end_matches('-').to_string();
+        let base = if base.is_empty() { "agent".to_string() } else { base };
+        let mut id = base.clone();
+        let mut n = 2;
+        while taken.iter().any(|t| t == &id) {
+            id = format!("{base}-{n}");
+            n += 1;
+        }
+        id
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn settings_round_trip_and_tolerate_garbage() -> Result<()> {
+    fn custom_agents_keep_unknown_fields_and_get_unique_ids() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        assert_eq!(Settings::load(dir.path()), Settings::default());
-        let settings = Settings {
-            default_agent: Some("codex".into()),
-            catalog_url: Some("https://example.com/catalog/index.json".into()),
-        };
-        settings.save(dir.path())?;
-        assert_eq!(Settings::load(dir.path()), settings);
-        std::fs::write(Settings::path(dir.path()), b"{")?;
-        assert_eq!(Settings::load(dir.path()), Settings::default());
+        let path = dir.path().join("agents.json");
+        assert!(CustomAgent::load(&path)?.is_empty());
+        std::fs::write(
+            &path,
+            br#"[{ "id": "mine", "command": "my-agent", "multi_session": false }]"#,
+        )?;
+        let agents = CustomAgent::load(&path)?;
+        CustomAgent::save(&path, &agents)?;
+        let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        assert_eq!(raw[0]["multi_session"], serde_json::Value::from(false));
+        assert_eq!(
+            CustomAgent::new_id("My agent!", &["my-agent".into()]),
+            "my-agent-2"
+        );
+        assert_eq!(CustomAgent::new_id("  ", &[]), "agent");
         Ok(())
     }
 }

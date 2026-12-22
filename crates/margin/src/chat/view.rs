@@ -55,12 +55,12 @@ impl ChatPanel {
                             this.child(sent_attachments(ix, attachments, t))
                         })
                         .when(!text.is_empty(), |this| {
-                            this.child(div().line_height(px(21.)).child(text.clone()))
+                            this.child(div().line_height(t.chat_line_height).child(text.clone()))
                         }),
                 )
                 .into_any_element(),
             ChatItem::Agent { text } => div()
-                .line_height(px(21.))
+                .line_height(t.chat_line_height)
                 .child(TextView::markdown(("agent-text", ix), text.clone()).selectable(true))
                 .into_any_element(),
             ChatItem::Thought { text, open } => {
@@ -300,7 +300,7 @@ impl ChatPanel {
         } else if AgentHub::global(cx).is_none() {
             "Agents are not available in this window.".to_string()
         } else if self.agent.is_none() {
-            "No ACP agent is installed. Add one from the agent picker below.".to_string()
+            "No ACP agent is installed. Add one in Settings › Chat (⌘,).".to_string()
         } else {
             format!(
                 "Ask {} about {}. Its edits land in the editor and are saved at once, and every step can be undone.",
@@ -512,8 +512,8 @@ impl ChatPanel {
                             // The same size as the messages: the input sets its own text
                             // size, so it is set on the input itself.
                             Textarea::new(&self.composer)
-                                .text_size(px(14.))
-                                .line_height(px(21.))
+                                .text_size(t.chat_size)
+                                .line_height(t.chat_line_height)
                                 .appearance(false)
                                 .bordered(false)
                                 .on_paste(move |item, _, cx| {
@@ -529,20 +529,25 @@ impl ChatPanel {
                             .items_center()
                             .gap(px(8.))
                             .child(attach_button)
-                            .child(agent_button)
+                            .child(
+                                // The agent menu opens above the button, from its left edge.
+                                div().relative().child(agent_button).when(
+                                    self.picker.is_some(),
+                                    |this| {
+                                        this.child(
+                                            div()
+                                                .absolute()
+                                                .top(px(-6.))
+                                                .left_0()
+                                                .size_0()
+                                                .child(self.render_picker(window, cx)),
+                                        )
+                                    },
+                                ),
+                            )
                             .child(div().ml_auto().child(action)),
                     ),
             )
-            .when(self.picker.is_some(), |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .top(px(-6.))
-                        .right(px(12.))
-                        .size_0()
-                        .child(self.render_picker(window, cx)),
-                )
-            })
             .into_any_element()
     }
 }
@@ -626,7 +631,7 @@ impl Render for ChatPanel {
             .flex()
             .flex_col()
             .bg(t.bg_editor)
-            .text_size(px(14.))
+            .text_size(t.chat_size)
             .text_color(t.text)
             .child(transcript)
             .child(composer)

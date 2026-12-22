@@ -108,11 +108,15 @@ fn init(cx: &mut TestAppContext, home: &Path) {
     cx.executor().allow_parking();
     cx.update(|cx| {
         gpui_component::init(cx);
+        crate::settings::init(&home, cx);
         theme::apply(theme::Appearance::Light, cx);
         workspace::bind_keys(cx);
         let hub = AgentHub::new(&home, shim).unwrap();
         // Never fall back to a real agent installed on this Mac.
-        assert_eq!(hub.default_agent().as_deref(), Some("fake"));
+        assert_eq!(
+            hub.default_agent(&crate::settings::get(cx)).as_deref(),
+            Some("fake")
+        );
         hub.install(cx);
     });
 }
@@ -356,7 +360,7 @@ fn switching_before_the_first_message_adds_no_line(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn picker_switches_the_agent_and_sets_the_default(cx: &mut TestAppContext) {
+fn the_agent_menu_switches_the_agent(cx: &mut TestAppContext) {
     let f = Fixture::new();
     init(cx, &f.home);
     let md = f.file("notes.md", NOTES);
@@ -374,7 +378,6 @@ fn picker_switches_the_agent_and_sets_the_default(cx: &mut TestAppContext) {
         chat.update(cx, |chat, cx| {
             chat.toggle_picker(window, cx);
             chat.pick_agent("fake2", cx);
-            chat.set_picker_default(true, cx);
             chat.apply_picker(window, cx);
         })
     });
@@ -383,9 +386,10 @@ fn picker_switches_the_agent_and_sets_the_default(cx: &mut TestAppContext) {
             .as_deref(),
         Some("fake2")
     );
+    // The menu changes this file's chat only; the default stays in Settings.
     assert_eq!(
         Settings::load(&f.home).default_agent.as_deref(),
-        Some("fake2")
+        Some("fake")
     );
 
     // The next turn runs on the new agent, in a new session, and the

@@ -8,6 +8,7 @@ pub mod actor;
 pub mod buffer;
 mod history;
 mod picker;
+pub use picker::PickerItem;
 mod tools;
 mod view;
 
@@ -166,14 +167,15 @@ pub struct SelectionChip {
     pub address: Option<String>,
 }
 
-/// The agent picker while it is open.
+/// The agent menu while it is open.
 pub struct PickerState {
-    /// Index into the installed agents.
+    /// Index into [`ChatPanel::picker_items`].
     pub highlighted: usize,
-    pub make_default: bool,
-    /// The model ticked for the highlighted agent, by id.
-    pub model: Option<String>,
+    /// What the person typed to narrow a long model list.
+    pub filter: String,
     pub focus: FocusHandle,
+    pub agents_scroll: gpui::ScrollHandle,
+    pub models_scroll: gpui::ScrollHandle,
 }
 
 /// A whole agent turn undone with ⌘Z or put back with ⇧⌘Z; `after` is the text the turn left.
@@ -400,7 +402,8 @@ impl ChatPanel {
             return;
         };
         let data = hub.data().clone();
-        let default_agent = hub.default_agent();
+        let settings = crate::settings::get(cx);
+        let default_agent = hub.default_agent(&settings);
         let pool = hub.pool();
         let options = hub.options();
         let policy = hub.policy();
@@ -409,10 +412,13 @@ impl ChatPanel {
         // first prompt.
         let record = ChatStore::new(&data).load(&canonical(&path)).ok().flatten();
         let history = History::open(&data, &canonical(&path)).ok();
-        self.agent = record
-            .as_ref()
-            .and_then(|r| r.agent.clone())
-            .or(default_agent);
+        let saved_agent = record.as_ref().and_then(|r| r.agent.clone());
+        // A chat that starts on the default agent starts on the default model too.
+        let start_model = settings
+            .default_model
+            .clone()
+            .filter(|_| saved_agent.is_none() && default_agent == settings.default_agent);
+        self.agent = saved_agent.or(default_agent);
         self.models = self
             .agent
             .as_deref()
@@ -457,6 +463,15 @@ impl ChatPanel {
         let stop = self.stop_flag.clone();
         if let Some(hub) = AgentHub::global(cx) {
             self.actor = Some(hub.runtime().spawn(actor::run(setup, commands_rx, stop)));
+        }
+        if let Some(model) = start_model {
+            // The actor picks it as soon as the session opens, before the first prompt.
+            let _ = commands_tx.send(Command::SetModel(model.clone()));
+            if let Some(models) = &mut self.models
+                && models.options.iter().any(|o| o.id == model)
+            {
+                models.current = model;
+            }
         }
         self.commands = Some(commands_tx);
         self.policy = Some(policy);
@@ -1135,7 +1150,7 @@ impl ChatPanel {
         };
         let Some(agent) = self.agent.clone() else {
             self.items.push(ChatItem::Error {
-                text: "No ACP agent is installed. Add one from the agent picker below.".into(),
+                text: "No ACP agent is installed. Add one in Settings › Chat (⌘,).".into(),
             });
             cx.notify();
             return;
@@ -1429,21 +1444,6 @@ impl ChatPanel {
     pub fn toggle_thought(&mut self, ix: usize, cx: &mut Context<Self>) {
         if let Some(ChatItem::Thought { open, .. }) = self.items.get_mut(ix) {
             *open = !*open;
-        }
-        cx.notify();
-    }
-
-    /// Opens the agents config in a tab, creating an empty one first.
-    pub fn open_agents_config(&mut self, cx: &mut Context<Self>) {
-        let Some(result) = AgentHub::global(cx).map(AgentHub::ensure_agents_config) else {
-            return;
-        };
-        match result {
-            Ok(path) => {
-                self.picker = None;
-                cx.emit(ChatPanelEvent::OpenPath(path));
-            }
-            Err(err) => log::warn!("cannot open the agents config: {err:#}"),
         }
         cx.notify();
     }

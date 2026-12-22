@@ -144,14 +144,16 @@ fn main() -> std::process::ExitCode {
 
     let catalog_url = Settings::load(&support_dir).catalog_url();
     let extensions_dir = support_dir.clone();
+    let settings_dir = support_dir.clone();
     let hub = AgentHub::own_shim().and_then(|shim| AgentHub::new(&support_dir, shim));
     app.run(move |cx: &mut App| {
         gpui_component::init(cx);
+        margin::settings::init(&settings_dir, cx);
         match hub {
             Ok(hub) => hub.install(cx),
             Err(err) => log::error!("agents are off: {err:#}"),
         }
-        theme::apply(theme::Appearance::from_window(cx.window_appearance()), cx);
+        theme::apply_for_window(cx.window_appearance(), cx);
         margin::extensions::ExtensionHost::init(&extensions_dir, &catalog_url, cx);
         workspace::bind_keys(cx);
         menus::bind_keys(cx);

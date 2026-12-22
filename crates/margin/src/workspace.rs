@@ -327,7 +327,7 @@ impl MarginWindow {
             }));
         this._subscriptions
             .push(cx.observe_window_appearance(window, |_, window, cx| {
-                theme::apply(theme::Appearance::from_window(window.appearance()), cx);
+                theme::apply_for_window(window.appearance(), cx);
             }));
         let view = cx.entity().downgrade();
         cx.set_global(QuitTarget {
@@ -1994,7 +1994,10 @@ impl MarginWindow {
     /// Step 2 of first launch: the default agent, as in screen 05.
     fn render_agent_card(&self, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {
         let (detected, default) = match AgentHub::global(cx) {
-            Some(hub) => (hub.detected().to_vec(), hub.default_agent()),
+            Some(hub) => (
+                hub.detected().to_vec(),
+                hub.default_agent(&crate::settings::get(cx)),
+            ),
             None => (Vec::new(), None),
         };
         let found = detected.iter().filter(|a| a.launch.is_some()).count();
@@ -2047,9 +2050,13 @@ impl MarginWindow {
                 )
                 .when(installed, |this| {
                     this.on_click(cx.listener(move |_, _, _, cx| {
-                        if cx.has_global::<AgentHub>() {
-                            cx.global_mut::<AgentHub>().set_default_agent(&id);
-                        }
+                        let id = id.clone();
+                        crate::settings::update(cx, move |s| {
+                            if s.default_agent.as_ref() != Some(&id) {
+                                s.default_agent = Some(id);
+                                s.default_model = None;
+                            }
+                        });
                         cx.notify();
                     }))
                 })
