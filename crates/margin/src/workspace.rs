@@ -3757,6 +3757,158 @@ mod tests {
     }
 
     #[gpui::test]
+    fn mermaid_block_draws_and_edits_its_code(cx: &mut TestAppContext) {
+        use crate::editors::markdown::diagram::Outcome;
+        use gpui_component::input;
+        init(cx);
+        let f = Fixture::new();
+        let er = include_str!("editors/markdown/fixtures/mermaid-er.mmd");
+        let original = format!("Intro.\n\n```mermaid\n{er}```\n\nAfter.\n");
+        let md = f.file("model.md", original.as_bytes());
+        let (view, cx, _tx) = open(cx, &f.home, vec![md.clone()]);
+        let editor = view
+            .read_with(cx, |this, _| this.active_text_editor())
+            .unwrap();
+        let markdown = editor
+            .read_with(cx, |e, _| e.markdown_view().cloned())
+            .unwrap();
+        let text = |cx: &mut VisualTestContext| editor.read_with(cx, |e, cx| e.text(cx));
+        let result =
+            |cx: &mut VisualTestContext| cx.update(|_, cx| markdown.read(cx).diagram_result(1, cx));
+        let settle = |cx: &mut VisualTestContext| {
+            cx.executor()
+                .advance_clock(crate::editors::markdown::diagram::DEBOUNCE * 2);
+            cx.run_until_parked();
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        };
+        settle(cx);
+        assert!(matches!(result(cx), Some(Outcome::Drawn(_))));
+
+        // Code shows the source; changing `title` to `name` changes only that word.
+        cx.update(|window, cx| markdown.update(cx, |md, cx| md.toggle_diagram_code(1, window, cx)));
+        assert_eq!(
+            markdown.read_with(cx, |md, _| md.open_diagram_block()),
+            Some(1)
+        );
+        let at = original.find("varchar title").unwrap() + "varchar ".len();
+        cx.update(|window, cx| {
+            markdown.update(cx, |md, cx| {
+                md.select_source(at, at + "title".len(), window, cx);
+                md.type_for_capture("name", window, cx);
+            })
+        });
+        settle(cx);
+        let edited = original.replacen("varchar title", "varchar name", 1);
+        assert_eq!(text(cx), edited);
+        assert!(matches!(result(cx), Some(Outcome::Drawn(_))));
+        assert_eq!(
+            markdown.read_with(cx, |md, _| md.open_diagram_block()),
+            Some(1)
+        );
+
+        // An error keeps the source open and reports the parser's message.
+        let line = edited.find("erDiagram\n").unwrap() + "erDiagram\n".len();
+        cx.update(|window, cx| {
+            markdown.update(cx, |md, cx| {
+                md.select_source(line, line, window, cx);
+                md.type_for_capture("a ||--o{ : broken", window, cx);
+            })
+        });
+        settle(cx);
+        assert!(matches!(result(cx), Some(Outcome::Error(_))));
+
+        // Esc hides the source and selects the whole block.
+        dispatch(crate::editors::markdown::view::Escape, cx);
+        assert_eq!(
+            markdown.read_with(cx, |md, _| md.open_diagram_block()),
+            None
+        );
+        let block = markdown.read_with(cx, |md, _| md.doc().blocks[1].range.clone());
+        let selected = editor.read_with(cx, |e, cx| e.state().read(cx).selected_range());
+        assert_eq!(selected, block);
+
+        // Undo takes back the error word by word, then the edit: the exact bytes come back.
+        for _ in 0..6 {
+            if text(cx) == edited {
+                break;
+            }
+            dispatch(input::Undo, cx);
+        }
+        assert_eq!(text(cx), edited);
+        dispatch(input::Undo, cx);
+        assert_eq!(text(cx), original);
+        settle(cx);
+        assert!(matches!(result(cx), Some(Outcome::Drawn(_))));
+
+        // Clicking elsewhere hides an open source.
+        cx.update(|window, cx| markdown.update(cx, |md, cx| md.toggle_diagram_code(1, window, cx)));
+        assert_eq!(
+            markdown.read_with(cx, |md, _| md.open_diagram_block()),
+            Some(1)
+        );
+        let end = original.len() - 1;
+        cx.update(|window, cx| {
+            markdown.update(cx, |md, cx| md.select_source(end, end, window, cx))
+        });
+        assert_eq!(
+            markdown.read_with(cx, |md, _| md.open_diagram_block()),
+            None
+        );
+    }
+
+    #[gpui::test]
+    fn mermaid_diagram_expands_into_a_dialog_with_zoom(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        let er = include_str!("editors/markdown/fixtures/mermaid-er.mmd");
+        let md = f.file(
+            "model.md",
+            format!("Intro.\n\n```mermaid\n{er}```\n").as_bytes(),
+        );
+        let (view, cx, _tx) = open(cx, &f.home, vec![md]);
+        let markdown = view
+            .read_with(cx, |this, _| this.active_text_editor())
+            .and_then(|e| e.read_with(cx, |e, _| e.markdown_view().cloned()))
+            .unwrap();
+        let settle = |cx: &mut VisualTestContext| {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(600));
+            cx.run_until_parked();
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        };
+        settle(cx);
+        cx.update(|window, cx| markdown.update(cx, |md, cx| md.expand_diagram(1, window, cx)));
+        settle(cx);
+        let dialog = markdown
+            .read_with(cx, |md, _| md.diagram_dialog().cloned())
+            .unwrap();
+        let zoom = |cx: &mut VisualTestContext| dialog.read_with(cx, |d, _| d.zoom().unwrap());
+        let fit = zoom(cx);
+        assert!(fit > 0.1 && fit <= 8., "{fit}");
+        assert!(dialog.read_with(cx, |d, _| d.is_sharp()));
+
+        // ⌘+ three times zooms the dialog, not the window, and draws sharp again.
+        let window_zoom = cx.update(|_, cx| crate::zoom::Zoom::percent(cx));
+        cx.simulate_keystrokes("cmd-= cmd-= cmd-=");
+        settle(cx);
+        assert!((zoom(cx) - fit * 1.25f32.powi(3)).abs() < 0.001);
+        assert_eq!(
+            cx.update(|_, cx| crate::zoom::Zoom::percent(cx)),
+            window_zoom
+        );
+        assert!(dialog.read_with(cx, |d, _| d.is_sharp()));
+
+        // ⌘0 fits again, and Esc closes the dialog.
+        cx.simulate_keystrokes("cmd-0");
+        assert_eq!(zoom(cx), fit);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(markdown.read_with(cx, |md, _| md.diagram_dialog().is_none()));
+    }
+
+    #[gpui::test]
     fn slash_menu_makes_a_todo_and_an_image(cx: &mut TestAppContext) {
         init(cx);
         let f = Fixture::new();

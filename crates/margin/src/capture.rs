@@ -16,7 +16,9 @@
 //! - `changed` waits until the active text editor's text changes (at most 3 minutes).
 //! - `mdtype:<text>` types into the rendered Markdown view as the keyboard does (`\n` is
 //!   Return); `mdcaret:<offset>` and `mdselect:<anchor>..<head>` place its caret by source
-//!   byte offset. `action:source` toggles Markdown source.
+//!   byte offset. `action:source` toggles Markdown source. `mdcode:<block>` presses a
+//!   diagram's Code button; `mdkey:escape` presses Esc in the view. `mdexpand:<block>` presses
+//!   Expand; `mdzoom:<percent>` and `mdpan:<dx>,<dy>` zoom and pan the expanded diagram.
 //! - `settings:<appearance|chat>` opens Settings at that section; `closesettings` closes it.
 //! - `set:<key>=<value>` changes a setting as the dialog does: `theme`, `chat_side`,
 //!   `text_size`, `accent`, `default_agent` or `default_model`.
@@ -546,7 +548,8 @@ async fn run(
                     }
                 }
             }
-            "mdtype" | "mdcaret" | "mdselect" => {
+            "mdtype" | "mdcaret" | "mdselect" | "mdcode" | "mdkey" | "mdexpand" | "mdzoom"
+            | "mdpan" => {
                 let arg = arg.to_string();
                 let verb = verb.to_string();
                 let view = view.clone();
@@ -561,6 +564,29 @@ async fn run(
                     let Some(markdown) = markdown else { return };
                     markdown.update(cx, |md, cx| match verb.as_str() {
                         "mdtype" => md.type_for_capture(&arg.replace("\\n", "\n"), window, cx),
+                        "mdcode" => md.toggle_diagram_code(arg.parse().unwrap_or(0), window, cx),
+                        "mdexpand" => md.expand_diagram(arg.parse().unwrap_or(0), window, cx),
+                        "mdzoom" | "mdpan" => {
+                            if let Some(dialog) = md.diagram_dialog().cloned() {
+                                let nums: Vec<f32> = arg
+                                    .split(',')
+                                    .filter_map(|n| n.trim().parse().ok())
+                                    .collect();
+                                dialog.update(cx, |d, cx| match (verb.as_str(), &nums[..]) {
+                                    ("mdzoom", [percent]) => d.set_zoom(percent / 100., cx),
+                                    ("mdpan", [dx, dy]) => d.pan(*dx, *dy, cx),
+                                    _ => {}
+                                });
+                            }
+                        }
+                        "mdkey" => {
+                            if arg == "escape" {
+                                window.dispatch_action(
+                                    Box::new(crate::editors::markdown::view::Escape),
+                                    cx,
+                                );
+                            }
+                        }
                         _ => {
                             let (a, b) = arg.split_once("..").unwrap_or((&arg, &arg));
                             let a = a.trim().parse().unwrap_or(0);
