@@ -168,7 +168,7 @@ impl Editor for PdfcraftEditor {
     }
 
     fn selection(&mut self, ctx: &egui::Context) -> Option<Selection> {
-        let selected = self.app.try_borrow().ok()?.host_selection()?;
+        let selected = self.app.try_borrow().ok()?.host_selection(ctx)?;
         let zoom = ctx.zoom_factor();
         Some(Selection {
             address: selected.address.to_string(),

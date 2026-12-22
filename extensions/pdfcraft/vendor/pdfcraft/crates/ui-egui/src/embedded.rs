@@ -239,8 +239,9 @@ impl PdfCraftApp {
     }
 
     /// What is selected: the comment with the handles, else the text selection, else pages picked
-    /// in the sidebar or the page grid.
-    pub fn host_selection(&self) -> Option<HostSelection> {
+    /// in the sidebar or the page grid. A page clicked in the Pages sidebar is the current page,
+    /// while the sidebar keeps the keyboard.
+    pub fn host_selection(&self, ctx: &egui::Context) -> Option<HostSelection> {
         let view = self.views.first()?;
         let doc = self.session.get(view.id)?;
         if let Some((page, index)) = view.session.comments.primary() {
@@ -249,7 +250,8 @@ impl PdfCraftApp {
         if let Some(selection) = text_selection(view) {
             return Some(selection);
         }
-        page_selection(view)
+        let sidebar = self.right() == Some(crate::RightPanel::Pages) && view.pages_focus_id.is_some_and(|id| ctx.memory(|m| m.has_focus(id)));
+        page_selection(view, sidebar)
     }
 }
 
@@ -311,8 +313,11 @@ fn text_selection(view: &crate::DocView) -> Option<HostSelection> {
 }
 
 /// Pages picked in the sidebar or the page grid: `Page 3`, `Pages 2, 3`.
-fn page_selection(view: &crate::DocView) -> Option<HostSelection> {
+fn page_selection(view: &crate::DocView, sidebar: bool) -> Option<HostSelection> {
     let mut pages = view.selected.items.clone();
+    if pages.is_empty() && sidebar {
+        pages.push(view.view.current);
+    }
     if pages.is_empty() {
         return None;
     }
