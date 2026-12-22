@@ -1,0 +1,330 @@
+//! Settings › Extensions with a window: updates, removing from Settings, and "Opens with".
+
+use super::*;
+use crate::extensions::InstallStatus;
+use crate::extensions::catalog::{self, Catalog};
+use crate::settings_view::Section;
+
+/// One catalog with the extensions of `parts`, each packed in its own folder. Archive URLs
+/// become absolute, so they still resolve.
+fn catalog_of(parts: Vec<Catalog>) -> Catalog {
+    let mut out = Catalog {
+        url: parts.first().map(|c| c.url.clone()).unwrap_or_default(),
+        ..Catalog::default()
+    };
+    for part in parts {
+        for mut entry in part.extensions.clone() {
+            for archive in entry.platforms.values_mut() {
+                archive.url = part.resolve(&archive.url);
+            }
+            out.extensions.push(entry);
+        }
+    }
+    out
+}
+
+/// Extension `id` at `version`, opening `selector`, packed in its own folder under `dir`.
+fn packed(dir: &Path, id: &str, version: &str, selector: &[&str]) -> Catalog {
+    let folder = dir.join(format!("{id}-{version}"));
+    std::fs::create_dir_all(&folder).unwrap();
+    catalog::packed_with_selector_for_tests(&folder, id, version, true, selector)
+}
+
+fn setup(cx: &mut TestAppContext, f: &Fixture) {
+    init(cx);
+    let home = f.home.clone();
+    cx.update(|cx| crate::settings::init(&home, cx));
+}
+
+fn dialog(
+    view: &Entity<MarginWindow>,
+    cx: &mut VisualTestContext,
+) -> Entity<crate::settings_view::SettingsDialog> {
+    view.update_in(cx, |this, window, cx| {
+        this.open_settings(Section::Extensions, window, cx)
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |this, _| this.settings_dialog())
+        .unwrap()
+}
+
+#[gpui::test]
+fn installed_extensions_come_first_then_the_catalog_then_built_ins(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    setup(cx, &f);
+    let installs = f.home.join("extensions");
+    let parts: Vec<Catalog> = [
+        ("deckcraft", "*.pptx"),
+        ("figcraft", "*.figcraft"),
+        ("gridcraft", "*.xlsx"),
+        ("pdfcraft", "*.pdf"),
+        ("wordcraft", "*.docx"),
+    ]
+    .iter()
+    .map(|(id, sel)| packed(f.dir.path(), id, "0.21.0", &[sel]))
+    .collect();
+    let catalog = catalog_of(parts);
+    for id in ["wordcraft", "figcraft"] {
+        let entry = catalog.get(id).unwrap().clone();
+        catalog::install(&catalog, &entry, &installs).unwrap();
+    }
+    cx.update(|cx| ExtensionHost::init_installed_for_tests(catalog, installs.clone(), cx));
+    let (view, cx, _tx) = open(cx, &f.home, Vec::new());
+    let _dialog = dialog(&view, cx);
+    let rows = cx.update(|_, cx| crate::settings_view::extension_rows(cx));
+    let summary: Vec<(String, bool)> = rows.iter().map(|r| (r.id.clone(), r.installed)).collect();
+    assert_eq!(
+        summary,
+        [
+            ("figcraft".to_string(), true),
+            ("wordcraft".to_string(), true),
+            ("deckcraft".to_string(), false),
+            ("gridcraft".to_string(), false),
+            ("pdfcraft".to_string(), false),
+        ]
+    );
+    // Installed rows show their size on disk, the others their download size, and each its
+    // file types.
+    assert!(rows.iter().all(|r| r.size.is_some_and(|s| s > 0)));
+    assert_eq!(rows[1].types, ["docx"]);
+    assert!(rows.iter().all(|r| r.update.is_none()));
+}
+
+#[gpui::test]
+fn an_update_replaces_the_version_and_the_tab_restarts_once_saved(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    setup(cx, &f);
+    let installs = f.home.join("extensions");
+    let old = packed(f.dir.path(), "gridcraft", "0.21.0", &["*.xlsx"]);
+    let entry = old.extensions[0].clone();
+    catalog::install(&old, &entry, &installs).unwrap();
+    cx.update(|cx| ExtensionHost::init_installed_for_tests(old, installs.clone(), cx));
+    let sheet = f.file("budget.xlsx", b"PK\x03\x04\0\0");
+    let (view, cx, _tx) = open(cx, &f.home, vec![sheet.clone()]);
+    assert_eq!(editor_kinds(&view, cx), ["extension"]);
+    let ext_view = view
+        .read_with(cx, |this, _| this.extension_view_at(0))
+        .unwrap();
+    let chat = view.read_with(cx, |this, _| this.tabs[0].chat.clone());
+    let exe = |cx: &mut VisualTestContext| {
+        ext_view.read_with(cx, |v, _| v.editor().executable.display().to_string())
+    };
+    assert!(exe(cx).contains("/0.21.0/"), "{}", exe(cx));
+
+    // The catalog publishes 0.21.1.
+    let new = packed(f.dir.path(), "gridcraft", "0.21.1", &["*.xlsx"]);
+    cx.update(|_, cx| ExtensionHost::set_catalog_for_tests(new, installs.clone(), cx));
+    let dialog = dialog(&view, cx);
+    let rows = cx.update(|_, cx| crate::settings_view::extension_rows(cx));
+    assert_eq!(rows[0].update.as_deref(), Some("0.21.1"));
+    assert_eq!(cx.update(|_, cx| ExtensionHost::updates(cx)).len(), 1);
+
+    // The tab has unsaved edits, so it keeps the old editor after the update.
+    ext_view.update(cx, |v, cx| v.set_dirty_for_tests(true, cx));
+    dialog.update(cx, |d, cx| d.update_all_extensions(cx));
+    cx.run_until_parked();
+    assert!(
+        installs
+            .join("gridcraft/0.21.1/margin-extension.json")
+            .is_file()
+    );
+    assert!(!installs.join("gridcraft/0.21.0").exists());
+    let installed = cx.update(|_, cx| ExtensionHost::installed(cx));
+    assert_eq!(installed.len(), 1);
+    assert_eq!(installed[0].version, "0.21.1");
+    assert!(cx.update(|_, cx| ExtensionHost::updates(cx)).is_empty());
+    assert!(exe(cx).contains("/0.21.0/"), "{}", exe(cx));
+
+    // Saved: the tab moves to 0.21.1 in the same view, with the same chat.
+    ext_view.update(cx, |v, cx| v.set_dirty_for_tests(false, cx));
+    cx.run_until_parked();
+    assert!(exe(cx).contains("/0.21.1/"), "{}", exe(cx));
+    let same = view.read_with(cx, |this, _| {
+        this.extension_view_at(0).is_some_and(|v| v == ext_view) && this.tabs[0].chat == chat
+    });
+    assert!(same);
+    assert!(std::fs::read(&sheet).is_ok_and(|b| b.starts_with(b"PK")));
+}
+
+#[gpui::test]
+fn a_failed_or_cancelled_update_keeps_the_installed_version(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    setup(cx, &f);
+    let installs = f.home.join("extensions");
+    let old = packed(f.dir.path(), "gridcraft", "0.21.0", &["*.xlsx"]);
+    let entry = old.extensions[0].clone();
+    catalog::install(&old, &entry, &installs).unwrap();
+    cx.update(|cx| ExtensionHost::init_installed_for_tests(old, installs.clone(), cx));
+    let mut new = packed(f.dir.path(), "gridcraft", "0.21.1", &["*.xlsx"]);
+    for archive in new.extensions[0].platforms.values_mut() {
+        archive.sha256 = "0".repeat(64);
+    }
+    cx.update(|cx| ExtensionHost::set_catalog_for_tests(new, installs.clone(), cx));
+    let (view, cx, _tx) = open(cx, &f.home, Vec::new());
+    let dialog = dialog(&view, cx);
+
+    dialog.update(cx, |d, cx| d.install_extension("gridcraft", cx));
+    cx.run_until_parked();
+    let status = cx.update(|_, cx| ExtensionHost::install_status("gridcraft", cx));
+    assert!(
+        matches!(&status, Some(InstallStatus::Failed(m)) if m.contains("checksum")),
+        "{status:?}"
+    );
+    let installed = cx.update(|_, cx| ExtensionHost::installed(cx));
+    assert_eq!(installed[0].version, "0.21.0");
+    assert!(installs.join("gridcraft/0.21.0").is_dir());
+    assert!(!installs.join("gridcraft/0.21.1").exists());
+    assert!(cx.update(|_, cx| ExtensionHost::has_extension("gridcraft", cx)));
+
+    // Cancelled before the download ran: nothing changes and no error shows.
+    dialog.update(cx, |d, cx| {
+        d.install_extension("gridcraft", cx);
+        d.cancel_extension_install("gridcraft", cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, cx| ExtensionHost::install_status("gridcraft", cx)),
+        None
+    );
+    assert_eq!(
+        cx.update(|_, cx| ExtensionHost::installed(cx))[0].version,
+        "0.21.0"
+    );
+}
+
+#[gpui::test]
+fn a_cancelled_install_leaves_nothing_installed(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    setup(cx, &f);
+    let installs = f.home.join("extensions");
+    let catalog = packed(f.dir.path(), "gridcraft", "0.21.0", &["*.xlsx"]);
+    cx.update(|cx| ExtensionHost::init_installed_for_tests(catalog, installs.clone(), cx));
+    let (view, cx, _tx) = open(cx, &f.home, Vec::new());
+    let dialog = dialog(&view, cx);
+    dialog.update(cx, |d, cx| d.install_extension("gridcraft", cx));
+    assert_eq!(
+        cx.update(|_, cx| ExtensionHost::install_status("gridcraft", cx)),
+        Some(InstallStatus::Installing)
+    );
+    assert!(
+        cx.update(|_, cx| ExtensionHost::install_progress("gridcraft", cx))
+            .is_some()
+    );
+    dialog.update(cx, |d, cx| d.cancel_extension_install("gridcraft", cx));
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| ExtensionHost::installed(cx)).is_empty());
+    assert_eq!(
+        cx.update(|_, cx| ExtensionHost::install_status("gridcraft", cx)),
+        None
+    );
+    assert!(!installs.join("gridcraft").exists());
+
+    // Install again, to the end.
+    dialog.update(cx, |d, cx| d.install_extension("gridcraft", cx));
+    cx.run_until_parked();
+    let status = cx.update(|_, cx| ExtensionHost::install_status("gridcraft", cx));
+    assert_eq!(status, None);
+    assert_eq!(cx.update(|_, cx| ExtensionHost::installed(cx)).len(), 1);
+    let rows = cx.update(|_, cx| crate::settings_view::extension_rows(cx));
+    assert!(rows[0].installed);
+}
+
+#[gpui::test]
+fn removing_an_extension_a_tab_uses_asks_first(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    setup(cx, &f);
+    let installs = f.home.join("extensions");
+    let catalog = packed(f.dir.path(), "gridcraft", "0.21.0", &["*.xlsx"]);
+    let entry = catalog.extensions[0].clone();
+    catalog::install(&catalog, &entry, &installs).unwrap();
+    cx.update(|cx| ExtensionHost::init_installed_for_tests(catalog, installs.clone(), cx));
+    let sheet = f.file("budget.xlsx", b"PK\x03\x04\0\0");
+    let (view, cx, _tx) = open(cx, &f.home, vec![sheet]);
+    assert_eq!(editor_kinds(&view, cx), ["extension"]);
+    let dialog = dialog(&view, cx);
+
+    dialog.update(cx, |d, cx| d.request_remove_extension("gridcraft", cx));
+    cx.run_until_parked();
+    let prompt = dialog.read_with(cx, |d, _| d.remove_prompt().cloned());
+    assert_eq!(
+        prompt.map(|p| (p.id, p.tabs)),
+        Some(("gridcraft".to_string(), vec!["budget.xlsx".to_string()]))
+    );
+    assert!(installs.join("gridcraft").exists());
+
+    dialog.update(cx, |d, cx| d.confirm_remove(cx));
+    cx.run_until_parked();
+    assert!(dialog.read_with(cx, |d, _| d.remove_prompt().is_none()));
+    assert!(!installs.join("gridcraft").exists());
+    assert_eq!(editor_kinds(&view, cx), ["install gridcraft"]);
+    let rows = cx.update(|_, cx| crate::settings_view::extension_rows(cx));
+    assert!(!rows[0].installed);
+}
+
+#[gpui::test]
+fn opens_with_chooses_the_editor_for_new_tabs(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    setup(cx, &f);
+    let installs = f.home.join("extensions");
+    let catalog = catalog_of(vec![
+        packed(f.dir.path(), "wordcraft", "0.21.0", &["*.docx", "*.rtf"]),
+        packed(f.dir.path(), "rtfpad", "1.0.0", &["*.rtf"]),
+    ]);
+    for id in ["wordcraft", "rtfpad"] {
+        let entry = catalog.get(id).unwrap().clone();
+        catalog::install(&catalog, &entry, &installs).unwrap();
+    }
+    cx.update(|cx| ExtensionHost::init_installed_for_tests(catalog, installs.clone(), cx));
+    let letter = f.file("letter.rtf", b"{\\rtf1 Hi}");
+    let note = f.file("note.rtf", b"{\\rtf1 Yo}");
+    let (view, cx, _tx) = open(cx, &f.home, vec![letter]);
+    let editor_id = |ix: usize, cx: &mut VisualTestContext| {
+        view.read_with(cx, |this, cx| {
+            this.extension_view_at(ix)
+                .map(|v| v.read(cx).editor().id.clone())
+        })
+    };
+    let rtf = cx.update(|_, cx| {
+        crate::settings_view::opens_with_rows(cx)
+            .into_iter()
+            .find(|r| r.ext == "rtf")
+    });
+    let rtf = rtf.unwrap();
+    let mut choices: Vec<String> = rtf.choices.iter().map(|c| c.editor.clone()).collect();
+    choices.sort();
+    assert_eq!(choices, ["rtfpad.sheet", "wordcraft.sheet"]);
+    assert_eq!(rtf.current, editor_id(0, cx).unwrap());
+
+    // Choose the other one: new tabs open in it, and the choice is in settings.json.
+    let other = if rtf.current == "wordcraft.sheet" {
+        "rtfpad.sheet"
+    } else {
+        "wordcraft.sheet"
+    };
+    let dialog = dialog(&view, cx);
+    dialog.update(cx, |d, cx| d.set_opens_with("rtf", other, cx));
+    cx.run_until_parked();
+    view.update_in(cx, |this, window, cx| this.open_path(&note, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(editor_id(1, cx).as_deref(), Some(other));
+    let saved = std::fs::read_to_string(f.home.join("settings.json")).unwrap();
+    assert!(
+        saved.contains("opens_with") && saved.contains(other),
+        "{saved}"
+    );
+    let current = cx.update(|_, cx| {
+        crate::settings_view::opens_with_rows(cx)
+            .into_iter()
+            .find(|r| r.ext == "rtf")
+            .map(|r| r.current)
+    });
+    assert_eq!(current.as_deref(), Some(other));
+    // .docx has one editor, so it has no row.
+    let docx = cx.update(|_, cx| {
+        crate::settings_view::opens_with_rows(cx)
+            .into_iter()
+            .any(|r| r.ext == "docx")
+    });
+    assert!(!docx);
+}

@@ -402,6 +402,9 @@ impl MarginWindow {
             window,
             |this, _, event: &SettingsDialogEvent, window, cx| match event {
                 SettingsDialogEvent::Close => this.close_settings(window, cx),
+                SettingsDialogEvent::RemoveExtension { id, confirmed } => {
+                    this.remove_extension_from_settings(id, *confirmed, window, cx)
+                }
             },
         ));
         dialog.read(cx).focus_handle(cx).focus(window, cx);
@@ -563,7 +566,23 @@ impl MarginWindow {
     /// next for an image, video or audio file, then a catalog extension that opens the file, then
     /// the plain text and no-editor fallbacks.
     fn resolve(&self, path: &Path, head: Option<&[u8]>, cx: &App) -> EditorSpec {
-        if let Some(spec) = self.registry.resolve_claimed(path, head) {
+        // The person's "Opens with" choice for the type, from Settings › Extensions.
+        let prefer = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .and_then(|ext| crate::settings::get(cx).opens_with(ext).map(str::to_string));
+        if prefer.as_deref() == Some("preview")
+            && let Some(kind) = head.and_then(|head| media_kind(path, head))
+        {
+            return EditorSpec {
+                id: "preview".into(),
+                kind: EditorKind::Preview(kind),
+            };
+        }
+        if let Some(spec) = self
+            .registry
+            .resolve_preferred(path, head, prefer.as_deref())
+        {
             return spec;
         }
         if let Some(kind) = head.and_then(|head| media_kind(path, head)) {
@@ -702,6 +721,7 @@ impl MarginWindow {
                 ChatPanelEvent::TurnEnded => {
                     // Disk changes were left to the chat while the turn ran.
                     this.check_disk_stamps(&[id], window, cx);
+                    this.restart_outdated_tabs(window, cx);
                 }
                 ChatPanelEvent::OpenPath(path) => {
                     this.open_paths(vec![path.clone()], window, cx);
@@ -1310,7 +1330,8 @@ impl MarginWindow {
     ) {
         match event {
             ExtensionViewEvent::Save(result) => {
-                self.write_extension_save(id, result.clone(), window, cx)
+                self.write_extension_save(id, result.clone(), window, cx);
+                self.restart_outdated_tabs(window, cx);
             }
             ExtensionViewEvent::StatusChanged => {
                 // Saves waiting on an editor that stopped or restarted get no answer.
@@ -1324,9 +1345,13 @@ impl MarginWindow {
                 }
                 cx.notify();
             }
-            ExtensionViewEvent::DirtyChanged(_) | ExtensionViewEvent::SelectionChanged => {
+            ExtensionViewEvent::DirtyChanged(dirty) => {
+                if !dirty {
+                    self.restart_outdated_tabs(window, cx);
+                }
                 cx.notify()
             }
+            ExtensionViewEvent::SelectionChanged => cx.notify(),
             ExtensionViewEvent::PresentChanged(on) => self.set_presenting(id, *on, window, cx),
         }
     }
@@ -3037,6 +3062,8 @@ mod tests {
 
     use super::*;
     use crate::editors::TextDocument;
+
+    mod settings_extensions;
 
     struct Fixture {
         dir: tempfile::TempDir,
