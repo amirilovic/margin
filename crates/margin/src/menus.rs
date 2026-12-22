@@ -73,6 +73,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         // Margin's own, window-wide.
         KeyBinding::new("cmd-,", OpenSettings, None),
+        KeyBinding::new("alt-cmd-b", ToggleChat, None),
         KeyBinding::new("cmd-h", HideMargin, None),
         KeyBinding::new("alt-cmd-h", HideOthers, None),
         KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),

@@ -1835,6 +1835,46 @@ impl MarginWindow {
             .child(crate::chat::clock_icon(t.text_2, 14.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_history(cx)));
+        let chat_shown = !self.chat_hidden;
+        let chat_icon = match crate::settings::get(cx).chat_side {
+            ChatSide::Left => crate::assets::PANEL_LEFT,
+            ChatSide::Right => crate::assets::PANEL_RIGHT,
+        };
+        let chat_button = div()
+            .id("chat-button")
+            .size(px(26.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .cursor_pointer()
+            .when(chat_shown, |this| this.bg(fill_strong))
+            .hover(move |s| s.bg(fill_strong))
+            .child(
+                gpui::svg()
+                    .path(chat_icon)
+                    .size(px(15.))
+                    .text_color(t.text_2),
+            )
+            .tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(if chat_shown {
+                    "Hide Chat"
+                } else {
+                    "Show Chat"
+                })
+                .key_binding(
+                    gpui_component::kbd::Kbd::new(
+                        gpui::Keystroke::parse("alt-cmd-b").unwrap_or_default(),
+                    )
+                    .into(),
+                )
+                .build(window, cx)
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.chat_hidden = !this.chat_hidden;
+                cx.notify();
+            }));
         let markdown_switch = self
             .active_markdown_mode(cx)
             .map(|mode| self.render_markdown_switch(mode, &t, cx));
@@ -1863,7 +1903,8 @@ impl MarginWindow {
                     .gap(px(6.))
                     .children(self.render_zoom_indicator(&t, cx))
                     .children(markdown_switch)
-                    .child(history_button),
+                    .child(history_button)
+                    .child(chat_button),
             )
             .into_any_element()
     }
