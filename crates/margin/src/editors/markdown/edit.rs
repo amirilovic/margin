@@ -875,7 +875,11 @@ pub fn format(
     let range = if range.is_empty() {
         word_at(&f.text, range.start)
     } else {
-        range
+        // Signs must touch the text: spaces at either end stay outside.
+        let text = &f.text[range.clone()];
+        let start = range.start + (text.len() - text.trim_start().len());
+        let end = range.end - (text.len() - text.trim_end().len());
+        if start < end { start..end } else { range }
     };
     if let Some(wrap) = f.wrap_around(kind, &range) {
         let inner = f.source_for(wrap.display.clone());
@@ -1307,6 +1311,15 @@ mod tests {
         let doc = Doc::parse(src);
         let plain = format(&doc, spot, 4..9, WrapKind::Bold, "").map(|e| e.apply(src));
         assert_eq!(plain.as_deref(), Some("say hello now\n"));
+        let spaced = format(
+            &Doc::parse("say hello now\n"),
+            spot,
+            3..10,
+            WrapKind::Italic,
+            "",
+        )
+        .map(|e| e.apply("say hello now\n"));
+        assert_eq!(spaced.as_deref(), Some("say *hello* now\n"));
         let link = format(
             &Doc::parse("go here\n"),
             spot,

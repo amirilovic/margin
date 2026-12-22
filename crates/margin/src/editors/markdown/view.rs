@@ -357,7 +357,7 @@ impl MarkdownView {
     }
 
     /// The text changed under the view: an edit here, an undo, the agent, a reload.
-    fn sync_from_state(&mut self, cx: &mut Context<Self>) {
+    pub fn sync_from_state(&mut self, cx: &mut Context<Self>) {
         let text = self.state.read(cx).text().to_string();
         if text != self.doc.src {
             self.reparse(text);
@@ -1210,6 +1210,25 @@ impl MarkdownView {
         } else {
             text
         };
+        // Several lines pasted at the edge of a block with text become blocks of their own.
+        let nl = self.doc.nl;
+        let text = match self.caret() {
+            Some(caret) if text.contains('\n') && self.selection().is_empty() => {
+                let block = self.doc.blocks.get(caret.spot.block);
+                let field = self.doc.field(caret.spot);
+                let text_block = block.is_some_and(|b| b.is_text() && b.kind != Kind::Empty);
+                match field {
+                    Some(f) if text_block && !f.text.is_empty() && caret.at == f.text.len() => {
+                        format!("{nl}{nl}{}", text.trim_end_matches(['\n', '\r']))
+                    }
+                    Some(f) if text_block && !f.text.is_empty() && caret.at == 0 => {
+                        format!("{}{nl}{nl}", text.trim_end_matches(['\n', '\r']))
+                    }
+                    _ => text,
+                }
+            }
+            _ => text,
+        };
         self.end_typing(cx);
         self.type_text(&text, window, cx);
         self.end_typing(cx);
@@ -1227,7 +1246,7 @@ impl MarkdownView {
         }
         self.sync_from_state(cx);
         // Right after an inline conversion, ⌘Z shows the typed signs: the opening signs are
-        // escaped and the closing character goes back in.
+        // escaped, so the closing ones match nothing, and the closing character goes back in.
         if let Some(conversion) = conversion
             && self.doc.src.len() >= conversion.caret - conversion.closer.len()
         {
@@ -1248,10 +1267,10 @@ impl MarkdownView {
                     },
                     edit::Change {
                         range: at..at,
-                        text: format!("\\{}", conversion.closer),
+                        text: conversion.closer.clone(),
                     },
                 ],
-                caret: at + added + 1 + conversion.closer.len(),
+                caret: at + added + conversion.closer.len(),
                 select_back: 0,
             };
             self.apply(edit, window, cx);

@@ -189,6 +189,10 @@ impl TextEditor {
             state.set_scroll_offset(scroll, cx);
         });
         self.saved = text;
+        // Setting the value is silent; the rendered view reads the new text now.
+        if let Some(view) = &self.markdown {
+            view.update(cx, |view, cx| view.sync_from_state(cx));
+        }
         self.refresh_dirty(cx);
     }
 

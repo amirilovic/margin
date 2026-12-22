@@ -3528,6 +3528,78 @@ mod tests {
     }
 
     #[gpui::test]
+    fn markdown_opens_rendered_and_edits_in_place(cx: &mut TestAppContext) {
+        use gpui_component::input;
+        init(cx);
+        let f = Fixture::new();
+        let md = f.file("notes.md", b"# Notes\n\nFirst.\n");
+        let (view, cx, _tx) = open(cx, &f.home, vec![md.clone()]);
+        let editor = view
+            .read_with(cx, |this, _| this.active_text_editor())
+            .unwrap();
+        assert_eq!(
+            editor.read_with(cx, |e, _| e.markdown_mode()),
+            Some(MarkdownMode::Rendered)
+        );
+        let markdown = editor
+            .read_with(cx, |e, _| e.markdown_view().cloned())
+            .unwrap();
+        let text = |cx: &mut VisualTestContext| editor.read_with(cx, |e, cx| e.text(cx));
+
+        // `### ` at the start of an empty paragraph makes a heading.
+        let end = text(cx).len();
+        cx.update(|window, cx| {
+            markdown.update(cx, |md, cx| {
+                md.select_source(end, end, window, cx);
+                md.type_for_capture("### Plan", window, cx);
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(text(cx), "# Notes\n\nFirst.\n\n### Plan");
+        let kinds: Vec<_> = markdown.read_with(cx, |md, _| {
+            md.doc().blocks.iter().map(|b| b.kind.clone()).collect()
+        });
+        assert_eq!(kinds[2], crate::editors::markdown::doc::Kind::Heading(3));
+
+        // ⌘Z takes back the typed word, then the sign's space.
+        dispatch(input::Undo, cx);
+        assert_eq!(text(cx), "# Notes\n\nFirst.\n\n### ");
+        dispatch(input::Undo, cx);
+        assert_eq!(text(cx), "# Notes\n\nFirst.\n\n###");
+
+        // Copy gives Markdown and Paste of Markdown gives blocks.
+        dispatch(input::SelectAll, cx);
+        dispatch(crate::menus::Copy, cx);
+        dispatch(input::MoveToEnd, cx);
+        dispatch(input::Paste, cx);
+        let pasted = text(cx);
+        assert_eq!(pasted.matches("# Notes").count(), 2, "{pasted:?}");
+        let headings = markdown.read_with(cx, |md, _| {
+            md.doc()
+                .blocks
+                .iter()
+                .filter(|b| b.kind == crate::editors::markdown::doc::Kind::Heading(1))
+                .count()
+        });
+        assert_eq!(headings, 2);
+
+        // ⌥⌘U shows the source, and the choice is remembered for the file.
+        assert!(available(&ToggleMarkdownSource, cx));
+        dispatch(ToggleMarkdownSource, cx);
+        assert_eq!(
+            editor.read_with(cx, |e, _| e.markdown_mode()),
+            Some(MarkdownMode::Source)
+        );
+        assert_eq!(Session::load(&f.home).markdown_source, vec![md.clone()]);
+        dispatch(ToggleMarkdownSource, cx);
+        assert_eq!(
+            editor.read_with(cx, |e, _| e.markdown_mode()),
+            Some(MarkdownMode::Rendered)
+        );
+        assert!(Session::load(&f.home).markdown_source.is_empty());
+    }
+
+    #[gpui::test]
     fn the_menu_bar_has_the_standard_menus_items_and_shortcuts(cx: &mut TestAppContext) {
         use crate::menus::{self, MenuState};
         init(cx);
