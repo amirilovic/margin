@@ -3858,6 +3858,57 @@ mod tests {
     }
 
     #[gpui::test]
+    fn mermaid_diagram_expands_into_a_dialog_with_zoom(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        let er = include_str!("editors/markdown/fixtures/mermaid-er.mmd");
+        let md = f.file(
+            "model.md",
+            format!("Intro.\n\n```mermaid\n{er}```\n").as_bytes(),
+        );
+        let (view, cx, _tx) = open(cx, &f.home, vec![md]);
+        let markdown = view
+            .read_with(cx, |this, _| this.active_text_editor())
+            .and_then(|e| e.read_with(cx, |e, _| e.markdown_view().cloned()))
+            .unwrap();
+        let settle = |cx: &mut VisualTestContext| {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(600));
+            cx.run_until_parked();
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        };
+        settle(cx);
+        cx.update(|window, cx| markdown.update(cx, |md, cx| md.expand_diagram(1, window, cx)));
+        settle(cx);
+        let dialog = markdown
+            .read_with(cx, |md, _| md.diagram_dialog().cloned())
+            .unwrap();
+        let zoom = |cx: &mut VisualTestContext| dialog.read_with(cx, |d, _| d.zoom().unwrap());
+        let fit = zoom(cx);
+        assert!(fit > 0.1 && fit <= 8., "{fit}");
+        assert!(dialog.read_with(cx, |d, _| d.is_sharp()));
+
+        // ⌘+ three times zooms the dialog, not the window, and draws sharp again.
+        let window_zoom = cx.update(|_, cx| crate::zoom::Zoom::percent(cx));
+        cx.simulate_keystrokes("cmd-= cmd-= cmd-=");
+        settle(cx);
+        assert!((zoom(cx) - fit * 1.25f32.powi(3)).abs() < 0.001);
+        assert_eq!(
+            cx.update(|_, cx| crate::zoom::Zoom::percent(cx)),
+            window_zoom
+        );
+        assert!(dialog.read_with(cx, |d, _| d.is_sharp()));
+
+        // ⌘0 fits again, and Esc closes the dialog.
+        cx.simulate_keystrokes("cmd-0");
+        assert_eq!(zoom(cx), fit);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(markdown.read_with(cx, |md, _| md.diagram_dialog().is_none()));
+    }
+
+    #[gpui::test]
     fn slash_menu_makes_a_todo_and_an_image(cx: &mut TestAppContext) {
         init(cx);
         let f = Fixture::new();

@@ -26,6 +26,7 @@ use gpui_component::input::{self, EditorState, InputEvent, InputState};
 use gpui_component::{Rope, Sizable as _};
 
 use super::diagram;
+use super::diagram_dialog::{DiagramDialog, DiagramDialogEvent};
 use super::doc::{Align, Block, Doc, Field, Kind, Spot, Style, WrapKind};
 use super::edit::{self, Action, Caret, Edit, NewBlock};
 use super::field_text::{FieldColors, FieldText, Painted};
@@ -271,6 +272,10 @@ pub struct MarkdownView {
     diagram_wait: Option<(diagram::Key, Task<()>)>,
     /// The list's width at the last layout, which diagrams scale down to.
     list_width: Pixels,
+    /// An expanded diagram, over the window.
+    dialog: Option<(Entity<DiagramDialog>, Subscription)>,
+    /// Expand was pressed before the diagram's first drawing came; it opens then.
+    expand_pending: Option<usize>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -329,6 +334,8 @@ impl MarkdownView {
             diagram_last: HashMap::new(),
             diagram_wait: None,
             list_width: px(0.),
+            dialog: None,
+            expand_pending: None,
             _subscriptions: subscriptions,
         }
     }
@@ -1399,6 +1406,7 @@ impl MarkdownView {
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.expand_pending = None;
         window.focus(&self.focus, cx);
         self.end_typing(cx);
         self.slash = None;
@@ -2388,6 +2396,74 @@ impl MarkdownView {
         );
     }
 
+    /// The expanded diagram's dialog.
+    pub fn diagram_dialog(&self) -> Option<&Entity<DiagramDialog>> {
+        self.dialog.as_ref().map(|(d, _)| d)
+    }
+
+    /// Expand: opens diagram `ix` in a large dialog with zoom and pan.
+    pub fn expand_diagram(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let drawing = match self.diagram_result(ix, cx) {
+            Some(diagram::Outcome::Drawn(d)) => Some(d),
+            _ => self.diagram_last.get(&ix).cloned(),
+        };
+        let Some(drawing) = drawing else {
+            self.expand_pending = Some(ix);
+            return;
+        };
+        self.expand_pending = None;
+        let title = self
+            .doc
+            .blocks
+            .get(ix)
+            .and_then(|b| b.code_field())
+            .and_then(|f| diagram::diagram_type(&f.text))
+            .map(diagram_title)
+            .unwrap_or("Diagram");
+        let dialog = cx.new(|cx| DiagramDialog::new(ix, drawing, title, cx));
+        let subscription = cx.subscribe_in(
+            &dialog,
+            window,
+            |this: &mut Self, _, event: &DiagramDialogEvent, window, cx| match event {
+                DiagramDialogEvent::Close => {
+                    this.dialog = None;
+                    window.focus(&this.focus, cx);
+                    cx.notify();
+                }
+            },
+        );
+        window.focus(&dialog.focus_handle(cx), cx);
+        self.dialog = Some((dialog, subscription));
+        cx.notify();
+    }
+
+    /// Gives the open dialog the drawing for its block's current source and theme.
+    fn refresh_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some((dialog, _)) = &self.dialog else {
+            return;
+        };
+        let dialog = dialog.clone();
+        let ix = dialog.read(cx).block;
+        let Some(code) = self
+            .doc
+            .blocks
+            .get(ix)
+            .and_then(|b| b.code_field())
+            .map(|f| f.text.clone())
+        else {
+            return;
+        };
+        let t = theme::tokens(cx).clone();
+        let theme = diagram::DiagramTheme::from_tokens(&t, code_surface(&t));
+        let key = diagram::Key {
+            source: code,
+            theme: theme.key(),
+        };
+        if let Some(diagram::Outcome::Drawn(d)) = self.diagram_outcome(key, theme, false, cx) {
+            dialog.update(cx, |dialog, cx| dialog.set_diagram(d, cx));
+        }
+    }
+
     /// The diagram block whose code shows below it.
     pub fn open_diagram_block(&self) -> Option<usize> {
         self.diagram_open
@@ -2426,7 +2502,7 @@ impl MarkdownView {
         cx: &mut Context<Self>,
     ) {
         if event.click_count >= 2 {
-            self.open_diagram(ix, window, cx);
+            self.expand_diagram(ix, window, cx);
             return;
         }
         window.focus(&self.focus, cx);
@@ -2661,6 +2737,25 @@ impl MarkdownView {
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.toggle_diagram_code(ix, window, cx);
             }));
+        let expand_button = div()
+            .id(("md-diagram-expand", ix))
+            .px(px(6.))
+            .h(px(18.))
+            .flex()
+            .items_center()
+            .rounded(px(4.))
+            .text_color(t.text_2)
+            .cursor_pointer()
+            .hover(move |s| s.bg(fill))
+            .child("Expand")
+            .tooltip(|window, cx| {
+                gpui_component::tooltip::Tooltip::new("Open the diagram large, to zoom and pan")
+                    .build(window, cx)
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.expand_diagram(ix, window, cx);
+            }));
         let header = div()
             .absolute()
             .top(px(6.))
@@ -2672,7 +2767,8 @@ impl MarkdownView {
             .line_height(px(14.))
             .text_color(t.text_3)
             .child(label)
-            .child(code_button);
+            .child(code_button)
+            .child(expand_button);
 
         let source = open.then(|| {
             let mono = font(t.mono_font.clone());
@@ -2704,6 +2800,25 @@ impl MarkdownView {
             .children(source)
             .child(header)
             .into_any_element()
+    }
+}
+
+/// The dialog title for a diagram type keyword.
+fn diagram_title(kind: &str) -> &'static str {
+    match kind {
+        "flowchart" | "flowchart-v2" | "graph" => "Flowchart",
+        "sequenceDiagram" => "Sequence diagram",
+        "classDiagram" | "classDiagram-v2" => "Class diagram",
+        "stateDiagram" | "stateDiagram-v2" => "State diagram",
+        "erDiagram" => "Entity relationship diagram",
+        "gantt" => "Gantt chart",
+        "pie" => "Pie chart",
+        "mindmap" => "Mind map",
+        "xychart" | "xychart-beta" => "Chart",
+        "block" | "block-beta" => "Block diagram",
+        "architecture" | "architecture-beta" => "Architecture diagram",
+        k if k.starts_with("C4") => "C4 diagram",
+        _ => "Diagram",
     }
 }
 
@@ -2888,7 +3003,7 @@ impl Focusable for MarkdownView {
 }
 
 impl Render for MarkdownView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::tokens(cx).clone();
         let entity = cx.entity();
         let focus = self.focus.clone();
@@ -2898,6 +3013,18 @@ impl Render for MarkdownView {
         self.painted.borrow_mut().clear();
         let first_frame = self.created.take();
         self.list_width = self.list.viewport_bounds().size.width;
+        if let Some(ix) = self.expand_pending
+            && matches!(
+                self.diagram_result(ix, cx),
+                Some(diagram::Outcome::Drawn(_))
+            )
+        {
+            self.expand_diagram(ix, window, cx);
+        }
+        self.refresh_dialog(cx);
+        let dialog = self.dialog.as_ref().map(|(d, _)| {
+            deferred(anchored().position(point(px(0.), px(0.))).child(d.clone())).with_priority(3)
+        });
         if self.list.item_count() != self.doc.blocks.len() {
             self.list.reset(self.doc.blocks.len());
         }
@@ -3093,6 +3220,7 @@ impl Render for MarkdownView {
             )
             .children(bar)
             .children(slash)
+            .children(dialog)
     }
 }
 

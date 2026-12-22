@@ -219,10 +219,68 @@ fn hex(c: Rgba) -> String {
 /// A diagram ready to draw.
 #[derive(Clone)]
 pub struct Diagram {
+    /// The whole diagram, rasterized at twice its own size.
     pub image: Arc<RenderImage>,
     /// The diagram's own size in logical pixels.
     pub width: f32,
     pub height: f32,
+    /// The SVG, to draw a part of it again at another size.
+    pub markup: Arc<str>,
+    /// The root's `viewBox`: x, y, width, height.
+    view_box: [f32; 4],
+}
+
+impl Diagram {
+    /// The SVG for the part of the diagram in `rect`, given in the diagram's own logical
+    /// pixels, drawn `size` logical pixels big. Text stays text, so it is sharp at any zoom.
+    pub fn crop(&self, rect: [f32; 4], size: (f32, f32)) -> Option<String> {
+        let [vx, vy, vw, vh] = self.view_box;
+        let (sx, sy) = (vw / self.width, vh / self.height);
+        let view = [
+            vx + rect[0] * sx,
+            vy + rect[1] * sy,
+            rect[2] * sx,
+            rect[3] * sy,
+        ];
+        with_root(&self.markup, view, size)
+    }
+}
+
+/// `markup` with its root `<svg>` showing `view` at `size`.
+fn with_root(markup: &str, view: [f32; 4], size: (f32, f32)) -> Option<String> {
+    let start = markup.find("<svg")?;
+    let end = start + markup[start..].find('>')?;
+    let head = &markup[start + 4..end];
+    let self_closing = head.ends_with('/');
+    let mut root = String::from("<svg");
+    let mut rest = head.trim_end_matches('/');
+    // Keep every attribute but the size, the view and the style that caps the width.
+    while let Some(eq) = rest.find('=') {
+        let name = rest[..eq].trim();
+        let after = rest[eq + 1..].trim_start();
+        let quote = after.chars().next()?;
+        if quote != '"' && quote != '\'' {
+            return None;
+        }
+        let close = after[1..].find(quote)? + 1;
+        let value = &after[1..close];
+        if !matches!(name, "width" | "height" | "viewBox" | "style") {
+            root.push_str(&format!(" {name}={quote}{value}{quote}"));
+        }
+        rest = &after[close + 1..];
+    }
+    let [x, y, w, h] = view;
+    root.push_str(&format!(
+        " width=\"{}\" height=\"{}\" viewBox=\"{x} {y} {w} {h}\"",
+        size.0, size.1
+    ));
+    root.push_str(if self_closing { "/>" } else { ">" });
+    Some(format!("{}{root}{}", &markup[..start], &markup[end + 1..]))
+}
+
+/// Draws `markup` at its own size, at twice the pixels for Retina. Runs off the main thread.
+pub fn rasterize_markup(markup: &str, svg: &SvgRenderer) -> Option<Arc<RenderImage>> {
+    svg.render_single_frame(markup.as_bytes(), 1.).ok()
 }
 
 /// What rendering a diagram gave.
@@ -236,6 +294,9 @@ pub enum Outcome {
     /// Rendering took longer than [`DEADLINE`].
     TooSlow,
 }
+
+/// A measured line: text, font family, size in 64ths of a pixel, weight and style.
+type MeasureKey = (String, String, u32, String, String);
 
 /// Renders `source` to SVG with Margin's theme. Text is measured by `measure`, or by merman's
 /// own metrics without it (tests).
@@ -254,8 +315,7 @@ pub fn render_svg(
     let selection = ThemeSelection::document(document, Some(theme.appearance()))?;
     let mut builder = Renderer::builder().with_native_theme(selection);
     if let Some(svg) = measure {
-        let memo: Mutex<HashMap<(String, String, u32, String, String), Option<f64>>> =
-            Mutex::default();
+        let memo: Mutex<HashMap<MeasureKey, Option<f64>>> = Mutex::default();
         builder = builder.with_line_width_measurer(move |text, style| {
             let family = style.font_family.clone().unwrap_or_default();
             let weight = style.font_weight.clone().unwrap_or_else(|| "normal".into());
@@ -336,6 +396,8 @@ fn rasterize(markup: &str, svg: &SvgRenderer) -> Outcome {
             image,
             width,
             height,
+            view_box: view_box(markup).unwrap_or([0., 0., width, height]),
+            markup: markup.into(),
         }),
         Err(e) => Outcome::Error(format!("The diagram could not be drawn: {e}")),
     }
@@ -366,6 +428,23 @@ fn svg_size(markup: &str) -> Option<(f32, f32)> {
         .collect();
     match view[..] {
         [_, _, w, h] if valid(w, h) => Some((w, h)),
+        _ => None,
+    }
+}
+
+/// The root's `viewBox`.
+fn view_box(markup: &str) -> Option<[f32; 4]> {
+    let head = &markup[markup.find("<svg")?..];
+    let head = &head[..head.find('>')?];
+    let start = head.find(" viewBox=\"")? + " viewBox=\"".len();
+    let value = &head[start..start + head[start..].find('"')?];
+    let parts: Vec<f32> = value
+        .split([' ', ','])
+        .filter(|p| !p.is_empty())
+        .filter_map(|p| p.parse().ok())
+        .collect();
+    match parts[..] {
+        [x, y, w, h] if w > 0. && h > 0. => Some([x, y, w, h]),
         _ => None,
     }
 }
@@ -447,6 +526,10 @@ impl<V> Cache<V> {
         self.slots.len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
     fn trim(&mut self) {
         while self.slots.len() > self.cap {
             let Some(old) = self.order.pop_front() else {
@@ -458,6 +541,7 @@ impl<V> Cache<V> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 
@@ -630,7 +714,7 @@ mod tests {
                 let size = d.image.size(0);
                 let (w, h) = (size.width.0 as u32, size.height.0 as u32);
                 let mut rgba = d.image.as_bytes(0).unwrap_or_default().to_vec();
-                for px in rgba.chunks_exact_mut(4) {
+                for px in rgba.as_chunks_mut::<4>().0 {
                     px.swap(0, 2);
                 }
                 let path = out.join(format!(
@@ -648,6 +732,20 @@ mod tests {
                     .unwrap();
             }
         }
+    }
+
+    #[test]
+    fn crop_shows_a_part_at_a_new_size() {
+        let markup = r#"<svg xmlns="http://www.w3.org/2000/svg" id="m" viewBox="-8 -8 200 100" width="200" height="100" style="max-width:200px"><rect x="0" y="0" width="10" height="10"/></svg>"#;
+        let vb = view_box(markup).unwrap_or_default();
+        assert_eq!(vb, [-8., -8., 200., 100.]);
+        // The diagram's logical pixels are its viewBox units here.
+        let view = [vb[0] + 50., vb[1] + 25., 100., 50.];
+        let crop = with_root(markup, view, (400., 200.)).unwrap_or_default();
+        assert_eq!(
+            crop,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" id="m" width="400" height="200" viewBox="42 17 100 50"><rect x="0" y="0" width="10" height="10"/></svg>"#
+        );
     }
 
     #[test]
