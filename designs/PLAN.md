@@ -48,6 +48,7 @@ This file is the source of truth for the first implementation round. Read it wit
 | T19 Add and remove rows and columns in Markdown tables | `app/md-tables` | 2 | now, alongside T17 |
 | T20 Start screen with recent files, and a chat that points to agent settings | `app/start-screen` | 5 | now |
 | T21 Settings › Extensions: install, update and remove extensions | `app/settings-extensions` | 5 | now |
+| T22 New files open at once, untitled, and ask where to save on the first save | `app/untitled` | 2 | now |
 
 Each task works in its own git worktree on its branch, commits there and reports to the coordinator. The coordinator reviews and merges into `main`. There is no remote.
 
@@ -770,3 +771,36 @@ Acceptance scenarios:
 - Given WordCraft and a future second editor for `.rtf`, then Opens with lets the person pick, and new `.rtf` tabs open in the chosen one.
 
 Evidence: offscreen captures in light and dark of the section with installed, not installed and update rows, a row installing with progress, and the remove prompt; tests for version comparison, update replacing the version folder, and the Opens with setting. Test against a local catalog folder (`CATALOG_DIR` with `scripts/package-extensions.sh --no-build`, or a fixture catalog), never the person's own install.
+
+---
+
+## T22 New files open at once, untitled, and ask where to save on the first save (step 2)
+
+Goal: choosing a type in the ⌘N menu opens a new untitled tab straight away, as TextEdit and Pages do. The Save panel shows only when the person saves it the first time (⌘S, ⌘⇧S, or closing it with changes).
+
+What exists: `choose_new_file_type` in `crates/margin/src/workspace/new_file.rs` shows the Save panel first, then `create_file` writes the type's starting bytes (`NewFileType::initial_bytes`: an extension's template, or text such as the web page skeleton) and opens the file. Only plain Markdown has a true untitled tab (`new_markdown_file`, `Tab::path` is `None`, `untitled_name`), and `save_tab` around `prompt_for_new_path` in `workspace.rs` asks where to save it. Extension editors and the HTML and media editors need a real file: `ExtensionView::new` takes a path. `follow_moved_file` lets a tab and its chat follow a file that moved. Unsaved tabs are copied to `<support>/recovery` on quit.
+
+Scope:
+
+1. Every type in the ⌘N menu opens at once in a tab named `Untitled.<ext>`, `Untitled 2.<ext>` and so on, with the dirty mark, without any panel. An extension that is not installed is installed first, as today.
+2. Text types (Markdown, code, HTML) stay in memory as the untitled Markdown tab does now, with `path` `None`, and their editor's usual mode (HTML starts in Source, as an empty HTML file does).
+3. Types whose editor needs a file (extensions, and any other editor that reads from disk) get a draft file: the starting bytes are written to `<support>/drafts/<unique folder>/Untitled.<ext>` and the tab opens that file, but shows as untitled and dirty, and is treated as untitled everywhere (tab tooltip and right-click menu have no Finder or Copy Path, File › Save asks where). The draft folder name must not be guessable from outside the app beyond its random part, and nothing in it is shown to the person.
+4. First save: ⌘S or ⌘⇧S shows the Save panel at the folder of the active tab's file, or `~/Documents`, with `Untitled.<ext>` as the name. The chosen name gets the type's extension if typed without it (as `create_file` does today). For a draft, Margin first saves the editor's current bytes to the draft, then moves the draft to the chosen place (copy and delete when the move crosses volumes), and the tab, its editor process, its chat and its history follow (`follow_moved_file`). Cancelling the panel keeps the tab untitled and nothing changes.
+5. Closing an untitled tab with changes asks Save, Don't Save or Cancel, as macOS does; Don't Save deletes its draft. An untitled tab with no changes since it opened closes without asking and leaves nothing behind. Quitting with untitled tabs asks the same, once for all of them, or keeps them through recovery as today: keep whatever the current quit flow does for unsaved tabs and apply it to drafts.
+6. The chat works in an untitled tab: the agent's working directory is the draft's folder (or, for in-memory text, a temporary folder Margin owns), and the agent edits through the editor's tools as usual. After the first save, the chat follows the file to its new place, and the agent's working directory becomes the new folder from its next turn.
+7. Drafts left over from a crash are offered back on the next start (reopened as untitled tabs), and drafts older than 30 days that no tab or session refers to are deleted.
+8. File › New (⌘N) stays the menu of types. Opening an existing file is unchanged.
+
+Out of scope: auto-naming files from their first line, iCloud, and versions.
+
+Acceptance scenarios:
+
+- Given ⌘N and Document (WordCraft), then a tab `Untitled.docx` opens at once with the editor ready to type and no panel; typing marks it dirty.
+- Given that tab, when the person presses ⌘S and chooses `~/Desktop/notes`, then `~/Desktop/notes.docx` holds the document with the typed text, the tab is named `notes.docx` and is clean, the draft folder is gone, and the chat history moved with it.
+- Given ⌘N and Markdown, then an untitled Markdown tab opens; ⌘S saves it as today.
+- Given an untitled tab with changes, when the person closes it and chooses Don't Save, then the tab closes and its draft is deleted; with no changes, it closes without a prompt.
+- Given an untitled WordCraft tab and the agent asked to "add a title", then the edit lands in the document during the turn, as for a saved file.
+- Given Margin is killed with an untitled WordCraft tab open, when it starts again, then the tab comes back untitled with its content.
+- Given the Save panel is cancelled, then the tab stays untitled and dirty, and its draft is untouched.
+
+Evidence: offscreen captures of the new untitled tabs for a text type and an extension type, the close prompt, and the saved tab; gpui tests for the draft lifecycle (create, first save moves the file and the chat, Don't Save deletes, clean close leaves nothing), and a unit test for the name with or without the extension.
