@@ -75,6 +75,13 @@ pub trait TextBuffer: Send + Sync {
     fn render_page(&self) -> anyhow::Result<Vec<u8>> {
         anyhow::bail!("this editor has no rendered page")
     }
+
+    /// Whether the agent core follows the document: reloads it when the file changes, saves it
+    /// after a turn and records each change in the history. A preview that only shows the file
+    /// returns false, and the agent changes the file with its own tools. The default is true.
+    fn tracks_document(&self) -> bool {
+        true
+    }
 }
 
 /// An in-memory [`TextBuffer`], used by the CLI and tests.

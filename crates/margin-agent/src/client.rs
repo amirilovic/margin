@@ -527,7 +527,8 @@ fn handle_read(
     let route = routes
         .get(&req.session_id)
         .ok_or_else(|| agent_client_protocol::Error::invalid_params().data("unknown session"))?;
-    let text = if same_file(&route.document, &req.path) {
+    // A document the core does not follow (a media preview) is read from disk like any file.
+    let text = if same_file(&route.document, &req.path) && route.buffer.tracks_document() {
         route.buffer.text()
     } else {
         let path = crate::policy::canonical(&req.path);
@@ -553,7 +554,17 @@ fn handle_write(
     let route = routes
         .get(&req.session_id)
         .ok_or_else(|| agent_client_protocol::Error::invalid_params().data("unknown session"))?;
-    if same_file(&route.document, &req.path) {
+    let is_document = same_file(&route.document, &req.path);
+    if is_document && !route.buffer.tracks_document() {
+        // A document the core does not follow (a media preview) has no buffer to edit: the
+        // write goes to disk, and the preview reloads from there.
+        crate::data_dir::write_atomic(&req.path, req.content.as_bytes()).map_err(|e| {
+            agent_client_protocol::Error::internal_error()
+                .data(format!("{}: {e}", req.path.display()))
+        })?;
+        return Ok(WriteTextFileResponse::new());
+    }
+    if is_document {
         // The write guard: edit the open document, do not touch the disk.
         // Margin saves once at the end of the turn.
         if route.buffer.text() != req.content {
@@ -678,6 +689,55 @@ mod tests {
         assert_eq!(slice_lines(t, Some(2), None), "b\nc\n");
         assert_eq!(slice_lines(t, Some(2), Some(1)), "b\n");
         assert_eq!(slice_lines(t, None, Some(1)), "a\n");
+    }
+
+    /// A document the core does not follow, like a media preview's.
+    struct Untracked;
+
+    impl TextBuffer for Untracked {
+        fn text(&self) -> String {
+            "a preview".into()
+        }
+        fn replace(&self, _: std::ops::Range<usize>, _: &str) -> anyhow::Result<()> {
+            anyhow::bail!("no document")
+        }
+        fn selection(&self) -> Option<crate::Selection> {
+            None
+        }
+        fn tracks_document(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn an_untracked_document_is_read_and_written_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let doc = crate::policy::canonical(&dir.path().join("logo.svg"));
+        std::fs::write(&doc, "<svg/>").unwrap();
+        let routes = Routes::default();
+        let (events, _rx) = mpsc::unbounded_channel();
+        lock(&routes.sessions).insert(
+            "s".into(),
+            Arc::new(SessionRoute {
+                document: doc.clone(),
+                buffer: Arc::new(Untracked),
+                events,
+            }),
+        );
+        let policy = crate::policy::AutoPolicy;
+        let read =
+            handle_read(&routes, &policy, ReadTextFileRequest::new("s", doc.clone())).unwrap();
+        assert_eq!(read.content, "<svg/>");
+        handle_write(
+            &routes,
+            &policy,
+            WriteTextFileRequest::new("s", doc.clone(), "<svg fill=\"red\"/>"),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&doc).unwrap(),
+            "<svg fill=\"red\"/>"
+        );
     }
 
     #[test]

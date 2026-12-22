@@ -22,10 +22,12 @@ use crate::agents::{AgentHub, badge_for as agent_badge, display_path};
 use crate::chat::{ChatPanel, ChatPanelEvent, PanelEditor};
 use crate::editors::{
     EditorKind, EditorRegistry, EditorSpec, TextEditor, TextEditorEvent, TextKind,
+    is_unplayable_media, media_kind,
 };
 use crate::extensions::view::Status;
 use crate::extensions::{ExtensionHost, ExtensionView, ExtensionViewEvent};
 use crate::icons;
+use crate::preview::MediaPreview;
 use crate::session::Session;
 use crate::settings::ChatSide;
 use crate::settings_view::{Section, SettingsDialog, SettingsDialogEvent};
@@ -82,6 +84,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-y", ToggleHistory, None),
     ]);
     cx.bind_keys(crate::extensions::view::key_bindings());
+    cx.bind_keys(crate::preview::key_bindings());
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -94,6 +97,8 @@ enum TabEditor {
     /// No loaded editor opens the file; the catalog extension with this id does. The tab shows
     /// its install card.
     Install(String),
+    /// The built-in image, video or audio preview.
+    Preview(Entity<MediaPreview>),
     Unsupported,
 }
 
@@ -130,7 +135,7 @@ impl Tab {
         match &self.editor {
             TabEditor::Text(editor) => editor.read(cx).is_dirty(),
             TabEditor::Extension(view) => view.read(cx).is_dirty(),
-            TabEditor::Install(_) | TabEditor::Unsupported => false,
+            TabEditor::Preview(_) | TabEditor::Install(_) | TabEditor::Unsupported => false,
         }
     }
 
@@ -138,6 +143,7 @@ impl Tab {
         match &self.editor {
             TabEditor::Text(editor) => Some(editor.focus_handle(cx)),
             TabEditor::Extension(view) => Some(view.focus_handle(cx)),
+            TabEditor::Preview(preview) => Some(preview.focus_handle(cx)),
             TabEditor::Install(_) | TabEditor::Unsupported => None,
         }
     }
@@ -420,7 +426,7 @@ impl MarginWindow {
         let tab = self.tabs.get(self.active?)?;
         match &tab.editor {
             TabEditor::Text(editor) => Some(editor.clone()),
-            TabEditor::Extension(_) | TabEditor::Install(_) | TabEditor::Unsupported => None,
+            _ => None,
         }
     }
 
@@ -429,7 +435,15 @@ impl MarginWindow {
         let ix = self.tab_for_path(path)?;
         match &self.tabs[ix].editor {
             TabEditor::Text(editor) => Some(editor.clone()),
-            TabEditor::Extension(_) | TabEditor::Install(_) | TabEditor::Unsupported => None,
+            _ => None,
+        }
+    }
+
+    /// The media preview of the tab at `ix`, for tests and captures.
+    pub fn preview_at(&self, ix: usize) -> Option<Entity<MediaPreview>> {
+        match &self.tabs.get(ix)?.editor {
+            TabEditor::Preview(preview) => Some(preview.clone()),
+            _ => None,
         }
     }
 
@@ -456,11 +470,13 @@ impl MarginWindow {
         self.tabs.get(ix)?.path.clone()
     }
 
-    /// What the tab at `ix` shows: `text`, `extension`, `install <id>` or `none`. For captures.
-    pub fn tab_editor_kind(&self, ix: usize) -> Option<String> {
+    /// What the tab at `ix` shows: `text`, `extension`, `preview <image|video|audio>`,
+    /// `install <id>` or `none`. For captures.
+    pub fn tab_editor_kind(&self, ix: usize, cx: &App) -> Option<String> {
         Some(match &self.tabs.get(ix)?.editor {
             TabEditor::Text(_) => "text".into(),
             TabEditor::Extension(_) => "extension".into(),
+            TabEditor::Preview(preview) => format!("preview {}", preview.read(cx).kind().label()),
             TabEditor::Install(id) => format!("install {id}"),
             TabEditor::Unsupported => "none".into(),
         })
@@ -536,11 +552,18 @@ impl MarginWindow {
         Ok((spec, text))
     }
 
-    /// The registry's editor for `path`. When no editor claims the type, a catalog extension
-    /// that opens it comes before the plain text and no-editor fallbacks.
+    /// The registry's editor for `path`. When no editor claims the type, the media preview comes
+    /// next for an image, video or audio file, then a catalog extension that opens the file, then
+    /// the plain text and no-editor fallbacks.
     fn resolve(&self, path: &Path, head: Option<&[u8]>, cx: &App) -> EditorSpec {
         if let Some(spec) = self.registry.resolve_claimed(path, head) {
             return spec;
+        }
+        if let Some(kind) = head.and_then(|head| media_kind(path, head)) {
+            return EditorSpec {
+                id: "preview".into(),
+                kind: EditorKind::Preview(kind),
+            };
         }
         if let Some(entry) = ExtensionHost::catalog_entry_for(path, cx) {
             return EditorSpec {
@@ -616,6 +639,14 @@ impl MarginWindow {
                 }
                 _ => (TabEditor::Unsupported, None),
             },
+            EditorKind::Preview(kind) => match &path {
+                Some(file) => {
+                    let file = file.clone();
+                    let preview = cx.new(|cx| MediaPreview::new(file, kind, cx));
+                    (TabEditor::Preview(preview), None)
+                }
+                None => (TabEditor::Unsupported, None),
+            },
             EditorKind::Install => (TabEditor::Install(spec.id.to_string()), None),
             EditorKind::Unsupported => (TabEditor::Unsupported, None),
         };
@@ -627,6 +658,8 @@ impl MarginWindow {
         let panel_editor = match &editor {
             TabEditor::Text(editor) => Some(PanelEditor::Text(editor.clone())),
             TabEditor::Extension(view) => Some(PanelEditor::Extension(view.clone())),
+            // A preview has no selection and no editor tools; the agent reads the file itself.
+            TabEditor::Preview(preview) => Some(PanelEditor::Preview(preview.read(cx).kind())),
             TabEditor::Install(_) | TabEditor::Unsupported => None,
         };
         let chat_path = path.clone();
@@ -705,10 +738,17 @@ impl MarginWindow {
             self.end_presenting(presenting, window, cx);
         }
         self.active = Some(ix);
-        // Extension editors draw only while their tab shows.
+        // Extension editors draw only while their tab shows, and a preview in another tab
+        // pauses.
         for (i, tab) in self.tabs.iter().enumerate() {
-            if let TabEditor::Extension(view) = &tab.editor {
-                view.update(cx, |view, cx| view.set_hidden(i != ix, cx));
+            match &tab.editor {
+                TabEditor::Extension(view) => {
+                    view.update(cx, |view, cx| view.set_hidden(i != ix, cx));
+                }
+                TabEditor::Preview(preview) if i != ix => {
+                    preview.update(cx, |preview, cx| preview.pause(cx));
+                }
+                _ => {}
             }
         }
         self.check_disk_stamps(&[id], window, cx);
@@ -755,6 +795,9 @@ impl MarginWindow {
         let tab = self.tabs.remove(ix);
         if let Some(path) = &tab.path {
             self.watcher.unwatch(path);
+        }
+        if let TabEditor::Preview(preview) = &tab.editor {
+            preview.update(cx, |preview, _| preview.stop());
         }
         if self.tabs.is_empty() {
             self.active = None;
@@ -1109,6 +1152,16 @@ impl MarginWindow {
         if let TabEditor::Extension(view) = &self.tabs[ix].editor {
             let view = view.clone();
             self.extension_disk_change(ix, &view, cx);
+            return;
+        }
+        if let TabEditor::Preview(preview) = &self.tabs[ix].editor {
+            let preview = preview.clone();
+            let stamp = self.tabs[ix].path.as_deref().and_then(DiskStamp::of);
+            // A file that is gone or half written keeps what the preview shows.
+            if stamp.is_some() && stamp != self.tabs[ix].disk_stamp {
+                self.tabs[ix].disk_stamp = stamp;
+                preview.update(cx, |preview, cx| preview.reload(cx));
+            }
             return;
         }
         let TabEditor::Text(editor) = &self.tabs[ix].editor else {
@@ -1501,10 +1554,16 @@ impl MarginWindow {
         self.watcher.watch(&path);
         let tab = &mut self.tabs[ix];
         tab.disk_stamp = DiskStamp::of(&path);
-        tab.known_bytes = std::fs::read(&path).ok();
         tab.disk_changed = false;
-        if let TabEditor::Extension(view) = &tab.editor {
-            view.update(cx, |view, _| view.set_path(path.clone()));
+        match &tab.editor {
+            TabEditor::Extension(view) => {
+                tab.known_bytes = std::fs::read(&path).ok();
+                view.update(cx, |view, _| view.set_path(path.clone()));
+            }
+            TabEditor::Preview(preview) => {
+                preview.update(cx, |preview, _| preview.set_path(path.clone()));
+            }
+            _ => {}
         }
         self.save_session();
         cx.notify();
@@ -1999,34 +2058,9 @@ impl MarginWindow {
     }
 
     fn render_no_editor(&self, tab: &Tab, t: &Tokens) -> impl IntoElement {
-        let extension = tab
-            .path
-            .as_ref()
-            .and_then(|p| p.extension())
-            .map(|e| format!(".{}", e.to_string_lossy()))
-            .unwrap_or_else(|| "this type of".into());
-        div()
-            .size_full()
-            .bg(t.bg_editor)
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(6.))
-            .child(
-                div()
-                    .text_size(px(15.))
-                    .line_height(px(20.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.text)
-                    .child(format!("No editor for {extension} files yet")),
-            )
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .text_color(t.text_2)
-                    .child("Margin has no editor installed for this file type yet."),
-            )
+        let path = tab.path.clone().unwrap_or_default();
+        let media = tab.path.as_deref().is_some_and(is_unplayable_media);
+        crate::preview::no_editor_card(&path, media, t)
     }
 
     fn render_first_launch(&mut self, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2325,6 +2359,7 @@ impl MarginWindow {
             TabEditor::Text(editor) => editor.clone().into_any_element(),
             TabEditor::Extension(view) => view.clone().into_any_element(),
             TabEditor::Install(id) => self.render_install_card(ix, id, &t, cx),
+            TabEditor::Preview(preview) => self.render_preview(ix, preview.clone(), &t, cx),
             TabEditor::Unsupported => self.render_no_editor(tab, &t).into_any_element(),
         };
         let max_chat = (window.viewport_size().width.as_f32() - 320.).max(CHAT_MIN);
@@ -3080,6 +3115,7 @@ mod tests {
                     TabEditor::Text(editor) => EditorKind::Text(editor.read(cx).kind()),
                     TabEditor::Extension(_) => EditorKind::Extension(0),
                     TabEditor::Install(_) => EditorKind::Install,
+                    TabEditor::Preview(p) => EditorKind::Preview(p.read(cx).kind()),
                     TabEditor::Unsupported => EditorKind::Unsupported,
                 })
                 .collect();
@@ -3175,9 +3211,7 @@ mod tests {
         view.update_in(cx, |this, window, cx| this.on_disk_change(&a, window, cx));
         let text = view.read_with(cx, |this, cx| match &this.tabs[0].editor {
             TabEditor::Text(editor) => editor.read(cx).text(cx),
-            TabEditor::Extension(_) | TabEditor::Install(_) | TabEditor::Unsupported => {
-                String::new()
-            }
+            _ => String::new(),
         });
         assert_eq!(text, "one, changed\n");
         view.read_with(cx, |this, _| assert!(!this.tabs[0].disk_changed));
@@ -3211,9 +3245,7 @@ mod tests {
         let text_of = |ix: usize, view: &Entity<MarginWindow>, cx: &mut VisualTestContext| {
             view.read_with(cx, |this, cx| match &this.tabs[ix].editor {
                 TabEditor::Text(editor) => editor.read(cx).text(cx),
-                TabEditor::Extension(_) | TabEditor::Install(_) | TabEditor::Unsupported => {
-                    String::new()
-                }
+                _ => String::new(),
             })
         };
 
@@ -3317,6 +3349,7 @@ mod tests {
                     TabEditor::Text(_) => "text".to_string(),
                     TabEditor::Extension(_) => "extension".to_string(),
                     TabEditor::Install(id) => format!("install {id}"),
+                    TabEditor::Preview(_) => "preview".to_string(),
                     TabEditor::Unsupported => "none".to_string(),
                 })
                 .collect()
@@ -3996,5 +4029,153 @@ mod tests {
             );
         });
         assert!(active_dirty(&view, cx));
+    }
+
+    /// A `width` × `height` RGBA PNG, transparent when `alpha` is below 255.
+    fn png_bytes(width: u32, height: u32, alpha: u8) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        let data: Vec<u8> = (0..width * height)
+            .flat_map(|_| [200, 80, 40, alpha])
+            .collect();
+        writer.write_image_data(&data).unwrap();
+        writer.finish().unwrap();
+        out
+    }
+
+    fn kinds(view: &Entity<MarginWindow>, cx: &mut VisualTestContext) -> Vec<String> {
+        view.read_with(cx, |this, cx| {
+            (0..this.tabs.len())
+                .map(|ix| this.tab_editor_kind(ix, cx).unwrap())
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn images_video_and_audio_open_in_the_preview(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        let png = f.file("shot.png", &png_bytes(40, 30, 128));
+        let svg = f.file(
+            "logo.svg",
+            br#"<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10"/></svg>"#,
+        );
+        let mp4 = f.file("clip.mp4", include_bytes!("preview/fixtures/tiny.mp4"));
+        let m4a = f.file("tone.m4a", include_bytes!("preview/fixtures/tiny.m4a"));
+        let webm = f.file(
+            "clip.webm",
+            &[0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81],
+        );
+        // A PNG name on bytes that are not a PNG gets no preview.
+        let fake = f.file("fake.png", b"not a picture");
+        let (view, cx, _tx) = open(cx, &f.home, vec![png, svg, mp4, m4a, webm.clone(), fake]);
+        cx.run_until_parked();
+        assert_eq!(
+            kinds(&view, cx),
+            [
+                "preview image",
+                "preview image",
+                "preview video",
+                "preview audio",
+                "none",
+                "text"
+            ]
+        );
+        view.read_with(cx, |this, cx| {
+            // The chat works and gets no editor: no selection and no editor tools.
+            for ix in 0..4 {
+                let chat = this.chat_at(ix).unwrap();
+                assert!(chat.read(cx).selection_chip().is_none());
+            }
+            let png = this.preview_at(0).unwrap();
+            assert_eq!(png.read(cx).pixel_size(), Some((40, 30)));
+            assert_eq!(png.read(cx).status(), crate::preview::Status::Ready);
+            let svg = this.preview_at(1).unwrap();
+            assert_eq!(svg.read(cx).pixel_size(), Some((20, 10)));
+            // The media file macOS can't play keeps the no-editor card, with the button.
+            assert!(is_unplayable_media(&webm));
+        });
+    }
+
+    #[gpui::test]
+    fn the_image_preview_zooms_and_pans(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        let png = f.file("big.png", &png_bytes(4000, 3000, 255));
+        let (view, cx, _tx) = open(cx, &f.home, vec![png]);
+        cx.run_until_parked();
+        let preview = view.read_with(cx, |this, _| this.preview_at(0).unwrap());
+        // Draw once, so the stage has its size.
+        cx.update(|window, cx| {
+            window.refresh();
+            let _ = cx;
+        });
+        cx.run_until_parked();
+        let zoom = preview.read_with(cx, |p, _| p.zoom().unwrap());
+        assert!(zoom.is_fit());
+        assert!(zoom.scale() < 1.);
+        assert!(zoom.stage.0 > 0.);
+        preview.update(cx, |p, cx| p.zoom_action("100", cx));
+        let zoom = preview.read_with(cx, |p, _| p.zoom().unwrap());
+        assert_eq!(zoom.scale(), 1.);
+        assert!(zoom.can_pan());
+        // The keys a focused preview takes.
+        cx.update(|window, cx| preview.read(cx).focus_handle(cx).focus(window, cx));
+        cx.simulate_keystrokes("=");
+        let zoomed = preview.read_with(cx, |p, _| p.zoom().unwrap().scale());
+        assert!((zoomed - 1.25).abs() < 0.001);
+        cx.simulate_keystrokes("0");
+        assert!(preview.read_with(cx, |p, _| p.zoom().unwrap().is_fit()));
+    }
+
+    #[gpui::test]
+    fn a_catalog_editor_for_pngs_shows_the_edit_with_bar_and_install_opens_it(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::extensions::catalog;
+        init(cx);
+        let f = Fixture::new();
+        let catalog = catalog::packed_with_selector_for_tests(
+            f.dir.path(),
+            "photocraft",
+            "1.0.0",
+            true,
+            &["*.png"],
+        );
+        let installs = f.home.join("extensions");
+        cx.update(|cx| {
+            ExtensionHost::init_with(Vec::new(), cx);
+            ExtensionHost::set_catalog_for_tests(catalog, installs.clone(), cx);
+        });
+        let png = f.file("shot.png", &png_bytes(8, 8, 255));
+        let (view, cx, _tx) = open(cx, &f.home, vec![png.clone()]);
+        cx.run_until_parked();
+        // The preview comes before the install card, and the bar offers the editor.
+        assert_eq!(kinds(&view, cx), ["preview image"]);
+        let entry = cx.update(|_, cx| ExtensionHost::catalog_entry_for(&png, cx));
+        assert_eq!(entry.map(|e| e.id), Some("photocraft".to_string()));
+        // Install, as the bar's button does: the tab opens in the editor.
+        cx.update(|_, cx| drop(ExtensionHost::install("photocraft", cx)));
+        cx.run_until_parked();
+        assert_eq!(kinds(&view, cx), ["extension"]);
+    }
+
+    #[gpui::test]
+    fn the_preview_reloads_when_the_file_changes(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        let png = f.file("shot.png", &png_bytes(40, 30, 255));
+        let (view, cx, _tx) = open(cx, &f.home, vec![png.clone()]);
+        cx.run_until_parked();
+        std::fs::write(&png, png_bytes(64, 48, 255)).unwrap();
+        view.update_in(cx, |this, window, cx| this.on_disk_change(&png, window, cx));
+        cx.run_until_parked();
+        let size = view.read_with(cx, |this, cx| {
+            this.preview_at(0).unwrap().read(cx).pixel_size()
+        });
+        assert_eq!(size, Some((64, 48)));
     }
 }
