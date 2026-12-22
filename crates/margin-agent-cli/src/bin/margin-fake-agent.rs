@@ -167,7 +167,7 @@ async fn main() -> agent_client_protocol::Result<()> {
         .on_receive_request(
             async move |req: LoadSessionRequest, responder, cx| {
                 let id = req.session_id.to_string();
-                let Some(saved) = std::fs::read(session_file(&id))
+                let Some(mut saved) = std::fs::read(session_file(&id))
                     .ok()
                     .and_then(|b| serde_json::from_slice::<SavedSession>(&b).ok())
                 else {
@@ -176,6 +176,8 @@ async fn main() -> agent_client_protocol::Result<()> {
                             .data(format!("no saved session {id}")),
                     );
                 };
+                // The session goes on in the folder the client gives now.
+                saved.cwd = req.cwd.clone();
                 // Replay the conversation, as ACP asks of session/load.
                 for (user, agent) in &saved.turns {
                     say(
@@ -332,6 +334,8 @@ async fn run_turn(
             reply.push_str(&format!(" Attachments: {}", attached.join(" ")));
         }
         reply
+    } else if lower.contains("where are you") {
+        format!("Working in {}.", live.saved.cwd.display())
     } else if lower.contains("recall") {
         let earlier: Vec<String> = live.saved.turns.iter().map(|(u, _)| u.clone()).collect();
         format!(
@@ -535,6 +539,29 @@ async fn run_turn(
             "Added three connected steps. {}",
             placed.lines().next().unwrap_or("")
         )
+    } else if lower.contains("add a title") {
+        // A word processor's tool, as WordCraft lists it: types at the caret.
+        tool_call(
+            cx,
+            session,
+            "title-1",
+            "mcp__margin__type_text",
+            ToolKind::Edit,
+        );
+        with_mcp(&live.mcp, async |client| {
+            let mut args = serde_json::Map::new();
+            args.insert("text".into(), json!("A title the agent typed\n"));
+            let result = client
+                .call_tool(CallToolRequestParams::new("type_text").with_arguments(args))
+                .await?;
+            if result.is_error == Some(true) {
+                anyhow::bail!("type_text failed: {}", result_text(&result.content));
+            }
+            Ok(())
+        })
+        .await?;
+        tool_done(cx, session, "title-1");
+        "Added a title.".into()
     } else if lower.contains("probe") {
         let (tools, first_line) = with_mcp(&live.mcp, async |client| {
             let tools = client.list_all_tools().await?;

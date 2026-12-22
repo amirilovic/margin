@@ -1,6 +1,6 @@
 //! The "+" after the last tab and ⌘N: a menu of every file type Margin can create. Choosing one
-//! shows the Save panel, writes the new file (empty, or the extension's template) and opens it in
-//! a tab of its own, so a tab is always a file on disk. Types of catalog extensions that are not
+//! opens an untitled tab of that type at once (empty, or the extension's template); the Save
+//! panel shows on its first save (see `untitled`). Types of catalog extensions that are not
 //! installed yet sit under "More"; choosing one installs the extension first.
 
 use std::path::{Path, PathBuf};
@@ -12,7 +12,7 @@ use gpui::{
     Styled, Window, anchored, deferred, div, prelude::FluentBuilder, px,
 };
 
-use super::{MarginWindow, absolute, file_name, write_atomically};
+use super::MarginWindow;
 use crate::extensions::ExtensionHost;
 use crate::icons;
 use crate::theme::{self, TITLEBAR_HEIGHT, Tokens};
@@ -55,7 +55,7 @@ impl NewFileType {
     }
 
     /// The bytes a new file of this type starts with.
-    fn initial_bytes(&self) -> Result<Vec<u8>> {
+    pub(super) fn initial_bytes(&self) -> Result<Vec<u8>> {
         match (&self.template, self.skeleton) {
             (Some(template), _) => std::fs::read(template)
                 .with_context(|| format!("reading the template {}", template.display())),
@@ -357,60 +357,26 @@ impl MarginWindow {
         }
     }
 
-    /// The person chose `kind`: ask where to put it with the Save panel.
-    pub(super) fn choose_new_file_type(
+    /// The person chose `kind`: open an untitled tab of it at once. The capture steps call this
+    /// directly.
+    pub fn choose_new_file_type(
         &mut self,
         kind: NewFileType,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_new_file_menu(window, cx);
+        if self.new_file_menu.is_some() {
+            self.close_new_file_menu(window, cx);
+        }
         if kind.install.is_some() {
             self.install_for_new_file(kind, window, cx, |this, kind, window, cx| {
                 this.choose_new_file_type(kind, window, cx)
             });
             return;
         }
-        let directory = self
-            .active
-            .and_then(|ix| self.tabs[ix].path.as_ref())
-            .and_then(|p| p.parent().map(Path::to_path_buf))
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Documents")))
-            .unwrap_or_else(|| PathBuf::from("/"));
-        let name = format!("Untitled.{}", kind.extension);
-        let rx = cx.prompt_for_new_path(&directory, Some(&name));
-        cx.spawn_in(window, async move |this, cx| {
-            let chosen = match rx.await {
-                Ok(Ok(path)) => path,
-                _ => None,
-            };
-            this.update_in(cx, |this, window, cx| {
-                this.new_file_chosen(&kind, chosen, window, cx)
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// The Save panel answered: `None` when it was cancelled, which creates nothing. Otherwise
-    /// the file is written and opened in a new tab. The capture steps call this directly.
-    pub fn new_file_chosen(
-        &mut self,
-        kind: &NewFileType,
-        path: Option<PathBuf>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(path) = path else { return };
-        if kind.install.is_some() {
-            self.install_for_new_file(kind.clone(), window, cx, move |this, kind, window, cx| {
-                this.new_file_chosen(&kind, Some(path), window, cx)
-            });
-            return;
-        }
-        if let Err(err) = self.create_file(kind, &path, window, cx) {
-            log::warn!("cannot create {}: {err:#}", path.display());
-            let message = format!("Margin can't create {}.", file_name(&path));
+        if let Err(err) = self.new_untitled(&kind, window, cx) {
+            log::warn!("cannot create a new {} file: {err:#}", kind.label);
+            let message = format!("Margin can't create a new {} file.", kind.label);
             let detail = format!("{err:#}");
             drop(window.prompt(PromptLevel::Warning, &message, Some(&detail), &["OK"], cx));
         }
@@ -469,42 +435,6 @@ impl MarginWindow {
             .ok();
         })
         .detach();
-    }
-
-    fn create_file(
-        &mut self,
-        kind: &NewFileType,
-        path: &Path,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<()> {
-        let chosen = absolute(path)?;
-        // A name typed without the type's extension gets it ("plan" or "plan.v2" becomes
-        // "plan.figcraft" or "plan.v2.figcraft"). The Save panel asked about replacing only the
-        // name as typed, so a file at the new name is never replaced.
-        let has_extension = chosen
-            .extension()
-            .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case(&kind.extension));
-        let path = if has_extension {
-            chosen
-        } else {
-            let mut name = chosen.file_name().unwrap_or_default().to_os_string();
-            name.push(format!(".{}", kind.extension));
-            let path = chosen.with_file_name(name);
-            if path.exists() {
-                anyhow::bail!("{} already exists. Choose another name.", file_name(&path));
-            }
-            path
-        };
-        if self.tab_for_path(&path).is_some() {
-            anyhow::bail!(
-                "{} is open in a tab. Close it first, or choose another name.",
-                file_name(&path)
-            );
-        }
-        let bytes = kind.initial_bytes()?;
-        write_atomically(&path, &bytes).with_context(|| format!("writing {}", path.display()))?;
-        self.open_path(&path, window, cx)
     }
 
     /// The "+" button after the last tab, with the menu under it while it is open.

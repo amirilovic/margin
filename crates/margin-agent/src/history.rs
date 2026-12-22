@@ -285,6 +285,35 @@ impl History {
     }
 }
 
+/// Moves the history of `from` to `to`, for a file that moved, so undo and the history popover
+/// follow it. A history already kept for `to` is replaced. Both paths are made canonical first.
+pub fn move_history(data: &DataDir, from: &Path, to: &Path) -> anyhow::Result<()> {
+    let (from, to) = (crate::policy::canonical(from), crate::policy::canonical(to));
+    let old = data.history_dir().join(path_key(&from));
+    if !old.exists() || from == to {
+        return Ok(());
+    }
+    let new = data.history_dir().join(path_key(&to));
+    if new.exists() {
+        std::fs::remove_dir_all(&new)?;
+    }
+    std::fs::rename(&old, &new)?;
+    let mut history = History::open(data, &to)?;
+    history.index.path = to;
+    history.save()
+}
+
+/// Forgets the history of `path`, for a file that was thrown away.
+pub fn remove_history(data: &DataDir, path: &Path) -> anyhow::Result<()> {
+    let dir = data
+        .history_dir()
+        .join(path_key(&crate::policy::canonical(path)));
+    match std::fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
 /// The hash history stores for a version of a file, as in [`HistoryEntry::after_hash`].
 pub fn hash_hex(bytes: &[u8]) -> String {
     format!("{:016x}", fnv64(bytes))
@@ -422,5 +451,25 @@ mod tests {
         assert!(h.mark(&first.id).is_err());
         let marks = std::fs::read_dir(h.dir.join("marks")).unwrap().count();
         assert_eq!(marks, MAX_ENTRIES);
+    }
+
+    #[test]
+    fn moves_and_removes_with_the_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = DataDir::new(tmp.path());
+        let (from, to) = (Path::new("/x/draft/Untitled.md"), Path::new("/y/notes.md"));
+        let mut h = History::open(&data, from).unwrap();
+        let entry = h
+            .record(agent(), EntryKind::Change, "one", b"0", b"1")
+            .unwrap();
+        move_history(&data, from, to).unwrap();
+        assert!(History::open(&data, from).unwrap().entries().is_empty());
+        let moved = History::open(&data, to).unwrap();
+        assert_eq!(moved.entries(), std::slice::from_ref(&entry));
+        assert_eq!(moved.mark(&entry.id).unwrap(), b"0");
+        assert_eq!(moved.index.path, to);
+        remove_history(&data, to).unwrap();
+        assert!(History::open(&data, to).unwrap().entries().is_empty());
+        remove_history(&data, to).unwrap();
     }
 }
