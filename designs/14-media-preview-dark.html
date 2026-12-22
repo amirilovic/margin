@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en" class="dark"><head><meta charset="utf-8"><title>Margin, media preview</title>
+<!-- Mockup of the look only. Margin is a GPUI app; these are not real components. Tokens: designs/DESIGN.md.
+     Frames: ?f=image (default, with the "Edit with" bar), ?f=image100, ?f=video, ?f=audio, ?f=unsupported -->
+<style>
+:root{
+--bg-editor:#ffffff;--bg-panel:#f6f6f6;--bg-titlebar:#ececec;--bg-elevated:#fbfbfb;
+--fill:rgb(0 0 0/.06);--fill-strong:rgb(0 0 0/.10);--border:rgb(0 0 0/.10);--border-strong:rgb(0 0 0/.16);
+--text:rgb(0 0 0/.85);--text-2:rgb(0 0 0/.50);--text-3:rgb(0 0 0/.30);
+--accent:#007aff;--accent-text:#0068da;--context:rgb(0 122 255/.14);--ok:#1a7f37;
+--check-a:#ffffff;--check-b:#ebebeb;
+--ui:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",sans-serif;
+--mono:ui-monospace,"SF Mono",Menlo,monospace;
+}
+:root.dark{
+--bg-editor:#1e1e1e;--bg-panel:#232325;--bg-titlebar:#2a2a2c;--bg-elevated:#2b2b2d;
+--fill:rgb(255 255 255/.07);--fill-strong:rgb(255 255 255/.12);--border:rgb(255 255 255/.10);--border-strong:rgb(255 255 255/.16);
+--text:rgb(255 255 255/.85);--text-2:rgb(255 255 255/.55);--text-3:rgb(255 255 255/.28);
+--accent:#0a84ff;--accent-text:#419cff;--context:rgb(10 132 255/.24);--ok:#5bd17a;
+--check-a:#2a2a2a;--check-b:#333333;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1440px;height:900px;overflow:hidden}
+body{font:13px/18px var(--ui);color:var(--text);-webkit-font-smoothing:antialiased;background:var(--bg-editor)}
+.win{position:absolute;inset:0;display:flex;flex-direction:column;background:var(--bg-editor);overflow:hidden}
+.mono{font-family:var(--mono)}
+/* title bar with tabs */
+.titlebar{height:38px;flex:none;display:flex;align-items:stretch;background:var(--bg-titlebar);border-bottom:1px solid var(--border);padding:0 12px;gap:8px}
+.lights{display:flex;gap:8px;width:68px;align-self:center;margin-right:4px}.lights i{width:12px;height:12px;border-radius:50%;display:block}
+.lights i:nth-child(1){background:#ff5f57}.lights i:nth-child(2){background:#febc2e}.lights i:nth-child(3){background:#28c840}
+.tabs{flex:1;display:flex;border-left:1px solid var(--border)}
+.tab{display:flex;align-items:center;gap:7px;padding:0 14px;border-right:1px solid var(--border);color:var(--text-2);font-size:12.5px;position:relative}
+.tab.on{background:var(--bg-editor);color:var(--text);margin-bottom:-1px}
+.tab.on:before{content:"";position:absolute;left:0;right:0;top:0;height:2px;background:var(--accent)}
+.tab .x{color:var(--text-3);font-size:11px;margin-left:4px}
+.tb-r{display:flex;gap:4px;align-self:center}
+.ib{width:26px;height:24px;border-radius:6px;display:grid;place-items:center;color:var(--text-2)}
+.ib svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.4}
+.fi{width:14px;height:14px;border-radius:3px;flex:none;display:grid;place-items:center;font:700 7.5px/1 var(--ui);color:#fff}
+.fi.md{background:#6e7781}.fi.img{background:#8a5cd0}.fi.vid{background:#c4532a}.fi.aud{background:#d4467d}.fi.unk{background:#6e7781}
+.body{flex:1;display:flex;min-height:0}
+.center{flex:1;display:flex;flex-direction:column;min-width:0;position:relative;background:var(--bg-editor)}
+/* "Edit with" bar */
+.editbar{height:34px;flex:none;display:flex;align-items:center;gap:8px;padding:0 10px 0 14px;background:var(--bg-panel);border-bottom:1px solid var(--border);font-size:12.5px}
+.editbar .lg{width:16px;height:16px;border-radius:4px;background:linear-gradient(135deg,#7b61ff,#d64fd0);display:grid;place-items:center;color:#fff;font:700 8.5px/1 var(--ui)}
+.editbar .nm{font-weight:500}
+.editbar .sub{color:var(--text-2)}
+.editbar .r{margin-left:auto;display:flex;gap:6px;align-items:center}
+.btn{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:6px;font-size:12.5px;font-weight:500;background:var(--fill);color:var(--text);white-space:nowrap}
+.btn.pri{background:var(--accent);color:#fff}
+.btn.sm{height:22px;padding:0 8px;font-size:12px}
+.btn.ghost{background:transparent;color:var(--text-2)}
+/* stage */
+.stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:24px;position:relative;overflow:hidden}
+.stage.scroll{align-items:flex-start;justify-content:flex-start;padding:0}
+.checker{background-color:var(--check-a);background-image:linear-gradient(45deg,var(--check-b) 25%,transparent 25%,transparent 75%,var(--check-b) 75%),linear-gradient(45deg,var(--check-b) 25%,transparent 25%,transparent 75%,var(--check-b) 75%);background-size:16px 16px;background-position:0 0,8px 8px}
+.pic{display:block;box-shadow:0 0 0 1px var(--border)}
+.sb-v{position:absolute;right:3px;top:3px;width:7px;height:180px;border-radius:4px;background:var(--fill-strong)}
+.sb-h{position:absolute;left:3px;bottom:3px;height:7px;width:260px;border-radius:4px;background:var(--fill-strong)}
+/* footer */
+.foot{height:28px;flex:none;display:flex;align-items:center;gap:14px;padding:0 14px;border-top:1px solid var(--border);font-size:12px;color:var(--text-2)}
+.foot .r{margin-left:auto;display:flex;gap:10px;align-items:center}
+.foot .sep{color:var(--text-3)}
+.kbd{font:500 11px/1 var(--mono);color:var(--text-3);border:1px solid var(--border-strong);border-radius:4px;padding:2px 4px}
+.zoom{height:20px;display:inline-flex;align-items:center;padding:0 7px;border-radius:4px;background:var(--fill);color:var(--text);font-size:11.5px}
+/* video controls */
+.vbar{height:44px;flex:none;display:flex;align-items:center;gap:12px;padding:0 14px;border-top:1px solid var(--border);font-size:12px;color:var(--text-2)}
+.pb{width:28px;height:28px;border-radius:6px;display:grid;place-items:center;color:var(--text);background:var(--fill)}
+.pb svg{width:14px;height:14px;fill:currentColor}
+.pb.round{width:36px;height:36px;border-radius:50%;background:var(--accent);color:#fff}
+.pb.round svg{width:15px;height:15px}
+.qb{width:26px;height:26px;border-radius:6px;display:grid;place-items:center;color:var(--text-2)}
+.qb svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.4}
+.time{font:12px var(--mono);color:var(--text-2);min-width:38px}
+.time.l{text-align:right}
+.scrub{flex:1;position:relative;height:16px}
+.scrub .tr{position:absolute;left:0;right:0;top:6.5px;height:3px;border-radius:2px;background:var(--fill-strong)}
+.scrub .fl{position:absolute;left:0;top:6.5px;height:3px;border-radius:2px;background:var(--accent)}
+.scrub .kn{position:absolute;top:2px;width:12px;height:12px;margin-left:-6px;border-radius:50%;background:#fff;box-shadow:0 0 0 .5px rgb(0 0 0/.3),0 1px 2px rgb(0 0 0/.25)}
+.frame{display:block;border-radius:0}
+/* audio card */
+.acard{width:440px;padding:18px 18px 14px;background:var(--bg-elevated);border:1px solid var(--border-strong);border-radius:8px;display:flex;flex-direction:column;gap:14px}
+.acard .hd{display:flex;align-items:center;gap:12px}
+.acard .ic{width:40px;height:40px;border-radius:8px;background:#d4467d;display:grid;place-items:center;color:#fff}
+.acard .ic svg{width:20px;height:20px;fill:none;stroke:#fff;stroke-width:1.6}
+.acard .tt{font:600 15px/20px var(--ui)}
+.acard .mt{font-size:12px;color:var(--text-2)}
+.acard .ctl{display:flex;align-items:center;gap:10px}
+/* unsupported */
+.nocard{display:flex;flex-direction:column;align-items:center;gap:6px}
+.nocard h3{font:600 15px/20px var(--ui)}
+.nocard p{color:var(--text-2)}
+/* chat */
+.chat{width:400px;flex:none;border-left:1px solid var(--border);display:flex;flex-direction:column;background:var(--bg-editor)}
+.msgs{flex:1;overflow:hidden;padding:14px 16px;display:flex;flex-direction:column;gap:14px;font-size:14px;line-height:21px}
+.msg-u{align-self:flex-end;max-width:88%;background:var(--accent);color:#fff;border-radius:8px 8px 0 8px;padding:8px 11px}
+.tool{border:1px solid var(--border);border-radius:8px;font-size:12px;line-height:18px;overflow:hidden}
+.tool-h{display:flex;align-items:center;gap:8px;padding:6px 10px;background:var(--bg-panel)}
+.tool-h .r{margin-left:auto;color:var(--text-2)}
+.composer{flex:none;border-top:1px solid var(--border);background:var(--bg-panel);padding:10px 12px}
+.box{background:var(--bg-editor);border:1px solid var(--border-strong);border-radius:8px;padding:8px 10px}
+.box .ph{color:var(--text-3);min-height:42px;font-size:14px;line-height:21px}
+.box-f{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:12px;color:var(--text-2)}
+.box-f .r{margin-left:auto}
+.agent{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:6px;background:var(--fill);font-size:12px;color:var(--text)}
+.agent .ch{color:var(--text-3);font-size:9px}
+.alogo{width:14px;height:14px;border-radius:4px;display:grid;place-items:center;font:700 8px/1 var(--ui);color:#fff;background:#d97757}
+.send{width:26px;height:26px;border-radius:6px;background:var(--accent);display:grid;place-items:center}
+/* frames */
+.f{display:none !important}
+body.f-image .x-image,body.f-image100 .x-image100,body.f-video .x-video,body.f-audio .x-audio,body.f-unsupported .x-unsupported{display:flex !important}
+</style></head><body>
+<svg width="0" height="0" style="position:absolute"><defs>
+<symbol id="photo" viewBox="0 0 1600 1067">
+<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f6c58f"/><stop offset=".55" stop-color="#f2a07b"/><stop offset="1" stop-color="#b86b77"/></linearGradient>
+<linearGradient id="sea" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6d7ea8"/><stop offset="1" stop-color="#2d3a5e"/></linearGradient></defs>
+<rect width="1600" height="1067" fill="url(#sky)"/>
+<circle cx="1080" cy="560" r="120" fill="#fff1d6" opacity=".9"/>
+<path d="M0 600 L180 470 L320 560 L470 400 L640 560 L780 480 L980 600 L1600 600 L1600 1067 L0 1067Z" fill="#7a5a78"/>
+<path d="M0 660 L240 560 L420 640 L620 540 L860 650 L1100 590 L1340 660 L1600 610 L1600 1067 L0 1067Z" fill="#5a4366"/>
+<rect y="700" width="1600" height="367" fill="url(#sea)"/>
+<path d="M0 820 Q400 790 800 830 T1600 810 L1600 1067 L0 1067Z" fill="#26304f"/>
+<rect x="900" y="702" width="360" height="6" fill="#fff1d6" opacity=".55"/><rect x="960" y="722" width="240" height="4" fill="#fff1d6" opacity=".4"/><rect x="1010" y="740" width="140" height="3" fill="#fff1d6" opacity=".3"/>
+</symbol>
+<symbol id="play" viewBox="0 0 16 16"><path d="M4 2.5v11l9-5.5z"/></symbol>
+<symbol id="pause" viewBox="0 0 16 16"><path d="M4 2.5h3v11H4zM9 2.5h3v11H9z"/></symbol>
+<symbol id="vol" viewBox="0 0 16 16"><path d="M2.5 6h2.5l3.5-3v10L5 10H2.5z"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.8a6 6 0 0 1 0 8.4"/></symbol>
+</defs></svg>
+<div class="win"><div class="titlebar"><div class="lights"><i></i><i></i><i></i></div>
+<div class="tabs">
+<div class="tab"><span class="fi md">M</span>notes.md<span class="x">✕</span></div>
+<div class="tab x-image x-image100 f on"><span class="fi img">I</span>harbour-dusk.png<span class="x">✕</span></div>
+<div class="tab x-video x-audio x-unsupported f"><span class="fi img">I</span>harbour-dusk.png<span class="x">✕</span></div>
+<div class="tab x-video f on"><span class="fi vid">V</span>launch-teaser.mp4<span class="x">✕</span></div>
+<div class="tab x-image x-image100 x-audio x-unsupported f"><span class="fi vid">V</span>launch-teaser.mp4<span class="x">✕</span></div>
+<div class="tab x-audio f on"><span class="fi aud">A</span>interview-take-3.m4a<span class="x">✕</span></div>
+<div class="tab x-unsupported f on"><span class="fi unk">W</span>screen-recording.webm<span class="x">✕</span></div>
+<div class="tab" style="border-right:0;padding:0 10px;font-size:15px">+</div></div>
+<div class="tb-r"><div class="ib" title="History of this file"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1.5"/></svg></div></div></div>
+<div class="body">
+
+<!-- image, fitted, with the "Edit with" bar -->
+<div class="center f x-image">
+<div class="editbar"><span class="lg">P</span><span class="nm">Edit with PhotoCraft</span><span class="sub">Crop, retouch and paint this image</span><div class="r"><span class="btn pri sm">Install</span></div></div>
+<div class="stage"><div class="checker" style="width:856px;height:571px"><svg class="pic" width="856" height="571"><use href="#photo"/></svg></div></div>
+<div class="foot"><span>1600 × 1067 px</span><span class="sep">·</span><span>412 KB</span><span class="sep">·</span><span>PNG</span><div class="r"><span>Click for 100%</span><span class="zoom">Fit · 54%</span></div></div>
+</div>
+
+<!-- image at 100%, scrolled -->
+<div class="center f x-image100">
+<div class="stage scroll"><div class="checker" style="width:1600px;height:1067px;margin:-180px 0 0 -320px;flex:none"><svg class="pic" width="1600" height="1067"><use href="#photo"/></svg></div><div class="sb-v" style="top:150px"></div><div class="sb-h" style="left:210px;width:620px"></div></div>
+<div class="foot"><span>1600 × 1067 px</span><span class="sep">·</span><span>412 KB</span><span class="sep">·</span><span>PNG</span><div class="r"><span>Click to fit</span><span class="zoom">100%</span></div></div>
+</div>
+
+<!-- video, paused on the first frame -->
+<div class="center f x-video">
+<div class="stage"><svg class="frame" width="912" height="513" viewBox="0 120 1600 900" preserveAspectRatio="xMidYMid slice"><use href="#photo" width="1600" height="1067"/><rect x="0" y="120" width="1600" height="900" fill="rgb(0 0 0/.12)"/><text x="120" y="900" fill="#fff" font-family="Helvetica Neue, Helvetica, sans-serif" font-size="64" font-weight="600">Margin 1.0</text></svg></div>
+<div class="vbar"><span class="pb"><svg><use href="#play"/></svg></span><span class="time l">0:12</span><div class="scrub"><div class="tr"></div><div class="fl" style="width:14%"></div><div class="kn" style="left:14%"></div></div><span class="time">1:24</span><span class="qb"><svg><use href="#vol"/></svg></span></div>
+<div class="foot"><span>1920 × 1080</span><span class="sep">·</span><span>24.6 MB</span><span class="sep">·</span><span>H.264, AAC</span><div class="r"><span class="kbd">Space</span><span>Play</span></div></div>
+</div>
+
+<!-- audio card -->
+<div class="center f x-audio">
+<div class="stage"><div class="acard">
+<div class="hd"><span class="ic"><svg viewBox="0 0 20 20"><path d="M7.5 15V4.5l9-2V13"/><circle cx="5.5" cy="15" r="2"/><circle cx="14.5" cy="13" r="2"/></svg></span><div><div class="tt">interview-take-3.m4a</div><div class="mt">3:42 · 5.1 MB · AAC</div></div></div>
+<div class="ctl"><span class="pb round"><svg><use href="#pause"/></svg></span><span class="time l">1:07</span><div class="scrub"><div class="tr"></div><div class="fl" style="width:30%"></div><div class="kn" style="left:30%"></div></div><span class="time">3:42</span><span class="qb"><svg><use href="#vol"/></svg></span></div>
+</div></div>
+</div>
+
+<!-- a file AVFoundation cannot play -->
+<div class="center f x-unsupported">
+<div class="stage"><div class="nocard"><h3>No editor for .webm files yet</h3><p>macOS can't play this file in Margin.</p><span class="btn" style="margin-top:10px">Open with default app</span></div></div>
+</div>
+
+<div class="chat">
+<div class="msgs">
+<div class="f x-image x-image100" style="flex-direction:column;gap:14px">
+<div class="msg-u">Is this big enough for the blog header? It needs 1600 wide at 2x.</div>
+<div class="tool"><div class="tool-h"><span style="color:var(--ok)">✓</span>Ran <span class="mono">sips -g pixelWidth harbour-dusk.png</span></div></div>
+<div>It's 1600 × 1067, so it covers 1600 wide at 1x but only 800 at 2x. For a 2x header you need a 3200 px wide original.</div>
+</div>
+<div class="f x-video" style="flex-direction:column;gap:14px">
+<div class="msg-u">Make a 15 second cut from 0:12 for the newsletter.</div>
+<div class="tool"><div class="tool-h"><span style="color:var(--ok)">✓</span>Ran <span class="mono">ffmpeg -ss 12 -t 15 …</span><span class="r">2.1 s</span></div></div>
+<div>Saved <span style="color:var(--accent-text)">launch-teaser-cut.mp4</span> next to this file: 0:12 to 0:27, same resolution, 4.3 MB.</div>
+</div>
+<div class="f x-audio" style="flex-direction:column;gap:14px">
+<div class="msg-u">Transcribe this and mark where we talk about pricing.</div>
+<div class="tool"><div class="tool-h"><span style="color:var(--ok)">✓</span>Ran <span class="mono">whisper interview-take-3.m4a</span><span class="r">38 s</span></div></div>
+<div>Wrote <span style="color:var(--accent-text)">interview-take-3.txt</span>. Pricing comes up at 1:02 to 1:48 and again at 3:10.</div>
+</div>
+<div class="f x-unsupported" style="flex-direction:column;gap:14px">
+<div class="msg-u">Can you convert this to mp4?</div>
+<div class="tool"><div class="tool-h"><span style="color:var(--ok)">✓</span>Ran <span class="mono">ffmpeg -i screen-recording.webm …</span><span class="r">6.4 s</span></div></div>
+<div>Done. <span style="color:var(--accent-text)">screen-recording.mp4</span> is next to this file and opens in a tab.</div>
+</div>
+</div>
+<div class="composer"><div class="box"><div class="ph">Ask about this file</div>
+<div class="box-f"><span class="agent"><span class="alogo">✻</span>Claude Code<span class="ch">▾</span></span><div class="r"><span class="send"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="#fff" stroke-width="1.5"><path d="M2 8 14 2 10 14 8 9z"/></svg></span></div></div></div></div>
+</div>
+</div></div>
+<script>document.body.className='f-'+(new URLSearchParams(location.search).get('f')||'image')</script>
+</body></html>
