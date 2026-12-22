@@ -11,7 +11,7 @@ The editor protocol, and what every editor must implement, is in `PROTOCOL.md`.
 
 One tab is one file, and one file has exactly one chat with one agent. There is no folder view, no file tree and no chat history. The tabs sit in the title bar next to the window controls. Below the tabs is the editor, with the file's chat in the right margin. Each tab has its own chat, so switching tabs switches the chat. There is no status bar. Extensions open as a dialog, because they are not a file.
 
-Agent edits apply immediately. No editor shows a diff, a proposal or Accept and Reject buttons. Each edit becomes one step in the file's history. The chat shows what changed with an Undo button, and the history popover (clock icon in the title bar, ⌘Y) lists every step by the user or the agent, with Undo per step and Restore for the opened version.
+Agent edits apply immediately. No editor shows a diff, a proposal or Accept and Reject buttons. Each edit becomes one step in the file's history. The chat shows what changed with an Undo button, and the history popover (clock icon in the title bar, ⌘Y) lists every step by the user or the agent, with Undo on the latest agent step and Restore on every earlier version, including the opened one. Restore records a new step, so no version is lost.
 
 Editors for most formats are the ArtCraft apps (GridCraft, WordCraft, DeckCraft, PhotoCraft, VectorCraft, PdfCraft and others from storytold), hosted inside Margin with their own toolbars and panels. Screens 02, 04, 06, 07 and 08 use cropped screenshots of the real apps from each repo's `docs/images`. Margin draws only the title bar with tabs, the chat margin, the context marker and its own dialogs. Markdown and code are Margin's built-in editors. Screen 10 is a `.blend` viewer, not a full editor. Margin draws the object list, the inspector and the viewport. You can orbit the view and select objects, and "Open in Blender" opens the file for full editing. The viewport image is cropped from the render panel of "Blender 4.3.2 screenshot.png" on Wikimedia Commons, released under CC0.
 
@@ -49,6 +49,7 @@ System fonts only. GPUI renders these through Core Text.
 | Token | Font | Size / line height | Weight |
 |---|---|---|---|
 | `ui` | SF Pro (`-apple-system`) | 13 / 18 | 400, 500 for active items |
+| `chat` | SF Pro | 14 / 21 | 400, messages in the chat and the chat input |
 | `ui-small` | SF Pro | 12 / 16 | 400 |
 | `ui-tiny` | SF Pro | 11 / 14 | 500, used for section labels in sentence case |
 | `title` | SF Pro | 15 / 20 | 600, dialog and empty-state headings |

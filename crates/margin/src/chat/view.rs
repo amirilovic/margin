@@ -55,12 +55,12 @@ impl ChatPanel {
                             this.child(sent_attachments(ix, attachments, t))
                         })
                         .when(!text.is_empty(), |this| {
-                            this.child(div().line_height(px(19.)).child(text.clone()))
+                            this.child(div().line_height(px(21.)).child(text.clone()))
                         }),
                 )
                 .into_any_element(),
             ChatItem::Agent { text } => div()
-                .line_height(px(19.))
+                .line_height(px(21.))
                 .child(TextView::markdown(("agent-text", ix), text.clone()).selectable(true))
                 .into_any_element(),
             ChatItem::Thought { text, open } => {
@@ -504,7 +504,7 @@ impl ChatPanel {
                         )
                     })
                     .child(
-                        div().text_size(px(13.)).child(
+                        div().text_size(px(14.)).child(
                             Textarea::new(&self.composer)
                                 .appearance(false)
                                 .bordered(false)
@@ -618,7 +618,7 @@ impl Render for ChatPanel {
             .flex()
             .flex_col()
             .bg(t.bg_editor)
-            .text_size(px(13.))
+            .text_size(px(14.))
             .text_color(t.text)
             .child(transcript)
             .child(composer)
