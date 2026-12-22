@@ -5,10 +5,12 @@
 //! The surface handling is the T1 spike's (`spikes/surface/src/host/view.rs`), for one document of
 //! a shared process.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -51,7 +53,11 @@ pub fn key_bindings() -> [gpui::KeyBinding; 2] {
     ]
 }
 
-/// How long a replaced surface stays reserved: two refreshes at 60 Hz.
+/// Work to run once a replaced surface is no longer read ([`ExtensionView::after_present`]).
+type AfterPresent = Box<dyn FnOnce(&mut ExtensionView, &mut Context<ExtensionView>)>;
+
+/// How long a replaced surface stays reserved when the window draws no frame first: two
+/// refreshes at 60 Hz.
 const PRESENT_DELAY: Duration = Duration::from_millis(34);
 
 /// What the view tells its tab.
@@ -64,6 +70,9 @@ pub enum ExtensionViewEvent {
     Save(Result<Vec<u8>, String>),
     /// The editor started, failed to open the file, or stopped.
     StatusChanged,
+    /// The editor entered (`true`) or left presentation mode (`present` in the protocol). The
+    /// window shows only this view, full screen, while it lasts.
+    PresentChanged(bool),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -150,11 +159,19 @@ pub struct ExtensionView {
     dirty: bool,
     selection: Option<Selection>,
     theme_sent: Option<ThemeMode>,
+    /// The editor is presenting (a slide show).
+    presenting: bool,
+    /// When Esc was last pressed while presenting: a second one within [`ESCAPE_TWICE`] leaves
+    /// presentation mode even if the editor does not.
+    escape_at: Option<Instant>,
     /// Every key event sent to the editor, for tests.
     #[cfg(test)]
     forwarded_keys: Vec<InputEvent>,
     _task: Option<Task<()>>,
 }
+
+/// How close two Esc presses must be for Margin to leave presentation mode itself.
+const ESCAPE_TWICE: Duration = Duration::from_millis(600);
 
 impl EventEmitter<ExtensionViewEvent> for ExtensionView {}
 
@@ -194,6 +211,8 @@ impl ExtensionView {
             dirty: false,
             selection: None,
             theme_sent: None,
+            presenting: false,
+            escape_at: None,
             #[cfg(test)]
             forwarded_keys: Vec::new(),
             _task: None,
@@ -430,6 +449,27 @@ impl ExtensionView {
         }
     }
 
+    /// Whether the editor is presenting (a slide show).
+    pub fn presenting(&self) -> bool {
+        self.presenting
+    }
+
+    /// Margin leaves presentation mode on its own (Esc twice, or the window left full screen)
+    /// and tells the editor.
+    pub fn end_presenting(&mut self, cx: &mut Context<Self>) {
+        if !self.presenting {
+            return;
+        }
+        self.presenting = false;
+        self.escape_at = None;
+        self.send(HostMessage::Present {
+            doc: self.doc.clone(),
+            on: false,
+        });
+        cx.emit(ExtensionViewEvent::PresentChanged(false));
+        cx.notify();
+    }
+
     fn send_input(&self, event: InputEvent) {
         if self.accepts_input() {
             self.send(HostMessage::Input {
@@ -461,6 +501,9 @@ impl ExtensionView {
                 self.cursor = CursorShape::Default;
                 self.caret = None;
                 self.marked_text = None;
+                if std::mem::take(&mut self.presenting) {
+                    cx.emit(ExtensionViewEvent::PresentChanged(false));
+                }
                 cx.emit(ExtensionViewEvent::StatusChanged);
                 cx.emit(ExtensionViewEvent::DirtyChanged(false));
             }
@@ -496,7 +539,19 @@ impl ExtensionView {
                 self.caret = rect;
                 self.caret_moved = true;
             }
-            EditorMessage::Cursor { shape, .. } => self.cursor = shape,
+            EditorMessage::Cursor { shape, .. } => {
+                if shape == CursorShape::Hidden && self.cursor != CursorShape::Hidden {
+                    hide_cursor_until_mouse_moves();
+                }
+                self.cursor = shape;
+            }
+            EditorMessage::Present { on, .. } => {
+                if self.presenting != on {
+                    self.presenting = on;
+                    self.escape_at = None;
+                    cx.emit(ExtensionViewEvent::PresentChanged(on));
+                }
+            }
             EditorMessage::Dirty { dirty, .. } => {
                 if self.dirty != dirty {
                     self.dirty = dirty;
@@ -575,18 +630,33 @@ impl ExtensionView {
         }
     }
 
-    /// Runs `f` once a frame that no longer shows the previous surface has surely been drawn
-    /// and its GPU work finished: two refreshes at 60 Hz. A timer, not `on_next_frame`, because
-    /// GPUI draws no frames while the window is occluded, and the editor must not starve then.
+    /// Runs `f` once the previous surface is surely no longer read: at the window's next frame,
+    /// one display refresh after GPUI last drew it (the next-frame callbacks run before that
+    /// frame draws, and the new surface is in it), so a moving editor keeps up with 60 or 120 Hz.
+    /// GPUI draws no frames while the window is occluded, and the editor must not starve then,
+    /// so a timer of two 60 Hz refreshes runs `f` if no frame came first.
     fn after_present(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
+        let once: Rc<RefCell<Option<AfterPresent>>> = Rc::new(RefCell::new(Some(Box::new(f))));
+        let on_frame = once.clone();
+        let view = cx.entity().downgrade();
+        window.on_next_frame(move |_, cx| {
+            if let Some(f) = on_frame.borrow_mut().take() {
+                log::trace!("surface released on the next frame");
+                let _ = view.update(cx, |this, cx| f(this, cx));
+            }
+        });
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(PRESENT_DELAY).await;
-            let _ = this.update(cx, |this, cx| f(this, cx));
+            let f = once.borrow_mut().take();
+            if let Some(f) = f {
+                log::trace!("surface released by the timer");
+                let _ = this.update(cx, |this, cx| f(this, cx));
+            }
         })
         .detach();
     }
@@ -790,7 +860,14 @@ fn cursor_style(shape: CursorShape) -> CursorStyle {
         CursorShape::ResizeH => CursorStyle::ResizeLeftRight,
         CursorShape::ResizeV => CursorStyle::ResizeUpDown,
         CursorShape::NotAllowed => CursorStyle::OperationNotAllowed,
+        // GPUI has no hidden cursor style; `hide_cursor_until_mouse_moves` hides it.
+        CursorShape::Hidden => CursorStyle::Arrow,
     }
+}
+
+/// Hides the pointer until the mouse moves, as AppKit does while typing.
+fn hide_cursor_until_mouse_moves() {
+    objc2_app_kit::NSCursor::setHiddenUntilMouseMoves(true);
 }
 
 impl Focusable for ExtensionView {
@@ -998,6 +1075,17 @@ impl ExtensionView {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.presenting && event.keystroke.key == "escape" && !event.is_held {
+            if self
+                .escape_at
+                .is_some_and(|at| at.elapsed() <= ESCAPE_TWICE)
+            {
+                // The editor did not leave on the first Esc: Margin leaves on the second.
+                self.end_presenting(cx);
+                return;
+            }
+            self.escape_at = Some(Instant::now());
+        }
         // Margin's own shortcuts (⌘S, ⌘N, ⌘W, ⌘1 and the rest) are Margin's, even when an action
         // let the key through: the editor never sees them, so it can't save, open or switch
         // files of its own.

@@ -1,0 +1,63 @@
+# DeckCraft as a Margin extension. This is its own Cargo workspace, with DeckCraft's Cargo.lock at
+# the pinned rev, because DeckCraft pins forks of egui, winit and krilla through [patch.crates-io]
+# and a newer egui than the rest of Margin. The root workspace excludes it.
+[workspace]
+resolver = "3"
+members = ["app"]
+# The vendored DeckCraft crate is a [patch], not a member: its own lints and style are DeckCraft's.
+exclude = ["vendor"]
+
+[workspace.package]
+version = "0.20.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# DeckCraft is consumed only as git dependencies at one pinned rev, the v0.20.0 release.
+[workspace.dependencies]
+margin-editor = { path = "../../editors/margin-editor" }
+deckcraft-engine = { git = "https://github.com/storytold/deckcraft.git", rev = "99f845c691382f9d6e38d224cd19b617ac49096d", package = "deckcraft-engine" }
+deckcraft-mcp = { git = "https://github.com/storytold/deckcraft.git", rev = "99f845c691382f9d6e38d224cd19b617ac49096d", package = "deckcraft-mcp" }
+deckcraft-ui-egui = { git = "https://github.com/storytold/deckcraft.git", rev = "99f845c691382f9d6e38d224cd19b617ac49096d", package = "deckcraft-ui-egui" }
+# These resolve to the versions in DeckCraft's own Cargo.lock at that rev.
+egui = { version = "0.37", default-features = false }
+anyhow = "1"
+log = "0.4"
+serde_json = { version = "1", features = ["float_roundtrip"] }
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+# Cargo ignores a dependency's profiles and [patch] sections, so DeckCraft's are repeated here.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+debug = 0
+
+# The egui and krilla forks DeckCraft pins, at its rev. Only the patches this build uses are repeated.
+[patch.crates-io]
+krilla = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21", version = "=0.8.2" }
+ecolor = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
+emath = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
+epaint = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
+epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
+egui = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
+egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
+egui_extras = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
+
+# DeckCraft's egui UI with the embedded editor option (one file, no DeckCraft app chrome). Only
+# this crate is vendored; vendor/PATCHES.md has the diff against the pinned rev.
+[patch."https://github.com/storytold/deckcraft.git"]
+deckcraft-ui-egui = { path = "vendor/deckcraft-ui-egui" }

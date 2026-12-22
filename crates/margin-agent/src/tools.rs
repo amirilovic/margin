@@ -95,11 +95,20 @@ const WINDOW_WORDS: [&str; 14] = [
 const WINDOW_VERBS: [&str; 6] = ["press", "type", "drag", "scroll", "inspect", "focus"];
 
 /// Why a tool is hidden from the agent, or `None` when the agent may see it.
+///
+/// A tool marked `"agent": false` is always hidden. A tool marked `"agent": true` is always
+/// shown: the editor vouches that it edits or reads the document model, so the name rules
+/// below, which would hide for example `inspect_slide` or `type_text`, do not apply. Unmarked
+/// tools go through the name rules.
 pub fn hidden_reason(tool: &Value) -> Option<&'static str> {
-    if tool.get("agent").and_then(Value::as_bool) == Some(false)
-        || tool.pointer("/_meta/agent").and_then(Value::as_bool) == Some(false)
-    {
-        return Some("marked \"agent\": false");
+    let marked = tool
+        .get("agent")
+        .and_then(Value::as_bool)
+        .or_else(|| tool.pointer("/_meta/agent").and_then(Value::as_bool));
+    match marked {
+        Some(false) => return Some("marked \"agent\": false"),
+        Some(true) => return None,
+        None => {}
     }
     let name = tool.get("name").and_then(Value::as_str).unwrap_or_default();
     let words = name_words(name);
@@ -551,6 +560,25 @@ mod tests {
 
     fn tool(name: &str) -> Value {
         json!({"name": name, "inputSchema": {"type": "object", "properties": {}}})
+    }
+
+    #[test]
+    fn agent_mark_overrides_the_name_rules() {
+        let mut shown = tool("inspect_slide");
+        shown["agent"] = json!(true);
+        assert_eq!(hidden_reason(&shown), None);
+        let mut shown_meta = tool("type_text");
+        shown_meta["_meta"] = json!({"agent": true});
+        assert_eq!(hidden_reason(&shown_meta), None);
+        let mut hidden = tool("set_text");
+        hidden["agent"] = json!(false);
+        assert_eq!(hidden_reason(&hidden), Some("marked \"agent\": false"));
+        assert_eq!(
+            hidden_reason(&tool("inspect_slide")),
+            Some("drives a window")
+        );
+        assert_eq!(hidden_reason(&tool("type_text")), Some("drives a window"));
+        assert_eq!(hidden_reason(&tool("set_text")), None);
     }
 
     #[test]
