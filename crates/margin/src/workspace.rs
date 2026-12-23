@@ -4799,9 +4799,10 @@ mod tests {
             this.set_start_filter(&folder, window, cx)
         });
         assert_eq!(start_names(&view, cx).len(), 12);
-        // No match: the list is empty, and one line says so.
+        // No match: the list is empty, and one line says so. The text is longer than any folder
+        // name (a temporary folder has a random one that a short text can match in order).
         view.update_in(cx, |this, window, cx| {
-            this.set_start_filter("zzz", window, cx)
+            this.set_start_filter("no such file in any folder at all", window, cx)
         });
         assert!(start_names(&view, cx).is_empty());
     }
