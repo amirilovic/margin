@@ -11,6 +11,7 @@ Every pull request and every push to `main` runs `.github/workflows/ci.yml` on t
 - `core.sh` checks the root workspace: `cargo fmt --check`, clippy with `-D warnings`, tests, and a build of the `margin` binary. It then builds each bundled extension and runs the contract target on it. The core's own tests never read `extensions/`.
 - `margin-editor.sh` checks `editors/margin-editor` through the FigCraft workspace, because the crate has no lockfile of its own. It runs rustfmt, clippy through clippy-driver, and its tests.
 - `extension.sh <name>` checks one extension: `cargo fmt --check` (without `--all`, so vendored crates and margin-editor stay out), clippy, tests, then `check.sh` if the extension has one (for a component or web extension, without the `.wasm` files), then `scripts/package-extensions.sh` with `PROFILE=debug` into a temporary catalog folder. For a component or web extension it also runs `cargo test -p margin --test extension_contract` with `MARGIN_EXTENSION_DIR` set, in the core's target folder, after the package step has built the extension's files.
+- `publish-extensions.sh [--dry-run]` publishes new extension versions to the `extensions` GitHub release (see "Publishing extensions"). `publish-test.sh` tests it against a fake GitHub backend and a stub packager, offline and without cargo. The `changes` job runs it next to `affected-test.sh`.
 - `trim-cache.sh <dir> <limit-GB>` runs `scripts/sweep-build.sh` on a folder over its limit, and deletes it if it is still over.
 - `install-runner.sh` installs the runner as a LaunchAgent, and tree-sitter-cli 0.27.3 into `$HOME/.local`. It skips steps that are already done.
 
@@ -37,12 +38,34 @@ The first matching row wins for each path. The results of all paths are combined
 
 A new crate or a new top-level folder falls under "anything else", so it runs everything. A push whose `before` is all zeros or is not an ancestor of `after` also runs everything. Extension names come from `extensions/*/margin-extension.json` at the head commit.
 
+## Publishing extensions
+
+The `publish-extensions` job runs after the `ci` job, only for a push to `refs/heads/main` whose `ci` result is `success`. It never runs for a pull request. It is the only job with `permissions: contents: write`, and its token is `secrets.GITHUB_TOKEN`. It is not in the `ci` job's `needs`, so `ci` stays the only required check. A concurrency group keeps two publishes from overlapping.
+
+`scripts/ci/publish-extensions.sh` reads the release with the tag `extensions` and its `index.json`, then decides for each extension, before it builds or uploads anything:
+
+- Not in the index, or a higher version than the index: publish.
+- Same version and same `source` fingerprint: skip.
+- Same version and a different fingerprint (or an entry with no fingerprint): fail, naming the extension. Raise its version. The fingerprint is the sha256 of `git ls-tree -r HEAD -- extensions/<name>` without `*.md` paths.
+- Lower version than the index: fail.
+
+With nothing to publish it exits 0. Otherwise it creates the release if it is missing (prerelease, not the latest release), packages the new versions with `scripts/package-extensions.sh` (release profile, one target folder per extension through `env.sh`), uploads the new archives, and last replaces `index.json` (upload as `index.json.new`, delete the old one, rename). An archive that is already in the release, left by an earlier failed run, is not uploaded again; its sha256 and size go into the index. A published archive is never replaced or deleted. The first run builds all nine extensions and is slow.
+
+Because the version rule applies to every merge to `main`, a change to an extension's files without a version bump fails this job on `main`.
+
+To see what a run would do without writing anything:
+
+```sh
+GITHUB_TOKEN=$(gh auth token) scripts/ci/publish-extensions.sh --dry-run
+```
+
 ## Run locally
 
 From the repo root:
 
 ```sh
 scripts/ci/affected-test.sh
+scripts/ci/publish-test.sh
 git diff --name-only origin/main... | scripts/ci/affected.sh --paths
 scripts/ci/core.sh
 scripts/ci/margin-editor.sh
