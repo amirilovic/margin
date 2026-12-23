@@ -14,7 +14,7 @@ use gpui::{
     Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, MouseButton,
     MouseDownEvent, MouseMoveEvent, ParentElement, PathPromptOptions, Pixels, Point, PromptLevel,
     Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
-    Window, actions, div, linear_color_stop, linear_gradient, prelude::FluentBuilder, px,
+    TextRun, Window, actions, div, linear_color_stop, linear_gradient, prelude::FluentBuilder, px,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 
@@ -300,6 +300,29 @@ pub struct MarginWindow {
     _settings_dialog_events: Option<Subscription>,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The least width an inactive tab shrinks to when the row is full.
+const TAB_MIN_WIDTH: Pixels = px(120.);
+/// The widest a tab's name gets before it is cut in the middle.
+const TAB_NAME_MAX_WIDTH: Pixels = px(200.);
+
+/// The width of a tab's name at weight 500 and 12.5 px, up to 200 px.
+fn tab_name_width(name: &SharedString, window: &Window) -> Pixels {
+    let mut font = window.text_style().font();
+    font.weight = FontWeight::MEDIUM;
+    let run = TextRun {
+        len: name.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(name.clone(), px(12.5), &[run], None);
+    line.width.min(TAB_NAME_MAX_WIDTH)
 }
 
 impl MarginWindow {
@@ -2009,7 +2032,7 @@ impl MarginWindow {
                 .into_any_element();
         }
         let tabs: Vec<AnyElement> = (0..self.tabs.len())
-            .map(|ix| self.render_tab(ix, &t, cx).into_any_element())
+            .map(|ix| self.render_tab(ix, &t, window, cx).into_any_element())
             .collect();
         // The "+" sits right after the last tab and stays in view when the tabs scroll.
         let new_file = self.render_new_file_button(&t, window, cx);
@@ -2270,7 +2293,13 @@ impl MarginWindow {
             }))
     }
 
-    fn render_tab(&mut self, ix: usize, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_tab(
+        &mut self,
+        ix: usize,
+        t: &Tokens,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let tab = &self.tabs[ix];
         let id = tab.id;
         let is_active = self.active == Some(ix);
@@ -2281,6 +2310,9 @@ impl MarginWindow {
             .clone()
             .unwrap_or_else(|| PathBuf::from(&tab.untitled_name));
         let b = icons::badge_for(&badge_path);
+        let name_w = tab_name_width(&name, window);
+        // Badge, name, close slot, the two gaps and the padding on both sides.
+        let full_w = name_w + px(8. + 14. + 7. + 7. + 16. + 6.);
         let dragged = DraggedTab {
             id,
             name: name.clone(),
@@ -2346,21 +2378,21 @@ impl MarginWindow {
             .pr(px(6.))
             .text_size(px(12.5))
             .text_color(if is_active { t.text } else { t.text_2 })
-            .when(is_active, |this| {
-                this.bg(t.fill_strong)
-                    .font_weight(FontWeight::MEDIUM)
-                    .flex_none()
-            })
+            // Both states measure the name at weight 500, so the width never depends on
+            // which tab is active.
+            .font_weight(FontWeight::MEDIUM)
+            .when(is_active, |this| this.bg(t.fill_strong).flex_none())
             .when(!is_active, |this| {
                 this.hover(move |style| style.bg(fill))
                     .flex_shrink(1.)
-                    .min_w(px(120.))
+                    .min_w(TAB_MIN_WIDTH.min(full_w))
             })
             .child(badge(b.letter, b.color))
             .child(match rename_field {
                 Some(field) => field,
                 None => div()
-                    .max_w(px(200.))
+                    .w(name_w)
+                    .flex_shrink(1.)
                     .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
