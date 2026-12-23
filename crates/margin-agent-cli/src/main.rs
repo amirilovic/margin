@@ -91,10 +91,8 @@ fn main() -> std::process::ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let result = runtime.block_on(async move {
         if argv.first().map(String::as_str) == Some("mcp-shim") {
-            let socket = argv
-                .get(1)
-                .ok_or_else(|| anyhow::anyhow!("mcp-shim needs a socket path"))?;
-            return run_shim_from_env(Path::new(socket)).await;
+            // Without a socket argument the shim reads MARGIN_MCP_SOCKET.
+            return run_shim_from_env(argv.get(1).map(Path::new)).await;
         }
         run(parse_args(argv.into_iter())?).await
     });
@@ -129,6 +127,7 @@ fn registry(data: &DataDir) -> anyhow::Result<Registry> {
             }],
             env: Default::default(),
             multi_session: true,
+            mcp_env: false,
         });
     }
     Ok(registry)

@@ -65,6 +65,19 @@ trademarks of the ArtCraft Team and are not covered by the licence of the code.
 - Location: `vendor/gpui_platform_apple/` and `vendor/gpui_platform_macos/`, each with
   `LICENSE-APACHE`.
 
+## Vendored JavaScript
+
+### pi-acp
+
+- Upstream: https://github.com/svkozak/pi-acp, npm package `pi-acp`
+- Version: 0.0.36
+- Licence: MIT (`licenses/MIT-pi-acp.txt`)
+- Location: `vendor/pi-acp/pi-acp.mjs`, built from the npm package by `scripts/vendor-pi-acp.sh`.
+  It bundles zod 3.25.76 (MIT), cross-spawn 7.1.2 (MIT), which 2.0.2 (ISC), isexe 2.0.0 (ISC),
+  path-key 3.1.1 (MIT), shebang-command 2.0.0 (MIT) and shebang-regex 3.0.0 (MIT), whose licences
+  are in `licenses/pi-acp-dependencies.txt`, and @agentclientprotocol/sdk 0.26.0 (Apache-2.0,
+  `licenses/Apache-2.0-agentclientprotocol-sdk.txt`).
+
 ## Fonts
 
 All four typefaces are under the SIL Open Font License 1.1. The embedded name tables of the font

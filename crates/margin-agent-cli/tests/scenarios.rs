@@ -462,6 +462,7 @@ mod steering {
             ]
             .into(),
             multi_session: true,
+            mcp_env: false,
         });
         let pool = AgentPool::new(registry, Arc::new(AutoPolicy));
         let conn = pool.connect("fake").await.unwrap();
@@ -734,6 +735,7 @@ mod saving_a_draft {
             )]
             .into(),
             multi_session: true,
+            mcp_env: false,
         });
         AgentPool::new(registry, Arc::new(AutoPolicy))
     }
