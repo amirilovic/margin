@@ -17,6 +17,7 @@ pub mod icons;
 pub mod ipc;
 pub mod languages;
 pub mod menus;
+pub mod panic_log;
 pub mod preview;
 pub mod session;
 pub mod settings;
