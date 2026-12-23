@@ -164,7 +164,7 @@ fn unsaved_edits_stay_in_the_tab_and_save_to_the_new_file(cx: &mut TestAppContex
     assert!(active_dirty(&view, cx));
     assert_eq!(tab_text(&view, cx), "mine one\n");
     assert!(!a.exists());
-    cx.simulate_keystrokes("cmd-s");
+    cx.simulate_keystrokes("secondary-s");
     cx.run_until_parked();
     assert_eq!(std::fs::read_to_string(&b).unwrap(), "mine one\n");
     assert!(!a.exists());
@@ -352,7 +352,7 @@ fn a_file_renamed_by_another_program_is_followed(cx: &mut TestAppContext) {
             .is_some()
     );
     view.read_with(cx, |this, _| assert!(!this.tabs[0].missing));
-    cx.simulate_keystrokes("cmd-s");
+    cx.simulate_keystrokes("secondary-s");
     cx.run_until_parked();
     assert_eq!(std::fs::read_to_string(&b).unwrap(), "mine one\n");
     assert!(!a.exists());
@@ -390,14 +390,14 @@ fn a_deleted_file_keeps_its_text_and_saving_asks_first(cx: &mut TestAppContext) 
     assert_eq!(path_of(&view, 0, cx), Some(a.clone()));
     assert_eq!(tab_text(&view, cx), "mine one\n");
 
-    cx.simulate_keystrokes("cmd-s");
+    cx.simulate_keystrokes("secondary-s");
     assert!(cx.has_pending_prompt());
     cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
     assert!(!a.exists());
     view.read_with(cx, |this, _| assert!(this.tabs[0].missing));
 
-    cx.simulate_keystrokes("cmd-s");
+    cx.simulate_keystrokes("secondary-s");
     cx.simulate_prompt_answer("Save");
     cx.run_until_parked();
     assert_eq!(std::fs::read_to_string(&a).unwrap(), "mine one\n");

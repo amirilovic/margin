@@ -81,7 +81,8 @@ pub fn in_trash(path: &Path) -> bool {
     })
 }
 
-/// True when both paths are the same text except for case.
+/// True when both paths are the same text except for case. Only the macOS code asks.
+#[cfg(target_os = "macos")]
 pub(crate) fn differ_only_in_case(a: &Path, b: &Path) -> bool {
     a != b && a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
 }
