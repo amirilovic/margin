@@ -24,6 +24,10 @@
 //! - `board`: calls the board tool `mermaid_to_board` with three connected steps, then waits
 //!   2 s before it answers, so a capture can see the edit while the turn runs.
 //!
+//! - `save to <path>`: calls Margin's `save_draft` tool with the path, and says what the tool
+//!   answered. With ` then edit` after the path, it makes the default edit afterwards, in the
+//!   same turn.
+//!
 //! - `explode`: fails the turn with an error after 700 ms.
 //! - `later`: answers "Working on it in the background." and ends the prompt. About 300 ms
 //!   later, outside any prompt, it sends a message chunk "Background work done." and a tool call
@@ -635,7 +639,13 @@ async fn run_turn(
     );
 
     let mut stop = StopReason::EndTurn;
-    let reply: String = if lower.contains("echo") {
+    let reply: String = if let Some(rest) = prompt.strip_prefix("save to ") {
+        let (path, then_edit) = match rest.split_once(" then edit") {
+            Some((path, _)) => (path, true),
+            None => (rest, false),
+        };
+        save_draft_turn(cx, session, &live, path.trim(), then_edit).await?
+    } else if lower.contains("echo") {
         let mut reply = format!("You sent: {}", texts.join(" | "));
         if !attached.is_empty() {
             reply.push_str(&format!(" Attachments: {}", attached.join(" ")));
@@ -976,6 +986,47 @@ async fn run_turn(
         l.saved = saved;
     }
     Ok(stop)
+}
+
+/// A turn that saves the untitled draft through Margin's `save_draft` tool, and then, when asked,
+/// edits it in the same turn.
+async fn save_draft_turn(
+    cx: &ConnectionTo<Client>,
+    session: &SessionId,
+    live: &LiveSession,
+    path: &str,
+    then_edit: bool,
+) -> anyhow::Result<String> {
+    tool_call_with(
+        cx,
+        session,
+        "save-1",
+        "mcp__margin__save_draft",
+        ToolKind::Other,
+        json!({ "path": path }),
+    );
+    let (failed, text) = with_mcp(&live.mcp, async |client| {
+        let mut args = serde_json::Map::new();
+        args.insert("path".into(), json!(path));
+        let result = client
+            .call_tool(CallToolRequestParams::new("save_draft").with_arguments(args))
+            .await?;
+        Ok((result.is_error == Some(true), result_text(&result.content)))
+    })
+    .await?;
+    let status = if failed {
+        ToolCallStatus::Failed
+    } else {
+        ToolCallStatus::Completed
+    };
+    tool_result(cx, session, "save-1", status, &text);
+    if failed {
+        return Ok(format!("Could not save: {text}"));
+    }
+    if then_edit {
+        default_edit(cx, session, live).await?;
+    }
+    Ok(format!("Saved. {text}"))
 }
 
 /// The work of a `later` prompt, sent after the prompt response.

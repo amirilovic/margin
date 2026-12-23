@@ -23,6 +23,7 @@ use super::{
     MarginWindow, NewFileType, TabEditor, TabId, absolute, file_name, read_head, write_atomically,
 };
 use crate::agents::AgentHub;
+use crate::chat::SaveRequest;
 use crate::editors::EditorKind;
 
 /// The folder under Margin's support folder that holds one folder per draft.
@@ -62,6 +63,44 @@ pub fn with_type_extension(chosen: &Path, extension: &str) -> (PathBuf, bool) {
     let mut name = chosen.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{extension}"));
     (chosen.with_file_name(name), true)
+}
+
+/// Where the agent's `save_draft` call puts a draft of type `extension`: the path as an absolute
+/// path with the type's extension. Refuses a relative path, and a path with another extension,
+/// because the bytes would not match the name. `home` expands a leading `~/`.
+pub fn agent_target(
+    requested: &str,
+    extension: &str,
+    home: Option<&Path>,
+) -> std::result::Result<PathBuf, String> {
+    let requested = requested.trim();
+    let expanded = match (requested.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => PathBuf::from(requested),
+    };
+    if !expanded.is_absolute() {
+        return Err(format!(
+            "`{requested}` is not an absolute path. Give the full path, for example \
+             /Users/me/Documents/notes.md."
+        ));
+    }
+    let path = absolute(&expanded).map_err(|err| format!("`{requested}` is not a path: {err}"))?;
+    if path.file_name().is_none() {
+        return Err(format!(
+            "`{requested}` is a folder. Give a path that ends in a file name."
+        ));
+    }
+    if !extension.is_empty()
+        && let Some(given) = path.extension()
+        && !given.to_string_lossy().eq_ignore_ascii_case(extension)
+    {
+        return Err(format!(
+            "This draft is a .{extension} file, so the path has to end in .{extension} (or have \
+             no extension), not .{}.",
+            given.to_string_lossy()
+        ));
+    }
+    Ok(with_type_extension(&path, extension).0)
 }
 
 /// `Untitled.<ext>`, or `Untitled <n>.<ext>` with the smallest `n` that `taken` does not have.
@@ -240,6 +279,8 @@ impl MarginWindow {
         // The chat works on the draft file, so the agent's working directory is its folder.
         let chat_file = file.to_path_buf();
         self.tabs[ix].chat.update(cx, |chat, cx| {
+            // A chat opened from here on offers the agent `save_draft`.
+            chat.set_untitled(true);
             chat.set_file_name(name, cx);
             if in_memory {
                 chat.set_path(Some(chat_file), window, cx);
@@ -405,7 +446,7 @@ impl MarginWindow {
                 let result = flushed
                     .map_err(|_| anyhow::anyhow!("the editor stopped"))
                     .and_then(|r| r)
-                    .and_then(|_| this.move_draft(id, &target, window, cx));
+                    .and_then(|_| this.move_draft(id, &target, false, window, cx));
                 match result {
                     Ok(()) => Ok(true),
                     Err(err) => {
@@ -428,6 +469,141 @@ impl MarginWindow {
         match self.active.and_then(|ix| self.tabs.get(ix)).map(|t| t.id) {
             Some(id) => self.draft_save_chosen(id, chosen, window, cx),
             None => Task::ready(Ok(false)),
+        }
+    }
+
+    /// The agent's `save_draft` call for the untitled tab `id`: checks the target, brings an
+    /// extension editor's bytes up to date, moves the draft there and answers `request`. The
+    /// agent's session and the chat go on in place, so no dialog shows and nothing restarts.
+    pub(super) fn agent_save_draft(
+        &mut self,
+        id: TabId,
+        request: SaveRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = match self.agent_draft_target(id, &request.path) {
+            Ok(target) => target,
+            Err(message) => {
+                request.answer(Err(message));
+                return;
+            }
+        };
+        if let Some(ix) = self.index_of(id) {
+            self.tabs[ix].agent_saving = true;
+        }
+        let flushed = self.flush_draft(id, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let flushed = flushed.await;
+            let answered = this.update_in(cx, |this, window, cx| {
+                if let Some(ix) = this.index_of(id) {
+                    this.tabs[ix].agent_saving = false;
+                }
+                let result = match flushed {
+                    Ok(Ok(_)) => this.agent_move_draft(id, &target, window, cx),
+                    Ok(Err(err)) => Err(format!("{err:#}")),
+                    Err(_) => Err("The editor stopped before it could save.".to_string()),
+                };
+                request.answer(result);
+            });
+            if answered.is_err() {
+                request.answer(Err("Margin closed this tab.".into()));
+            }
+        })
+        .detach();
+    }
+
+    /// The target of the agent's save, or the reason it can't go there.
+    fn agent_draft_target(
+        &self,
+        id: TabId,
+        requested: &str,
+    ) -> std::result::Result<PathBuf, String> {
+        let ix = self
+            .index_of(id)
+            .ok_or_else(|| "Margin closed this tab.".to_string())?;
+        let tab = &self.tabs[ix];
+        let Some(draft) = &tab.draft else {
+            return Err(match &tab.path {
+                Some(path) => margin_agent::draft::already_saved(path),
+                None => "This tab is not an untitled draft.".into(),
+            });
+        };
+        let extension = draft
+            .file
+            .extension()
+            .map(|e| e.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let target = agent_target(requested, &extension, home.as_deref())?;
+        if target.symlink_metadata().is_ok() {
+            return Err(format!(
+                "{} already exists. Nothing was saved. Choose another name or folder.",
+                target.display()
+            ));
+        }
+        let support = margin_agent::policy::canonical(&self.support_dir);
+        if margin_agent::policy::canonical(&target).starts_with(&support) {
+            return Err(
+                "That folder belongs to Margin. Choose a folder of the person's, such as \
+                        one in their Documents."
+                    .into(),
+            );
+        }
+        if self
+            .tab_for_path(&target)
+            .is_some_and(|other| self.tabs[other].id != id)
+        {
+            return Err(format!(
+                "{} is open in another tab. Close that tab, or save under another name.",
+                target.display()
+            ));
+        }
+        Ok(target)
+    }
+
+    /// Moves the draft after the checks, creating the folders. The chat is running, so it moves
+    /// itself; the tab only follows.
+    fn agent_move_draft(
+        &mut self,
+        id: TabId,
+        target: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> std::result::Result<PathBuf, String> {
+        // The state may have changed while the editor encoded its bytes.
+        let target = self.agent_draft_target(id, &target.to_string_lossy())?;
+        // The top folder this save creates, so a failed save can take it back.
+        let created = target
+            .ancestors()
+            .skip(1)
+            .take_while(|dir| !dir.exists())
+            .last()
+            .map(Path::to_path_buf);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| format!("Margin can't create {}: {err}", parent.display()))?;
+        }
+        if let Err(err) = self.move_draft(id, &target, true, window, cx) {
+            if let Some(dir) = created {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+            return Err(format!(
+                "Margin couldn't save {}: {err:#}",
+                target.display()
+            ));
+        }
+        Ok(target)
+    }
+
+    /// The agent's turn ended: the folder of a draft it saved goes now.
+    pub(super) fn delete_leftover_draft(&mut self, id: TabId) {
+        let Some(ix) = self.index_of(id) else { return };
+        if let Some(dir) = self.tabs[ix].leftover_draft.take()
+            && let Err(err) = std::fs::remove_dir_all(&dir)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("cannot delete the draft {}: {err}", dir.display());
         }
     }
 
@@ -502,10 +678,15 @@ impl MarginWindow {
 
     /// Moves the untitled tab `id`'s draft to `target`, with its chat and history, and makes the
     /// tab a tab of that file.
+    ///
+    /// `live_chat` is set when the agent saves during its turn. Its chat moves its own data and
+    /// keeps running, so this leaves the chat alone, and the draft folder stays until the turn
+    /// ends.
     fn move_draft(
         &mut self,
         id: TabId,
         target: &Path,
+        live_chat: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
@@ -521,7 +702,8 @@ impl MarginWindow {
                 .with_context(|| format!("moving the draft to {}", target.display()))?,
         }
         // While the draft folder still exists, so its paths come out canonical as the chat's.
-        if let Some(hub) = AgentHub::global(cx) {
+        let hub = AgentHub::global(cx).filter(|_| !live_chat);
+        if let Some(hub) = hub {
             let data = hub.data().clone();
             match margin_agent::chat_store::move_chat(&data, &file, target) {
                 // `move_chat` leaves the record it copied; a draft keeps nothing.
@@ -547,8 +729,14 @@ impl MarginWindow {
             }
         }
         self.tabs[ix].draft = None;
+        self.tabs[ix].chat.read(cx).set_untitled(false);
         self.watcher.unwatch(&file);
-        self.set_tab_path(id, target.to_path_buf(), window, cx);
+        if live_chat {
+            self.follow_agent_save(id, target, cx);
+            self.tabs[ix].leftover_draft = Some(dir.clone());
+        } else {
+            self.set_tab_path(id, target.to_path_buf(), window, cx);
+        }
         let tab = &mut self.tabs[ix];
         tab.disk_stamp = super::DiskStamp::of(target);
         tab.disk_changed = false;
@@ -559,11 +747,25 @@ impl MarginWindow {
         }
         self.note_recent(target);
         self.save_session();
-        if let Err(err) = std::fs::remove_dir_all(&dir) {
+        if !live_chat && let Err(err) = std::fs::remove_dir_all(&dir) {
             log::warn!("cannot delete the draft {}: {err}", dir.display());
         }
         cx.notify();
         Ok(())
+    }
+
+    /// The tab follows the file the agent saved the draft at. The chat moved itself, so only its
+    /// panel learns the new path, and the turn goes on.
+    fn follow_agent_save(&mut self, id: TabId, target: &Path, cx: &mut Context<Self>) {
+        let Some(path) = self.point_tab_at(id, target.to_path_buf(), cx) else {
+            return;
+        };
+        let Some(ix) = self.index_of(id) else { return };
+        let name = file_name(&path);
+        self.tabs[ix].chat.update(cx, |chat, cx| {
+            chat.set_file_name(name, cx);
+            chat.adopt_path(path.clone());
+        });
     }
 
     /// The untitled tab closed without saving: its draft goes, with its chat and history.
@@ -621,6 +823,40 @@ mod tests {
             with_type_extension(Path::new("/d/README"), ""),
             (PathBuf::from("/d/README"), false)
         );
+    }
+
+    #[test]
+    fn the_agents_target_is_absolute_and_keeps_the_drafts_type() {
+        let home = Some(Path::new("/Users/me"));
+        let target = |p: &str| agent_target(p, "md", home);
+        assert_eq!(target("/d/notes.md"), Ok(PathBuf::from("/d/notes.md")));
+        // A missing extension is added, in any case that matches.
+        assert_eq!(
+            target("/d/Weekly notes"),
+            Ok(PathBuf::from("/d/Weekly notes.md"))
+        );
+        assert_eq!(target("/d/NOTES.MD"), Ok(PathBuf::from("/d/NOTES.MD")));
+        assert_eq!(target("~/Docs/a"), Ok(PathBuf::from("/Users/me/Docs/a.md")));
+        assert_eq!(
+            target("/d/./x/../notes.md"),
+            Ok(PathBuf::from("/d/notes.md"))
+        );
+        // A draft without an extension takes the name as given.
+        assert_eq!(
+            agent_target("/d/README", "", home),
+            Ok(PathBuf::from("/d/README"))
+        );
+
+        let relative = target("notes/plan.md").unwrap_err();
+        assert!(relative.contains("not an absolute path"), "{relative}");
+        // `~` needs a home, and a bare relative path is refused, not read from the current folder.
+        assert!(agent_target("~/a.md", "md", None).is_err());
+        let other = target("/d/plan.txt").unwrap_err();
+        assert!(other.contains("has to end in .md"), "{other}");
+        assert!(other.contains("not .txt"), "{other}");
+        assert!(target("/d/plan.v2").is_err());
+        assert!(target("/").unwrap_err().contains("folder"));
+        assert!(target("").is_err());
     }
 
     #[test]

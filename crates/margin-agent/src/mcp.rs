@@ -29,6 +29,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use crate::draft::{DRAFT_INSTRUCTIONS, DraftTools, SAVE_DRAFT, save_draft_tool};
 use crate::platform::{self, Listener};
 use crate::tools::{FilteredTools, is_read_only};
 
@@ -83,6 +84,16 @@ impl McpEndpoint {
         tools: Arc<FilteredTools>,
         activity: mpsc::UnboundedSender<ToolActivity>,
     ) -> anyhow::Result<Self> {
+        Self::start_with_draft(tools, activity, None).await
+    }
+
+    /// [`McpEndpoint::start`] for the chat of an untitled draft: the server also lists
+    /// `save_draft` while the document is a draft.
+    pub async fn start_with_draft(
+        tools: Arc<FilteredTools>,
+        activity: mpsc::UnboundedSender<ToolActivity>,
+        draft: Option<DraftTools>,
+    ) -> anyhow::Result<Self> {
         let mut listener = Listener::bind()?;
         let socket = listener.address().to_path_buf();
         let cleanup = listener.cleanup();
@@ -108,6 +119,7 @@ impl McpEndpoint {
                     tools: tools.clone(),
                     activity: activity.clone(),
                     in_flight: server_in_flight.clone(),
+                    draft: draft.clone(),
                 };
                 let expected = expected.clone();
                 connections.spawn(async move {
@@ -214,6 +226,8 @@ struct DocumentServer {
     tools: Arc<FilteredTools>,
     activity: mpsc::UnboundedSender<ToolActivity>,
     in_flight: Arc<AtomicUsize>,
+    /// The `save_draft` tool, for the chat of an untitled draft.
+    draft: Option<DraftTools>,
 }
 
 /// Counts a running tool call until dropped.
@@ -233,10 +247,19 @@ impl Drop for InFlight {
 }
 
 impl DocumentServer {
+    /// The draft tools, while the document is still an untitled draft.
+    fn open_draft(&self) -> Option<&DraftTools> {
+        self.draft
+            .as_ref()
+            .filter(|draft| draft.saver.saved_at().is_none())
+    }
+
     fn to_rmcp_tools(&self) -> Vec<Tool> {
+        let draft = self.open_draft().map(|_| save_draft_tool());
         self.tools
             .visible_tools()
             .into_iter()
+            .chain(draft)
             .filter_map(|tool| match serde_json::from_value::<Tool>(tool.clone()) {
                 Ok(t) => Some(t),
                 Err(e) => {
@@ -252,11 +275,7 @@ impl ServerHandler for DocumentServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("margin", env!("CARGO_PKG_VERSION")))
-            .with_instructions(
-                "Tools for the document open in Margin. Edit the document only through these \
-                 tools: they change what the person sees right away, and Margin saves the file \
-                 after your turn.",
-            )
+            .with_instructions(instructions(self.open_draft().is_some()))
     }
 
     async fn list_tools(
@@ -268,6 +287,11 @@ impl ServerHandler for DocumentServer {
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
+        if name == SAVE_DRAFT {
+            return self
+                .open_draft()
+                .and_then(|_| serde_json::from_value(save_draft_tool()).ok());
+        }
         self.tools
             .visible_tool(name)
             .and_then(|t| serde_json::from_value(t).ok())
@@ -280,6 +304,11 @@ impl ServerHandler for DocumentServer {
     ) -> Result<CallToolResponse, ErrorData> {
         let _in_flight = InFlight::start(&self.in_flight);
         let name = request.name.to_string();
+        if name == SAVE_DRAFT
+            && let Some(draft) = self.draft.clone()
+        {
+            return Ok(self.call_save_draft(draft, request.arguments).await.into());
+        }
         let Some(tool) = self.tools.visible_tool(&name) else {
             return Err(ErrorData::invalid_params(
                 format!("unknown tool `{name}`"),
@@ -333,6 +362,44 @@ impl ServerHandler for DocumentServer {
     }
 }
 
+impl DocumentServer {
+    /// Calls `save_draft`. A call after the save is an error that says where the file is, even
+    /// when the agent still has the tool in a list it fetched earlier.
+    async fn call_save_draft(
+        &self,
+        draft: DraftTools,
+        arguments: Option<serde_json::Map<String, Value>>,
+    ) -> CallToolResult {
+        let args = arguments.map(Value::Object).unwrap_or(Value::Null);
+        let result = tokio::task::spawn_blocking(move || draft.call(args))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        let _ = self.activity.send(ToolActivity {
+            tool: SAVE_DRAFT.into(),
+            read_only: false,
+            ok: result.is_ok(),
+            error: result.as_ref().err().cloned(),
+        });
+        match result {
+            Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
+            Err(text) => CallToolResult::error(vec![ContentBlock::text(text)]),
+        }
+    }
+}
+
+/// What the server tells the agent about its tools.
+fn instructions(draft: bool) -> String {
+    let mut text = "Tools for the document open in Margin. Edit the document only through these \
+         tools: they change what the person sees right away, and Margin saves the file \
+         after your turn."
+        .to_string();
+    if draft {
+        text.push(' ');
+        text.push_str(DRAFT_INSTRUCTIONS);
+    }
+    text
+}
+
 /// The shim's main loop: connect to `socket`, send `token`, then copy stdin to
 /// the socket and the socket to stdout until either side closes.
 pub async fn run_shim(socket: &Path, token: &str) -> anyhow::Result<()> {
@@ -371,6 +438,7 @@ pub(crate) use crate::platform::random_hex;
 mod tests {
     use super::*;
     use crate::document::MemoryDocument;
+    use crate::draft::DraftTools;
     use crate::tools::TextDocumentTools;
     use tokio::io::{AsyncBufReadExt, BufReader};
 
@@ -485,6 +553,182 @@ mod tests {
         #[cfg(unix)]
         assert!(!socket.exists());
         assert!(platform::connect(&socket).await.is_err());
+    }
+
+    /// Connects to `ep`, initializes, and returns the instructions, the tool names and a function
+    /// to call a tool.
+    struct Client {
+        lines: tokio::io::Lines<BufReader<tokio::io::ReadHalf<platform::Connected>>>,
+        write: tokio::io::WriteHalf<platform::Connected>,
+        next_id: u64,
+    }
+
+    impl Client {
+        async fn connect(ep: &McpEndpoint) -> (Self, Value) {
+            let stream = platform::connect(ep.socket_path()).await.unwrap();
+            let (read, mut write) = tokio::io::split(stream);
+            write
+                .write_all(format!("{}\n", ep.token()).as_bytes())
+                .await
+                .unwrap();
+            let mut lines = BufReader::new(read).lines();
+            let init = rpc(
+                &mut lines,
+                &mut write,
+                serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                    "protocolVersion": "2025-06-18", "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "1"}}}),
+            )
+            .await
+            .unwrap();
+            rpc(
+                &mut lines,
+                &mut write,
+                serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            )
+            .await;
+            (
+                Self {
+                    lines,
+                    write,
+                    next_id: 2,
+                },
+                init,
+            )
+        }
+
+        async fn request(&mut self, method: &str, params: Value) -> Value {
+            self.next_id += 1;
+            rpc(
+                &mut self.lines,
+                &mut self.write,
+                serde_json::json!({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params}),
+            )
+            .await
+            .unwrap()
+        }
+
+        async fn tool_names(&mut self) -> Vec<String> {
+            let list = self.request("tools/list", serde_json::json!({})).await;
+            list["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["name"].as_str().unwrap().to_string())
+                .collect()
+        }
+    }
+
+    struct TestSaver {
+        saved: std::sync::Mutex<Option<PathBuf>>,
+    }
+
+    impl crate::draft::DraftSaver for TestSaver {
+        fn saved_at(&self) -> Option<PathBuf> {
+            self.saved.lock().unwrap().clone()
+        }
+        fn save(&self, path: &str) -> Result<PathBuf, String> {
+            if path.starts_with('/') {
+                *self.saved.lock().unwrap() = Some(PathBuf::from(path));
+                Ok(PathBuf::from(path))
+            } else {
+                Err("Give an absolute path.".into())
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn save_draft_is_listed_and_explained_only_for_an_untitled_draft() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let saved_file = endpoint_tools("hello\n");
+        let saver = Arc::new(TestSaver {
+            saved: std::sync::Mutex::new(None),
+        });
+        let (relocated, mut relocations) = mpsc::unbounded_channel();
+        let draft = DraftTools {
+            saver: saver.clone(),
+            relocated,
+        };
+        let draft_ep = McpEndpoint::start_with_draft(saved_file.clone(), tx.clone(), Some(draft))
+            .await
+            .unwrap();
+        let file_ep = McpEndpoint::start(saved_file, tx).await.unwrap();
+
+        // The chat of a saved file has neither the tool nor the sentence about drafts.
+        let (mut client, init) = Client::connect(&file_ep).await;
+        assert!(!client.tool_names().await.contains(&"save_draft".into()));
+        let text = init["result"]["instructions"].as_str().unwrap();
+        assert!(!text.contains("save_draft"), "{text}");
+        let call = client
+            .request(
+                "tools/call",
+                serde_json::json!({"name": "save_draft", "arguments": {"path": "/a.md"}}),
+            )
+            .await;
+        assert!(call["error"].is_object(), "{call}");
+
+        // The chat of an untitled draft has the tool, last, and is told to use it.
+        let (mut client, init) = Client::connect(&draft_ep).await;
+        assert_eq!(
+            client.tool_names().await,
+            [
+                "read_document",
+                "replace_text",
+                "insert_text",
+                "get_selection",
+                "save_draft"
+            ]
+        );
+        let text = init["result"]["instructions"].as_str().unwrap();
+        assert!(text.contains("save_draft"), "{text}");
+        assert!(text.contains("Never write a copy"), "{text}");
+
+        // A refused save is a tool error and moves nothing.
+        let refused = client
+            .request(
+                "tools/call",
+                serde_json::json!({"name": "save_draft", "arguments": {"path": "a.md"}}),
+            )
+            .await;
+        assert_eq!(refused["result"]["isError"], true);
+        assert_eq!(
+            refused["result"]["content"][0]["text"],
+            "Give an absolute path."
+        );
+        assert!(relocations.try_recv().is_err());
+
+        // A save tells the chat to move. The tool leaves the list, and a later call says why.
+        let saved = client
+            .request(
+                "tools/call",
+                serde_json::json!({"name": "save_draft", "arguments": {"path": "/notes/a.md"}}),
+            )
+            .await;
+        assert_ne!(saved["result"]["isError"], true, "{saved}");
+        assert!(
+            saved["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("/notes/a.md")
+        );
+        assert_eq!(
+            relocations.try_recv().unwrap(),
+            PathBuf::from("/notes/a.md")
+        );
+        assert!(!client.tool_names().await.contains(&"save_draft".into()));
+        let again = client
+            .request(
+                "tools/call",
+                serde_json::json!({"name": "save_draft", "arguments": {"path": "/notes/b.md"}}),
+            )
+            .await;
+        assert_eq!(again["result"]["isError"], true, "{again}");
+        assert!(
+            again["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("already saved at /notes/a.md")
+        );
     }
 
     #[tokio::test]

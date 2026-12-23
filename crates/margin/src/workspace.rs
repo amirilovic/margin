@@ -148,6 +148,12 @@ struct Tab {
     /// order: a person's save with its waiter, or `None` for a draft's autosave. Only a save's
     /// own answer settles it, so it holds the bytes as of the moment it was asked for.
     pending_saves: VecDeque<Option<oneshot::Sender<Result<bool>>>>,
+    /// The agent is saving this untitled tab: an extension editor's answer is written even
+    /// though a turn is running.
+    agent_saving: bool,
+    /// The folder of a draft the agent saved. It goes when the agent's turn ends, so the agent's
+    /// shell never sits in a folder that is gone.
+    leftover_draft: Option<PathBuf>,
     _subscription: Option<Subscription>,
     _chat_subscription: Subscription,
 }
@@ -544,6 +550,16 @@ impl MarginWindow {
         })
     }
 
+    /// How many tabs are open.
+    pub fn tab_count(&self) -> usize {
+        self.tabs.len()
+    }
+
+    /// The name the tab at `ix` shows.
+    pub fn tab_name(&self, ix: usize) -> Option<String> {
+        self.tabs.get(ix).map(Tab::name)
+    }
+
     /// Whether the tab at `ix` has unsaved changes.
     pub fn tab_dirty(&self, ix: usize, cx: &App) -> bool {
         self.tabs.get(ix).is_some_and(|tab| tab.is_dirty(cx))
@@ -795,7 +811,11 @@ impl MarginWindow {
                     cx.notify();
                 }
                 ChatPanelEvent::Moved(path) => this.follow_moved_file(id, path.clone(), cx),
+                ChatPanelEvent::SaveUntitled(request) => {
+                    this.agent_save_draft(id, request.clone(), window, cx)
+                }
                 ChatPanelEvent::TurnEnded => {
+                    this.delete_leftover_draft(id);
                     // Disk changes were left to the chat while the turn ran.
                     this.check_disk_stamps(&[id], window, cx);
                     this.restart_outdated_tabs(window, cx);
@@ -820,6 +840,8 @@ impl MarginWindow {
             missing_check: None,
             known_bytes,
             pending_saves: VecDeque::new(),
+            agent_saving: false,
+            leftover_draft: None,
             _subscription: subscription,
             _chat_subscription: chat_subscription,
         };
@@ -919,6 +941,9 @@ impl MarginWindow {
         // An untitled tab closed without saving leaves nothing behind.
         if let Some(draft) = &tab.draft {
             self.discard_draft(draft, cx);
+        }
+        if let Some(dir) = &tab.leftover_draft {
+            let _ = std::fs::remove_dir_all(dir);
         }
         if let TabEditor::Preview(preview) = &tab.editor {
             preview.update(cx, |preview, _| preview.stop());
@@ -1111,7 +1136,28 @@ impl MarginWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(path) = self.point_tab_at(id, path, cx) else {
+            return;
+        };
         let Some(ix) = self.index_of(id) else { return };
+        let name = file_name(&path);
+        self.tabs[ix].chat.update(cx, |chat, cx| {
+            chat.set_file_name(name, cx);
+            chat.set_path(Some(path.clone()), window, cx);
+        });
+        self.save_session();
+        cx.notify();
+    }
+
+    /// Points tab `id` at `path`: its path, watcher, key and editor. The chat is the caller's.
+    /// Returns the path as the tab holds it.
+    fn point_tab_at(
+        &mut self,
+        id: TabId,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Option<PathBuf> {
+        let ix = self.index_of(id)?;
         let path = absolute(&path).unwrap_or(path);
         if let Some(old) = self.tabs[ix].path.replace(path.clone()) {
             self.watcher.unwatch(&old);
@@ -1133,14 +1179,8 @@ impl MarginWindow {
                 editor.set_path(Some(path.clone()), cx);
             });
         }
-        let name = file_name(&path);
         self.tabs[ix].key = Some(margin_agent::policy::canonical(&path));
-        self.tabs[ix].chat.update(cx, |chat, cx| {
-            chat.set_file_name(name, cx);
-            chat.set_path(Some(path.clone()), window, cx);
-        });
-        self.save_session();
-        cx.notify();
+        Some(path)
     }
 
     fn show_save_error(
@@ -1618,7 +1658,7 @@ impl MarginWindow {
             settle(waiter, Ok(false));
             return;
         };
-        if self.tabs[ix].chat.read(cx).is_running() {
+        if self.tabs[ix].chat.read(cx).is_running() && !self.tabs[ix].agent_saving {
             // The editor's own File > Save during a turn: the turn's save will hold it.
             if result.is_ok() {
                 view.read(cx)
@@ -4474,6 +4514,84 @@ mod tests {
             .unwrap();
         assert_eq!(ext.read_with(cx, |v, _| v.path().to_path_buf()), target);
         assert_eq!(Session::load(&f.home).tabs, vec![target]);
+    }
+
+    #[gpui::test]
+    fn the_agent_saves_an_extension_draft_with_the_editors_current_bytes(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        board_editor(&f, cx);
+        let (view, cx, _tx) = open(cx, &f.home, vec![]);
+        new_board(&view, cx);
+        let ext = view
+            .read_with(cx, |this, _| this.extension_view_at(0))
+            .unwrap();
+        ext.update(cx, |view, _| view.set_running_for_tests());
+        let id = view.read_with(cx, |this, _| this.tabs[0].id);
+        let dir = view.read_with(cx, |this, _| this.tab_draft_dir(0)).unwrap();
+        let taken = f.file("taken.board", b"somebody else's board");
+
+        // A target that exists is refused, and nothing is asked of the editor or changed.
+        let (request, answer) = crate::chat::SaveRequest::channel(taken.display().to_string());
+        view.update_in(cx, |this, window, cx| {
+            this.agent_save_draft(id, request, window, cx)
+        });
+        cx.run_until_parked();
+        let refused = answer.try_recv().unwrap().unwrap_err();
+        assert!(refused.contains("already exists"), "{refused}");
+        assert_eq!(untitled(&view, cx), [true]);
+        assert_eq!(std::fs::read(&taken).unwrap(), b"somebody else's board");
+        assert_eq!(
+            view.read_with(cx, |this, _| this.tabs[0].pending_saves.len()),
+            0
+        );
+
+        // The folder does not exist yet. The editor is asked for its bytes before anything moves.
+        let wanted = f.dir.path().join("Plans/plan");
+        let (request, answer) = crate::chat::SaveRequest::channel(wanted.display().to_string());
+        view.update_in(cx, |this, window, cx| {
+            this.agent_save_draft(id, request, window, cx)
+        });
+        cx.run_until_parked();
+        let target = f.dir.path().join("Plans/plan.board");
+        assert!(
+            answer.try_recv().is_err(),
+            "the answer waits for the editor"
+        );
+        assert!(!target.exists());
+        view.update_in(cx, |this, window, cx| {
+            this.write_extension_save(id, Ok(b"a board with a title".to_vec()), window, cx)
+        });
+        cx.run_until_parked();
+
+        assert_eq!(answer.try_recv().unwrap(), Ok(target.clone()));
+        assert_eq!(std::fs::read(&target).unwrap(), b"a board with a title");
+        assert_eq!(tab_names(&view, cx), ["plan.board"]);
+        assert_eq!(untitled(&view, cx), [false]);
+        assert!(!active_dirty(&view, cx));
+        assert_eq!(
+            view.read_with(cx, |this, _| this.tab_path(0)),
+            Some(target.clone())
+        );
+        let ext = view
+            .read_with(cx, |this, _| this.extension_view_at(0))
+            .unwrap();
+        assert_eq!(ext.read_with(cx, |v, _| v.path().to_path_buf()), target);
+        assert_eq!(Session::load(&f.home).tabs, vec![target]);
+        // The draft folder stays until the agent's turn ends, then goes.
+        assert!(dir.exists());
+        view.update(cx, |this, _| this.delete_leftover_draft(id));
+        assert!(!dir.exists());
+        assert!(draft_dirs(&f.home).is_empty());
+
+        // A second call after the save says where the file is.
+        let (request, answer) = crate::chat::SaveRequest::channel("/elsewhere/plan.board".into());
+        view.update_in(cx, |this, window, cx| {
+            this.agent_save_draft(id, request, window, cx)
+        });
+        cx.run_until_parked();
+        let again = answer.try_recv().unwrap().unwrap_err();
+        assert!(again.contains("already saved at"), "{again}");
     }
 
     #[gpui::test]

@@ -46,6 +46,7 @@ use crate::agents::{AgentHub, AppPolicy, PermissionRequest};
 use crate::editors::{TextDocument, TextEditor};
 use crate::extensions::agent::{ExtensionBuffer, ExtensionTools};
 use crate::extensions::{ExtensionView, ExtensionViewEvent};
+pub use actor::SaveRequest;
 use actor::{ActorSetup, Command, Update};
 use buffer::{BufferOp, EditorBuffer, narrow_edit};
 
@@ -70,6 +71,8 @@ pub enum ChatPanelEvent {
     OpenPath(PathBuf),
     /// The agent's first save went to another file, and the chat moved there: the tab follows.
     Moved(PathBuf),
+    /// The agent asks to save the untitled tab at a path. The window answers the request.
+    SaveUntitled(SaveRequest),
 }
 
 /// The editor a chat works on.
@@ -295,6 +298,8 @@ pub struct ChatPanel {
     actor: Option<tokio::task::JoinHandle<()>>,
     /// Set by Stop, read by the tokio side before it sends a prompt.
     stop_flag: Arc<std::sync::atomic::AtomicBool>,
+    /// Set while the tab is untitled, so a chat opened then offers the agent `save_draft`.
+    untitled: Arc<std::sync::atomic::AtomicBool>,
     /// The sender the policy routes this chat's permission requests to.
     updates_tx: Option<futures::channel::mpsc::UnboundedSender<Update>>,
     /// Files and images attached in the composer, sent with the next message.
@@ -417,6 +422,7 @@ impl ChatPanel {
             follow: true,
             actor: None,
             stop_flag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            untitled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             updates_tx: None,
             attachments: Vec::new(),
             open_groups: HashSet::new(),
@@ -527,6 +533,13 @@ impl ChatPanel {
 
     pub fn file_name(&self) -> &SharedString {
         &self.file_name
+    }
+
+    /// Whether the tab is an untitled draft. The agent can save a draft with `save_draft`, so a
+    /// chat that opens while this is set lists the tool.
+    pub fn set_untitled(&self, untitled: bool) {
+        self.untitled
+            .store(untitled, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub fn set_file_name(&mut self, file_name: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -689,6 +702,7 @@ impl ChatPanel {
             pool,
             options,
             updates: updates_tx,
+            untitled: self.untitled.clone(),
         };
         let stop = self.stop_flag.clone();
         if let Some(hub) = AgentHub::global(cx) {
@@ -921,30 +935,38 @@ impl ChatPanel {
             Update::Switched => {}
             Update::Permission(request) => self.push_permission(request),
             Update::Moved(path) => {
-                if let (Some(policy), Some(old), Some(tx)) =
-                    (&self.policy, &self.path, &self.updates_tx)
-                {
-                    policy.unregister(old, tx);
-                    policy.register(&path, tx);
+                // An untitled tab the agent saved already follows the file, from the window.
+                if self.path.as_deref().map(canonical) != Some(canonical(&path)) {
+                    self.adopt_path(path.clone());
+                    cx.emit(ChatPanelEvent::Moved(path));
                 }
-                // The queue file follows the chat to its new file.
-                let drafts = std::mem::take(&mut self.queue);
-                self.save_queue();
-                self.queue = drafts;
-                self.file_name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-                    .into();
-                self.path = Some(path.clone());
-                self.save_queue();
-                // "As opened" was the other file's content; there is no opened version of this one.
-                self.opened = None;
-                cx.emit(ChatPanelEvent::Moved(path));
             }
+            Update::SaveRequest(request) => cx.emit(ChatPanelEvent::SaveUntitled(request)),
         }
         self.follow_end();
         cx.notify();
+    }
+
+    /// The chat's file is now `path`, which the chat's session already moved to: routes, queue
+    /// file and name follow. Messages waiting in the queue stay queued, and the turn goes on.
+    pub fn adopt_path(&mut self, path: PathBuf) {
+        if let (Some(policy), Some(old), Some(tx)) = (&self.policy, &self.path, &self.updates_tx) {
+            policy.unregister(old, tx);
+            policy.register(&path, tx);
+        }
+        // The queue file follows the chat to its new file.
+        let drafts = std::mem::take(&mut self.queue);
+        self.save_queue();
+        self.queue = drafts;
+        self.file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+            .into();
+        self.path = Some(path);
+        self.save_queue();
+        // "As opened" was the other file's content; there is no opened version of this one.
+        self.opened = None;
     }
 
     /// The agent could not load its saved session: say so once, after its old messages. The saved

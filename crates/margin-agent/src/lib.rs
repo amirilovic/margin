@@ -20,6 +20,7 @@ pub mod client;
 pub mod cmd_shim;
 pub mod data_dir;
 pub mod document;
+pub mod draft;
 pub mod events;
 pub mod file_chat;
 pub mod history;

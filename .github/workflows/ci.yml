@@ -206,7 +206,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: windows-core
-      - run: scripts/ci/windows-core.sh
+          cache-on-failure: true
+      - name: Build margin.exe and the fake agent
+        run: scripts/ci/windows-core.sh build
       # The binaries for the Windows checks on the Windows VM (scripts/windows). The
       # capture build is the same job's build, so this uses no extra runner time.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -221,6 +223,8 @@ jobs:
             target/debug/margin-fake-agent.exe
           if-no-files-found: warn
           retention-days: 14
+      - name: Clippy and tests
+        run: scripts/ci/windows-core.sh check
 
   windows-extension:
     needs: changes
@@ -237,6 +241,7 @@ jobs:
         with:
           workspaces: extensions/${{ matrix.name }}
           key: windows-extension-${{ matrix.name }}
+          cache-on-failure: true
       - run: scripts/ci/windows-extension.sh "${{ matrix.name }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

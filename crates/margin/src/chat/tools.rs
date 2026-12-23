@@ -26,6 +26,8 @@ pub enum CallClass {
     FileSearch,
     Read,
     Edit,
+    /// Margin's `save_draft`: the agent saved the untitled draft.
+    Save,
     Execute,
     Fetch,
     Other,
@@ -54,6 +56,8 @@ pub fn classify(kind: &str, title: &str, input: Option<&str>) -> CallClass {
         "read" => CallClass::Read,
         "edit" | "delete" | "move" => CallClass::Edit,
         "execute" => CallClass::Execute,
+        // Claude Code titles Margin's tools `margin: <name>`, other agents `mcp__margin__<name>`.
+        _ if matches!(title, "mcp__margin__save_draft" | "margin: save_draft") => CallClass::Save,
         _ => match title.strip_prefix("mcp__margin__") {
             Some(name)
                 if ["read", "get", "list", "find", "search"]
@@ -75,6 +79,7 @@ fn row_label(class: CallClass) -> Option<&'static str> {
         CallClass::FileSearch => Some("Searched"),
         CallClass::Read => Some("Read"),
         CallClass::Edit => Some("Edited"),
+        CallClass::Save => Some("Saved"),
         CallClass::Execute => Some("Ran"),
         CallClass::Fetch => Some("Fetched"),
         CallClass::Other | CallClass::Setup => None,
@@ -83,7 +88,19 @@ fn row_label(class: CallClass) -> Option<&'static str> {
 
 /// A call's title for its row: the query, the path or the command, without a
 /// verb that repeats the row's label, and without the quotes around a query.
-pub fn row_title(class: CallClass, title: &str) -> String {
+pub fn row_title(class: CallClass, title: &str, input: Option<&str>) -> String {
+    if class == CallClass::Save {
+        // The file the agent saved: the name from its `path` argument.
+        return input
+            .and_then(|input| serde_json::from_str::<Value>(input).ok())
+            .and_then(|input| input.get("path")?.as_str().map(str::to_string))
+            .and_then(|path| {
+                std::path::Path::new(&path)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+            })
+            .unwrap_or_else(|| "the draft".into());
+    }
     let title = tool_title(title);
     let verb = match class {
         CallClass::Read => Some("Read "),
@@ -133,6 +150,7 @@ pub fn summary(classes: &[CallClass], noun: &str) -> String {
         CallClass::FileSearch => "Searched files".into(),
         CallClass::Read => counted("Read a file", "Read"),
         CallClass::Edit => format!("Edited the {noun}"),
+        CallClass::Save => format!("Saved the {noun}"),
         CallClass::Execute => counted("Ran a command", "Ran"),
         CallClass::Fetch => counted("Fetched a page", "Fetched"),
         CallClass::Other | CallClass::Setup => counted("Used a tool", "Used"),
@@ -422,7 +440,7 @@ impl ChatPanel {
                                         .overflow_hidden()
                                         .whitespace_nowrap()
                                         .text_ellipsis()
-                                        .child(row_title(class, title)),
+                                        .child(row_title(class, title, input.as_deref())),
                                 )
                                 .when(status == ToolStatus::Failed, |this| {
                                     this.child(
@@ -605,15 +623,35 @@ mod tests {
     #[test]
     fn row_titles_drop_repeated_verbs_and_quotes() {
         use CallClass::*;
-        assert_eq!(row_title(WebSearch, "\"grid calls\""), "grid calls");
+        assert_eq!(row_title(WebSearch, "\"grid calls\"", None), "grid calls");
         assert_eq!(
-            row_title(WebSearch, "\"grid\" (allowed: a.org)"),
+            row_title(WebSearch, "\"grid\" (allowed: a.org)", None),
             "grid (allowed: a.org)"
         );
-        assert_eq!(row_title(Read, "Read src/main.rs"), "src/main.rs");
-        assert_eq!(row_title(Fetch, "Fetch https://x.org"), "https://x.org");
-        assert_eq!(row_title(Execute, "cargo test"), "cargo test");
-        assert_eq!(row_title(Edit, "mcp__margin__insert_text"), "Insert text");
+        assert_eq!(row_title(Read, "Read src/main.rs", None), "src/main.rs");
+        assert_eq!(
+            row_title(Fetch, "Fetch https://x.org", None),
+            "https://x.org"
+        );
+        assert_eq!(row_title(Execute, "cargo test", None), "cargo test");
+        assert_eq!(
+            row_title(Edit, "mcp__margin__insert_text", None),
+            "Insert text"
+        );
+        // A save reads as "Saved Weekly notes.md".
+        let save = "mcp__margin__save_draft";
+        assert_eq!(classify("other", save, None), Save);
+        assert_eq!(classify("other", "margin: save_draft", None), Save);
+        assert_eq!(
+            row_title(
+                Save,
+                save,
+                Some(r#"{"path":"/Users/me/Notes/Weekly notes.md"}"#)
+            ),
+            "Weekly notes.md"
+        );
+        assert_eq!(row_title(Save, save, None), "the draft");
+        assert_eq!(summary(&[Save], "file"), "Saved the file");
     }
 
     fn call(title: &str) -> ChatItem {
