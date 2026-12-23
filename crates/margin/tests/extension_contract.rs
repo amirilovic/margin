@@ -10,7 +10,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AppContext as _, Bounds, Modifiers, MouseButton, MouseMoveEvent, TestAppContext, point, px,
@@ -442,6 +442,10 @@ mod markdown {
     use gpui_component::input::{self, EditorState};
     use margin::editors::markdown::{BlocksEnv, MarkdownView, doc::Kind};
 
+    /// How long a test waits for the guest or a diagram. Long, because a slow CI machine
+    /// compiles the guest for several tests at once.
+    const LIMIT: Duration = Duration::from_secs(120);
+
     fn is_markdown() -> bool {
         manifest_json().is_some_and(|m| m["id"] == "markdown")
     }
@@ -526,7 +530,8 @@ mod markdown {
 
     /// Waits for the guest to read the text and answer every change.
     fn settle(md: &gpui::Entity<MarkdownView>, cx: &mut VisualTestContext) {
-        for _ in 0..2000 {
+        let start = Instant::now();
+        while start.elapsed() < LIMIT {
             cx.run_until_parked();
             if md.read_with(cx, |md, _| md.is_idle()) {
                 return;
@@ -974,7 +979,8 @@ mod markdown {
         ix: usize,
         cx: &mut VisualTestContext,
     ) -> margin::editors::markdown::diagram::Outcome {
-        for _ in 0..2000 {
+        let start = Instant::now();
+        while start.elapsed() < LIMIT {
             cx.executor()
                 .advance_clock(margin::editors::markdown::diagram::DEBOUNCE * 2);
             cx.run_until_parked();
@@ -1033,7 +1039,8 @@ mod markdown {
 
     /// Draws frames until block `ix`'s pixels are in the view's cache.
     fn wait_for_pixels(md: &gpui::Entity<MarkdownView>, cx: &mut VisualTestContext) {
-        for _ in 0..2000 {
+        let start = Instant::now();
+        while start.elapsed() < LIMIT {
             cx.run_until_parked();
             cx.update(|window, _| window.refresh());
             cx.run_until_parked();
