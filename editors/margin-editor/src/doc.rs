@@ -296,7 +296,11 @@ impl Doc {
                 // The tool may have changed the document: show it while the turn runs.
                 self.needs_frame = true;
             }
-            HostMessage::Hello { .. } | HostMessage::Init { .. } | HostMessage::Close { .. } => {}
+            // `Surfaces` is handled before the document exists (the Windows surface channel).
+            HostMessage::Hello { .. }
+            | HostMessage::Init { .. }
+            | HostMessage::Close { .. }
+            | HostMessage::Surfaces { .. } => {}
         }
         Ok(())
     }
