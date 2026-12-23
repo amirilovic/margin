@@ -7,6 +7,9 @@ cd "$ROOT"
 
 buildslot -- cargo fmt --check
 buildslot -- cargo clippy --locked --workspace --all-targets -- -D warnings
+# One wasmtime in the binary. `cargo tree` fails with "ambiguous" if tree-sitter's wasmtime-c-api-impl and the
+# component runtime pin different versions again.
+buildslot -- cargo tree --locked -i wasmtime -e normal >/dev/null
 buildslot -- cargo test --locked --workspace
 # The real bundled extensions against the host: build each one's files, then run the contract
 # target on it. The core's own tests never read extensions/.

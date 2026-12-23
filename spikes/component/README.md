@@ -14,7 +14,7 @@ Nothing here ships. The core changes it needed are in a separate commit (`Expose
 | `guests/markdown` | Markdown guest. Compiles the core's own `doc.rs` unchanged, reparses only the blocks a change touches, returns a splice. Optional `mermaid` feature adds the merman renderer |
 | `guests/media` | Media guest. Lays out play, stop, rewind, seek bar, mute and zoom controls and turns presses into commands |
 | `guests/faulty` | Test guest that traps or loops on demand |
-| `src/runtime.rs` | wasmtime 52 host: component model, epoch deadlines, `.cwasm` cache, error classes (trapped, timed out, dead) |
+| `src/runtime.rs` | wasmtime 48 host: component model, epoch deadlines, `.cwasm` cache, error classes (trapped, timed out, dead) |
 | `src/markdown.rs` | Host side of the Markdown guest. Applies splices to the core's `Doc`, falls back to a full parse on error |
 | `src/media.rs` | Host side of the media guest. Renders the guest's controls around the core's media element, applies commands, pushes throttled state |
 | `src/wasm_grammar.rs` | A tree-sitter grammar compiled to `.wasm`, registered with gpui-component by `register_parser_factory` |
@@ -90,7 +90,7 @@ The 22.4 MB guest (369 KB plus the merman renderer). Cold compile 1,370 ms, load
 
 ### Size wasmtime adds
 
-The spike binary (release, with gpui, gpui-component and the media element) is 69.6 MB without the `wasm` feature and 98.5 MB with it, so 28.9 MB more. That includes wasmtime 52 for components and the second wasmtime (version 48) that tree-sitter's `wasm` feature brings. Dropping the second one needs a patch to tree-sitter or a tree-sitter that uses the same wasmtime, and is not part of this work. Building tree-sitter's `wasm` feature needs `cmake`.
+The spike binary (release, with gpui, gpui-component and the media element) is 69.6 MB without the `wasm` feature and 98.5 MB with it, so 28.9 MB more. That includes wasmtime 52 for components and the second wasmtime (version 48) that tree-sitter's `wasm` feature brings. Those numbers were measured before the move. On 2026-12-23 the workspace moved to wasmtime 48, the version tree-sitter 0.27.3 pins, so one copy is linked. The `margin` release binary was 73,838,896 bytes (73.84 MB) before and is 64,675,872 bytes (64.68 MB) after, which is 9,163,024 bytes (9.16 MB) smaller. Keep the wasmtime version in step with tree-sitter's `wasmtime-c-api-impl`. Building tree-sitter's `wasm` feature still needs `cmake`.
 
 ## A3 results
 
@@ -156,7 +156,7 @@ Raw output is in the task's `evidence/media-video-shipped.json` and `media-image
 
 ## Verdicts
 
-Code. A language contribution (a `.wasm` grammar and its queries, registered with `register_parser_factory`) gives native speed with no change to the highlighter and none to gpui-component. A component extension for code is therefore mostly data: grammars, queries and a selector. The guest-supplied decorations path (the `text-editor` world) is not needed for highlighting and the spike did not build it. Cost: tree-sitter's `wasm` feature adds a second wasmtime and needs `cmake` at build time. The 150 ms debounce above 256 KB is a limit of the core's highlighter, and it applies the same to any grammar.
+Code. A language contribution (a `.wasm` grammar and its queries, registered with `register_parser_factory`) gives native speed with no change to the highlighter and none to gpui-component. A component extension for code is therefore mostly data: grammars, queries and a selector. The guest-supplied decorations path (the `text-editor` world) is not needed for highlighting and the spike did not build it. Cost: tree-sitter's `wasm` feature needed a second wasmtime when the spike was written (now shared, see "Size wasmtime adds" in the spike README) and needs `cmake` at build time. The 150 ms debounce above 256 KB is a limit of the core's highlighter, and it applies the same to any grammar.
 
 Markdown. The component type works. The guest runs the core's own parser and returns block splices, the core draws them with the existing view, and the keystroke handler is faster than today (2.5 ms against 10 ms at 1 MB), with equal results to the core's parser. The core has to keep the bytes and send small changes, which the spike did. The p95 of key to frame needs tuning of the list state after a splice. Mermaid has to be a separate module.
 

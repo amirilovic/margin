@@ -434,6 +434,7 @@ The media numbers below were measured again with the shipped guest and the core'
 | Mermaid render of a 5 node diagram | 0.03 to 0.06 ms | 0.05 to 0.08 ms, same SVG bytes |
 | Mermaid guest, size, cold compile, cached load | not applicable | 22.4 MB, 1,370 ms, 3.4 ms |
 | Binary size with and without `wasm` | 69.6 MB | 98.5 MB (28.9 MB more) |
+| Binary size, `margin` release (2026-12-23, one wasmtime 48) | 73.84 MB with wasmtime 52 and 48 | 64.68 MB, 9.16 MB smaller |
 
 ### Findings
 
@@ -441,7 +442,7 @@ The media numbers below were measured again with the shipped guest and the core'
 - The spike ran the guest inside the key handler, to learn what a call costs. The design does not. The core applies each edit and draws it, and the guest answer lands later (see "Interface"). A call is 0.2 ms and the splice 0.6 ms at p50, so a late answer is about one frame behind. The spike's p95 of key to frame is 5 ms worse than native because the core resets its list state after a splice. With the design that cost leaves the key frame and falls on the frame the answer lands in. The new design's key to frame was not measured, and the 25 ms limit rests on the core drawing the keystroke itself, as it does today (p95 15.9 ms). Phase B measures it before the Markdown move counts as done.
 - A wasm grammar costs nothing per key. Only the lexer and external scanner run in the module. The same highlight code runs for both.
 - Highlighting above 256 KB lags in the core's highlighter, for native and wasm grammars alike. gpui-component edits the tree on each key and reparses in the background after 150 ms, so new text has no colour until then.
-- Two things cost real size. wasmtime adds 28.9 MB to the binary, and tree-sitter's own `wasm` feature brings a second wasmtime (version 48) and needs `cmake` to build. The Mermaid renderer makes a guest of 22.4 MB with a 1.4 s cold compile, so it must be a separate module that loads on the first diagram.
+- Two things cost real size. wasmtime adds 28.9 MB to the binary in the spike, which then linked two copies (52 for components, 48 through tree-sitter's `wasm` feature). The core now pins wasmtime 48 to match tree-sitter, so it links one copy and the `margin` release binary is 9.16 MB smaller. tree-sitter's `wasm` feature still needs `cmake` to build. The Mermaid renderer makes a guest of 22.4 MB with a 1.4 s cold compile, so it must be a separate module that loads on the first diagram.
 - Epoch deadlines work. A looping guest is stopped at its 100 ms deadline and a trapping guest leaves the core's text intact (see the tests in the README).
 
 ### Limits for scenario S4
