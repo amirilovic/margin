@@ -2793,7 +2793,7 @@ impl DiskStamp {
         Some(Self {
             modified: meta.modified().ok()?,
             len: meta.len(),
-            identity: file_identity::of(&meta),
+            identity: file_identity::identity_of_path(path),
         })
     }
 }

@@ -20,6 +20,12 @@ use crate::editors::TextDocument;
 use crate::theme;
 use crate::workspace::{self, MarginWindow, Save};
 
+/// A program that starts, answers no ACP and exits.
+#[cfg(not(windows))]
+const NOT_AN_AGENT: &str = "/usr/bin/true";
+#[cfg(windows)]
+const NOT_AN_AGENT: &str = r"C:\Windows\System32\hostname.exe";
+
 /// The workspace's `target/debug/<name>`, where cargo puts workspace binaries, or else the
 /// folder of the test binary's ancestors that holds `name`. The test binary may live in a build
 /// directory shared with other checkouts, whose binaries are not this checkout's.
@@ -1450,7 +1456,7 @@ fn add_agent_checks_initialize_before_saving(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         dialog.update(cx, |d, cx| {
             d.open_sheet(None, window, cx);
-            d.fill_sheet("Not an agent", "/usr/bin/true", "", "", window, cx);
+            d.fill_sheet("Not an agent", NOT_AN_AGENT, "", "", window, cx);
             d.check_and_save(cx);
         })
     });

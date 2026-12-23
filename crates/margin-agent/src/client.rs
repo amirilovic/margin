@@ -743,11 +743,29 @@ pub fn attachment_block(attachment: &Attachment, images: bool, embedded: bool) -
     link()
 }
 
+/// The path part of a file URI: the path itself, or on Windows `/C:/Users/me/a.md`.
+fn uri_path(path: &Path) -> Vec<u8> {
+    if cfg!(windows) {
+        let text = path.to_string_lossy().replace('\\', "/");
+        let text = text.strip_prefix("//?/").unwrap_or(&text);
+        let text = if text.starts_with('/') {
+            text.to_string()
+        } else {
+            format!("/{text}")
+        };
+        text.into_bytes()
+    } else {
+        path.as_os_str().as_encoded_bytes().to_vec()
+    }
+}
+
 pub fn file_uri(path: &Path) -> String {
     let mut out = String::from("file://");
-    for byte in path.as_os_str().as_encoded_bytes() {
+    for (i, byte) in uri_path(path).iter().enumerate() {
         let c = *byte as char;
-        if c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '.' | '_' | '~') {
+        // The colon of a drive letter, as in `/C:/Users`.
+        let drive_colon = cfg!(windows) && c == ':' && i == 2;
+        if c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '.' | '_' | '~') || drive_colon {
             out.push(c);
         } else {
             out.push_str(&format!("%{byte:02X}"));
@@ -894,6 +912,12 @@ mod tests {
 
     #[test]
     fn file_uris() {
+        #[cfg(not(windows))]
         assert_eq!(file_uri(Path::new("/a b/é.md")), "file:///a%20b/%C3%A9.md");
+        #[cfg(windows)]
+        assert_eq!(
+            file_uri(Path::new(r"C:\a b\é.md")),
+            "file:///C:/a%20b/%C3%A9.md"
+        );
     }
 }

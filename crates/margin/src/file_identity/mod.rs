@@ -22,27 +22,25 @@ pub struct FileIdentity {
     file: u64,
 }
 
-/// The identity of the file `meta` describes, or `None` where the system gives none.
-pub fn of(meta: &std::fs::Metadata) -> Option<FileIdentity> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        Some(FileIdentity {
-            volume: meta.dev(),
-            file: meta.ino(),
-        })
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = meta;
-        None
-    }
+/// The identity of the file at `path`, following symlinks, or `None` where the system gives none.
+#[cfg(unix)]
+pub fn identity_of_path(path: &Path) -> Option<FileIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path).ok()?;
+    Some(FileIdentity {
+        volume: meta.dev(),
+        file: meta.ino(),
+    })
 }
 
 /// The identity of the file at `path`, following symlinks.
+#[cfg(windows)]
 pub fn identity_of_path(path: &Path) -> Option<FileIdentity> {
-    std::fs::metadata(path).ok().and_then(|m| of(&m))
+    windows::identity_of_path(path)
 }
+
+#[cfg(windows)]
+mod windows;
 
 /// The current path of the file with identity `id`, which was last seen at `old`. `None` when
 /// the file is gone or cannot be found. The caller still has to check that the result is
