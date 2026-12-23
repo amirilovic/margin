@@ -39,10 +39,16 @@ unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
 
-# gpui 0.3.0 draws only NV12 surfaces. This vendored copy adds single-plane BGRA
-# (a port of zed PR #61291). See spikes/surface/README.md.
-# gpui_platform_macos adds window zoom (Plan T13): see its src/zoom.rs.
+# Vendored copies, each with a PATCHES.md (gpui_platform_apple and gpui_platform_macos are older
+# and describe their changes in their sources):
+# - gpui_platform_apple: single-plane BGRA surfaces (a port of zed PR #61291). See
+#   spikes/surface/README.md.
+# - gpui_platform_macos: window zoom (Plan T13), see its src/zoom.rs.
+# - gpui_platform_windows, gpui, gpui_renderer_d3d11: window zoom and shared Direct3D surfaces
+#   on Windows, every change behind cfg(target_os = "windows").
 [patch.crates-io]
 gpui_platform_apple = { path = "vendor/gpui_platform_apple" }
 gpui_platform_macos = { path = "vendor/gpui_platform_macos" }
 gpui_platform_windows = { path = "vendor/gpui_platform_windows" }
+gpui = { path = "vendor/gpui" }
+gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
