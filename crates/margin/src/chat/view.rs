@@ -419,7 +419,8 @@ impl ChatPanel {
             .into_any_element()
     }
 
-    /// No agent can be used: one line and a button that opens Settings › Chat.
+    /// No agent can be used: what is missing, a button that opens the Set up Pi dialog and one
+    /// that opens Settings › Chat. The composer is hidden meanwhile.
     fn render_agent_setup(&self, t: &Tokens, cx: &mut Context<Self>) -> AnyElement {
         div()
             .debug_selector(|| "chat-agent-setup".into())
@@ -427,21 +428,56 @@ impl ChatPanel {
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(12.))
             .px(px(32.))
             .py(px(16.))
-            .text_size(px(12.5))
-            .line_height(px(18.))
-            .text_color(t.text_2)
             .child(
                 div()
                     .w_full()
                     .text_center()
-                    .child("No chat agent is set up yet."),
+                    .text_size(px(15.))
+                    .line_height(px(20.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.text)
+                    .child("No chat agent yet"),
             )
             .child(
-                primary_button("set-up-agent", "Set up a chat agent", t)
-                    .debug_selector(|| "set-up-agent".into())
+                div()
+                    .w_full()
+                    .mt(px(4.))
+                    .text_center()
+                    .text_size(px(13.))
+                    .line_height(px(18.))
+                    .text_color(t.text_2)
+                    .child(
+                        "The chat needs a coding agent, and Margin did not find one on this Mac.",
+                    ),
+            )
+            .child(
+                primary_button("set-up-pi", "Set up Pi\u{2026}", t)
+                    .debug_selector(|| "set-up-pi".into())
+                    .mt(px(16.))
+                    .h(px(26.))
+                    .text_size(px(13.))
+                    .on_click(cx.listener(|_, _, window, cx| {
+                        window.dispatch_action(Box::new(crate::menus::OpenPiSetup), cx)
+                    })),
+            )
+            .child(
+                div()
+                    .id("use-another-agent")
+                    .debug_selector(|| "use-another-agent".into())
+                    .mt(px(16.))
+                    .h(px(26.))
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(6.))
+                    .bg(t.fill_strong)
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.text)
+                    .cursor_pointer()
+                    .child("Use another agent\u{2026}")
                     .on_click(cx.listener(|_, _, window, cx| {
                         window.dispatch_action(Box::new(crate::menus::OpenAgentSettings), cx)
                     })),
@@ -974,7 +1010,8 @@ impl Render for ChatPanel {
                 })
                 .into_any_element()
         };
-        let composer = self.render_composer(window, &t, cx);
+        // Without an agent there is nothing to send to: the composer is hidden, and keeps its text.
+        let composer = (!setup).then(|| self.render_composer(window, &t, cx));
         let drop_tint = t.selection;
         div()
             .key_context("ChatPanel")
@@ -1004,7 +1041,7 @@ impl Render for ChatPanel {
             .text_size(t.chat_size)
             .text_color(t.text)
             .child(transcript)
-            .child(composer)
+            .children(composer)
             .when(self.history_open, |this| {
                 this.child(self.render_history(window, cx))
             })

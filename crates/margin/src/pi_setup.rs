@@ -433,6 +433,8 @@ pub struct PiSetup {
     state: PiState,
     job: Option<Job>,
     next_job: u64,
+    #[cfg(test)]
+    cancel_requests: u32,
 }
 
 struct PiSetupGlobal(Entity<PiSetup>);
@@ -450,6 +452,25 @@ impl PiSetup {
         cx.try_global::<PiSetupGlobal>().map(|g| g.0.clone())
     }
 
+    /// Makes `setup` the global, for tests and captures that build their own service.
+    #[cfg(any(test, feature = "capture"))]
+    pub fn set_global(setup: Entity<Self>, cx: &mut App) {
+        cx.set_global(PiSetupGlobal(setup));
+    }
+
+    /// Puts the service in `state` without running anything, so a view can be drawn or tested
+    /// at a step that is hard to reach.
+    #[cfg(any(test, feature = "capture"))]
+    pub fn force_state(&mut self, state: PiState, cx: &mut Context<Self>) {
+        self.state = state;
+        cx.notify();
+    }
+
+    /// The size of the download in bytes, when known.
+    pub fn download_bytes(&self) -> Option<u64> {
+        self.services.archive.bytes
+    }
+
     pub fn new(support: &Path, shim: ShimCommand) -> Self {
         Self::with_services(support, shim, Services::production())
     }
@@ -464,6 +485,8 @@ impl PiSetup {
             state,
             job: None,
             next_job: 1,
+            #[cfg(test)]
+            cancel_requests: 0,
         }
     }
 
@@ -484,6 +507,58 @@ impl PiSetup {
                 ..Services::production()
             },
         )
+    }
+
+    /// A service whose sign-in runs `program` in place of Pi, for the dialog's tests.
+    #[cfg(test)]
+    pub(crate) fn with_fake_pi(support: &Path, shim: ShimCommand, program: PathBuf) -> Self {
+        let mut services = Self::accepting_services();
+        services.pi_program = Some(program);
+        Self::with_services(support, shim, services)
+    }
+
+    /// A service whose download writes a few bytes and then waits to be cancelled.
+    #[cfg(test)]
+    pub(crate) fn with_blocking_download(support: &Path, shim: ShimCommand) -> Self {
+        struct Blocking;
+        impl Transport for Blocking {
+            fn read(&self, _: &str, _: u32) -> Result<Vec<u8>> {
+                bail!("not used")
+            }
+            fn download(&self, _: &str, to: &Path, progress: &Progress) -> Result<()> {
+                std::fs::write(to, b"partial")?;
+                loop {
+                    if progress.is_cancelled() {
+                        bail!(crate::extensions::catalog::CANCELLED);
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+        let mut services = Self::accepting_services();
+        services.transport = Arc::new(Blocking);
+        Self::with_services(support, shim, services)
+    }
+
+    #[cfg(test)]
+    fn accepting_services() -> Services {
+        struct AcceptAll;
+        impl KeyChecker for AcceptAll {
+            fn check(&self, _: &str, _: KeyFormat, _: &str) -> Verdict {
+                Verdict::Accepted
+            }
+        }
+        Services {
+            checker: Arc::new(AcceptAll),
+            opener: Arc::new(|_| {}),
+            ..Services::production()
+        }
+    }
+
+    /// How many times [`Self::cancel`] was called.
+    #[cfg(test)]
+    pub(crate) fn cancel_requests(&self) -> u32 {
+        self.cancel_requests
     }
 
     pub fn state(&self) -> &PiState {
@@ -517,6 +592,10 @@ impl PiSetup {
     /// Stops a running install or sign-in. An install removes its partial files, then the state
     /// goes back to "not installed".
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        {
+            self.cancel_requests += 1;
+        }
         if matches!(self.state, PiState::Installing { .. }) {
             if let Some(job) = &self.job {
                 job.stop();
