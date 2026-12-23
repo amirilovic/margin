@@ -106,7 +106,7 @@ pub struct AgentHub {
     /// Agents as last detected, in registry order.
     detected: Vec<DetectedAgent>,
     /// Models each agent offered in its last session, for the picker.
-    models: HashMap<String, margin_agent::events::ModelSelector>,
+    models: HashMap<String, Option<margin_agent::events::ModelSelector>>,
     /// Whether each agent takes images, from its last session in this run.
     images: HashMap<String, bool>,
 }
@@ -246,10 +246,24 @@ impl AgentHub {
     }
 
     pub fn models_for(&self, agent: &str) -> Option<&margin_agent::events::ModelSelector> {
-        self.models.get(agent)
+        self.models.get(agent).and_then(Option::as_ref)
     }
 
-    pub fn remember_models(&mut self, agent: &str, models: margin_agent::events::ModelSelector) {
+    /// Whether `agent` opened a session and offered no model choice.
+    pub fn has_no_models(&self, agent: &str) -> bool {
+        matches!(self.models.get(agent), Some(None))
+    }
+
+    /// Remembers what `agent`'s session offered. An agent that offered no models is recorded
+    /// too, but never replaces a list it showed before.
+    pub fn remember_models(
+        &mut self,
+        agent: &str,
+        models: Option<margin_agent::events::ModelSelector>,
+    ) {
+        if models.is_none() && self.models_for(agent).is_some() {
+            return;
+        }
         self.models.insert(agent.to_string(), models);
     }
 

@@ -61,7 +61,45 @@ use rmcp::model::CallToolRequestParams;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-const MODELS: [(&str, &str); 2] = [("fake-fast", "Fake fast"), ("fake-smart", "Fake smart")];
+/// The models the agent offers, as (id, name). `MARGIN_FAKE_AGENT_MODELS` replaces the two
+/// defaults with names separated by `|`; each id is its name in lower case with dashes between
+/// the words. The first one is the session's starting model. `none` offers no model choice.
+fn models() -> &'static [(String, String)] {
+    static MODELS: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+    MODELS.get_or_init(|| {
+        let var = std::env::var("MARGIN_FAKE_AGENT_MODELS").unwrap_or_default();
+        if var == "none" {
+            return Vec::new();
+        }
+        let named: Vec<(String, String)> = var
+            .split('|')
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(|name| {
+                let id = name
+                    .to_lowercase()
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|w| !w.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("-");
+                (id, name.to_string())
+            })
+            .collect();
+        if named.is_empty() {
+            vec![
+                ("fake-fast".to_string(), "Fake fast".to_string()),
+                ("fake-smart".to_string(), "Fake smart".to_string()),
+            ]
+        } else {
+            named
+        }
+    })
+}
+
+/// The id of the model a new session starts on.
+fn first_model() -> String {
+    models().first().map(|m| m.0.clone()).unwrap_or_default()
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct SavedSession {
@@ -196,14 +234,17 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 fn model_option(current: &str) -> Vec<SessionConfigOption> {
+    if models().is_empty() {
+        return Vec::new();
+    }
     vec![
         SessionConfigOption::select(
             "model",
             "Model",
             current.to_string(),
-            MODELS
+            models()
                 .iter()
-                .map(|(id, name)| SessionConfigSelectOption::new(*id, *name))
+                .map(|(id, name)| SessionConfigSelectOption::new(id.clone(), name.clone()))
                 .collect::<Vec<_>>(),
         )
         .category(SessionConfigOptionCategory::Model),
@@ -272,14 +313,15 @@ async fn main() -> agent_client_protocol::Result<()> {
                         turns: Vec::new(),
                     },
                     mcp: req.mcp_servers.clone(),
-                    model: MODELS[0].0.to_string(),
+                    model: first_model(),
                     cancelled: Default::default(),
                     steer: Default::default(),
                 };
                 save(&id, &live.saved);
                 lock(&new_state.sessions).insert(id.clone(), live);
-                responder
-                    .respond(NewSessionResponse::new(id).config_options(model_option(MODELS[0].0)))
+                responder.respond(
+                    NewSessionResponse::new(id).config_options(model_option(&first_model())),
+                )
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -315,13 +357,14 @@ async fn main() -> agent_client_protocol::Result<()> {
                     LiveSession {
                         saved,
                         mcp: req.mcp_servers.clone(),
-                        model: MODELS[0].0.to_string(),
+                        model: first_model(),
                         cancelled: Default::default(),
                         steer: Default::default(),
                     },
                 );
-                responder
-                    .respond(LoadSessionResponse::new().config_options(model_option(MODELS[0].0)))
+                responder.respond(
+                    LoadSessionResponse::new().config_options(model_option(&first_model())),
+                )
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -337,7 +380,8 @@ async fn main() -> agent_client_protocol::Result<()> {
                         agent_client_protocol::Error::invalid_params().data("unknown session"),
                     );
                 };
-                if req.config_id.0.as_ref() != "model" || !MODELS.iter().any(|(id, _)| *id == value)
+                if req.config_id.0.as_ref() != "model"
+                    || !models().iter().any(|(id, _)| *id == value)
                 {
                     return responder.respond_with_error(
                         agent_client_protocol::Error::invalid_params().data("unknown option"),

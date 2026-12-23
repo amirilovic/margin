@@ -4,6 +4,7 @@ use gpui::StyledImage as _;
 use gpui::{
     AnyElement, Context, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Render, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, relative,
+    svg,
 };
 use gpui_component::input::Textarea;
 use gpui_component::text::TextView;
@@ -46,6 +47,24 @@ impl ChatPanel {
             .as_deref()
             .and_then(std::path::Path::parent)
             .map(std::path::Path::to_path_buf)
+    }
+
+    /// An empty element over the composer that records its width, which the agent menu takes.
+    fn composer_measure(&self, cx: &Context<Self>) -> impl IntoElement {
+        let width = self.composer_width.clone();
+        let panel = cx.entity().downgrade();
+        gpui::canvas(
+            move |bounds, _, cx| {
+                let now: f32 = bounds.size.width.into();
+                if (width.get() - now).abs() > 0.5 {
+                    width.set(now);
+                    panel.update(cx, |_, cx| cx.notify()).ok();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
     }
 
     fn agent_display_name(&self, cx: &gpui::App) -> String {
@@ -572,18 +591,29 @@ impl ChatPanel {
                 (b.glyph, b.color)
             })
             .unwrap_or(("+", t.text_3));
-        let model_label = match (&self.models, &self.agent) {
-            (Some(models), _) => models.current_name().to_string(),
-            (None, Some(_)) => self.agent_display_name(cx),
-            (None, None) => "Choose an agent".into(),
+        let agent_name = match &self.agent {
+            Some(_) => self.agent_display_name(cx),
+            None => "Choose an agent".into(),
         };
+        let model_name = self.models.as_ref().map(|m| m.current_name().to_string());
+        // With little room the model name shortens first, then the agent name.
+        let model_text = div()
+            .min_w_0()
+            .flex_shrink(1000.)
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .text_color(t.text_2)
+            .children(model_name);
         let agent_button = div()
             .id("agent-button")
             .h(px(24.))
-            .px(px(6.))
+            .min_w_0()
+            .px(px(7.))
             .flex()
             .items_center()
             .gap(px(6.))
+            .overflow_hidden()
             .rounded(px(6.))
             .border_1()
             .border_color(if self.picker.is_some() {
@@ -592,11 +622,27 @@ impl ChatPanel {
                 t.border
             })
             .text_size(px(12.5))
+            .line_height(px(18.))
             .cursor_pointer()
             .hover(|s| s.bg(t.fill))
             .child(agent_tile(glyph, color, 14.))
-            .child(model_label)
-            .child(div().text_size(px(9.)).text_color(t.text_3).child("▾"))
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_color(t.text)
+                    .child(agent_name),
+            )
+            .child(model_text)
+            .child(
+                svg()
+                    .path(crate::assets::CHEVRON_DOWN)
+                    .size(px(10.))
+                    .flex_none()
+                    .text_color(t.text_2),
+            )
             .on_click(cx.listener(|this, _, window, cx| this.toggle_picker(window, cx)));
         // Send and Stop share one size and shape; both are icons only. During a turn Stop stays
         // at the end and Send, when there is something to send, sits before it.
@@ -699,80 +745,81 @@ impl ChatPanel {
             .when_some(queue, |this, queue| this.child(queue))
             .child(
                 div()
-                    .debug_selector(|| "composer-box".into())
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(if focused { t.accent } else { t.border_strong })
-                    .when(focused, |this| {
-                        this.shadow(vec![gpui::BoxShadow {
-                            color: t.accent.opacity(0.18),
-                            offset: gpui::point(px(0.), px(0.)),
-                            blur_radius: px(0.),
-                            spread_radius: px(3.),
-                            inset: false,
-                        }])
-                    })
-                    .bg(t.bg_editor)
-                    .min_w_0()
-                    .overflow_hidden()
-                    .px(px(10.))
-                    .pt(px(8.))
-                    .pb(px(8.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    // The chat always refers to the tab's file, so only a selection gets a chip.
-                    .when(selection.is_some() || !chips.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .min_w_0()
-                                .flex()
-                                .flex_wrap()
-                                .gap(px(6.))
-                                .when_some(selection, |this, chip| this.child(chip))
-                                .children(chips),
-                        )
-                    })
-                    .child(
-                        div().child(
-                            // The same size as the messages: the input sets its own text
-                            // size, so it is set on the input itself.
-                            Textarea::new(&self.composer)
-                                .text_size(t.chat_size)
-                                .line_height(t.chat_line_height)
-                                .appearance(false)
-                                .bordered(false)
-                                .on_paste(move |item, _, cx| {
-                                    panel
-                                        .update(cx, |panel, cx| panel.paste(item, cx))
-                                        .unwrap_or(false)
-                                }),
-                        ),
-                    )
+                    .relative()
+                    .child(self.composer_measure(cx))
                     .child(
                         div()
+                            .debug_selector(|| "composer-box".into())
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(if focused { t.accent } else { t.border_strong })
+                            .when(focused, |this| {
+                                this.shadow(vec![gpui::BoxShadow {
+                                    color: t.accent.opacity(0.18),
+                                    offset: gpui::point(px(0.), px(0.)),
+                                    blur_radius: px(0.),
+                                    spread_radius: px(3.),
+                                    inset: false,
+                                }])
+                            })
+                            .bg(t.bg_editor)
+                            .min_w_0()
+                            .overflow_hidden()
+                            .px(px(10.))
+                            .pt(px(8.))
+                            .pb(px(8.))
                             .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(attach_button)
+                            .flex_col()
+                            .gap(px(4.))
+                            // The chat always refers to the tab's file, so only a selection gets a chip.
+                            .when(selection.is_some() || !chips.is_empty(), |this| {
+                                this.child(
+                                    div()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap(px(6.))
+                                        .when_some(selection, |this, chip| this.child(chip))
+                                        .children(chips),
+                                )
+                            })
                             .child(
-                                // The agent menu opens above the button, from its left edge.
-                                div().relative().child(agent_button).when(
-                                    self.picker.is_some(),
-                                    |this| {
-                                        this.child(
-                                            div()
-                                                .absolute()
-                                                .top(px(-6.))
-                                                .left_0()
-                                                .size_0()
-                                                .child(self.render_picker(window, cx)),
-                                        )
-                                    },
+                                div().child(
+                                    // The same size as the messages: the input sets its own text
+                                    // size, so it is set on the input itself.
+                                    Textarea::new(&self.composer)
+                                        .text_size(t.chat_size)
+                                        .line_height(t.chat_line_height)
+                                        .appearance(false)
+                                        .bordered(false)
+                                        .on_paste(move |item, _, cx| {
+                                            panel
+                                                .update(cx, |panel, cx| panel.paste(item, cx))
+                                                .unwrap_or(false)
+                                        }),
                                 ),
                             )
-                            .child(div().ml_auto().child(action)),
-                    ),
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(attach_button)
+                                    .child(div().min_w_0().flex_shrink(1.).child(agent_button))
+                                    .child(div().ml_auto().flex_none().child(action)),
+                            ),
+                    )
+                    // The agent menu opens above the composer, from its top left corner.
+                    .when(self.picker.is_some(), |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .top(px(-6.))
+                                .left_0()
+                                .size_0()
+                                .child(self.render_picker(window, cx)),
+                        )
+                    }),
             )
             .into_any_element()
     }
@@ -899,10 +946,10 @@ impl Render for ChatPanel {
         div()
             .key_context("ChatPanel")
             .on_action(cx.listener(|this, _: &super::StopTurn, window, cx| {
-                // Esc closes the open picker first; it reaches this action before
-                // the picker's own key handler.
+                // Esc reaches this action before the picker's own key handler: it clears
+                // the picker's filter, then closes it.
                 if this.picker.is_some() {
-                    this.close_picker(window, cx);
+                    this.picker_escape(window, cx);
                 } else if this.running {
                     this.stop(window, cx);
                 } else {

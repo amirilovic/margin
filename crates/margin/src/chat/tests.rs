@@ -179,6 +179,7 @@ fn switch_to(chat: &Entity<ChatPanel>, agent: &str, cx: &mut VisualTestContext) 
             chat.toggle_picker(window, cx);
             chat.pick_agent(agent, cx);
             chat.apply_picker(window, cx);
+            chat.close_picker(window, cx);
         })
     });
     cx.run_until_parked();
@@ -257,6 +258,7 @@ fn edited_entry(chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> Option<
     })
 }
 
+mod picker;
 mod scroll;
 mod steering;
 
@@ -414,6 +416,7 @@ fn switching_before_the_first_message_adds_no_line(cx: &mut TestAppContext) {
             chat.toggle_picker(window, cx);
             chat.pick_agent("fake2", cx);
             chat.apply_picker(window, cx);
+            chat.close_picker(window, cx);
         })
     });
     cx.run_until_parked();
@@ -1843,10 +1846,12 @@ fn add_agent_checks_initialize_before_saving(cx: &mut TestAppContext) {
     cx.update(|_, cx| dialog.update(cx, |d, cx| d.close(cx)));
     let chat = chat(&view, cx);
     cx.update(|window, cx| chat.update(cx, |c, cx| c.toggle_picker(window, cx)));
-    let items = cx.update(|_, cx| chat.read(cx).picker_items(cx));
-    assert!(items.iter().any(
-        |i| matches!(i, super::PickerItem::Agent { id, name } if id == "third-fake" && name == "Third fake")
-    ));
+    let agents = cx.update(|_, cx| chat.read(cx).picker_agents(cx));
+    assert!(
+        agents
+            .iter()
+            .any(|(id, name)| id == "third-fake" && name == "Third fake")
+    );
 
     // Removing it takes it out of agents.json.
     view.update_in(cx, |this, window, cx| {
@@ -1860,7 +1865,7 @@ fn add_agent_checks_initialize_before_saving(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_agent_menu_lists_agents_and_models_and_opens_settings(cx: &mut TestAppContext) {
-    use super::PickerItem;
+    use super::PickerRow;
     let f = Fixture::new();
     init(cx, &f.home);
     let md = f.file("notes.md", NOTES);
@@ -1870,75 +1875,61 @@ fn the_agent_menu_lists_agents_and_models_and_opens_settings(cx: &mut TestAppCon
     wait_idle(&chat, cx);
 
     cx.update(|window, cx| chat.update(cx, |c, cx| c.toggle_picker(window, cx)));
-    let items = cx.update(|_, cx| chat.read(cx).picker_items(cx));
-    let agents: Vec<&str> = items
-        .iter()
-        .filter_map(|i| match i {
-            PickerItem::Agent { id, .. } => Some(id.as_str()),
-            _ => None,
-        })
+    let agents: Vec<String> = cx
+        .update(|_, cx| chat.read(cx).picker_agents(cx))
+        .into_iter()
+        .map(|(id, _)| id)
         .collect();
-    // Agents installed on this Mac come first; the menu starts on this chat's agent.
-    assert!(agents.ends_with(&["fake", "fake2"]), "{agents:?}");
-    let models: Vec<&PickerItem> = items
-        .iter()
-        .filter(|i| matches!(i, PickerItem::Model { .. }))
-        .collect();
-    assert_eq!(models.len(), 2);
-    assert_eq!(items.last(), Some(&PickerItem::Settings));
+    // Agents installed on this Mac come first; the menu starts on this chat's current model.
+    assert!(
+        agents.ends_with(&["fake".to_string(), "fake2".to_string()]),
+        "{agents:?}"
+    );
+    assert_eq!(chat.read_with(cx, |c, _| c.picker_models().len()), 2);
+    assert_eq!(
+        chat.read_with(cx, |c, _| c.picker_row()),
+        Some(PickerRow::Model("fake-fast".into()))
+    );
 
     // Typing narrows the models; the agents stay.
-    let models_named = |cx: &mut VisualTestContext| {
-        cx.update(|_, cx| {
-            chat.read(cx)
-                .picker_items(cx)
-                .into_iter()
-                .filter(|i| matches!(i, PickerItem::Model { .. }))
-                .count()
-        })
-    };
+    let models_shown =
+        |cx: &mut VisualTestContext| chat.read_with(cx, |c, _| c.picker_models().len());
     cx.update(|_, cx| chat.update(cx, |c, cx| c.set_picker_filter("smart", cx)));
-    assert_eq!(models_named(cx), 1);
+    assert_eq!(models_shown(cx), 1);
     // A filter that matches nothing highlights nothing, and Return does nothing.
     cx.update(|_, cx| chat.update(cx, |c, cx| c.set_picker_filter("zzz", cx)));
-    assert_eq!(models_named(cx), 0);
+    assert_eq!(models_shown(cx), 0);
+    assert_eq!(chat.read_with(cx, |c, _| c.picker_row()), None);
     cx.simulate_keystrokes("enter");
     assert!(chat.read_with(cx, |c, _| c.picker_open()));
     assert!(settings_dialog(&view, cx).is_none());
     cx.update(|_, cx| chat.update(cx, |c, cx| c.set_picker_filter("", cx)));
-    assert_eq!(models_named(cx), 2);
+    assert_eq!(models_shown(cx), 2);
     cx.update(|window, cx| chat.update(cx, |c, cx| c.close_picker(window, cx)));
     cx.update(|window, cx| chat.update(cx, |c, cx| c.toggle_picker(window, cx)));
 
     // Hidden agents leave the menu.
     cx.update(|_, cx| crate::settings::update(cx, |s| s.hidden_agents = vec!["fake2".into()]));
-    let items = cx.update(|_, cx| chat.read(cx).picker_items(cx));
-    assert!(
-        !items
-            .iter()
-            .any(|i| matches!(i, PickerItem::Agent { id, .. } if id == "fake2"))
-    );
+    let agents = cx.update(|_, cx| chat.read(cx).picker_agents(cx));
+    assert!(!agents.iter().any(|(id, _)| id == "fake2"));
     cx.update(|_, cx| crate::settings::update(cx, |s| s.hidden_agents.clear()));
 
     // Arrows and Return pick the second model.
-    let second = match models[1] {
-        PickerItem::Model { id, .. } => id.clone(),
-        _ => unreachable!(),
-    };
-    cx.simulate_keystrokes("down down down");
+    cx.simulate_keystrokes("down");
     cx.simulate_keystrokes("enter");
     assert!(!chat.read_with(cx, |c, _| c.picker_open()));
     assert_eq!(
         chat.read_with(cx, |c, _| c.models().map(|m| m.current.clone())),
-        Some(second)
+        Some("fake-smart".to_string())
     );
 
     // "Agent settings…" opens Settings at Chat.
     cx.update(|window, cx| chat.update(cx, |c, cx| c.toggle_picker(window, cx)));
-    let last = cx.update(|_, cx| chat.read(cx).picker_items(cx).len() - 1);
-    for _ in 0..last {
-        cx.simulate_keystrokes("down");
-    }
+    cx.simulate_keystrokes("down down");
+    assert_eq!(
+        chat.read_with(cx, |c, _| c.picker_row()),
+        Some(PickerRow::Settings)
+    );
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let dialog = settings_dialog(&view, cx).expect("Settings opened");

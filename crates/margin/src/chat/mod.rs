@@ -9,7 +9,7 @@ pub mod buffer;
 mod history;
 mod links;
 mod picker;
-pub use picker::PickerItem;
+pub use picker::{PickerColumn, PickerRow};
 mod tools;
 mod view;
 
@@ -195,12 +195,19 @@ pub struct SelectionChip {
 
 /// The agent menu while it is open.
 pub struct PickerState {
-    /// The highlighted row, kept as the row itself so it stays right when the models arrive
-    /// or the filter changes. `None` when nothing is highlighted, such as a filter that
-    /// matches no model.
-    pub highlighted: Option<PickerItem>,
-    /// What the person typed to narrow a long model list.
+    /// The list the highlight is in.
+    pub column: PickerColumn,
+    /// The highlighted agent, by registry id, so it stays right when the list changes.
+    pub agent: Option<String>,
+    /// The highlighted model, by id. `None` while the models are not known yet or the filter
+    /// matches none.
+    pub model: Option<String>,
+    /// The list Down came from when it went to "Agent settings…", where Up goes back to.
+    pub settings_from: PickerColumn,
+    /// What the person typed to narrow the model list.
     pub filter: String,
+    /// The text cursor in the filter, as a character index.
+    pub cursor: usize,
     pub focus: FocusHandle,
     pub agents_scroll: gpui::ScrollHandle,
     pub models_scroll: gpui::ScrollHandle,
@@ -221,6 +228,11 @@ pub struct ChatPanel {
     /// Registry id of the agent this chat uses.
     agent: Option<String>,
     models: Option<ModelSelector>,
+    /// A model picked while the agent may still report the old one. It wins over a `Models`
+    /// update until one carries it, so a reply in flight cannot put the old model back.
+    picked_model: Option<String>,
+    /// The composer's width, measured when it lays out, for the agent menu above it.
+    composer_width: std::rc::Rc<std::cell::Cell<f32>>,
     running: bool,
     connecting: bool,
     canceller: Option<Canceller>,
@@ -356,6 +368,8 @@ impl ChatPanel {
             items: Vec::new(),
             agent: None,
             models: None,
+            picked_model: None,
+            composer_width: Default::default(),
             running: false,
             connecting: false,
             canceller: None,
@@ -475,6 +489,7 @@ impl ChatPanel {
         self.redo_turn = None;
         self.pending_turn_op = None;
         self.models = AgentHub::global(cx).and_then(|h| h.models_for(agent).cloned());
+        self.picked_model = None;
         if let Some(model) = saved_model.or(fallback_model) {
             if let Some(commands) = &self.commands {
                 let _ = commands.send(Command::SetModel(model.clone()));
@@ -960,15 +975,22 @@ impl ChatPanel {
     }
 
     fn set_models(&mut self, agent: &str, models: Option<ModelSelector>, cx: &mut Context<Self>) {
-        if let Some(models) = &models
-            && cx.has_global::<AgentHub>()
-        {
+        if cx.has_global::<AgentHub>() {
             cx.global_mut::<AgentHub>()
                 .remember_models(agent, models.clone());
         }
-        if models.is_some() {
-            self.models = models;
+        if let Some(mut models) = models {
+            if let Some(picked) = self.picked_model.clone() {
+                if models.current == picked {
+                    self.picked_model = None;
+                } else if models.options.iter().any(|o| o.id == picked) {
+                    models.current = picked;
+                }
+            }
+            self.models = Some(models);
+            self.models_arrived(cx);
         }
+        cx.notify();
     }
 
     /// Folds a session event into the transcript, the same way T3a's
