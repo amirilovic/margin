@@ -845,35 +845,46 @@ mod tests {
 
     #[test]
     fn the_agents_target_is_absolute_and_keeps_the_drafts_type() {
-        let home = Some(Path::new("/Users/me"));
+        // A path is absolute with a drive letter on Windows.
+        let (d, root, home) = if cfg!(windows) {
+            ("C:/d", "C:/", "C:/Users/me")
+        } else {
+            ("/d", "/", "/Users/me")
+        };
+        let home_dir = home;
+        let home = Some(Path::new(home));
+        let p = |rest: &str| format!("{d}{rest}");
         let target = |p: &str| agent_target(p, "md", home);
-        assert_eq!(target("/d/notes.md"), Ok(PathBuf::from("/d/notes.md")));
+        assert_eq!(target(&p("/notes.md")), Ok(PathBuf::from(p("/notes.md"))));
         // A missing extension is added, in any case that matches.
         assert_eq!(
-            target("/d/Weekly notes"),
-            Ok(PathBuf::from("/d/Weekly notes.md"))
+            target(&p("/Weekly notes")),
+            Ok(PathBuf::from(p("/Weekly notes.md")))
         );
-        assert_eq!(target("/d/NOTES.MD"), Ok(PathBuf::from("/d/NOTES.MD")));
-        assert_eq!(target("~/Docs/a"), Ok(PathBuf::from("/Users/me/Docs/a.md")));
+        assert_eq!(target(&p("/NOTES.MD")), Ok(PathBuf::from(p("/NOTES.MD"))));
         assert_eq!(
-            target("/d/./x/../notes.md"),
-            Ok(PathBuf::from("/d/notes.md"))
+            target("~/Docs/a"),
+            Ok(PathBuf::from(home_dir).join("Docs/a.md"))
+        );
+        assert_eq!(
+            target(&p("/./x/../notes.md")),
+            Ok(PathBuf::from(p("/notes.md")))
         );
         // A draft without an extension takes the name as given.
         assert_eq!(
-            agent_target("/d/README", "", home),
-            Ok(PathBuf::from("/d/README"))
+            agent_target(&p("/README"), "", home),
+            Ok(PathBuf::from(p("/README")))
         );
 
         let relative = target("notes/plan.md").unwrap_err();
         assert!(relative.contains("not an absolute path"), "{relative}");
         // `~` needs a home, and a bare relative path is refused, not read from the current folder.
         assert!(agent_target("~/a.md", "md", None).is_err());
-        let other = target("/d/plan.txt").unwrap_err();
+        let other = target(&p("/plan.txt")).unwrap_err();
         assert!(other.contains("has to end in .md"), "{other}");
         assert!(other.contains("not .txt"), "{other}");
-        assert!(target("/d/plan.v2").is_err());
-        assert!(target("/").unwrap_err().contains("folder"));
+        assert!(target(&p("/plan.v2")).is_err());
+        assert!(target(root).unwrap_err().contains("folder"));
         assert!(target("").is_err());
     }
 

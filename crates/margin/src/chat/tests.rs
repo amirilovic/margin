@@ -2159,9 +2159,7 @@ fn an_untitled_tab_has_a_chat_that_follows_it_on_the_first_save(cx: &mut TestApp
     send(&chat, "where are you", cx);
     wait_idle(&chat, cx);
     let folder = canonical(f.dir.path());
-    // The agent is given the path without Windows' verbatim `\\?\` prefix.
     let folder = folder.display().to_string();
-    let folder = folder.strip_prefix(r"\\?\").unwrap_or(&folder);
     assert!(
         agent_text(&chat, cx).contains(&format!("Working in {folder}.")),
         "{}\n{:?}",
@@ -2213,7 +2211,13 @@ fn tree(root: &Path) -> Vec<String> {
         entries.sort_by_key(|e| e.path());
         for entry in entries {
             let path = entry.path();
-            out.push(path.strip_prefix(root).unwrap().display().to_string());
+            out.push(
+                path.strip_prefix(root)
+                    .unwrap()
+                    .display()
+                    .to_string()
+                    .replace('\\', "/"),
+            );
             if path.is_dir() {
                 walk(&path, root, out);
             }
