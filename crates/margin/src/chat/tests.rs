@@ -1057,7 +1057,20 @@ fn undo_refusal_is_a_message_and_restore_puts_back_the_opened_file(cx: &mut Test
     chat.update(cx, |chat, cx| chat.restore_opened(cx));
     wait_for(cx, "the restore", |cx| editor_text(&view, cx) == NOTES);
     assert_eq!(std::fs::read(&md).unwrap(), NOTES.as_bytes());
-    let history = History::open(&margin_agent::DataDir::new(&f.home), &canonical(&md)).unwrap();
+    // The restore is a history step of its own, written after the file.
+    let data = margin_agent::DataDir::new(&f.home);
+    wait_for(cx, "the restore in the history", |_| {
+        History::open(&data, &canonical(&md))
+            .ok()
+            .and_then(|history| {
+                history
+                    .entries()
+                    .last()
+                    .map(|e| e.summary.starts_with("Restored notes.md"))
+            })
+            .unwrap_or(false)
+    });
+    let history = History::open(&data, &canonical(&md)).unwrap();
     assert!(
         history
             .entries()
