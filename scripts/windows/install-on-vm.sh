@@ -5,6 +5,7 @@
 #   MARGIN_WIN_HOST=user@host scripts/windows/install-on-vm.sh <pr-number>
 #
 # Needs MARGIN_WIN_HOST, ssh, scp, gh and jq, and MARGIN_WIN_KEY (default ~/.ssh/id_ed25519).
+# START=0 skips starting the app.
 # The files come from the PR's newest CI run that has the artifacts; nothing is built here or on
 # the VM. Layout: C:\Margin\Margin\margin.exe and C:\Margin\catalog (the extension archives and an
 # index.json), which is where the app looks for its catalog.
@@ -53,8 +54,14 @@ done
 "${SSH[@]}" "Get-Process margin -ErrorAction SilentlyContinue | Stop-Process -Force; if (Test-Path C:\\Margin) { Remove-Item -Recurse -Force C:\\Margin }; New-Item -ItemType Directory C:\\Margin | Out-Null"
 "${SCP[@]}" "$STAGE/layout"/. "$HOST:/C:/Margin/"
 
-# The shortcut on the user's desktop, and a start through a scheduled task in the logged-in session.
+# The shortcut on the user's desktop.
 "${SSH[@]}" "\$s = (New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Desktop') + '\\Margin.lnk'); \$s.TargetPath = 'C:\\Margin\\Margin\\margin.exe'; \$s.WorkingDirectory = 'C:\\Margin\\Margin'; \$s.Save()"
+# With START=0 the app is not started (someone may be connected, and a start opens a window in
+# their session). Otherwise it starts through a scheduled task in the logged-in session.
+if [ "${START:-1}" = 0 ]; then
+  "${SSH[@]}" "Get-ChildItem C:\\Margin -Recurse -File | Select-Object @{n='Path';e={\$_.FullName}}, Length, @{n='Sha256';e={(Get-FileHash \$_.FullName).Hash}} | Format-Table -AutoSize -Wrap | Out-String -Width 200"
+  exit 0
+fi
 "${SSH[@]}" "Unregister-ScheduledTask -TaskName MarginStart -Confirm:\$false -ErrorAction SilentlyContinue; \
 \$a = New-ScheduledTaskAction -Execute 'C:\\Margin\\Margin\\margin.exe' -WorkingDirectory 'C:\\Margin\\Margin'; \
 \$p = New-ScheduledTaskPrincipal -UserId '$USER_NAME' -LogonType Interactive -RunLevel Limited; \
