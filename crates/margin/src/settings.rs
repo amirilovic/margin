@@ -103,6 +103,8 @@ pub struct Settings {
     /// The editor that opens a file type when more than one can: file extension (lowercase,
     /// no dot) to editor id (`markdown`, `preview`, `wordcraft.document`).
     pub opens_with: BTreeMap<String, String>,
+    /// Margin has opened the Set up Pi dialog by itself at launch once. It never does again.
+    pub pi_setup_offered: bool,
     /// Keys this Margin does not know, kept as they were.
     pub extra: Map<String, Value>,
 }
@@ -119,13 +121,14 @@ impl Default for Settings {
             accent: AccentChoice::default(),
             hidden_agents: Vec::new(),
             opens_with: BTreeMap::new(),
+            pi_setup_offered: false,
             extra: Map::new(),
         }
     }
 }
 
 /// The keys [`Settings`] owns. Any other key in the file goes to [`Settings::extra`].
-const KNOWN: [&str; 9] = [
+const KNOWN: [&str; 10] = [
     "default_agent",
     "default_model",
     "catalog_url",
@@ -135,6 +138,7 @@ const KNOWN: [&str; 9] = [
     "accent",
     "hidden_agents",
     "opens_with",
+    "pi_setup_offered",
 ];
 
 /// One field from the file, or `None` when it is missing or has the wrong shape. A bad value
@@ -206,6 +210,7 @@ impl Settings {
                 .into_iter()
                 .map(|(ext, editor)| (ext.trim_start_matches('.').to_ascii_lowercase(), editor))
                 .collect(),
+            pi_setup_offered: field(&map, "pi_setup_offered").unwrap_or(false),
             extra: map
                 .into_iter()
                 .filter(|(key, _)| !KNOWN.contains(&key.as_str()))
@@ -238,6 +243,9 @@ impl Settings {
         }
         if !self.opens_with.is_empty() {
             put("opens_with", json(&self.opens_with));
+        }
+        if self.pi_setup_offered {
+            put("pi_setup_offered", Value::Bool(true));
         }
         map
     }
@@ -424,6 +432,24 @@ pub fn dir(cx: &App) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pi_offer_flag_defaults_to_false_and_round_trips() {
+        assert!(!Settings::default().pi_setup_offered);
+        assert!(
+            !Settings::default()
+                .to_map()
+                .contains_key("pi_setup_offered")
+        );
+        let mut map = Map::new();
+        map.insert("pi_setup_offered".into(), Value::Bool(true));
+        map.insert("other".into(), Value::from(1));
+        let settings = Settings::from_map(map);
+        assert!(settings.pi_setup_offered);
+        let back = settings.to_map();
+        assert_eq!(back.get("pi_setup_offered"), Some(&Value::Bool(true)));
+        assert_eq!(back.get("other"), Some(&Value::from(1)));
+    }
 
     #[test]
     fn a_catalog_url_in_the_settings_is_the_only_address() {

@@ -108,6 +108,8 @@ impl SettingsDialog {
         // Redraw when the settings change on disk or from another view.
         cx.observe_global::<settings::SettingsStore>(|_, cx| cx.notify())
             .detach();
+        // Pi joins the agents list once it is connected, and its row goes.
+        cx.observe_global::<AgentHub>(|_, cx| cx.notify()).detach();
         Self::watch_extensions(cx);
         Self {
             section,
@@ -1203,10 +1205,13 @@ impl SettingsDialog {
             .map(|(ix, agent)| self.render_agent_row(ix, agent, t, cx))
             .collect();
         let _ = window;
+        let pi_row = self.render_pi_row(available.is_empty(), t, cx);
         div()
             .flex()
             .flex_col()
-            .child(row_at(
+            .when_some(pi_row, |this, row| this.child(row))
+            .when(!available.is_empty(), |this| {
+                this.child(row_at(
                 "New files start with",
                 div()
                     .flex()
@@ -1227,6 +1232,7 @@ impl SettingsDialog {
                 px(6.),
                 t,
             ))
+            })
             .child(
                 div()
                     .py(px(14.))
@@ -1262,6 +1268,64 @@ impl SettingsDialog {
                     ),
             )
             .into_any_element()
+    }
+
+    /// The Pi row above the agents: shown until Pi is connected. Its heading says whether it is
+    /// the first agent.
+    fn render_pi_row(
+        &self,
+        first_agent: bool,
+        t: &Tokens,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let pi_ready =
+            AgentHub::global(cx).is_some_and(|hub| hub.installed().any(|a| a.spec.id == "pi"));
+        if pi_ready {
+            return None;
+        }
+        let badge = badge_for("pi");
+        Some(
+            div()
+                .py(px(14.))
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(if first_agent {
+                            "Set up your first agent"
+                        } else {
+                            "Set up Pi"
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .px(px(12.))
+                        .py(px(12.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(t.border)
+                        .bg(t.bg_editor)
+                        .child(agent_tile(badge.glyph, badge.color, 26.))
+                        .child(div().flex_1().min_w_0().child(div().child("Pi")).child(
+                            div().text_color(t.text_2).child(
+                                "Free coding agent. Margin downloads and connects it for you.",
+                            ),
+                        ))
+                        .child(
+                            primary_button("set-up-pi", "Set up\u{2026}", true, t)
+                                .debug_selector(|| "settings-set-up-pi".into())
+                                .on_click(cx.listener(|_, _, window, cx| {
+                                    window.dispatch_action(Box::new(crate::menus::OpenPiSetup), cx)
+                                })),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     fn render_agent_row(

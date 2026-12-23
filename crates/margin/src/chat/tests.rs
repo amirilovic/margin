@@ -261,6 +261,7 @@ fn edited_entry(chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> Option<
 }
 
 mod ask;
+mod pi_setup;
 mod picker;
 mod scroll;
 mod steering;
@@ -2037,8 +2038,11 @@ fn a_chat_without_an_agent_points_to_settings_and_starts_once_one_is_added(
     let chat = chat(&view, cx);
     assert!(chat.read_with(cx, |c, cx| c.needs_agent_setup(cx)));
 
-    // The button opens Settings at Chat.
-    click(cx, "set-up-agent".into());
+    // Text typed before the agent arrives stays in the composer.
+    cx.update(|window, cx| chat.update(cx, |c, cx| c.set_draft("half a thought", window, cx)));
+
+    // "Use another agent…" opens Settings at Chat.
+    click(cx, "use-another-agent".into());
     let dialog = settings_dialog(&view, cx).expect("Settings opened");
     assert_eq!(dialog.read_with(cx, |d, _| d.section()), Section::Chat);
 
@@ -2069,6 +2073,11 @@ fn a_chat_without_an_agent_points_to_settings_and_starts_once_one_is_added(
         Some("added-fake")
     );
     assert!(!chat.read_with(cx, |c, cx| c.needs_agent_setup(cx)));
+    assert_eq!(
+        chat.read_with(cx, |c, cx| c.composer.read(cx).value().to_string()),
+        "half a thought"
+    );
+    cx.update(|window, cx| chat.update(cx, |c, cx| c.set_draft("", window, cx)));
     send(&chat, "hello", cx);
     wait_idle(&chat, cx);
     assert!(!agent_text(&chat, cx).is_empty());
