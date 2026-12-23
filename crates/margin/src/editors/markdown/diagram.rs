@@ -21,8 +21,15 @@ use crate::theme::Tokens;
 pub const DEADLINE: Duration = Duration::from_secs(5);
 /// Typing in a diagram's source redraws it after this pause.
 pub const DEBOUNCE: Duration = Duration::from_millis(300);
-/// The longest side of a rasterized diagram, in device pixels.
-const MAX_PIXELS: f32 = 4096.;
+/// The longest side of a rasterized diagram, in device pixels. A diagram that would need more
+/// is drawn smaller.
+pub const MAX_PIXELS: f32 = 8192.;
+/// A raster's width is rounded up to a multiple of this many device pixels, so a window that
+/// resizes does not draw every diagram again at each pixel of width.
+pub const RASTER_STEP: f32 = 32.;
+/// What the rasters of one view may hold, in bytes. Rasters drawn in the last two frames stay
+/// even when they are over this.
+pub const RASTER_CAP: usize = 32 * 1024 * 1024;
 
 /// Whether a fence's language names a Mermaid diagram, in any case.
 pub fn is_mermaid(lang: &str) -> bool {
@@ -173,10 +180,40 @@ fn hex(c: Rgba) -> String {
     format!("#{:02X}{:02X}{:02X}", byte(c.r), byte(c.g), byte(c.b))
 }
 
-/// A diagram ready to draw.
+/// A rendered diagram's SVG and size, without pixels. Small: the markup is some kilobytes.
+#[derive(Clone)]
+pub struct Svg {
+    /// The diagram's own size in logical pixels.
+    pub width: f32,
+    pub height: f32,
+    /// The SVG, drawn again at any size.
+    pub markup: Arc<str>,
+    /// The root's `viewBox`: x, y, width, height.
+    view_box: [f32; 4],
+}
+
+impl Svg {
+    /// The memory this holds, in bytes: its markup.
+    pub fn bytes(&self) -> usize {
+        self.markup.len()
+    }
+
+    /// This diagram with `image` as its pixels.
+    pub fn with_image(&self, image: Arc<RenderImage>) -> Diagram {
+        Diagram {
+            image,
+            width: self.width,
+            height: self.height,
+            markup: self.markup.clone(),
+            view_box: self.view_box,
+        }
+    }
+}
+
+/// A diagram ready to draw: an [`Svg`] with pixels.
 #[derive(Clone)]
 pub struct Diagram {
-    /// The whole diagram, rasterized at twice its own size.
+    /// The diagram drawn at some size.
     pub image: Arc<RenderImage>,
     /// The diagram's own size in logical pixels.
     pub width: f32,
@@ -185,6 +222,12 @@ pub struct Diagram {
     pub markup: Arc<str>,
     /// The root's `viewBox`: x, y, width, height.
     view_box: [f32; 4],
+}
+
+/// The memory an image holds: width × height × 4.
+pub fn image_bytes(image: &RenderImage) -> usize {
+    let size = image.size(0);
+    size.width.0.max(0) as usize * size.height.0.max(0) as usize * 4
 }
 
 impl Diagram {
@@ -236,6 +279,7 @@ fn with_root(markup: &str, view: [f32; 4], size: (f32, f32)) -> Option<String> {
 }
 
 /// Draws `markup` at its own size, at twice the pixels for Retina. Runs off the main thread.
+/// The dialog's sharp crops use it; the blocks use [`rasterize_at`].
 pub fn rasterize_markup(markup: &str, svg: &SvgRenderer) -> Option<Arc<RenderImage>> {
     svg.render_single_frame(markup.as_bytes(), 1.).ok()
 }
@@ -243,13 +287,24 @@ pub fn rasterize_markup(markup: &str, svg: &SvgRenderer) -> Option<Arc<RenderIma
 /// What rendering a diagram gave.
 #[derive(Clone)]
 pub enum Outcome {
-    Drawn(Diagram),
+    Drawn(Svg),
     /// The source has an error; the parser's message.
     Error(String),
     /// The diagram module does not draw this diagram type, named.
     Unsupported(String),
     /// Rendering took longer than [`DEADLINE`].
     TooSlow,
+}
+
+impl Outcome {
+    /// The memory this outcome holds, in bytes. Pixels are in [`Rasters`], not here.
+    pub fn bytes(&self) -> usize {
+        match self {
+            Outcome::Drawn(d) => d.bytes(),
+            Outcome::Error(m) | Outcome::Unsupported(m) => m.len(),
+            Outcome::TooSlow => 0,
+        }
+    }
 }
 
 /// Renders `source` to SVG with Margin's theme in the extension's diagram module. Text is
@@ -299,7 +354,8 @@ pub fn render_svg(
 /// A measured line: text, font family, size in 64ths of a pixel, weight and style.
 type MeasureKey = (String, String, u32, String, String);
 
-/// Renders and rasterizes `source`. Runs off the main thread.
+/// Renders `source` to SVG. Runs off the main thread. The pixels come from [`rasterize_at`],
+/// at the size the block shows.
 pub fn render(figure: &Figure, source: &str, theme: &DiagramTheme, svg: &SvgRenderer) -> Outcome {
     match is_supported(source) {
         None => return Outcome::Error("The diagram is empty.".into()),
@@ -321,30 +377,51 @@ pub fn render(figure: &Figure, source: &str, theme: &DiagramTheme, svg: &SvgRend
             return Outcome::Error("The diagram renderer is not available.".into());
         }
     };
-    rasterize(&markup, svg)
+    svg_of(&markup)
 }
 
-fn rasterize(markup: &str, svg: &SvgRenderer) -> Outcome {
+fn svg_of(markup: &str) -> Outcome {
     let Some((width, height)) = svg_size(markup) else {
         return Outcome::Error("The diagram has no size.".into());
     };
-    // GPUI draws at twice the size for Retina; very large diagrams draw smaller.
-    let longest = width.max(height) * gpui::SMOOTH_SVG_SCALE_FACTOR;
-    let scale = if longest > MAX_PIXELS {
-        MAX_PIXELS / longest
-    } else {
-        1.
-    };
-    match svg.render_single_frame(markup.as_bytes(), scale) {
-        Ok(image) => Outcome::Drawn(Diagram {
-            image,
-            width,
-            height,
-            view_box: view_box(markup).unwrap_or([0., 0., width, height]),
-            markup: markup.into(),
-        }),
-        Err(e) => Outcome::Error(format!("The diagram could not be drawn: {e}")),
+    Outcome::Drawn(Svg {
+        width,
+        height,
+        view_box: view_box(markup).unwrap_or([0., 0., width, height]),
+        markup: markup.into(),
+    })
+}
+
+/// The device pixels to draw a diagram `width` × `height` logical pixels big on a screen with
+/// `scale` device pixels per logical pixel: at least as many as it covers, the width rounded up
+/// to [`RASTER_STEP`], and no side past [`MAX_PIXELS`].
+pub fn raster_size(width: f32, height: f32, scale: f32) -> (u32, u32) {
+    let covered = (width * scale).max(1.);
+    let mut w = (covered / RASTER_STEP).ceil() * RASTER_STEP;
+    let mut h = (w * height / width.max(1.)).ceil().max(1.);
+    let longest = w.max(h);
+    if longest > MAX_PIXELS {
+        let shrink = MAX_PIXELS / longest;
+        w = (w * shrink).floor().max(1.);
+        h = (h * shrink).floor().max(1.);
     }
+    (w as u32, h as u32)
+}
+
+/// Draws `markup` exactly `width` × `height` device pixels big. Runs off the main thread.
+pub fn rasterize_at(
+    markup: &str,
+    width: u32,
+    height: u32,
+    svg: &SvgRenderer,
+) -> Option<Arc<RenderImage>> {
+    let size = gpui::size(
+        gpui::DevicePixels(width.min(i32::MAX as u32) as i32),
+        gpui::DevicePixels(height.min(i32::MAX as u32) as i32),
+    );
+    let parsed = svg.parse_svg(markup.as_bytes()).ok()?;
+    svg.render_parsed(&parsed, gpui::SvgSize::ExactSize(size))
+        .ok()
 }
 
 /// The size of the root `<svg>` element: its `width` and `height`, or its `viewBox` when
@@ -470,6 +547,17 @@ impl<V> Cache<V> {
         self.slots.len()
     }
 
+    /// The bytes the finished entries hold, by `weigh`.
+    pub fn bytes(&self, weigh: impl Fn(&V) -> usize) -> usize {
+        self.slots
+            .values()
+            .map(|slot| match slot {
+                Slot::Done(v) => weigh(v),
+                Slot::Pending => 0,
+            })
+            .sum()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.slots.is_empty()
     }
@@ -480,6 +568,183 @@ impl<V> Cache<V> {
                 break;
             };
             self.slots.remove(&old);
+        }
+    }
+}
+
+/// A raster's key: the diagram and the width in device pixels.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RasterKey {
+    pub key: Key,
+    pub width: u32,
+}
+
+enum RasterSlot {
+    Pending,
+    Done {
+        image: Arc<RenderImage>,
+        bytes: usize,
+        /// The frame that last drew it.
+        used: u64,
+    },
+}
+
+/// Pixels of diagrams by source, theme and width, with a cap in bytes. What the last two
+/// frames drew stays, so a diagram on screen never goes away; the rest goes oldest first once
+/// the cap is passed, and is drawn again off the main thread when its block shows again.
+pub struct Rasters {
+    slots: HashMap<RasterKey, RasterSlot>,
+    cap: usize,
+    bytes: usize,
+}
+
+impl Rasters {
+    pub fn new(cap: usize) -> Self {
+        Self {
+            slots: HashMap::new(),
+            cap,
+            bytes: 0,
+        }
+    }
+
+    /// The raster for `key`, marked as drawn in `frame`.
+    pub fn get(&mut self, key: &RasterKey, frame: u64) -> Option<Arc<RenderImage>> {
+        match self.slots.get_mut(key)? {
+            RasterSlot::Done { image, used, .. } => {
+                *used = frame;
+                Some(image.clone())
+            }
+            RasterSlot::Pending => None,
+        }
+    }
+
+    /// The widest raster of the same diagram, at another width, to show while the right one
+    /// draws. The widest is the same one every frame, so the stand-in does not flicker.
+    pub fn any_for(&mut self, key: &Key, frame: u64) -> Option<Arc<RenderImage>> {
+        let widest = self
+            .slots
+            .iter()
+            .filter(|(k, slot)| k.key == *key && matches!(slot, RasterSlot::Done { .. }))
+            .max_by_key(|(k, _)| k.width)
+            .map(|(k, _)| k.clone())?;
+        self.get(&widest, frame)
+    }
+
+    /// Marks `key` as drawing. True when it was not there, so the caller starts the draw.
+    pub fn begin(&mut self, key: RasterKey) -> bool {
+        if self.slots.contains_key(&key) {
+            return false;
+        }
+        self.slots.insert(key, RasterSlot::Pending);
+        true
+    }
+
+    /// Forgets a draw that failed or was dropped.
+    pub fn forget(&mut self, key: &RasterKey) {
+        if matches!(self.slots.get(key), Some(RasterSlot::Pending)) {
+            self.slots.remove(key);
+        }
+    }
+
+    /// Stores a finished raster, then evicts what no recent frame drew until the cap holds.
+    /// `frame` is the frame now drawing.
+    pub fn finish(&mut self, key: RasterKey, image: Arc<RenderImage>, frame: u64) {
+        let bytes = image_bytes(&image);
+        let slot = RasterSlot::Done {
+            image,
+            bytes,
+            used: frame,
+        };
+        if let Some(RasterSlot::Done { bytes: old, .. }) = self.slots.insert(key, slot) {
+            self.bytes -= old;
+        }
+        self.bytes += bytes;
+        self.trim(frame);
+    }
+
+    /// Evicts rasters no frame drew since `frame - 1`, the oldest first, while over the cap.
+    pub fn trim(&mut self, frame: u64) {
+        if self.bytes <= self.cap {
+            return;
+        }
+        let mut old: Vec<(u64, RasterKey)> = self
+            .slots
+            .iter()
+            .filter_map(|(k, slot)| match slot {
+                RasterSlot::Done { used, .. } if used.saturating_add(1) < frame => {
+                    Some((*used, k.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        old.sort_by_key(|(used, _)| *used);
+        for (_, key) in old {
+            if self.bytes <= self.cap {
+                break;
+            }
+            if let Some(RasterSlot::Done { bytes, .. }) = self.slots.remove(&key) {
+                self.bytes -= bytes;
+            }
+        }
+    }
+
+    /// Drops every raster, as an eviction of all of them would.
+    pub fn clear(&mut self) {
+        self.slots.clear();
+        self.bytes = 0;
+    }
+
+    /// The bytes of pixels held.
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    pub fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
+    /// A weak reference to every image held, to check that dropping the cache frees them.
+    pub fn images(&self) -> Vec<std::sync::Weak<RenderImage>> {
+        self.slots
+            .values()
+            .filter_map(|slot| match slot {
+                RasterSlot::Done { image, .. } => Some(Arc::downgrade(image)),
+                RasterSlot::Pending => None,
+            })
+            .collect()
+    }
+}
+
+/// [`release_freed_memory`] a second from now, once for any number of calls in that second. A
+/// render's memory is freed after the render returns, and a draw that follows frees more.
+pub fn release_freed_memory_soon() {
+    static PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if PENDING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(1));
+        PENDING.store(false, std::sync::atomic::Ordering::Release);
+        release_freed_memory();
+    });
+}
+
+/// Gives freed memory back to the system. macOS keeps what `free` released inside the process
+/// (the Mermaid module's compile and every render leave hundreds of megabytes of it), and that
+/// counts as the app's footprint until the allocator is asked to return it.
+pub fn release_freed_memory() {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: a null zone means every zone, and a goal of 0 means as much as possible.
+        unsafe {
+            malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
         }
     }
 }
@@ -529,6 +794,109 @@ mod tests {
         assert_eq!(cache.len(), 2);
         assert!(cache.get(&key("a", 0)).is_none());
         assert!(cache.get(&key("c", 0)).is_some());
+    }
+
+    const SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 100" width="300" height="100"><rect width="300" height="100" fill="blue"/></svg>"#;
+
+    fn raster_key(source: &str, width: u32) -> RasterKey {
+        RasterKey {
+            key: key(source, 0),
+            width,
+        }
+    }
+
+    #[test]
+    fn raster_covers_every_device_pixel_it_shows() {
+        // At 2x, 300 px shows on 600 device pixels; the width rounds up to the step.
+        assert_eq!(raster_size(300., 100., 2.), (608, 203));
+        assert_eq!(raster_size(300., 100., 1.), (320, 107));
+        for (w, h, scale) in [
+            (300., 100., 2.),
+            (517., 1900., 2.),
+            (40., 30., 3.),
+            (701., 90., 1.),
+        ] {
+            let (pw, ph) = raster_size(w, h, scale);
+            assert!(pw as f32 >= w * scale, "{w}x{h}@{scale}: {pw}");
+            assert!(
+                ph as f32 >= (h * scale).floor() - 1.,
+                "{w}x{h}@{scale}: {ph}"
+            );
+            assert_eq!(pw % RASTER_STEP as u32, 0);
+        }
+        // A very tall diagram draws smaller, and keeps its shape.
+        let (pw, ph) = raster_size(500., 20_000., 2.);
+        assert!(pw.max(ph) as f32 <= MAX_PIXELS);
+        assert!((ph as f32 / pw as f32 - 40.).abs() < 1.);
+    }
+
+    #[gpui::test]
+    fn rasters_stay_under_their_byte_cap_and_keep_what_was_just_drawn(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let svg = cx.update(|cx| cx.svg_renderer());
+        let one = |w: u32| rasterize_at(SVG, w, w / 3, &svg).unwrap();
+        let size = image_bytes(&one(300));
+        // Room for two rasters.
+        let mut rasters = Rasters::new(size * 2 + 1);
+        for (frame, name) in ["a", "b", "c", "d", "e"].iter().enumerate() {
+            let frame = frame as u64 + 1;
+            let key = raster_key(name, 300);
+            assert!(rasters.begin(key.clone()));
+            assert!(!rasters.begin(key.clone()));
+            rasters.finish(key.clone(), one(300), frame);
+            assert!(rasters.get(&key, frame).is_some());
+            // Only the last two frames' rasters are pinned, so the cap holds from the third.
+            if frame >= 3 {
+                assert!(rasters.bytes() <= size * 2 + 1, "frame {frame}");
+            }
+        }
+        assert_eq!(rasters.len(), 2);
+        assert!(rasters.get(&raster_key("a", 300), 9).is_none());
+        // A raster drawn in the last frame is never evicted, even over the cap.
+        let mut pinned = Rasters::new(1);
+        pinned.finish(raster_key("x", 300), one(300), 1);
+        pinned.finish(raster_key("y", 300), one(300), 1);
+        assert_eq!(pinned.len(), 2);
+        // The next frame draws only y: x goes, and y stays.
+        pinned.get(&raster_key("y", 300), 3);
+        pinned.trim(4);
+        assert!(pinned.get(&raster_key("x", 300), 4).is_none());
+        assert!(pinned.get(&raster_key("y", 300), 4).is_some());
+    }
+
+    #[gpui::test]
+    fn evicted_and_dropped_rasters_have_no_strong_references_left(cx: &mut gpui::TestAppContext) {
+        let svg = cx.update(|cx| cx.svg_renderer());
+        let image = rasterize_at(SVG, 320, 107, &svg).unwrap();
+        assert_eq!(image.size(0).width.0, 320);
+        let mut rasters = Rasters::new(1);
+        rasters.finish(raster_key("a", 320), image, 1);
+        let weak = rasters.images();
+        assert_eq!(weak.len(), 1);
+        rasters.trim(10);
+        assert!(weak[0].upgrade().is_none(), "eviction frees the image");
+        let mut rasters = Rasters::new(usize::MAX);
+        rasters.finish(
+            raster_key("b", 320),
+            rasterize_at(SVG, 320, 107, &svg).unwrap(),
+            1,
+        );
+        let weak = rasters.images();
+        drop(rasters);
+        assert!(
+            weak[0].upgrade().is_none(),
+            "dropping the cache frees the image"
+        );
+    }
+
+    #[test]
+    fn cache_counts_the_bytes_of_finished_entries() {
+        let mut cache: Cache<u32> = Cache::new(4);
+        cache.begin(key("a", 0));
+        cache.finish(key("b", 0), 5);
+        cache.finish(key("c", 0), 7);
+        assert_eq!(cache.bytes(|v| *v as usize), 12);
     }
 
     #[test]

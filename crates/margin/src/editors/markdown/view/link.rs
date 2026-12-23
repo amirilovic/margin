@@ -49,13 +49,13 @@ impl BlocksEnv {
             .iter()
             .find(|(name, m)| name == "mermaid" && m.world.starts_with("margin:ext/figure@"))
             .map(|(_, m)| {
-                Arc::new(crate::component::figure::Figure::new(
-                    runtime.clone(),
-                    editor.extension.clone(),
-                    version.clone(),
+                shared_figure(
+                    &runtime,
+                    &editor.extension,
+                    &version,
                     editor.folder.join(&m.module),
                     spec.memory_mb,
-                ))
+                )
             });
         Some(Self {
             runtime,
@@ -69,6 +69,39 @@ impl BlocksEnv {
             figure,
         })
     }
+}
+
+/// The renderer for one extension, version and module path, shared by every tab through a weak
+/// reference, so a second tab does not load the 22 MB Mermaid module again. It goes when the
+/// last tab using it closes.
+fn shared_figure(
+    runtime: &Arc<Runtime>,
+    id: &str,
+    version: &str,
+    module: std::path::PathBuf,
+    memory_mb: Option<u32>,
+) -> Arc<crate::component::figure::Figure> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock, Weak};
+    type Key = (String, String, std::path::PathBuf);
+    static FIGURES: OnceLock<Mutex<HashMap<Key, Weak<crate::component::figure::Figure>>>> =
+        OnceLock::new();
+    let map = FIGURES.get_or_init(Mutex::default);
+    let mut map = map.lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, weak| weak.strong_count() > 0);
+    let key = (id.to_string(), version.to_string(), module.clone());
+    if let Some(figure) = map.get(&key).and_then(Weak::upgrade) {
+        return figure;
+    }
+    let figure = Arc::new(crate::component::figure::Figure::new(
+        runtime.clone(),
+        id.to_string(),
+        version.to_string(),
+        module,
+        memory_mb,
+    ));
+    map.insert(key, Arc::downgrade(&figure));
+    figure
 }
 
 /// What the person asked for, before it is an action for the guest.
@@ -239,6 +272,7 @@ impl MarkdownView {
         self.link.worker = None;
         // Another version may draw a diagram differently.
         self.diagrams = super::diagram::Cache::new(64);
+        self.rasters = super::diagram::Rasters::new(super::diagram::RASTER_CAP);
         self.start_guest(window, cx);
     }
 

@@ -219,7 +219,13 @@ pub struct MarkdownView {
     /// The diagram block whose source shows below it for editing.
     diagram_open: Option<usize>,
     /// Each diagram block's last good drawing, shown while its source has an error.
-    diagram_last: HashMap<usize, diagram::Diagram>,
+    diagram_last: HashMap<usize, (diagram::Key, diagram::Svg)>,
+    /// The pixels of diagrams at the sizes blocks show them, with a cap in bytes.
+    rasters: diagram::Rasters,
+    /// Counts frames, to tell which rasters the last frames drew.
+    frame: u64,
+    /// The window's device pixels per logical pixel at the last frame.
+    scale: f32,
     /// The render that waits for typing in the open diagram to pause.
     diagram_wait: Option<(diagram::Key, Task<()>)>,
     /// The list's width at the last layout, which diagrams scale down to.
@@ -280,6 +286,9 @@ impl MarkdownView {
             diagrams: diagram::Cache::new(64),
             diagram_open: None,
             diagram_last: HashMap::new(),
+            rasters: diagram::Rasters::new(diagram::RASTER_CAP),
+            frame: 0,
+            scale: 2.,
             diagram_wait: None,
             list_width: px(0.),
             dialog: None,
@@ -2094,10 +2103,22 @@ impl MarkdownView {
 
     /// Expand: opens diagram `ix` in a large dialog with zoom and pan.
     pub fn expand_diagram(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let drawing = match self.diagram_result(ix, cx) {
-            Some(diagram::Outcome::Drawn(d)) => Some(d),
+        let theme = theme::tokens(cx).clone();
+        let key = diagram::Key {
+            source: self
+                .doc
+                .blocks
+                .get(ix)
+                .and_then(|b| b.code_field())
+                .map(|f| f.text.clone())
+                .unwrap_or_default(),
+            theme: diagram::DiagramTheme::from_tokens(&theme, code_surface(&theme)).key(),
+        };
+        let svg = match self.diagram_result(ix, cx) {
+            Some(diagram::Outcome::Drawn(svg)) => Some((key, svg)),
             _ => self.diagram_last.get(&ix).cloned(),
         };
+        let drawing = svg.and_then(|(key, svg)| self.diagram_with_pixels(&key, &svg, cx));
         let Some(drawing) = drawing else {
             self.expand_pending = Some(ix);
             return;
@@ -2150,9 +2171,113 @@ impl MarkdownView {
             source: code,
             theme: theme.key(),
         };
-        if let Some(diagram::Outcome::Drawn(d)) = self.diagram_outcome(key, theme, false, cx) {
+        if let Some(diagram::Outcome::Drawn(svg)) =
+            self.diagram_outcome(key.clone(), theme, false, cx)
+            && let Some(d) = self.diagram_with_pixels(&key, &svg, cx)
+        {
             dialog.update(cx, |dialog, cx| dialog.set_diagram(d, cx));
         }
+    }
+
+    /// `svg` with pixels for the dialog: a raster of the diagram at any width, or `None` while
+    /// one draws.
+    fn diagram_with_pixels(
+        &mut self,
+        key: &diagram::Key,
+        svg: &diagram::Svg,
+        cx: &mut Context<Self>,
+    ) -> Option<diagram::Diagram> {
+        let image = self.diagram_pixels(key, svg, svg.width, svg.height, cx)?;
+        Some(svg.with_image(image))
+    }
+
+    /// The pixels for the diagram drawn `width` × `height` logical pixels big: the raster at
+    /// that size, drawing it off the main thread if there is none. Meanwhile an older raster of
+    /// the same diagram at another width stands in, scaled by the image element.
+    fn diagram_pixels(
+        &mut self,
+        key: &diagram::Key,
+        svg: &diagram::Svg,
+        width: f32,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<std::sync::Arc<gpui::RenderImage>> {
+        let (w, h) = diagram::raster_size(width, height, self.scale);
+        let raster = diagram::RasterKey {
+            key: key.clone(),
+            width: w,
+        };
+        if let Some(image) = self.rasters.get(&raster, self.frame) {
+            return Some(image);
+        }
+        if self.rasters.begin(raster.clone()) {
+            let renderer = cx.svg_renderer();
+            let markup = svg.markup.clone();
+            let work = cx.background_spawn(async move {
+                let image = diagram::rasterize_at(&markup, w, h, &renderer);
+                diagram::release_freed_memory_soon();
+                image
+            });
+            cx.spawn(async move |this, cx| {
+                let image = work.await;
+                this.update(cx, |this, cx| {
+                    match image {
+                        Some(image) => this.rasters.finish(raster, image, this.frame),
+                        None => this.rasters.forget(&raster),
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        self.rasters.any_for(key, self.frame)
+    }
+
+    /// The block index of the `k`th diagram, counting from 0. For captures.
+    pub fn nth_diagram_block(&self, k: usize) -> Option<usize> {
+        (0..self.doc.blocks.len())
+            .filter(|&ix| self.is_diagram(ix))
+            .nth(k)
+    }
+
+    /// The height block `ix` had when last laid out. For tests.
+    pub fn block_height(&self, ix: usize) -> Option<f32> {
+        self.list
+            .bounds_for_item(ix)
+            .map(|b| b.size.height.as_f32())
+    }
+
+    /// The SVG cache's entry count and its bytes. For tests.
+    pub fn diagram_svg_entries(&self) -> (usize, usize) {
+        (
+            self.diagrams.len(),
+            self.diagrams.bytes(diagram::Outcome::bytes),
+        )
+    }
+
+    /// Drops every diagram raster, as evicting all of them does. For tests.
+    pub fn clear_diagram_images(&mut self, cx: &mut Context<Self>) {
+        self.rasters.clear();
+        cx.notify();
+    }
+
+    /// How many blocks keep a last good drawing. For tests.
+    pub fn diagram_last_len(&self) -> usize {
+        self.diagram_last.len()
+    }
+
+    /// Weak references to the pixels of every diagram held. For tests.
+    pub fn diagram_images(&self) -> Vec<std::sync::Weak<gpui::RenderImage>> {
+        self.rasters.images()
+    }
+
+    /// The diagram cache's byte count and entry count, for the memory capture.
+    pub fn diagram_cache_stats(&self) -> (usize, usize) {
+        (
+            self.diagrams.bytes(diagram::Outcome::bytes) + self.rasters.bytes(),
+            self.diagrams.len() + self.rasters.len(),
+        )
     }
 
     /// The diagram block whose code shows below it.
@@ -2255,6 +2380,7 @@ impl MarkdownView {
                 Some(figure) => diagram::render(figure, &source, &theme, &svg),
                 None => diagram::Outcome::Error("The diagram renderer is not available.".into()),
             };
+            diagram::release_freed_memory_soon();
             log::info!(
                 "markdown: rendered a {} diagram in {:.1} ms",
                 diagram::diagram_type(&source).unwrap_or("empty"),
@@ -2297,12 +2423,12 @@ impl MarkdownView {
             source: code.text.clone(),
             theme: theme.key(),
         };
-        let outcome = self.diagram_outcome(key, theme, open, cx);
+        let outcome = self.diagram_outcome(key.clone(), theme, open, cx);
         let last = self.diagram_last.get(&ix).cloned();
         let (drawing, message) = match outcome {
             Some(diagram::Outcome::Drawn(d)) => {
-                self.diagram_last.insert(ix, d.clone());
-                (Some(d), None)
+                self.diagram_last.insert(ix, (key.clone(), d.clone()));
+                (Some((key, d)), None)
             }
             Some(diagram::Outcome::Error(message)) => (last, Some(message)),
             Some(diagram::Outcome::Unsupported(kind)) => {
@@ -2331,14 +2457,16 @@ impl MarkdownView {
             && selection.start < block.range.end.max(block.range.start + 1)
             && selection.end > block.range.start;
         let picture = match drawing {
-            Some(d) => {
-                let w = d.width.min(room);
-                let h = d.height * w / d.width;
+            Some((key, d)) => {
+                // The block's size comes from the SVG alone, so it is the same with or without
+                // its pixels.
+                let (w, h) = displayed_size(d.width, d.height, room);
+                let image = self.diagram_pixels(&key, &d, w, h, cx);
                 div()
                     .relative()
                     .w(px(w))
                     .h(px(h))
-                    .child(img(d.image.clone()).w(px(w)).h(px(h)))
+                    .children(image.map(|image| img(image).w(px(w)).h(px(h))))
                     .when(selected, |this| {
                         this.child(div().absolute().inset_0().rounded(px(4.)).bg(t.selection))
                     })
@@ -2509,6 +2637,12 @@ impl MarkdownView {
     }
 }
 
+/// The size a diagram of `width` × `height` shows at in `room`: scaled down to fit, never up.
+fn displayed_size(width: f32, height: f32, room: f32) -> (f32, f32) {
+    let w = width.min(room);
+    (w, height * w / width)
+}
+
 /// The dialog title for a diagram type keyword.
 fn diagram_title(kind: &str) -> &'static str {
     match kind {
@@ -2671,10 +2805,23 @@ impl Focusable for MarkdownView {
     }
 }
 
+impl Drop for MarkdownView {
+    fn drop(&mut self) {
+        // The diagrams' pixels go with the view. The allocator gets the memory back a second
+        // later, once the fields are gone.
+        diagram::release_freed_memory_soon();
+    }
+}
+
 impl Render for MarkdownView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::tokens(cx).clone();
         let entity = cx.entity();
+        self.frame += 1;
+        self.scale = window.scale_factor();
+        let mut last = std::mem::take(&mut self.diagram_last);
+        last.retain(|&ix, _| self.is_diagram(ix));
+        self.diagram_last = last;
         let focus = self.focus.clone();
         // The slash menu places itself from the last frame's text, before that is cleared.
         let slash = self.render_slash(&t, cx);
@@ -3024,6 +3171,17 @@ fn bytes_to_utf16(text: &str, range: Range<usize>) -> Range<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_diagram_block_is_as_tall_with_or_without_its_pixels() {
+        // The block's size comes from the SVG's size and the room, never from an image, so
+        // dropping a raster and drawing it again moves nothing below it.
+        assert_eq!(displayed_size(300., 100., 700.), (300., 100.));
+        assert_eq!(displayed_size(900., 300., 450.), (450., 150.));
+        let (w, h) = displayed_size(517., 1900., 400.);
+        assert_eq!(w, 400.);
+        assert!((h - 1470.01).abs() < 0.1);
+    }
 
     #[test]
     fn utf16_round_trip() {

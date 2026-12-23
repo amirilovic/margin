@@ -450,18 +450,22 @@ mod markdown {
     /// holds them, so undo reaches the editor's history.
     struct Host {
         state: gpui::Entity<EditorState>,
-        md: gpui::Entity<MarkdownView>,
+        md: Option<gpui::Entity<MarkdownView>>,
     }
 
     impl Render for Host {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().size_full().relative().child(self.md.clone()).child(
-                div()
-                    .absolute()
-                    .size_0()
-                    .overflow_hidden()
-                    .child(input::Editor::new(&self.state)),
-            )
+            div()
+                .size_full()
+                .relative()
+                .children(self.md.clone())
+                .child(
+                    div()
+                        .absolute()
+                        .size_0()
+                        .overflow_hidden()
+                        .child(input::Editor::new(&self.state)),
+                )
         }
     }
 
@@ -483,6 +487,18 @@ mod markdown {
         text: &str,
         cx: &'a mut TestAppContext,
     ) -> (gpui::Entity<MarkdownView>, &'a mut VisualTestContext) {
+        let (_, md, cx) = open_host(text, cx);
+        (md, cx)
+    }
+
+    fn open_host<'a>(
+        text: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        gpui::Entity<Host>,
+        gpui::Entity<MarkdownView>,
+        &'a mut VisualTestContext,
+    ) {
         // The worker is a thread, so the test waits on it in real time.
         cx.executor().allow_parking();
         cx.update(|cx| {
@@ -498,11 +514,14 @@ mod markdown {
                 md.set_guest(env, window, cx);
                 md
             });
-            Host { state, md }
+            Host {
+                state,
+                md: Some(md),
+            }
         });
-        let md = host.read_with(cx, |h, _| h.md.clone());
+        let md = host.read_with(cx, |h, _| h.md.clone().expect("the view"));
         settle(&md, cx);
-        (md, cx)
+        (host, md, cx)
     }
 
     /// Waits for the guest to read the text and answer every change.
@@ -1010,6 +1029,145 @@ mod markdown {
         undo(&md, cx);
         assert_eq!(state_text(&md, cx), original);
         assert!(matches!(diagram(&md, 1, cx), Outcome::Drawn(_)));
+    }
+
+    /// Draws frames until block `ix`'s pixels are in the view's cache.
+    fn wait_for_pixels(md: &gpui::Entity<MarkdownView>, cx: &mut VisualTestContext) {
+        for _ in 0..2000 {
+            cx.run_until_parked();
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            if !md.read_with(cx, |md, _| md.diagram_images()).is_empty() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("the diagram's pixels were not drawn");
+    }
+
+    #[gpui::test]
+    fn dropping_the_view_frees_every_diagram_image(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        use margin::editors::markdown::diagram::Outcome;
+        let (host, md, cx) = open_host(&format!("Intro.\n\n```mermaid\n{ER}```\n"), cx);
+        assert!(matches!(diagram(&md, 1, cx), Outcome::Drawn(_)));
+        wait_for_pixels(&md, cx);
+        let images = md.read_with(cx, |md, _| md.diagram_images());
+        assert!(!images.is_empty());
+        assert!(images.iter().all(|i| i.upgrade().is_some()));
+        // Take the view out of the window and draw a frame without it. GPUI keeps the elements
+        // of the last frame it drew until the next one.
+        host.update(cx, |host, cx| {
+            host.md = None;
+            cx.notify();
+        });
+        drop(md);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(
+            images.iter().all(|i| i.strong_count() == 0),
+            "an image outlived its view"
+        );
+    }
+
+    #[gpui::test]
+    fn a_diagram_block_is_as_tall_with_and_without_its_image(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        use margin::editors::markdown::diagram::Outcome;
+        let (md, cx) = open(&format!("Intro.\n\n```mermaid\n{ER}```\n\nAfter.\n"), cx);
+        assert!(matches!(diagram(&md, 1, cx), Outcome::Drawn(_)));
+        wait_for_pixels(&md, cx);
+        let height = |cx: &mut VisualTestContext| {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            md.read_with(cx, |md, _| md.block_height(1))
+                .expect("laid out")
+        };
+        let with = height(cx);
+        assert!(with > 48., "{with}");
+        // Drop the pixels and lay out again before the raster is drawn again.
+        md.update(cx, |md, cx| md.clear_diagram_images(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let without = md
+            .read_with(cx, |md, _| md.block_height(1))
+            .expect("laid out");
+        assert!(
+            md.read_with(cx, |md, _| md.diagram_images()).is_empty(),
+            "the image came back before the layout was read"
+        );
+        assert_eq!(with, without);
+        // And once it is drawn again.
+        wait_for_pixels(&md, cx);
+        assert_eq!(with, height(cx));
+    }
+
+    #[gpui::test]
+    fn closing_the_diagram_dialog_frees_its_pixels(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        use margin::editors::markdown::diagram::Outcome;
+        let (md, cx) = open(&format!("Intro.\n\n```mermaid\n{ER}```\n"), cx);
+        assert!(matches!(diagram(&md, 1, cx), Outcome::Drawn(_)));
+        wait_for_pixels(&md, cx);
+        md.update_in(cx, |md, window, cx| md.expand_diagram(1, window, cx));
+        let dialog = md
+            .read_with(cx, |md, _| md.diagram_dialog().cloned())
+            .expect("the dialog opened");
+        let image = dialog.read_with(cx, |d, _| std::sync::Arc::downgrade(d.image()));
+        drop(dialog);
+        // Evict the block's own raster, so only the dialog could still hold the image.
+        md.update(cx, |md, cx| md.clear_diagram_images(cx));
+        assert!(image.upgrade().is_some(), "the open dialog holds its image");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(md.read_with(cx, |md, _| md.diagram_dialog().is_none()));
+        assert_eq!(image.strong_count(), 0, "the dialog's image outlived it");
+    }
+
+    #[gpui::test]
+    fn editing_a_diagram_50_times_keeps_the_caches_bounded(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        use margin::editors::markdown::diagram::{Outcome, RASTER_CAP};
+        let (md, cx) = open(&format!("Intro.\n\n```mermaid\n{ER}```\n\nAfter.\n"), cx);
+        assert!(matches!(diagram(&md, 1, cx), Outcome::Drawn(_)));
+        md.update_in(cx, |md, window, cx| md.toggle_diagram_code(1, window, cx));
+        let at = source(&md, cx).find("erDiagram").unwrap();
+        let mut most = 0;
+        for _ in 0..50 {
+            md.update_in(cx, |md, window, cx| md.select_source(at, at, window, cx));
+            // A blank line before the diagram makes a new source each time.
+            type_text(&md, "\n", cx);
+            assert!(matches!(diagram(&md, 1, cx), Outcome::Drawn(_)));
+            wait_for_pixels(&md, cx);
+            let (bytes, _) = md.read_with(cx, |md, _| md.diagram_cache_stats());
+            let (_, svg_bytes) = md.read_with(cx, |md, _| md.diagram_svg_entries());
+            // The pixels alone stay within their cap, give or take what the last frames pin.
+            assert!(
+                bytes - svg_bytes <= RASTER_CAP + 4 * 1024 * 1024,
+                "{} raster bytes after an edit",
+                bytes - svg_bytes
+            );
+            most = most.max(bytes);
+        }
+        // The SVG cache holds at most 64 entries of markup, the rasters at most their cap
+        // plus what the last two frames drew.
+        assert!(most < RASTER_CAP + 64 * 64 * 1024, "{most}");
+        assert!(md.read_with(cx, |md, _| md.diagram_last_len()) <= 1);
+        // The SVG cache holds at most its 64 entries (one more for the open source), however
+        // many sources were drawn, and the rasters hold their share of what is left.
+        let (_, entries) = md.read_with(cx, |md, _| md.diagram_cache_stats());
+        assert!(entries <= 64 + 64, "{entries}");
+        let (svg_entries, _) = md.read_with(cx, |md, _| md.diagram_svg_entries());
+        assert!(svg_entries <= 64, "{svg_entries}");
     }
 
     #[gpui::test]

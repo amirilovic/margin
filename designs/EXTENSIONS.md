@@ -481,7 +481,31 @@ Release build, 1 MB Markdown file with 47 Mermaid fences, 600 keys, a real windo
 | Resident growth over 600 keys | 150 MB | none measured |
 | Colour of typed text in a code file | 400 ms | in the same frame, since the incremental parse takes 0.6 ms |
 
-A document with 47 diagrams is about 940 MB resident once they are drawn, as it was with the native editor. The same text without diagrams is 205 MB. A test that waits for every diagram task, such as `s4_first_open` on this file, reads 1.4 s because it includes the Mermaid compile and the rendering, which the app does after the first frame.
+### Memory of a document with diagrams
+
+The 940 MB that this section used to quote came from `s4_key_path`, which holds three views of the diagram file in one process, so three of everything, and compiles the 22 MB Mermaid module cold. It is RSS in a test process, not what one tab of the app holds. The real app, one tab, measured as phys_footprint (`footprint -p`) with `scripts/diagram-memory.py`, on a release build with the compiled module cache warm (the second launch of a version on):
+
+| Measure (MB over the same text with the diagrams as plain code) | Before | After |
+|---|---|---|
+| 47 distinct diagrams, scrolled to the bottom and back | 284 to 293 | 81 to 92 |
+| 3 distinct diagrams (the 1 MB `large.md`), same scroll | 21 to 23 | 8 |
+| Same, 10 theme switches, after 2 and after 10 | 292 and 292 | 94 and 94 |
+| One diagram edited 50 times, after edit 10 and after edit 50 | 260 and 444 (total) | 235 and 238 (total) |
+| 47 diagrams, tab closed and 5 s idle: diagram memory just before the close, then after it | 292, then not measured | 94, then 5 |
+
+**Limit L: diagram memory stays under 150 MB for a document of 47 distinct diagrams, and under 30 MB for one with a few.** It is measured as above. Beyond that, `RASTER_CAP` bounds the pixels: a view keeps at most 32 MB of diagram rasters in memory, plus whatever the last two frames drew.
+
+What holds the rest:
+
+- The cache keeps each diagram's SVG by source and theme (at most 64 entries, some kilobytes each). Pixels live in a second cache keyed by source, theme and pixel width, with a cap in bytes. A raster is as wide as the block shows it times the window's scale factor, rounded up to 32 pixels, so it is never blurrier than the screen. It is drawn off the main thread, and the block keeps its height from the SVG's size while that runs.
+- GPUI keeps a GPU texture page for every raster it painted. About 55 MB of IOAccelerator memory stays once the 47 diagrams have been on screen, and GPUI frees it only as pages empty. That is the largest part of what remains, and this repo does not patch GPUI.
+- The first diagram of a Margin version compiles the Mermaid module. On a fresh install the process then holds about 400 MB the compile freed and the allocator kept, with no cache or diagram holding it. It falls later, at a time the app does not control, and `malloc_zone_pressure_relief` after a render did not bring it back sooner in the runs here. The compile runs in `component/`, which this change leaves alone. The compiled module is cached on disk, so later launches do not pay it.
+- `Runtime::load` caches the compiled module on disk, so each `Figure` loads its own copy. Tabs now share one `Figure` per extension, version and module path (`shared_figure` in `view/link.rs`, held by `Weak`), so a second tab does not load the module again. This was not measured with several tabs open.
+- After each render and raster, and when a view drops, the app calls `malloc_zone_pressure_relief` (`diagram::release_freed_memory_soon`). The runs do not separate its effect from the smaller rasters, so no figure is claimed for it.
+
+Key to frame on the 1 MB files in `s4_key_path` (release, no display): p95 9.5 ms with 3 distinct diagrams and 19.7 ms with 47 distinct diagrams, under the 25 ms limit. Scroll frame CPU in the real window (`scrollcpu` capture step, 1,500 scroll events of 40 points through the first diagrams, the time of `Window::draw`): p95 3.1 ms with 3 distinct diagrams and 2.3 ms with 47, under the 8 ms limit.
+
+A test that waits for every diagram task, such as `s4_first_open` on this file, reads 1.4 s because it includes the Mermaid compile and the rendering, which the app does after the first frame.
 
 
 ## Markdown on the component type (feature map)
