@@ -163,14 +163,19 @@ win_case "S9 the workflow runs everything" '{"core":true,"extensions":["deckcraf
 
 # Verdict.
 verdict() { echo "$1" | "$VERDICT" > /dev/null 2>&1 && echo 0 || echo 1; }
-job() { echo "{\"result\":\"$1\"}"; }
-check "S5 verdict all skipped" 0 "$(verdict "{\"changes\":$(job success),\"core\":$(job skipped),\"margin-editor\":$(job skipped),\"extension\":$(job skipped)}")"
-check "verdict all success" 0 "$(verdict "{\"changes\":$(job success),\"core\":$(job success)}")"
-check "S6 verdict failure" 1 "$(verdict "{\"changes\":$(job success),\"core\":$(job failure)}")"
-check "S6 verdict cancelled" 1 "$(verdict "{\"changes\":$(job success),\"extension\":$(job cancelled)}")"
-check "S9 verdict with Windows jobs skipped" 0 "$(verdict "{\"changes\":$(job success),\"core\":$(job success),\"windows-core\":$(job skipped),\"windows-extension\":$(job skipped)}")"
-check "S9 verdict Windows failure" 1 "$(verdict "{\"changes\":$(job success),\"windows-core\":$(job failure)}")"
-check "verdict failed changes" 1 "$(verdict "{\"changes\":$(job failure),\"core\":$(job skipped)}")"
+# needs changes=success core=skipped: the JSON of `toJSON(needs)`. Building it inline in nested quotes breaks in the bash 3.2 of macOS.
+needs() {
+  local out="" pair
+  for pair in "$@"; do out="$out,\"${pair%%=*}\":{\"result\":\"${pair#*=}\"}"; done
+  echo "{${out#,}}"
+}
+check "S5 verdict all skipped" 0 "$(verdict "$(needs changes=success core=skipped margin-editor=skipped extension=skipped)")"
+check "verdict all success" 0 "$(verdict "$(needs changes=success core=success)")"
+check "S6 verdict failure" 1 "$(verdict "$(needs changes=success core=failure)")"
+check "S6 verdict cancelled" 1 "$(verdict "$(needs changes=success extension=cancelled)")"
+check "S9 verdict with Windows jobs skipped" 0 "$(verdict "$(needs changes=success core=success windows-core=skipped windows-extension=skipped)")"
+check "S9 verdict Windows failure" 1 "$(verdict "$(needs changes=success windows-core=failure)")"
+check "verdict failed changes" 1 "$(verdict "$(needs changes=failure core=skipped)")"
 
 echo "affected-test: $pass passed, $fail failed"
 [ "$fail" = 0 ]
