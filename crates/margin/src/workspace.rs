@@ -2240,6 +2240,7 @@ impl MarginWindow {
                 let copy = file_path.clone();
                 menu.item(
                     PopupMenuItem::new("Show in Finder")
+                        .icon(gpui_component::Icon::empty().path(crate::assets::FOLDER_OPEN))
                         .disabled(reveal.is_none())
                         .on_click(move |_, _, cx| {
                             if let Some(path) = &reveal {
@@ -2249,6 +2250,7 @@ impl MarginWindow {
                 )
                 .item(
                     PopupMenuItem::new("Copy Path")
+                        .icon(gpui_component::Icon::empty().path(crate::assets::COPY))
                         .disabled(copy.is_none())
                         .on_click(move |_, _, cx| {
                             if let Some(path) = &copy {

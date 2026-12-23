@@ -185,6 +185,23 @@ const EXTENSION_ICONS: [(&str, &str); 4] = [
     ),
 ];
 
+/// Lucide `folder-open`, for "Show in Finder" in the tab menu.
+pub const FOLDER_OPEN: &str = "icons/folder-open.svg";
+/// Lucide `copy`, for "Copy Path" in the tab menu.
+pub const COPY: &str = "icons/copy.svg";
+
+/// The icons of the tab's right-click menu.
+const TAB_MENU_ICONS: [(&str, &str); 2] = [
+    (
+        FOLDER_OPEN,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></svg>"#,
+    ),
+    (
+        COPY,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>"#,
+    ),
+];
+
 /// Margin's built-in assets.
 pub struct Assets;
 
@@ -195,6 +212,7 @@ impl AssetSource for Assets {
             .chain(crate::preview::ICONS.iter())
             .chain(AGENT_LOGOS.iter())
             .chain(EXTENSION_ICONS.iter())
+            .chain(TAB_MENU_ICONS.iter())
             .find(|(name, _)| *name == path)
             .map(|(_, svg)| Cow::Borrowed(svg.as_bytes())))
     }
@@ -205,8 +223,25 @@ impl AssetSource for Assets {
             .chain(crate::preview::ICONS.iter())
             .chain(AGENT_LOGOS.iter())
             .chain(EXTENSION_ICONS.iter())
+            .chain(TAB_MENU_ICONS.iter())
             .filter(|(name, _)| name.starts_with(path))
             .map(|(name, _)| SharedString::from(*name))
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tab_menu_icons_load() {
+        for path in [FOLDER_OPEN, COPY] {
+            let svg = Assets.load(path).ok().flatten();
+            assert!(
+                svg.is_some_and(|bytes| bytes.starts_with(b"<svg")),
+                "{path} did not load"
+            );
+        }
     }
 }

@@ -49,9 +49,7 @@ fn dialog(
 }
 
 #[gpui::test]
-fn installed_extensions_come_first_then_the_included_editors_then_the_catalog(
-    cx: &mut TestAppContext,
-) {
+fn all_extensions_are_listed_by_name(cx: &mut TestAppContext) {
     let f = Fixture::new();
     setup(cx, &f);
     let installs = f.home.join("extensions");
@@ -78,16 +76,16 @@ fn installed_extensions_come_first_then_the_included_editors_then_the_catalog(
     assert_eq!(
         summary,
         [
+            ("code".to_string(), true),
             ("figcraft".to_string(), true),
             ("wordcraft".to_string(), true),
-            ("markdown".to_string(), true),
-            ("html".to_string(), true),
-            ("code".to_string(), true),
-            ("plain".to_string(), true),
-            ("media".to_string(), true),
             ("deckcraft".to_string(), false),
             ("gridcraft".to_string(), false),
             ("pdfcraft".to_string(), false),
+            ("html".to_string(), true),
+            ("markdown".to_string(), true),
+            ("media".to_string(), true),
+            ("plain".to_string(), true),
         ]
     );
     // Installed rows show their size on disk, the others their download size, and each its
@@ -97,7 +95,11 @@ fn installed_extensions_come_first_then_the_included_editors_then_the_catalog(
             .filter(|r| !r.core)
             .all(|r| r.size.is_some_and(|s| s > 0))
     );
-    assert_eq!(rows[1].types, ["docx"]);
+    let word = rows.iter().find(|r| r.id == "wordcraft");
+    assert_eq!(
+        word.map(|r| r.types.clone()),
+        Some(vec!["docx".to_string()])
+    );
     // The editors still in the core are listed as included, with no actions.
     assert!(
         rows.iter()
@@ -133,7 +135,8 @@ fn an_update_replaces_the_version_and_the_tab_restarts_once_saved(cx: &mut TestA
     cx.update(|_, cx| ExtensionHost::set_catalog_for_tests(new, installs.clone(), cx));
     let dialog = dialog(&view, cx);
     let rows = cx.update(|_, cx| crate::settings_view::extension_rows(cx));
-    assert_eq!(rows[0].update.as_deref(), Some("0.21.1"));
+    let grid = rows.iter().find(|r| r.id == "gridcraft");
+    assert_eq!(grid.and_then(|r| r.update.as_deref()), Some("0.21.1"));
     assert_eq!(cx.update(|_, cx| ExtensionHost::updates(cx)).len(), 1);
 
     // The tab has unsaved edits, so it keeps the old editor after the update.

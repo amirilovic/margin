@@ -90,7 +90,7 @@ pub struct OpensWithRow {
     pub current: String,
 }
 
-/// Every extension: installed ones first by name, then the catalog's others in catalog order.
+/// Every extension, installed, included and from the catalog, sorted by name ignoring case.
 pub fn extension_rows(cx: &App) -> Vec<ExtensionRow> {
     let catalog = ExtensionHost::catalog(cx);
     let editors = ExtensionHost::loaded_editors(cx);
@@ -157,7 +157,6 @@ pub fn extension_rows(cx: &App) -> Vec<ExtensionRow> {
             id,
         });
     }
-    rows.sort_by_key(|r| r.name.to_lowercase());
     // Editors that have not moved out of the core yet, listed as included until they do.
     for (id, name, types) in core_editors() {
         if rows.iter().any(|r| r.id == id) || ExtensionHost::has_extension(id, cx) {
@@ -197,7 +196,23 @@ pub fn extension_rows(cx: &App) -> Vec<ExtensionRow> {
             });
         }
     }
+    sort_rows(&mut rows);
     rows
+}
+
+/// The version shown next to a name: the version, "old → new" when an update is available, or
+/// nothing when the version is empty.
+fn version_text(row: &ExtensionRow) -> String {
+    match (&row.update, row.version.is_empty()) {
+        (_, true) => String::new(),
+        (Some(new), false) => format!("{} → {new}", row.version),
+        (None, false) => row.version.clone(),
+    }
+}
+
+/// Sorts rows by name ignoring case. The sort is stable, so equal names keep their order.
+fn sort_rows(rows: &mut [ExtensionRow]) {
+    rows.sort_by_cached_key(|r| r.name.to_lowercase());
 }
 
 /// The editors that are still built into the core: id, name and the file types. The id is the
@@ -705,11 +720,7 @@ impl SettingsDialog {
                 );
             }
         }
-        let version = match (&row.update, row.version.is_empty()) {
-            (_, true) => String::new(),
-            (Some(new), false) => format!("{} → {new}", row.version),
-            (None, false) => row.version.clone(),
-        };
+        let version = version_text(&row);
         div()
             .id(("ext-row", ix))
             .px(px(10.))
@@ -747,23 +758,6 @@ impl SettingsDialog {
                                                 .text_color(t.text_2)
                                                 .child(version),
                                         )
-                                    })
-                                    .when(row.installed && !row.dev, |this| {
-                                        this.child(tag(
-                                            if row.update.is_some() {
-                                                "Update"
-                                            } else if row.included {
-                                                "Included"
-                                            } else {
-                                                "Installed"
-                                            },
-                                            if row.update.is_some() {
-                                                t.accent_text
-                                            } else {
-                                                t.ok
-                                            },
-                                            t,
-                                        ))
                                     }),
                             )
                             .child(
@@ -916,18 +910,6 @@ fn type_tile(letter: &'static str, color: Hsla, size: f32) -> impl IntoElement {
         .child(letter)
 }
 
-/// A small label next to a name: "Installed", "Update".
-fn tag(text: &'static str, color: Hsla, t: &Tokens) -> impl IntoElement {
-    div()
-        .px(px(6.))
-        .rounded(px(4.))
-        .bg(t.fill)
-        .text_size(px(11.))
-        .line_height(px(16.))
-        .text_color(color)
-        .child(text)
-}
-
 /// A square button with an icon and a tooltip that can say more than a fixed string.
 fn icon_button(
     id: (&'static str, usize),
@@ -974,5 +956,67 @@ mod tests {
         assert!(core[0].2.contains(&"md".to_string()));
         assert!(core[2].2.contains(&"rs".to_string()));
         assert!(core[4].2.contains(&"png".to_string()));
+    }
+
+    fn test_row(id: &str, name: &str, installed: bool, included: bool, core: bool) -> ExtensionRow {
+        ExtensionRow {
+            id: id.to_string(),
+            name: name.to_string(),
+            version: String::new(),
+            types: Vec::new(),
+            size: None,
+            installed,
+            dev: false,
+            update: None,
+            included,
+            core,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn rows_sort_by_name_ignoring_case() {
+        let mut rows = vec![
+            test_row("wordcraft", "WordCraft", false, false, false),
+            test_row("pdfcraft", "PdfCraft", true, false, false),
+            test_row("deckcraft", "deckCraft", false, false, false),
+            test_row("markdown", "Markdown", true, true, false),
+            test_row("code", "Code", true, true, true),
+        ];
+        sort_rows(&mut rows);
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["code", "deckcraft", "markdown", "pdfcraft", "wordcraft"]
+        );
+    }
+
+    #[test]
+    fn row_keeps_its_place_when_installed_or_removed() {
+        let position = |installed: bool, included: bool, core: bool| {
+            let mut rows = vec![
+                test_row("wordcraft", "WordCraft", false, false, false),
+                test_row("pdfcraft", "PdfCraft", installed, included, core),
+                test_row("deckcraft", "deckCraft", false, false, false),
+                test_row("code", "Code", true, true, true),
+            ];
+            sort_rows(&mut rows);
+            rows.iter().position(|r| r.id == "pdfcraft")
+        };
+        assert_eq!(position(true, false, false), Some(2));
+        assert_eq!(position(false, false, false), position(true, false, false));
+        assert_eq!(position(true, true, true), position(true, false, false));
+    }
+
+    #[test]
+    fn version_text_shows_the_update() {
+        let mut row = test_row("pdfcraft", "PdfCraft", true, false, false);
+        assert_eq!(version_text(&row), "");
+        row.version = "1.0.0".to_string();
+        assert_eq!(version_text(&row), "1.0.0");
+        row.update = Some("1.1.0".to_string());
+        assert_eq!(version_text(&row), "1.0.0 → 1.1.0");
+        row.version = String::new();
+        assert_eq!(version_text(&row), "");
     }
 }

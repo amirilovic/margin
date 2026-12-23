@@ -103,7 +103,7 @@ The four default extensions are Code, Markdown, HTML and Media preview. They are
 - At start Margin lists installed extensions from two places, the support folder and the bundled folder, and takes the highest version of each id. Nothing needs the network, so a fresh Margin with an empty `MARGIN_HOME` and no network opens `.md`, `.html`, `.rs`, image, video and audio files.
 - A higher version in the catalog updates a default extension through the same update path as any other (T21). The new version goes to the support folder, the old support folder version is deleted, and the bundled version stays in the app untouched. If a version in the support folder fails to load, Margin falls back to the bundled one and shows the failure on the row.
 - Remove is not offered for the bundled version. Updating and then removing the update returns to the bundled version.
-- Settings › Extensions lists the four in the same list as the others, marked "Included". The separate "Built in" list goes away. A row for an editor that has not moved yet shows as included with no actions, until its commit turns it into a real extension.
+- Settings › Extensions lists the four in the same list as the others, without a remove button. The separate "Built in" list goes away. A row for an editor that has not moved yet shows as included with no actions, until its commit turns it into a real extension.
 - `opens_with` keeps its meaning. A default extension's editor ids are `markdown.editor`, `html.editor`, `code.editor` and `media.viewer`. The old built-in ids (`markdown`, `html`, `preview` and the code languages) map to them when read from `settings.json`, so a person's choice survives the move.
 
 ### Text formats
