@@ -174,6 +174,18 @@ impl WebView {
     }
 }
 
+/// `url` as the page must name it: the same on macOS, `http://<scheme>.<host>/...` on Windows,
+/// where WebView2 serves custom schemes from http hosts. Use it for any URL handed to the page.
+pub fn address(url: &str) -> String {
+    system::address(url)
+}
+
+/// The content security policy of the extension's page at `host`, with its scheme sources
+/// written the way this system serves them.
+pub fn csp(policy: &str, host: &str) -> String {
+    system::csp(policy, host)
+}
+
 /// The `file://` URL of `path`, percent-encoded.
 pub fn file_url(path: &Path) -> String {
     let mut url = String::from("file://");

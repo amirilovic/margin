@@ -67,6 +67,15 @@ block2 = "0.6"
 gpui_platform_windows.workspace = true
 image = { version = "0.25", default-features = false }
 windows-core = "0.61"
+webview2-com = "0.39"
+# The version webview2-com and wry build against, for the few calls that take their types.
+windows_webview = { package = "windows", version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+] }
 windows = { workspace = true, features = [
     "Win32_UI_HiDpi",
     "Win32_System_Com_StructuredStorage",

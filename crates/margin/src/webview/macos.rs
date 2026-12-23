@@ -269,6 +269,17 @@ impl NavigationDelegate {
     }
 }
 
+/// A URL as the page sees it: WKWebView serves Margin's schemes as they are.
+pub(super) fn address(url: &str) -> String {
+    url.to_string()
+}
+
+/// The content security policy for the extension's page at `host`: WKWebView takes scheme
+/// sources as they are.
+pub(super) fn csp(policy: &str, _host: &str) -> String {
+    policy.to_string()
+}
+
 pub(super) struct Inner {
     /// Owns the web view and its handlers; dropping it removes the view.
     wry: wry::WebView,

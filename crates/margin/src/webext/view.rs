@@ -366,7 +366,7 @@ impl WebExtView {
             .lock()
             .map(|d| d.name.clone())
             .unwrap_or_default();
-        scheme::user_url(&host_of(&self.editor), &name, 0)
+        crate::webview::address(&scheme::user_url(&host_of(&self.editor), &name, 0))
     }
 
     fn send_init(&mut self, cx: &mut Context<Self>) {
