@@ -473,8 +473,16 @@ mod tests {
 
         let socket = ep.socket_path().to_path_buf();
         drop(ep);
-        // A Unix socket file is removed with the endpoint. A pipe name has no file to check, so
-        // there a new connection must fail instead.
+        // The accept task stops at its next poll, so give it a moment. A Unix socket file is
+        // removed with the endpoint. A pipe name has no file to check, so there a new connection
+        // must fail instead.
+        for _ in 0..100 {
+            if platform::connect(&socket).await.is_err() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        #[cfg(unix)]
         assert!(!socket.exists());
         assert!(platform::connect(&socket).await.is_err());
     }
