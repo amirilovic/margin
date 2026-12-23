@@ -4953,25 +4953,25 @@ mod tests {
         });
         assert_eq!(size, Some((64, 48)));
     }
-}
-#[cfg(test)]
-/// Runs the GPUI side until `done` holds. The Markdown guest answers on its own thread, so
-/// this waits in real time, for up to a minute.
-fn wait_until(
-    cx: &mut gpui::VisualTestContext,
-    what: &str,
-    mut done: impl FnMut(&mut gpui::VisualTestContext) -> bool,
-) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    loop {
-        cx.run_until_parked();
-        if done(cx) {
-            return;
+
+    /// Runs the GPUI side until `done` holds. The Markdown guest answers on its own thread, so
+    /// this waits in real time, for up to a minute.
+    fn wait_until(
+        cx: &mut gpui::VisualTestContext,
+        what: &str,
+        mut done: impl FnMut(&mut gpui::VisualTestContext) -> bool,
+    ) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {what}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "timed out waiting for {what}"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
