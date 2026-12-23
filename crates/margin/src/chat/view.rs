@@ -824,22 +824,74 @@ impl Render for ChatPanel {
             if setup {
                 rows.push(self.render_agent_setup(&t, cx));
             }
+            let wheel_up = |this: &mut Self, event: &gpui::ScrollEvent, window: &mut Window| {
+                let line = window.line_height();
+                if event.delta.pixel_delta(line).y > px(0.) && this.scroll.max_offset().y > px(0.) {
+                    this.follow = false;
+                }
+            };
+            // Back at the end by hand: follow again. Render runs after every wheel step.
+            if !self.follow && self.at_end() {
+                self.follow = true;
+            }
+            let hover = t.fill;
             div()
-                .id("transcript")
-                .debug_selector(|| "chat-transcript".into())
+                .relative()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll)
                 .child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(12.))
-                        .px(px(16.))
-                        .py(px(14.))
-                        .children(rows),
+                        .id("transcript")
+                        .debug_selector(|| "chat-transcript".into())
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        .on_scroll(
+                            cx.listener(move |this, event, window, _| {
+                                wheel_up(this, event, window)
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(12.))
+                                .px(px(16.))
+                                .py(px(14.))
+                                .children(rows),
+                        ),
                 )
+                .when(!self.follow, |this| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .bottom(px(8.))
+                            .left_0()
+                            .right_0()
+                            .flex()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .id("chat-jump-to-end")
+                                    .debug_selector(|| "chat-jump-to-end".into())
+                                    .h(px(26.))
+                                    .px(px(10.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(t.border_strong)
+                                    .bg(t.bg_elevated)
+                                    .text_size(px(13.))
+                                    .text_color(t.text)
+                                    .hover(move |s| s.bg(hover))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| this.jump_to_end(cx)))
+                                    .child("\u{2193} Jump to end"),
+                            ),
+                    )
+                })
                 .into_any_element()
         };
         let composer = self.render_composer(window, &t, cx);

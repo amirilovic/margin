@@ -257,6 +257,7 @@ fn edited_entry(chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> Option<
     })
 }
 
+mod scroll;
 mod steering;
 
 const NOTES: &str = "# Notes\n\nBody text here.\n";

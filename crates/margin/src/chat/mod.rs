@@ -261,6 +261,9 @@ pub struct ChatPanel {
     /// The file as it was when the tab opened, for Restore.
     opened: Option<(Vec<u8>, SystemTime)>,
     scroll: ScrollHandle,
+    /// Whether the transcript follows new output. The wheel turns it off when the reader scrolls
+    /// up; Jump to end, a send and scrolling back to the end turn it on.
+    follow: bool,
     /// The chat's tokio task, aborted when the panel goes or changes file.
     actor: Option<tokio::task::JoinHandle<()>>,
     /// Set by Stop, read by the tokio side before it sends a prompt.
@@ -377,6 +380,7 @@ impl ChatPanel {
             pending_turn_op: None,
             opened,
             scroll: ScrollHandle::new(),
+            follow: true,
             actor: None,
             stop_flag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             updates_tx: None,
@@ -481,6 +485,7 @@ impl ChatPanel {
                 models.current = model;
             }
         }
+        self.follow = true;
         self.scroll.scroll_to_bottom();
         cx.notify();
     }
@@ -598,6 +603,7 @@ impl ChatPanel {
             model
         });
         let start_model = saved_model.or(default_model);
+        self.follow = true;
         self.scroll.scroll_to_bottom();
         self.restore_to_composer(saved_queue, window, cx);
 
@@ -923,7 +929,7 @@ impl ChatPanel {
                 cx.emit(ChatPanelEvent::Moved(path));
             }
         }
-        self.scroll.scroll_to_bottom();
+        self.follow_end();
         cx.notify();
     }
 
@@ -1504,6 +1510,7 @@ impl ChatPanel {
         self.attachments.clear();
         self.composer
             .update(cx, |composer, cx| composer.clean(window, cx));
+        self.follow = true;
         self.scroll.scroll_to_bottom();
         cx.notify();
     }
@@ -1559,7 +1566,7 @@ impl ChatPanel {
         if self.dispatch(&message, cx) {
             self.queue.pop_front();
             self.save_queue();
-            self.scroll.scroll_to_bottom();
+            self.follow_end();
         }
         cx.notify();
     }
@@ -1753,6 +1760,25 @@ impl ChatPanel {
     /// Adds a one-line notice to the transcript, for example after a save moved the file.
     pub fn push_notice(&mut self, text: String, cx: &mut Context<Self>) {
         self.items.push(ChatItem::Notice { text });
+        self.follow_end();
+        cx.notify();
+    }
+
+    /// Whether the transcript shows its last row, or does not overflow.
+    fn at_end(&self) -> bool {
+        self.scroll.offset().y <= -self.scroll.max_offset().y + gpui::px(1.)
+    }
+
+    /// Scrolls to the end, but only while the reader has not scrolled up.
+    fn follow_end(&mut self) {
+        if self.follow {
+            self.scroll.scroll_to_bottom();
+        }
+    }
+
+    /// The Jump to end button: show the end and follow new output again.
+    fn jump_to_end(&mut self, cx: &mut Context<Self>) {
+        self.follow = true;
         self.scroll.scroll_to_bottom();
         cx.notify();
     }
