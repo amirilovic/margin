@@ -26,6 +26,7 @@ use crate::editors::{
 };
 use crate::extensions::view::Status;
 use crate::extensions::{ExtensionHost, ExtensionView, ExtensionViewEvent};
+use crate::file_identity;
 use crate::icons;
 use crate::preview::MediaPreview;
 use crate::session::{RecentFile, Session};
@@ -36,6 +37,7 @@ use crate::watcher::FileWatcher;
 
 mod install;
 mod new_file;
+mod rename;
 mod start;
 mod untitled;
 pub use new_file::{NewFileType, new_file_types};
@@ -125,8 +127,15 @@ struct Tab {
     chat: Entity<ChatPanel>,
     /// The file changed on disk while the tab had unsaved edits.
     disk_changed: bool,
-    /// Modification time and size when Margin last read or wrote the file.
+    /// Modification time, size and identity when Margin last read or wrote the file.
     disk_stamp: Option<DiskStamp>,
+    /// The canonical path the tab's chat and history are stored under. `None` for an untitled
+    /// tab.
+    key: Option<PathBuf>,
+    /// The file is gone from disk and the tab keeps its text.
+    missing: bool,
+    /// Waits for a program that renames the file in two steps to finish, then looks again.
+    missing_check: Option<Task<()>>,
     /// An extension tab's file as Margin last read or wrote it, to tell its own saves from
     /// changes by others.
     known_bytes: Option<Vec<u8>>,
@@ -260,6 +269,8 @@ pub struct MarginWindow {
     menu_state: Option<crate::menus::MenuState>,
     /// Margin › Settings…, while it is open.
     settings_dialog: Option<Entity<SettingsDialog>>,
+    /// The tab name being edited in place, while a rename is open.
+    renaming: Option<rename::Renaming>,
     _settings_dialog_events: Option<Subscription>,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -304,6 +315,7 @@ impl MarginWindow {
             chat_hidden: false,
             menu_state: None,
             settings_dialog: None,
+            renaming: None,
             _settings_dialog_events: None,
             _tasks: Vec::new(),
             _subscriptions: Vec::new(),
@@ -533,7 +545,7 @@ impl MarginWindow {
         self.tabs.iter().position(|tab| {
             tab.path
                 .as_deref()
-                .is_some_and(|open| same_file(open, path))
+                .is_some_and(|open| file_identity::same_file(open, path))
         })
     }
 
@@ -771,6 +783,7 @@ impl MarginWindow {
                 }
             },
         );
+        let key = path.as_deref().map(margin_agent::policy::canonical);
         let tab = Tab {
             id,
             path,
@@ -780,6 +793,9 @@ impl MarginWindow {
             chat,
             disk_changed: false,
             disk_stamp,
+            key,
+            missing: false,
+            missing_check: None,
             known_bytes,
             pending_saves: VecDeque::new(),
             _subscription: subscription,
@@ -947,7 +963,7 @@ impl MarginWindow {
 
     /// Saves a tab. Resolves to `true` when the file was written and `false`
     /// when the person cancelled the Save As panel.
-    fn save_tab(
+    fn save_tab_now(
         &mut self,
         id: TabId,
         save_as: bool,
@@ -1096,6 +1112,7 @@ impl MarginWindow {
             });
         }
         let name = file_name(&path);
+        self.tabs[ix].key = Some(margin_agent::policy::canonical(&path));
         self.tabs[ix].chat.update(cx, |chat, cx| {
             chat.set_file_name(name, cx);
             chat.set_path(Some(path.clone()), window, cx);
@@ -1249,13 +1266,17 @@ impl MarginWindow {
         let Some(ix) = self.tabs.iter().position(|tab| {
             tab.path
                 .as_deref()
-                .is_some_and(|path| same_file(path, changed))
+                .is_some_and(|path| rename::names_file(path, changed))
         }) else {
             return;
         };
         // During an agent turn the chat picks up disk changes itself when the
         // turn ends, and records them as part of it.
         if self.tabs[ix].chat.read(cx).is_running() {
+            return;
+        }
+        // A file that is gone may have been renamed: look again shortly.
+        if self.note_missing(ix, window, cx) {
             return;
         }
         if let TabEditor::Extension(view) = &self.tabs[ix].editor {
@@ -1323,6 +1344,10 @@ impl MarginWindow {
             .collect();
         for path in changed {
             self.on_disk_change(&path, window, cx);
+        }
+        // A file that is gone is looked for at once, with no wait.
+        for id in self.gone_tabs(ids) {
+            self.check_missing(id, window, cx);
         }
     }
 
@@ -1675,6 +1700,7 @@ impl MarginWindow {
         let tab = &mut self.tabs[ix];
         tab.disk_stamp = DiskStamp::of(&path);
         tab.disk_changed = false;
+        tab.key = Some(margin_agent::policy::canonical(&path));
         // A draft saved by the agent in another format stays a draft, in its own folder.
         if let Some(draft) = &mut tab.draft {
             draft.file = path.clone();
@@ -2181,6 +2207,9 @@ impl MarginWindow {
             }));
 
         let file_path = tab.file_path().map(Path::to_path_buf);
+        let can_rename = self.can_rename(ix, cx);
+        let rename_field = self.render_rename_field(id, t, cx);
+        let view = cx.entity().downgrade();
         // The tooltip shows the full path (an untitled tab, its name). There is no breadcrumb bar.
         let full_path: SharedString = tab
             .file_path()
@@ -2218,7 +2247,10 @@ impl MarginWindow {
             })
             .when(!is_active, |this| this.hover(move |style| style.bg(fill)))
             .child(badge(b.letter, b.color))
-            .child(name)
+            .child(match rename_field {
+                Some(field) => field,
+                None => name.into_any_element(),
+            })
             .child(close)
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 if let Some(ix) = this.index_of(id) {
@@ -2238,7 +2270,17 @@ impl MarginWindow {
             .context_menu(move |menu, _, _| {
                 let reveal = file_path.clone();
                 let copy = file_path.clone();
+                let view = view.clone();
                 menu.item(
+                    PopupMenuItem::new("Rename…")
+                        .icon(gpui_component::Icon::empty().path(crate::assets::PENCIL))
+                        .disabled(!can_rename)
+                        .on_click(move |_, window, cx| {
+                            view.update(cx, |this, cx| this.start_rename(id, window, cx))
+                                .ok();
+                        }),
+                )
+                .item(
                     PopupMenuItem::new("Show in Finder")
                         .icon(gpui_component::Icon::empty().path(crate::assets::FOLDER_OPEN))
                         .disabled(reveal.is_none())
@@ -2326,6 +2368,9 @@ impl MarginWindow {
             .flex_col()
             .when(tab.disk_changed, |this| {
                 this.child(self.render_banner(tab, &t, cx))
+            })
+            .when(tab.missing, |this| {
+                this.child(self.render_missing_banner(tab, &t))
             })
             .child(
                 div()
@@ -2711,11 +2756,13 @@ pub fn badge(letter: &'static str, color: gpui::Hsla) -> impl IntoElement {
         .child(letter)
 }
 
-/// A file's modification time and size, to notice changes FSEvents missed.
+/// A file's modification time, size and identity, to notice changes FSEvents missed and to find
+/// the file again after another program renamed it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DiskStamp {
     modified: std::time::SystemTime,
     len: u64,
+    identity: Option<file_identity::FileIdentity>,
 }
 
 impl DiskStamp {
@@ -2724,6 +2771,7 @@ impl DiskStamp {
         Some(Self {
             modified: meta.modified().ok()?,
             len: meta.len(),
+            identity: file_identity::of(&meta),
         })
     }
 }
@@ -2813,18 +2861,6 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     result
 }
 
-/// Whether two paths name the same file. File events may report the
-/// canonical path (`/private/var/...`) for a file opened as `/var/...`.
-fn same_file(a: &Path, b: &Path) -> bool {
-    if a == b {
-        return true;
-    }
-    match (a.canonicalize(), b.canonicalize()) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    }
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -2836,6 +2872,7 @@ mod tests {
     use super::*;
     use crate::editors::TextDocument;
 
+    mod rename;
     mod settings_extensions;
     mod start_screen;
 

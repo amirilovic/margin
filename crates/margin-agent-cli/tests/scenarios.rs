@@ -594,3 +594,28 @@ mod steering {
         assert_eq!(outcome.stop_reason, "end_turn");
     }
 }
+
+#[test]
+fn a_file_moved_during_the_turn_is_not_created_again() {
+    let env = Env::new();
+    env.write("notes.md", NOTES);
+    let events = env.cli(&[
+        "--json",
+        "--agent",
+        "fake",
+        "--file",
+        "notes.md",
+        "move-away",
+    ]);
+    assert!(!env.path("notes.md").exists());
+    assert_eq!(
+        std::fs::read_to_string(env.path("renamed-away.md")).unwrap(),
+        NOTES
+    );
+    assert!(of_type(&events, "saved").is_empty());
+    assert!(of_type(&events, "notice").iter().any(|n| {
+        n["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("did not save it"))
+    }));
+}

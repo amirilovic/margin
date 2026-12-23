@@ -12,6 +12,7 @@ pub mod chat;
 pub mod component;
 pub mod editors;
 pub mod extensions;
+pub mod file_identity;
 pub mod icons;
 pub mod ipc;
 pub mod languages;

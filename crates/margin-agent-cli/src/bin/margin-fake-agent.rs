@@ -681,6 +681,21 @@ async fn run_turn(
         format!(
             "Wrote the document twice with fs/write_text_file. Disk unchanged during the turn: {disk_unchanged}. Write elsewhere allowed: {elsewhere}."
         )
+    } else if lower.contains("move-away") {
+        // An MCP edit, then the file is renamed by another program before the turn ends.
+        let path = document.ok_or_else(|| anyhow::anyhow!("no document in the prompt"))?;
+        with_mcp(&live.mcp, async |client| {
+            let mut args = serde_json::Map::new();
+            args.insert("line".into(), json!(1));
+            args.insert("text".into(), json!("Inserted through MCP.\n"));
+            client
+                .call_tool(CallToolRequestParams::new("insert_text").with_arguments(args))
+                .await?;
+            Ok(())
+        })
+        .await?;
+        std::fs::rename(&path, path.with_file_name("renamed-away.md"))?;
+        "Edited through MCP, then the file moved.".into()
     } else if lower.contains("mixed") {
         // An MCP edit and a shell edit in the same turn.
         let path = document.ok_or_else(|| anyhow::anyhow!("no document in the prompt"))?;

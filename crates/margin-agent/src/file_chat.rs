@@ -760,6 +760,17 @@ impl FileChat {
         if doc != mark {
             outcome.changed = true;
             let target = self.write_to.clone().unwrap_or_else(|| self.path.clone());
+            // The file existed before the turn and is gone now: it was renamed, moved or deleted.
+            // Writing would create the old path again, so the edits stay in the editor, unsaved.
+            if target == self.path && disk_before.is_some() && disk_after.is_none() {
+                self.emit(
+                    SessionEvent::Notice {
+                        text: "The file moved or was deleted during the turn, so Margin did not save it. The edits are in the editor, unsaved.".into(),
+                    },
+                    on_event,
+                );
+                return Ok(outcome);
+            }
             // Unsaved edits from before the turn go to disk with the turn's save. They get a step
             // of their own, so every version this save replaces stays in history. A conflict
             // already kept the disk version above, and a save to another file replaces nothing.

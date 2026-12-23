@@ -340,6 +340,31 @@ pub fn move_chat(data: &DataDir, from: &Path, to: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Moves everything Margin keeps for a file (its chat, history and pasted images) from the key
+/// `from` to the key `to`, for a file that was renamed. Both keys are already canonical, and
+/// this never canonicalises them, so a rename that only changes case works. The old chat record
+/// is removed. Anything kept for `to` is replaced. Does nothing when `from == to`.
+pub fn move_file_data(data: &DataDir, from: &Path, to: &Path) -> anyhow::Result<()> {
+    if from == to {
+        return Ok(());
+    }
+    let store = ChatStore::new(data);
+    if let Some(mut record) = store.load(from)? {
+        record.path = to.to_path_buf();
+        store.save(&record)?;
+        store.remove(from)?;
+    }
+    crate::history::move_history_keys(data, from, to)?;
+    let (old, new) = (attachments_dir(data, from), attachments_dir(data, to));
+    if old.exists() {
+        if new.exists() {
+            std::fs::remove_dir_all(&new)?;
+        }
+        std::fs::rename(&old, &new)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
@@ -451,5 +476,61 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn move_file_data_moves_chat_history_and_attachments() {
+        use crate::history::{EntryKind, History};
+        let tmp = tempfile::tempdir().unwrap();
+        let data = DataDir::new(tmp.path());
+        let store = ChatStore::new(&data);
+        let (from, to) = (Path::new("/x/a.md"), Path::new("/x/b.md"));
+        let mut rec = ChatRecord::new(from);
+        rec.push_user("hi");
+        store.save(&rec).unwrap();
+        let mut h = History::open(&data, from).unwrap();
+        let entry = h
+            .record(
+                crate::history::Author::Agent {
+                    agent: "fake".into(),
+                },
+                EntryKind::Change,
+                "one",
+                b"0",
+                b"1",
+            )
+            .unwrap();
+        let att = attachments_dir(&data, from);
+        std::fs::create_dir_all(&att).unwrap();
+        std::fs::write(att.join("p.png"), b"x").unwrap();
+
+        move_file_data(&data, from, to).unwrap();
+
+        assert!(store.load(from).unwrap().is_none());
+        let moved = store.load(to).unwrap().unwrap();
+        assert_eq!(moved.path, to);
+        assert_eq!(moved.items, rec.items);
+        assert!(History::open(&data, from).unwrap().entries().is_empty());
+        assert_eq!(
+            History::open(&data, to).unwrap().entries(),
+            std::slice::from_ref(&entry)
+        );
+        assert!(!attachments_dir(&data, from).exists());
+        assert!(attachments_dir(&data, to).join("p.png").exists());
+    }
+
+    #[test]
+    fn move_file_data_keeps_keys_that_differ_only_in_case_apart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = DataDir::new(tmp.path());
+        let store = ChatStore::new(&data);
+        let (from, to) = (Path::new("/x/notes.md"), Path::new("/x/Notes.md"));
+        store.save(&ChatRecord::new(from)).unwrap();
+        move_file_data(&data, from, to).unwrap();
+        assert!(store.load(to).unwrap().is_some());
+        assert!(store.load(from).unwrap().is_none());
+        // The same key twice is a no-op.
+        move_file_data(&data, to, to).unwrap();
+        assert!(store.load(to).unwrap().is_some());
     }
 }
