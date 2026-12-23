@@ -205,22 +205,47 @@ mod tests {
         path
     }
 
+    /// Kills the background job a fake shell started, even when an assertion fails first.
+    struct KillJob(libc::pid_t);
+
+    impl Drop for KillJob {
+        fn drop(&mut self) {
+            // A pid of 0 or below would signal a whole process group, not one job.
+            if self.0 > 0 {
+                // SAFETY: kill only sends a signal to the pid the fake shell printed for its job.
+                unsafe { libc::kill(self.0, libc::SIGKILL) };
+            }
+        }
+    }
+
+    // There is no time bound here on purpose. The job outlives the 20 s timeout, so a
+    // `shell_env` that waits for the pipe to end returns Err, and a slow machine cannot fail
+    // the test by itself.
     #[test]
     fn a_background_job_holding_the_output_does_not_hang_the_start() {
         let dir = tempfile::tempdir().unwrap();
-        // As a .zshrc that starts an agent daemon without redirecting its output.
+        let pid_file = dir.path().join("job.pid");
+        // As a .zshrc that starts an agent daemon without redirecting its output. The pid file
+        // is written before the marker, so it exists when `shell_env` returns.
         let shell = fake_shell(
             dir.path(),
-            &format!("sleep 30 &\nprintf '%s' '{MARKER}'; PATH=/from/shell /usr/bin/env -0"),
+            &format!(
+                "sleep 60 &\necho $! > '{}'\nprintf '%s' '{MARKER}'; PATH=/from/shell /usr/bin/env -0",
+                pid_file.display()
+            ),
         );
-        let started = Instant::now();
-        let vars = shell_env(shell.as_os_str(), Duration::from_secs(5)).unwrap();
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "{:?}",
-            started.elapsed()
-        );
+        let result = shell_env(shell.as_os_str(), Duration::from_secs(20));
+        let pid = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse::<libc::pid_t>()
+            .unwrap();
+        let _guard = KillJob(pid);
+        assert!(pid > 0, "bad job pid {pid}");
+        let vars = result.unwrap();
         assert!(vars.iter().any(|(k, v)| k == "PATH" && v == "/from/shell"));
+        // SAFETY: signal 0 only checks that the process exists.
+        assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "the job is gone");
     }
 
     #[test]
@@ -229,8 +254,9 @@ mod tests {
         let shell = fake_shell(dir.path(), "sleep 30");
         let started = Instant::now();
         assert!(shell_env(shell.as_os_str(), Duration::from_millis(300)).is_err());
+        // The shell sleeps 30 s, so returning under 10 s proves the timeout stopped it.
         assert!(
-            started.elapsed() < Duration::from_secs(2),
+            started.elapsed() < Duration::from_secs(10),
             "{:?}",
             started.elapsed()
         );
