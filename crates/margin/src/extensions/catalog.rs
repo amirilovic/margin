@@ -1,6 +1,7 @@
 //! The extension catalog and installs (`designs/PROTOCOL.md`, "Catalog").
 //!
-//! The catalog is one `index.json` at a URL from the settings. It lists each extension with the
+//! The catalog is one `index.json`, read from the first of a list of addresses that answers
+//! (the settings' `catalog_url` alone, else GitHub and then the folder next to the app). It lists each extension with the
 //! files it opens, the files it creates, and per platform an archive and its sha256. Installed
 //! extensions live in `<support dir>/extensions/<id>/<version>/`.
 //!
@@ -126,7 +127,36 @@ impl CatalogEntry {
 impl Catalog {
     /// Reads the catalog at `url`.
     pub fn fetch(url: &str) -> Result<Self> {
-        let bytes = fetch(url).with_context(|| format!("reading the catalog at {url}"))?;
+        Self::fetch_via(&Curl, url)
+    }
+
+    /// Reads the catalog at the first of `urls` that answers and parses. Its `url` is that
+    /// address, so archives come from the same place. Every failure is logged; when all fail, the
+    /// error names each address and why it failed.
+    pub fn fetch_first(urls: &[String]) -> Result<Self> {
+        Self::fetch_first_via(&Curl, urls)
+    }
+
+    pub(crate) fn fetch_first_via(transport: &dyn Transport, urls: &[String]) -> Result<Self> {
+        let mut failures: Vec<String> = Vec::new();
+        for url in urls {
+            match Self::fetch_via(transport, url) {
+                Ok(catalog) => return Ok(catalog),
+                Err(err) => {
+                    log::info!("catalog at {url} did not load: {err:#}");
+                    failures.push(format!("{url}: {}", err.root_cause()));
+                }
+            }
+        }
+        if failures.is_empty() {
+            bail!("there is no catalog address to read");
+        }
+        bail!("{}", failures.join("; "))
+    }
+
+    pub(crate) fn fetch_via(transport: &dyn Transport, url: &str) -> Result<Self> {
+        let bytes = read_url(transport, url, INDEX_TIMEOUT_SECS)
+            .with_context(|| format!("reading the catalog at {url}"))?;
         let mut catalog: Catalog = serde_json::from_slice(&bytes)
             .with_context(|| format!("parsing the catalog at {url}"))?;
         catalog.url = url.to_string();
@@ -166,19 +196,48 @@ impl Catalog {
     }
 }
 
-/// The catalog URL Margin uses when the settings name none: `catalog/index.json` next to
-/// `Margin.app` when it runs from a bundle, otherwise this source tree's `dist/catalog`.
-pub fn default_url() -> String {
-    let next_to_app = std::env::current_exe().ok().and_then(|exe| {
-        // <dist>/Margin.app/Contents/MacOS/margin
-        let app = exe.parent()?.parent()?.parent()?;
-        (app.extension()? == "app").then(|| app.parent().map(|d| d.join("catalog/index.json")))?
-    });
-    let path = next_to_app.filter(|p| p.is_file()).unwrap_or_else(|| {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist/catalog/index.json")
-    });
-    let path = std::fs::canonicalize(&path).unwrap_or(path);
-    file_url(&path)
+/// Where the default catalog is: the `index.json` the publish job uploads to the `extensions`
+/// release.
+pub const GITHUB_CATALOG_URL: &str =
+    "https://github.com/amirilovic/margin/releases/download/extensions/index.json";
+
+/// The catalog addresses Margin reads, in order, when the settings name none.
+pub fn default_urls() -> Vec<String> {
+    let exe = std::env::current_exe().ok();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist/catalog/index.json");
+    default_urls_for(exe.as_deref(), &source, |p| p.is_file())
+}
+
+/// [`default_urls`] for the executable at `exe`, the source tree's `dist/catalog/index.json` at
+/// `source`, and `exists`. From a `.app` bundle: GitHub, then `catalog/index.json` next to the
+/// app when it exists. Outside a bundle with `source` present: that file alone, so a development
+/// build never asks GitHub. Otherwise GitHub alone.
+pub(crate) fn default_urls_for(
+    exe: Option<&Path>,
+    source: &Path,
+    exists: impl Fn(&Path) -> bool,
+) -> Vec<String> {
+    let local = |path: &Path| {
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        file_url(&path)
+    };
+    // <dist>/Margin.app/Contents/MacOS/margin
+    let app = exe
+        .and_then(|exe| exe.parent()?.parent()?.parent())
+        .filter(|app| app.extension().is_some_and(|e| e == "app"));
+    match app {
+        Some(app) => {
+            let mut urls = vec![GITHUB_CATALOG_URL.to_string()];
+            if let Some(next_to_app) = app.parent().map(|d| d.join("catalog/index.json"))
+                && exists(&next_to_app)
+            {
+                urls.push(local(&next_to_app));
+            }
+            urls
+        }
+        None if exists(source) => vec![local(source)],
+        None => vec![GITHUB_CATALOG_URL.to_string()],
+    }
 }
 
 /// `path` as a `file://` URL. Characters a URL path can't hold are percent-encoded.
@@ -219,34 +278,77 @@ fn file_path(url: &str) -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf8(out).ok()?))
 }
 
-/// The bytes at `url`.
-fn fetch(url: &str) -> Result<Vec<u8>> {
+/// A short limit for reading `index.json`, so a dead network falls back to the next address soon.
+const INDEX_TIMEOUT_SECS: u32 = 30;
+/// The limit for an archive.
+const ARCHIVE_TIMEOUT_SECS: u32 = 600;
+
+/// How `https://` URLs are read. Production uses [`Curl`] only; tests give their own to serve
+/// bytes or an error without the network.
+pub(crate) trait Transport: Sync {
+    /// The bytes at `url`, within `max_secs`.
+    fn read(&self, url: &str, max_secs: u32) -> Result<Vec<u8>>;
+    /// Writes the bytes at `url` to `to`, counting them in `progress` and stopping when it is
+    /// cancelled.
+    fn download(&self, url: &str, to: &Path, progress: &Progress) -> Result<()>;
+}
+
+/// `/usr/bin/curl`.
+pub(crate) struct Curl;
+
+impl Transport for Curl {
+    fn read(&self, url: &str, max_secs: u32) -> Result<Vec<u8>> {
+        #[cfg(test)]
+        if let Some(result) = tests_hook::read(url) {
+            return result;
+        }
+        let out = curl(url, max_secs)?
+            .arg("--")
+            .arg(url)
+            .output()
+            .context("running curl")?;
+        if !out.status.success() {
+            bail!(
+                "downloading {url} failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(out.stdout)
+    }
+
+    fn download(&self, url: &str, to: &Path, progress: &Progress) -> Result<()> {
+        #[cfg(test)]
+        if let Some(result) = tests_hook::read(url) {
+            std::fs::write(to, result?).context("writing the test download")?;
+            progress.check()?;
+            return Ok(());
+        }
+        download_with_curl(url, to, progress)
+    }
+}
+
+/// The bytes at `url`: from disk for `file://`, else through `transport`.
+fn read_url(transport: &dyn Transport, url: &str, max_secs: u32) -> Result<Vec<u8>> {
     if let Some(path) = file_path(url) {
         return std::fs::read(&path).with_context(|| format!("reading {}", path.display()));
     }
-    let out = curl(url)?
-        .arg("--")
-        .arg(url)
-        .output()
-        .context("running curl")?;
-    if !out.status.success() {
-        bail!(
-            "downloading {url} failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    Ok(out.stdout)
+    transport.read(url, max_secs)
 }
 
 /// curl for an `https://` URL, which refuses everything else, redirects included.
-fn curl(url: &str) -> Result<Command> {
+fn curl(url: &str, max_secs: u32) -> Result<Command> {
     if !url.starts_with("https://") {
         bail!("Margin reads only file:// and https:// URLs, not {url}");
     }
     let mut curl = Command::new("/usr/bin/curl");
     curl.args(["--fail", "--silent", "--show-error", "--location"])
         .args(["--proto", "=https", "--proto-redir", "=https"])
-        .args(["--max-time", "600", "--connect-timeout", "20"]);
+        .args([
+            "--max-time",
+            &max_secs.to_string(),
+            "--connect-timeout",
+            "20",
+        ]);
     Ok(curl)
 }
 
@@ -303,7 +405,7 @@ pub fn is_cancelled(err: &anyhow::Error) -> bool {
 
 /// Writes the bytes at `url` to `to`, counting them in `progress` and stopping when it is
 /// cancelled.
-fn download(url: &str, to: &Path, progress: &Progress) -> Result<()> {
+fn download(transport: &dyn Transport, url: &str, to: &Path, progress: &Progress) -> Result<()> {
     if let Some(path) = file_path(url) {
         let mut from =
             std::fs::File::open(&path).with_context(|| format!("reading {}", path.display()))?;
@@ -331,7 +433,12 @@ fn download(url: &str, to: &Path, progress: &Progress) -> Result<()> {
         }
         return Ok(());
     }
-    let mut child = curl(url)?
+    transport.download(url, to, progress)
+}
+
+/// [`download`] of an `https://` URL through curl.
+fn download_with_curl(url: &str, to: &Path, progress: &Progress) -> Result<()> {
+    let mut child = curl(url, ARCHIVE_TIMEOUT_SECS)?
         .arg("--output")
         .arg(to)
         .arg("--")
@@ -558,6 +665,16 @@ pub fn install_with(
     dir: &Path,
     progress: &Progress,
 ) -> Result<Installed> {
+    install_via(&Curl, catalog, entry, dir, progress)
+}
+
+pub(crate) fn install_via(
+    transport: &dyn Transport,
+    catalog: &Catalog,
+    entry: &CatalogEntry,
+    dir: &Path,
+    progress: &Progress,
+) -> Result<Installed> {
     let archive = entry
         .archive()
         .with_context(|| format!("{} has no build for this Mac ({PLATFORM})", entry.name))?;
@@ -569,7 +686,7 @@ pub fn install_with(
         .with_context(|| format!("creating a temporary folder in {}", dir.display()))?;
     let archive_path = staging.path().join("archive.tar.gz");
     let url = catalog.resolve(&archive.url);
-    download(&url, &archive_path, progress).map_err(|err| {
+    download(transport, &url, &archive_path, progress).map_err(|err| {
         if is_cancelled(&err) {
             err
         } else {
@@ -690,6 +807,31 @@ pub fn human_size(bytes: u64) -> String {
         format!("{:.1} MB", bytes as f64 / MB)
     } else {
         format!("{} KB", bytes.div_ceil(1000))
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests_hook {
+    //! Lets a test serve one `https://` URL to the real curl path, for code that reaches the
+    //! network through the host. Keyed by URL, so tests running in parallel use their own.
+    use std::collections::HashMap;
+    use std::sync::{Arc, LazyLock, Mutex};
+
+    use anyhow::Result;
+
+    type Serve = Arc<dyn Fn() -> Result<Vec<u8>> + Send + Sync>;
+
+    static SERVED: LazyLock<Mutex<HashMap<String, Serve>>> = LazyLock::new(Default::default);
+
+    pub(crate) fn serve(url: &str, serve: impl Fn() -> Result<Vec<u8>> + Send + Sync + 'static) {
+        if let Ok(mut served) = SERVED.lock() {
+            served.insert(url.to_string(), Arc::new(serve));
+        }
+    }
+
+    pub(super) fn read(url: &str) -> Option<Result<Vec<u8>>> {
+        let serve = SERVED.lock().ok()?.get(url).cloned()?;
+        Some(serve())
     }
 }
 
@@ -883,7 +1025,7 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         assert!(remove(dir.path(), "..").is_err());
-        assert!(fetch("http://example.com/index.json").is_err());
+        assert!(Catalog::fetch("http://example.com/index.json").is_err());
     }
 
     #[test]
@@ -954,6 +1096,177 @@ mod tests {
         assert_eq!(file_path(&url).unwrap(), path);
         assert_eq!(human_size(4_800_000), "4.8 MB");
         assert_eq!(human_size(1_500), "2 KB");
+    }
+
+    /// Serves the files of `dir/catalog` under `base`, and 404 for everything else, noting each
+    /// URL it was asked for.
+    struct Stub {
+        base: String,
+        dir: PathBuf,
+        asked: std::sync::Mutex<Vec<String>>,
+        /// Replaces the archive's bytes.
+        archive: Option<Vec<u8>>,
+    }
+
+    impl Stub {
+        fn new(base: &str, dir: &Path) -> Self {
+            Self {
+                base: base.to_string(),
+                dir: dir.join("catalog"),
+                asked: Default::default(),
+                archive: None,
+            }
+        }
+
+        fn serve(&self, url: &str) -> Result<Vec<u8>> {
+            self.asked.lock().unwrap().push(url.to_string());
+            let name = url.strip_prefix(&self.base).with_context(|| {
+                format!("downloading {url} failed: The requested URL returned error: 404")
+            })?;
+            if name != "index.json"
+                && let Some(bytes) = &self.archive
+            {
+                return Ok(bytes.clone());
+            }
+            Ok(std::fs::read(self.dir.join(name))?)
+        }
+
+        fn asked(&self) -> Vec<String> {
+            self.asked.lock().unwrap().clone()
+        }
+    }
+
+    impl Transport for Stub {
+        fn read(&self, url: &str, _max_secs: u32) -> Result<Vec<u8>> {
+            self.serve(url)
+        }
+
+        fn download(&self, url: &str, to: &Path, progress: &Progress) -> Result<()> {
+            let bytes = self.serve(url)?;
+            progress.done.store(bytes.len() as u64, Ordering::SeqCst);
+            std::fs::write(to, bytes)?;
+            Ok(())
+        }
+    }
+
+    const GITHUB_BASE: &str = "https://github.com/amirilovic/margin/releases/download/extensions/";
+
+    #[test]
+    fn installs_from_the_github_release_and_checks_the_checksum() {
+        let dir = tempfile::tempdir().unwrap();
+        packed(dir.path(), "gridcraft", "0.20.0", true);
+        let stub = Stub::new(GITHUB_BASE, dir.path());
+        let catalog = Catalog::fetch_first_via(&stub, &[GITHUB_CATALOG_URL.to_string()]).unwrap();
+        assert_eq!(catalog.url, GITHUB_CATALOG_URL);
+        let installs = dir.path().join("support/extensions");
+        let done = install_via(
+            &stub,
+            &catalog,
+            &catalog.extensions[0],
+            &installs,
+            &Progress::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            stub.asked(),
+            vec![
+                GITHUB_CATALOG_URL.to_string(),
+                format!("{GITHUB_BASE}gridcraft-0.20.0.tar.gz"),
+            ]
+        );
+        assert_eq!(done.folder, installs.join("gridcraft/0.20.0"));
+        assert!(manifest::load_extension(&done.folder).is_ok_and(|e| !e.is_empty()));
+        assert_eq!(installed(&installs), vec![done]);
+    }
+
+    #[test]
+    fn a_wrong_archive_from_github_installs_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        packed(dir.path(), "gridcraft", "0.20.0", true);
+        let mut stub = Stub::new(GITHUB_BASE, dir.path());
+        stub.archive = Some(b"not the archive in the catalog".to_vec());
+        let catalog = Catalog::fetch_first_via(&stub, &[GITHUB_CATALOG_URL.to_string()]).unwrap();
+        let installs = dir.path().join("support/extensions");
+        let err = install_via(
+            &stub,
+            &catalog,
+            &catalog.extensions[0],
+            &installs,
+            &Progress::default(),
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("checksum"), "{err:#}");
+        assert!(installed(&installs).is_empty());
+        assert_eq!(std::fs::read_dir(&installs).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_404_from_github_falls_back_to_the_local_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        packed(dir.path(), "gridcraft", "0.20.0", true);
+        let local = file_url(&dir.path().join("catalog/index.json"));
+        // The stub serves nothing under GitHub's address.
+        let stub = Stub::new("https://elsewhere.test/", dir.path());
+        let urls = vec![GITHUB_CATALOG_URL.to_string(), local.clone()];
+        let catalog = Catalog::fetch_first_via(&stub, &urls).unwrap();
+        assert_eq!(catalog.url, local);
+        assert_eq!(stub.asked(), vec![GITHUB_CATALOG_URL.to_string()]);
+        let installs = dir.path().join("support/extensions");
+        install_via(
+            &stub,
+            &catalog,
+            &catalog.extensions[0],
+            &installs,
+            &Progress::default(),
+        )
+        .unwrap();
+        assert_eq!(installed(&installs).len(), 1);
+    }
+
+    #[test]
+    fn when_every_address_fails_the_error_names_each() {
+        let dir = tempfile::tempdir().unwrap();
+        let stub = Stub::new("https://elsewhere.test/", dir.path());
+        let missing = file_url(&dir.path().join("none/index.json"));
+        let err =
+            Catalog::fetch_first_via(&stub, &[GITHUB_CATALOG_URL.to_string(), missing.clone()])
+                .unwrap_err();
+        let text = format!("{err:#}");
+        assert!(
+            text.contains(GITHUB_CATALOG_URL) && text.contains(&missing),
+            "{text}"
+        );
+        assert!(text.contains("404"), "{text}");
+        assert!(Catalog::fetch_first_via(&stub, &[]).is_err());
+    }
+
+    #[test]
+    fn the_default_addresses_depend_on_where_margin_runs() {
+        let github = vec![GITHUB_CATALOG_URL.to_string()];
+        let source = Path::new("/src/margin/dist/catalog/index.json");
+        let bundled = Path::new("/dist/Margin.app/Contents/MacOS/margin");
+        let next_to_app = Path::new("/dist/catalog/index.json");
+        let has = |files: &[&Path]| {
+            let files: Vec<PathBuf> = files.iter().map(|f| f.to_path_buf()).collect();
+            move |p: &Path| files.iter().any(|f| f == p)
+        };
+        // From a bundle: GitHub, then the folder next to the app when it exists.
+        assert_eq!(
+            default_urls_for(Some(bundled), source, has(&[next_to_app])),
+            vec![GITHUB_CATALOG_URL.to_string(), file_url(next_to_app)]
+        );
+        assert_eq!(
+            default_urls_for(Some(bundled), source, has(&[source])),
+            github
+        );
+        // Outside a bundle with the source tree's catalog: that file alone, no GitHub.
+        let dev = Path::new("/src/margin/target/debug/margin");
+        assert_eq!(
+            default_urls_for(Some(dev), source, has(&[source])),
+            vec![file_url(source)]
+        );
+        assert_eq!(default_urls_for(Some(dev), source, has(&[])), github);
+        assert_eq!(default_urls_for(None, source, has(&[])), github);
     }
 
     #[test]

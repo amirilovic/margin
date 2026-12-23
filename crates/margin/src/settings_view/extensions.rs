@@ -564,7 +564,23 @@ impl SettingsDialog {
                 this.child(
                     div()
                         .pb(px(10.))
-                        .child(error_box(error, t)),
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(div().flex_1().min_w_0().child(error_box(error, t)))
+                        .when(!checking, |this| {
+                            this.child(
+                                primary_button("retry-catalog", "Retry", true, t)
+                                    .debug_selector(|| "retry-catalog-settings".into())
+                                    .h(px(22.))
+                                    .px(px(8.))
+                                    .text_size(px(12.))
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        ExtensionHost::check_catalog(cx);
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
                 )
             })
             .child(

@@ -186,7 +186,7 @@ Choosing an entry shows the macOS Save panel with `Untitled.<extension>`, writes
 
 ## Catalog
 
-Margin installs extensions from a catalog: one `index.json` at a URL. The URL is `catalog_url` in Margin's `settings.json`. Without one, Margin reads `catalog/index.json` next to `Margin.app`, or else the source tree's `dist/catalog/index.json`. `file://` and `https://` URLs work; plain `http://` is refused, because the checksums come from the catalog itself. Margin fetches nothing but this URL and the archive URLs in it.
+Margin installs extensions from a catalog: one `index.json`. When `catalog_url` is set in Margin's `settings.json`, Margin reads that address only, with no fallback. Without it, Margin reads `https://github.com/amirilovic/margin/releases/download/extensions/index.json` first. If GitHub can't be reached or answers an error (a private repository answers 404), it reads `catalog/index.json` next to `Margin.app`, when that file exists. Outside an app bundle, a source tree with `dist/catalog/index.json` uses that file alone. The first address that answers wins, and the archives come from the same place, because archive URLs in `index.json` are relative to it. The read runs in the background, with a 30 second limit for `index.json`, so the window never waits for it. Installed extensions keep working when no address answers. Settings > Extensions and the card of a file with no editor then say that Margin can't load the extension catalog and offer Retry. `file://` and `https://` URLs work; plain `http://` is refused, because the checksums come from the catalog itself. Margin fetches nothing but these addresses and the archive URLs in the catalog.
 
 ```json
 {

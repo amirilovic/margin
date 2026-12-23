@@ -294,3 +294,35 @@ fn refused_drops_open_as_tabs_and_drops_reach_an_editor_that_takes_them(cx: &mut
         "{sent:?}"
     );
 }
+
+#[gpui::test]
+fn init_reads_an_https_catalog_in_the_background(cx: &mut TestAppContext) {
+    use super::ExtensionHost;
+    use super::catalog::tests_hook;
+
+    let url = "https://init-in-background.test/index.json".to_string();
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
+    // The read blocks until released. Run on the calling thread it would time out here.
+    tests_hook::serve(&url, move || {
+        let released = wait
+            .lock()
+            .map_err(|_| anyhow::anyhow!("poisoned"))?
+            .recv_timeout(std::time::Duration::from_secs(20));
+        anyhow::ensure!(released.is_ok(), "the read ran on the calling thread");
+        Ok(br#"{"extensions":[]}"#.to_vec())
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let support = dir.path().to_path_buf();
+    cx.update(|cx| ExtensionHost::init_with_bundled(&support, None, &[url], cx));
+    // init returned with the read still running.
+    let (checking, error) = cx.update(|cx| ExtensionHost::catalog_state(cx));
+    assert!(checking);
+    assert!(error.is_none());
+    release.send(()).unwrap();
+    cx.run_until_parked();
+    let (checking, error) = cx.update(|cx| ExtensionHost::catalog_state(cx));
+    assert!(!checking);
+    assert!(error.is_none(), "{error:?}");
+    assert!(cx.update(|cx| ExtensionHost::catalog(cx)).is_some());
+}

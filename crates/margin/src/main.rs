@@ -142,7 +142,7 @@ fn main() -> std::process::ExitCode {
         }
     });
 
-    let catalog_url = Settings::load(&support_dir).catalog_url();
+    let catalog_urls = Settings::load(&support_dir).catalog_urls();
     let extensions_dir = support_dir.clone();
     let settings_dir = support_dir.clone();
     let hub = AgentHub::own_shim().and_then(|shim| AgentHub::new(&support_dir, shim));
@@ -154,7 +154,7 @@ fn main() -> std::process::ExitCode {
             Err(err) => log::error!("agents are off: {err:#}"),
         }
         theme::apply_for_window(cx.window_appearance(), cx);
-        margin::extensions::ExtensionHost::init(&extensions_dir, &catalog_url, cx);
+        margin::extensions::ExtensionHost::init(&extensions_dir, &catalog_urls, cx);
         workspace::bind_keys(cx);
         menus::bind_keys(cx);
         menus::register_global_actions(cx);
