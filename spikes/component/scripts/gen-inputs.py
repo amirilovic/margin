@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
 """Generates the spike's large inputs into a folder (not committed).
 
-  gen-inputs.py <out-dir>
+  gen-inputs.py <out-dir> [--distinct-diagrams]
 
   large.md   about 1 MB: headings, paragraphs with inline styles and links, lists (nested, task),
              quotes, tables, code fences and a few Mermaid blocks.
+             With --distinct-diagrams it also writes large-distinct.md: the same text, but each
+             Mermaid block is different (labels carry the section number), and at least 5 are
+             large (a 40-node flowchart, a 15-participant sequence, a wide gantt).
   large.rs   about 20,000 lines of Rust: structs, impls, enums, tests and comments.
 """
 import random
 import sys
 from pathlib import Path
 
-out = Path(sys.argv[1])
+args = [a for a in sys.argv[1:] if not a.startswith("--")]
+distinct = "--distinct-diagrams" in sys.argv[1:]
+out = Path(args[0])
 out.mkdir(parents=True, exist_ok=True)
 rng = random.Random(42)
 WORDS = ("margin editor extension block render change document guest host table list "
@@ -44,6 +49,33 @@ MERMAID = [
     "flowchart LR\n  A[Keystroke] --> B[Core applies]\n  B --> C[Frame]\n  B --> D[Guest]\n  D --> E[Decorations]",
 ]
 
+
+
+def distinct_diagram(n, index):
+    """Diagram number `index` of section `n`, different from every other. Every 9th is large."""
+    kind = index % 9
+    if kind == 0:
+        nodes = [f"N{i}[Step {i} of section {n}]" for i in range(40)]
+        edges = [f"  N{i} --> N{i + 1}" for i in range(39)]
+        edges += [f"  N{i} -->|skip {n}| N{i + 5}" for i in range(0, 35, 5)]
+        return "flowchart TD\n  " + "\n  ".join(nodes) + "\n" + "\n".join(edges)
+    if kind == 3:
+        names = [f"P{i}" for i in range(15)]
+        lines = [f"  participant {p} as Service {p} s{n}" for p in names]
+        lines += [f"  {names[i]}->>{names[i + 1]}: call {i} in section {n}" for i in range(14)]
+        lines += [f"  {names[i + 1]}-->>{names[i]}: reply {i}" for i in range(13, -1, -1)]
+        return "sequenceDiagram\n" + "\n".join(lines)
+    if kind == 6:
+        lines = [f"  title Plan {n}", "  dateFormat YYYY-MM-DD", f"  section Part {n}"]
+        lines += [f"  Task {n}-{i} :t{i}, 2024-01-{1 + i:02d}, {2 + i % 4}d" for i in range(20)]
+        return "gantt\n" + "\n".join(lines)
+    if kind % 2:
+        return (f"graph TD\n  A[Open file {n}] --> B{{Extension {n}?}}\n  B -->|yes| C[Component {n}]\n"
+                f"  B -->|no| D[Plain text {n}]\n  C --> E[Blocks {n}]\n  D --> E")
+    return (f"flowchart LR\n  A[Keystroke {n}] --> B[Core applies {n}]\n  B --> C[Frame {n}]\n"
+            f"  B --> D[Guest {n}]\n  D --> E[Decorations {n}]")
+
+
 md = []
 size = 0
 section = 0
@@ -74,6 +106,19 @@ while size < 1_000_000:
     md.append(text)
     size += len(text)
 (out / "large.md").write_text("".join(md))
+if distinct:
+    import re
+
+    count = 0
+
+    def swap(match):
+        global count
+        count += 1
+        return f"```mermaid\n{distinct_diagram(count, count - 1)}\n```"
+
+    text = re.sub(r"```mermaid\n.*?\n```", swap, "".join(md), flags=re.S)
+    (out / "large-distinct.md").write_text(text)
+    print(f"large-distinct.md {len(text.encode())} bytes, {count} diagrams")
 
 rs = ["//! Generated input for the component spike.", ""]
 n = 0

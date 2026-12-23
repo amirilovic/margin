@@ -16,9 +16,16 @@
 //! - `changed` waits until the active text editor's text changes (at most 3 minutes).
 //! - `mdtype:<text>` types into the rendered Markdown view as the keyboard does (`\n` is
 //!   Return); `mdcaret:<offset>` and `mdselect:<anchor>..<head>` place its caret by source
-//!   byte offset. `action:source` toggles Markdown source. `mdcode:<block>` presses a
-//!   diagram's Code button; `mdkey:escape` presses Esc in the view. `mdexpand:<block>` presses
+//!   byte offset. `action:source` toggles Markdown source. `mdcode:<block>` (or `mdcode:d<k>` for
+//!   the kth diagram) presses a diagram's Code button; `mdkey:escape` presses Esc in the view. `mdexpand:<block>` presses
 //!   Expand; `mdzoom:<percent>` and `mdpan:<dx>,<dy>` zoom and pan the expanded diagram.
+//! - `mem:<label>` appends one JSON line to the file in `MARGIN_MEM_OUT`: the label, the
+//!   process's phys_footprint and RSS in bytes, and the active Markdown view's diagram cache
+//!   bytes and entries. It also saves `footprint` and `vmmap --summary` output for the process
+//!   to `<MARGIN_MEM_OUT>.d/<label>.footprint.txt` and `.vmmap.txt`.
+//! - `scrollcpu:<label>,<n>,<dy>` scrolls the Markdown view `n` times by `dy` points at window
+//!   point 700, 450, drawing a frame after each and timing that draw (layout, paint, no GPU
+//!   wait). It appends `{label, n, p50_ms, p95_ms, max_ms}` to `MARGIN_MEM_OUT`.
 //! - `settings:<appearance|chat|extensions>` opens Settings at that section; `closesettings`
 //!   closes it.
 //! - Settings › Extensions: `extinstall:<id>` presses Install or Update in its row,
@@ -635,6 +642,62 @@ async fn run(
                     }
                 }
             }
+            "mem" => {
+                let view = view.clone();
+                let stats = cx.update_window(window, move |_, _, cx| {
+                    view.read_with(cx, |this, cx| {
+                        this.active_text_editor()
+                            .and_then(|e| e.read(cx).markdown_view().cloned())
+                            .map(|md| md.read(cx).diagram_cache_stats())
+                    })
+                    .ok()
+                    .flatten()
+                })?;
+                sample_memory(arg, stats)?;
+            }
+            "scrollcpu" => {
+                let n: Vec<&str> = arg.split(',').map(str::trim).collect();
+                let label = n.first().copied().unwrap_or("scroll").to_string();
+                let count: usize = n.get(1).and_then(|v| v.parse().ok()).context("count")?;
+                let dy: f32 = n.get(2).and_then(|v| v.parse().ok()).context("dy")?;
+                let mut times = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let ms = cx.update_window(window, move |_, window, cx| {
+                        window.dispatch_event(
+                            gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+                                position: gpui::point(gpui::px(700.), gpui::px(450.)),
+                                delta: gpui::ScrollDelta::Pixels(gpui::point(
+                                    gpui::px(0.),
+                                    gpui::px(dy),
+                                )),
+                                modifiers: gpui::Modifiers::default(),
+                                touch_phase: gpui::TouchPhase::Moved,
+                                source: gpui::ScrollSource::Pointer,
+                            }),
+                            cx,
+                        );
+                        let start = std::time::Instant::now();
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                        start.elapsed().as_secs_f64() * 1000.
+                    })?;
+                    times.push(ms);
+                    // Lets the diagram rasters that frame asked for finish and land.
+                    cx.background_executor()
+                        .timer(Duration::from_millis(30))
+                        .await;
+                }
+                times.sort_by(|a, b| a.total_cmp(b));
+                let pick = |q: f64| {
+                    times
+                        .get(((times.len() as f64 * q) as usize).min(times.len().saturating_sub(1)))
+                        .copied()
+                };
+                append_mem_line(&serde_json::json!({
+                    "label": label, "n": count,
+                    "p50_ms": pick(0.5), "p95_ms": pick(0.95), "max_ms": times.last(),
+                }))?;
+            }
             "mdtype" | "mdcaret" | "mdselect" | "mdcode" | "mdkey" | "mdexpand" | "mdzoom"
             | "mdpan" => {
                 let arg = arg.to_string();
@@ -651,7 +714,14 @@ async fn run(
                     let Some(markdown) = markdown else { return };
                     markdown.update(cx, |md, cx| match verb.as_str() {
                         "mdtype" => md.type_for_capture(&arg.replace("\\n", "\n"), window, cx),
-                        "mdcode" => md.toggle_diagram_code(arg.parse().unwrap_or(0), window, cx),
+                        "mdcode" => {
+                            // `d<k>` is the kth diagram block, counting from 0.
+                            let ix = match arg.strip_prefix('d') {
+                                Some(k) => md.nth_diagram_block(k.parse().unwrap_or(0)),
+                                None => arg.parse().ok(),
+                            };
+                            md.toggle_diagram_code(ix.unwrap_or(0), window, cx)
+                        }
                         "mdexpand" => md.expand_diagram(arg.parse().unwrap_or(0), window, cx),
                         "mdzoom" | "mdpan" => {
                             if let Some(dialog) = md.diagram_dialog().cloned() {
@@ -1067,6 +1137,70 @@ async fn run(
             other => return Err(anyhow!("unknown capture step {other}")),
         }
     }
+    Ok(())
+}
+
+/// Appends one memory sample to `MARGIN_MEM_OUT` and saves `footprint` and `vmmap` output next
+/// to it, for the `mem:<label>` step.
+fn sample_memory(label: &str, cache: Option<(usize, usize)>) -> Result<()> {
+    use std::process::Command;
+    let out = std::env::var_os("MARGIN_MEM_OUT").context("mem needs MARGIN_MEM_OUT")?;
+    let out = std::path::PathBuf::from(out);
+    let dir = std::path::PathBuf::from(format!("{}.d", out.display()));
+    std::fs::create_dir_all(&dir)?;
+    let pid = std::process::id().to_string();
+    let name: String = label
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let json = dir.join(format!("{name}.footprint.json"));
+    let footprint = Command::new("footprint")
+        .args(["-p", &pid, "-f", "bytes", "-j"])
+        .arg(&json)
+        .output()?;
+    std::fs::write(dir.join(format!("{name}.footprint.txt")), &footprint.stdout)?;
+    let vmmap = Command::new("vmmap").args(["--summary", &pid]).output()?;
+    std::fs::write(dir.join(format!("{name}.vmmap.txt")), &vmmap.stdout)?;
+    let phys = std::fs::read(&json)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v["processes"][0]["auxiliary"]["phys_footprint"].as_u64());
+    let rss = Command::new("ps")
+        .args(["-o", "rss=", "-p", &pid])
+        .output()
+        .ok()
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .parse::<u64>()
+                .ok()
+        })
+        .map(|kb| kb * 1024);
+    let line = serde_json::json!({
+        "label": label,
+        "phys_footprint": phys,
+        "rss": rss,
+        "cache_bytes": cache.map(|c| c.0),
+        "cache_entries": cache.map(|c| c.1),
+    });
+    append_mem_line(&line)
+}
+
+/// Appends one JSON line to the file in `MARGIN_MEM_OUT`.
+fn append_mem_line(line: &serde_json::Value) -> Result<()> {
+    use std::io::Write as _;
+    let out = std::env::var_os("MARGIN_MEM_OUT").context("needs MARGIN_MEM_OUT")?;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(out)?;
+    writeln!(file, "{line}")?;
     Ok(())
 }
 
