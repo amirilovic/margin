@@ -41,9 +41,29 @@ gh run download "$run" -n margin-windows-x64 -D "$STAGE/app"
 gh run download "$run" -n margin-windows-x64-product -D "$STAGE/product"
 mkdir -p "$STAGE/catalog"
 for id in figcraft wordcraft gridcraft deckcraft pdfcraft; do
-  gh run download "$run" -n "extension-$id-windows-x64" -D "$STAGE/catalog" \
+  gh run download "$run" -n "extension-$id-windows-x64" -D "$STAGE/catalog-$id" \
     || echo "no windows-x64 archive of $id in run $run" >&2
 done
+# Each archive artifact carries its own index.json, so they cannot share a folder. Merge them.
+mkdir -p "$STAGE/catalog"
+cp "$STAGE"/catalog-*/*.tar.gz "$STAGE/catalog/" 2>/dev/null || true
+python3 -I - "$STAGE" <<'PY'
+import glob, json, sys
+stage = sys.argv[1]
+merged = None
+for path in sorted(glob.glob(stage + "/catalog-*/index.json")):
+    data = json.load(open(path))
+    if merged is None:
+        merged = data
+        continue
+    key = "extensions" if isinstance(data, dict) and "extensions" in data else None
+    if key:
+        merged[key].extend(data[key])
+    elif isinstance(data, list):
+        merged.extend(data)
+if merged is not None:
+    json.dump(merged, open(stage + "/catalog/index.json", "w"), indent=2)
+PY
 
 # The layout evidence.ps1 expects.
 LAYOUT=$STAGE/layout
@@ -52,6 +72,7 @@ cp "$STAGE/product/margin.exe" "$LAYOUT/Margin/margin.exe"
 cp "$STAGE/app/margin.exe" "$LAYOUT/Capture/margin.exe"
 [ -f "$STAGE/app/margin-fake-agent.exe" ] && cp "$STAGE/app/margin-fake-agent.exe" "$LAYOUT/Fake/"
 cp "$STAGE"/catalog/*.tar.gz "$LAYOUT/Margin/catalog/" 2>/dev/null || true
+"$ROOT/scripts/windows/bundled-extensions.sh" "$LAYOUT/Margin"
 cp "$ROOT/scripts/windows/evidence.ps1" "$LAYOUT/scripts/"
 [ -d "$ROOT/scripts/windows/fixtures" ] && cp -R "$ROOT/scripts/windows/fixtures" "$LAYOUT/scripts/"
 
@@ -63,7 +84,7 @@ echo "copying to $HOST"
 # Interactive logon principal runs in the logged-in user's session.
 USER_NAME=${HOST%@*}
 "${SSH[@]}" "Unregister-ScheduledTask -TaskName MarginEvidence -Confirm:\$false -ErrorAction SilentlyContinue; \
-\$a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -File $REMOTE\\scripts\\evidence.ps1 -Root $REMOTE -Out $REMOTE\\out *> $REMOTE\\evidence-run.log'; \
+\$a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -Command \"& $REMOTE\\scripts\\evidence.ps1 -Root $REMOTE -Out $REMOTE\\out *> $REMOTE\\evidence-run.log\"'; \
 \$p = New-ScheduledTaskPrincipal -UserId '$USER_NAME' -LogonType Interactive -RunLevel Limited; \
 Register-ScheduledTask -TaskName MarginEvidence -Action \$a -Principal \$p | Out-Null; \
 Start-ScheduledTask -TaskName MarginEvidence"

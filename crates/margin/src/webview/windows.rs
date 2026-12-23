@@ -157,12 +157,14 @@ impl Inner {
                         let Some(args) = args else { return Ok(()) };
                         let mut uri = PWSTR::null();
                         args.Uri(&mut uri)?;
-                        let mut user_initiated = Default::default();
-                        args.IsUserInitiated(&mut user_initiated)?;
+                        // IsUserInitiated is not used: WebView2 reports a load the host started
+                        // with `Navigate` as user initiated too, so it cannot tell Margin's own
+                        // load from a click. `decide` counts Margin's loads instead, and a link
+                        // click reaches Margin through the inspector, not through this event.
                         let navigation = Navigation {
                             url: take_pwstr(uri),
                             target: Target::Main,
-                            clicked: user_initiated.as_bool(),
+                            clicked: false,
                         };
                         // The URL is the served form; the decision is made on Margin's.
                         let navigation = Navigation {

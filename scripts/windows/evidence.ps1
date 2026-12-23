@@ -20,6 +20,8 @@ $Work = Join-Path $Root 'work'
 # the run away from the real one in %APPDATA%.
 $env:MARGIN_HOME = Join-Path $Root 'home'
 New-Item -ItemType Directory -Force $env:MARGIN_HOME | Out-Null
+# The default extensions (Code, HTML, Markdown, Media) the way a package carries them.
+$env:MARGIN_BUNDLED_EXTENSIONS_DIR = Join-Path $Root 'Margin\extensions'
 $Log = Join-Path $env:MARGIN_HOME 'margin.log'
 New-Item -ItemType Directory -Force $Out, $Work | Out-Null
 $Results = [ordered]@{}
@@ -217,7 +219,8 @@ foreach ($id in $samples.Keys) {
     Copy-Item $template.FullName $sample -Force
     $hash0 = (Get-FileHash $sample).Hash
     $f = $sample.Replace('\', '/')
-    $steps = "install:$id", 'iwait', "open:$f", 'bwait', "shot:$(Shot "s5-$id-1")", 'click:300,300', 'key:a', 'wait:1500', "shot:$(Shot "s5-$id-2")", 'resize:1100,700', 'wait:2000', 'frame', "shot:$(Shot "s5-$id-3")", 'action:save', 'wait:3000', 'quit'
+    $catalogUrl = 'file:///' + (Join-Path $catalog 'index.json').Replace('\', '/')
+    $steps = "catalog:$catalogUrl", 'wait:1500', "install:$id", 'iwait', "open:$f", 'bwait', "shot:$(Shot "s5-$id-1")", 'click:300,300', 'key:a', 'wait:1500', "shot:$(Shot "s5-$id-2")", 'resize:1100,700', 'wait:2000', 'frame', "shot:$(Shot "s5-$id-3")", 'action:save', 'wait:3000', 'quit'
     if (-not (Run-Capture "s5-$id" $steps 420)) { Fail "S5-$id" 'the capture run did not finish in 420 s'; continue }
     $h = 1..3 | ForEach-Object { $s = Join-Path $Out "s5-$id-$_.png"; if (Test-Path $s) { Pixel-Hash $s } else { "missing$_" } }
     $problems = @()

@@ -73,6 +73,10 @@ if (Test-Path C:\\Margin\\Margin\\margin.exe) { Move-Item -Force C:\\Margin\\Mar
 Remove-Item -Force C:\\Margin\\catalog\\* -ErrorAction SilentlyContinue"
 "${SCP[@]}" "$EXE" "$HOST:/C:/Margin/Margin/margin.exe"
 "${SCP[@]}" "$STAGE/layout/catalog"/. "$HOST:/C:/Margin/catalog/"
+# The default extensions (Code, HTML, Markdown, Media) sit next to margin.exe, as in a package.
+"$ROOT/scripts/windows/bundled-extensions.sh" "$STAGE/bundle"
+"${SSH[@]}" "if (Test-Path C:\\Margin\\Margin\\extensions) { Remove-Item -Recurse -Force C:\\Margin\\Margin\\extensions }"
+"${SCP[@]}" "$STAGE/bundle/extensions" "$HOST:/C:/Margin/Margin/"
 
 # The shortcut on the user's desktop.
 "${SSH[@]}" "\$s = (New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Desktop') + '\\Margin.lnk'); \$s.TargetPath = 'C:\\Margin\\Margin\\margin.exe'; \$s.WorkingDirectory = 'C:\\Margin\\Margin'; \$s.Save()"
