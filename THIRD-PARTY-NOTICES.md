@@ -1,0 +1,136 @@
+# Third-party notices
+
+Margin is licensed under MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`). This file lists the
+material in this repository that other people wrote: code copied into the tree, fonts, icons and
+logos. Each entry names the upstream, the version or revision, the licence, and where the material
+lives here. Full licence texts that no vendored folder carries are in `licenses/`.
+
+Cargo dependencies fetched from crates.io or git are not listed here. Each keeps its own licence
+in its package.
+
+## Vendored crates
+
+These crates are copied into the tree with changes. Each folder keeps the upstream licence and
+`NOTICE` files, and the `vendor/PATCHES.md` beside it describes the changes.
+
+### DeckCraft UI (`deckcraft-ui-egui`)
+
+- Upstream: https://github.com/storytold/deckcraft, `crates/ui-egui`
+- Version: v0.20.0, revision `99f845c691382f9d6e38d224cd19b617ac49096d`
+- Licence: MIT OR Apache-2.0
+- Location: `extensions/deckcraft/vendor/deckcraft-ui-egui/`. Licence files: `LICENSE-MIT`,
+  `LICENSE-APACHE`, `NOTICE`, `ATTRIBUTION.md`, `licenses/`.
+
+### GridCraft UI (`gridcraft-ui-egui`)
+
+- Upstream: https://github.com/storytold/gridcraft, `crates/ui-egui`
+- Version: v0.20.0, revision `fc9fd456b700`
+- Licence: MIT OR Apache-2.0
+- Location: `extensions/gridcraft/vendor/gridcraft-ui-egui/`. Licence files: `LICENSE-MIT`,
+  `LICENSE-APACHE`, `NOTICE`, `ATTRIBUTION.md`.
+
+### FigCraft UI (`figcraft-ui-egui`)
+
+- Upstream: https://github.com/storytold/figcraft, `crates/ui-egui`
+- Version: v0.21.0, revision `8484515ecdaa`
+- Licence: MIT OR Apache-2.0
+- Location: `extensions/figcraft/vendor/figcraft-ui-egui/`. Licence files: `LICENSE-MIT`,
+  `LICENSE-APACHE`, `NOTICE`, `ATTRIBUTION.md`.
+
+### PdfCraft UI and automation (`pdfcraft-ui-egui`, `pdfcraft-automation`)
+
+- Upstream: https://github.com/storytold/pdfcraft, `crates/ui-egui` and `crates/automation`
+- Version: v0.23.2, revision `1955e5635f37405e001a086eb00f06762d3296a7`
+- Licence: MIT OR Apache-2.0
+- Location: `extensions/pdfcraft/vendor/pdfcraft/`. Licence files: `LICENSE-MIT`, `LICENSE-APACHE`,
+  `NOTICE`, `ATTRIBUTION.md`, `licenses/`.
+
+### WordCraft UI (`wordcraft-ui-egui`)
+
+- Upstream: https://github.com/storytold/wordcraft, `crates/ui-egui`
+- Version: v0.21.0, revision `261c6192c03d90fe6de6ca2ccd4beae37f865159`
+- Licence: MIT OR Apache-2.0
+- Location: `extensions/wordcraft/vendor/wordcraft/`. Licence files: `LICENSE-MIT`,
+  `LICENSE-APACHE`, `NOTICE`, `ATTRIBUTION.md`, and the font licences in `assets/fonts/`.
+
+The five crates above name the ArtCraft Team in their notices. The ArtCraft name and logos are
+trademarks of the ArtCraft Team and are not covered by the licence of the code.
+
+### GPUI platform crates (`gpui_platform_apple`, `gpui_platform_macos`)
+
+- Upstream: https://github.com/zed-industries/zed, published on crates.io as `gpui_platform_apple`
+  and `gpui_platform_macos`
+- Version: 0.3.0
+- Licence: Apache-2.0
+- Location: `vendor/gpui_platform_apple/` and `vendor/gpui_platform_macos/`, each with
+  `LICENSE-APACHE`.
+
+## Fonts
+
+All four typefaces are under the SIL Open Font License 1.1. The embedded name tables of the font
+files state the same licence.
+
+### Inter
+
+- Upstream: https://github.com/rsms/inter
+- Copyright 2016 The Inter Project Authors
+- Licence: SIL OFL 1.1, `licenses/OFL-Inter.txt`
+- Location: `extensions/pdfcraft/vendor/pdfcraft/assets/fonts/Inter-*.ttf` and
+  `extensions/wordcraft/vendor/wordcraft/assets/fonts/Inter-*.ttf`
+
+### JetBrains Mono
+
+- Upstream: https://github.com/JetBrains/JetBrainsMono
+- Copyright 2020 The JetBrains Mono Project Authors
+- Licence: SIL OFL 1.1, `licenses/OFL-JetBrainsMono.txt`
+- Location: `extensions/pdfcraft/vendor/pdfcraft/assets/fonts/JetBrainsMono-Regular.ttf` and
+  `extensions/wordcraft/vendor/wordcraft/assets/fonts/JetBrainsMono-Regular.ttf`
+
+### Dancing Script
+
+- Upstream: https://github.com/googlefonts/DancingScript
+- Copyright 2016 The Dancing Script Project Authors, Reserved Font Name "Dancing Script"
+- Licence: SIL OFL 1.1, `licenses/OFL-DancingScript.txt`
+- Location: `extensions/pdfcraft/vendor/pdfcraft/assets/fonts/DancingScript.ttf`
+
+### Source Sans 3
+
+- Upstream: https://github.com/adobe-fonts/source-sans
+- Copyright 2010-2024 Adobe, Reserved Font Name "Source"
+- Licence: SIL OFL 1.1, `licenses/OFL-SourceSans3.txt`
+- Location: `extensions/wordcraft/vendor/wordcraft/assets/fonts/SourceSans3-Regular.ttf`
+
+## Icons
+
+### Lucide
+
+- Upstream: https://github.com/lucide-icons/lucide (`lucide-static` 1.49.0 for the SVG files)
+- Licence: ISC, with the Feather-derived icons under MIT. The text is in
+  `extensions/pdfcraft/vendor/pdfcraft/assets/icons/LICENSE-lucide.txt`.
+- Location: `extensions/pdfcraft/vendor/pdfcraft/assets/icons/*.svg`, except
+  `freehand-highlighter.svg`. DeckCraft also embeds Lucide 1.56.0 paths in its engine, which is
+  not part of the vendored crate (see its `NOTICE`).
+
+### Freehand highlighter icon
+
+- Upstream: https://github.com/Combiler01/pdfcraft, revision `e41d774aaad35956985cd084b781a4c4b9e41587`
+- Licence: CC0 1.0, `extensions/pdfcraft/vendor/pdfcraft/assets/icons/LICENSE-freehand-highlighter.txt`
+- Location: `extensions/pdfcraft/vendor/pdfcraft/assets/icons/freehand-highlighter.svg`
+
+### WordCraft interface icons
+
+- Upstream: https://github.com/storytold/wordcraft, `crates/ui-egui/icons`, revision
+  `261c6192c03d90fe6de6ca2ccd4beae37f865159`
+- Licence: MIT OR Apache-2.0. The upstream `ATTRIBUTION.md` lists them as original work.
+- Location: `extensions/wordcraft/vendor/wordcraft/crates/ui-egui/icons/*.svg`
+
+### Lobe Icons (agent logos)
+
+- Upstream: https://github.com/lobehub/lobe-icons, `@lobehub/icons-static-svg` 1.107.0
+- Copyright (c) 2023 LobeHub
+- Licence: MIT, `licenses/MIT-LobeIcons.txt`
+- Location: `crates/margin/assets/agents/*.svg`. The `width` and `height` are set to 24 and the
+  `title` and `style` attributes are removed.
+
+The marks belong to their owners. Margin shows them only to name each agent. The MIT licence covers
+the SVG files, not the trademarks.

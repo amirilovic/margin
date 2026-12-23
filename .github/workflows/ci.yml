@@ -18,7 +18,7 @@ defaults:
 
 jobs:
   changes:
-    runs-on: [self-hosted, macOS, ARM64, margin]
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","macOS","ARM64","margin"]') || 'macos-26' }}
     outputs:
       core: ${{ steps.affected.outputs.core }}
       editor: ${{ steps.affected.outputs.editor }}
@@ -26,7 +26,7 @@ jobs:
       any: ${{ steps.affected.outputs.any }}
       windows_extensions: ${{ steps.affected.outputs.windows_extensions }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           clean: true
@@ -34,6 +34,7 @@ jobs:
         run: |
           scripts/ci/affected-test.sh
           scripts/ci/publish-test.sh
+          scripts/ci/workflow-test.sh
       - name: Decide what the change affects
         id: affected
         env:
@@ -53,14 +54,44 @@ jobs:
   core:
     needs: changes
     if: needs.changes.outputs.core == 'true'
-    runs-on: [self-hosted, macOS, ARM64, margin]
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","macOS","ARM64","margin"]') || 'macos-26' }}
+    env:
+      MARGIN_CI_NO_GUI: ${{ !github.event.repository.private && '1' || '' }}
+      CARGO_PROFILE_DEV_DEBUG: ${{ !github.event.repository.private && 'none' || '' }}
+      CARGO_PROFILE_TEST_DEBUG: ${{ !github.event.repository.private && 'none' || '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           clean: true
+      - name: Hosted runner paths
+        if: ${{ !github.event.repository.private }}
+        run: echo "CI_ROOT=$HOME/ci/margin" >> "$GITHUB_ENV"
+      - name: Restore caches
+        if: ${{ !github.event.repository.private }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.CI_ROOT }}/cargo-home/registry/index
+            ${{ env.CI_ROOT }}/cargo-home/registry/cache
+            ${{ env.CI_ROOT }}/cargo-home/git/db
+            ~/.local/bin/tree-sitter
+          key: cargo-core-${{ hashFiles('Cargo.lock') }}
+      - name: Set up hosted runner
+        if: ${{ !github.event.repository.private }}
+        run: scripts/ci/setup-hosted.sh
       - run: scripts/ci/core.sh
+      - name: Save caches
+        if: ${{ !github.event.repository.private && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.CI_ROOT }}/cargo-home/registry/index
+            ${{ env.CI_ROOT }}/cargo-home/registry/cache
+            ${{ env.CI_ROOT }}/cargo-home/git/db
+            ~/.local/bin/tree-sitter
+          key: cargo-core-${{ hashFiles('Cargo.lock') }}
       - name: Trim caches
-        if: always()
+        if: ${{ always() && github.event.repository.private }}
         run: |
           . scripts/ci/env.sh core
           scripts/ci/trim-cache.sh "$CI_ROOT/target/core" 40
@@ -69,14 +100,44 @@ jobs:
   margin-editor:
     needs: changes
     if: needs.changes.outputs.editor == 'true'
-    runs-on: [self-hosted, macOS, ARM64, margin]
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","macOS","ARM64","margin"]') || 'macos-26' }}
+    env:
+      MARGIN_CI_NO_GUI: ${{ !github.event.repository.private && '1' || '' }}
+      CARGO_PROFILE_DEV_DEBUG: ${{ !github.event.repository.private && 'none' || '' }}
+      CARGO_PROFILE_TEST_DEBUG: ${{ !github.event.repository.private && 'none' || '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           clean: true
+      - name: Hosted runner paths
+        if: ${{ !github.event.repository.private }}
+        run: echo "CI_ROOT=$HOME/ci/margin" >> "$GITHUB_ENV"
+      - name: Restore caches
+        if: ${{ !github.event.repository.private }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.CI_ROOT }}/cargo-home/registry/index
+            ${{ env.CI_ROOT }}/cargo-home/registry/cache
+            ${{ env.CI_ROOT }}/cargo-home/git/db
+            ~/.local/bin/tree-sitter
+          key: cargo-editor-${{ hashFiles('extensions/figcraft/Cargo.lock') }}
+      - name: Set up hosted runner
+        if: ${{ !github.event.repository.private }}
+        run: scripts/ci/setup-hosted.sh
       - run: scripts/ci/margin-editor.sh
+      - name: Save caches
+        if: ${{ !github.event.repository.private && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.CI_ROOT }}/cargo-home/registry/index
+            ${{ env.CI_ROOT }}/cargo-home/registry/cache
+            ${{ env.CI_ROOT }}/cargo-home/git/db
+            ~/.local/bin/tree-sitter
+          key: cargo-editor-${{ hashFiles('extensions/figcraft/Cargo.lock') }}
       - name: Trim caches
-        if: always()
+        if: ${{ always() && github.event.repository.private }}
         run: |
           . scripts/ci/env.sh ext-figcraft
           scripts/ci/trim-cache.sh "$CI_ROOT/target/ext-figcraft" 15
@@ -85,18 +146,48 @@ jobs:
   extension:
     needs: changes
     if: needs.changes.outputs.extensions != '[]'
-    runs-on: [self-hosted, macOS, ARM64, margin]
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","macOS","ARM64","margin"]') || 'macos-26' }}
+    env:
+      MARGIN_CI_NO_GUI: ${{ !github.event.repository.private && '1' || '' }}
+      CARGO_PROFILE_DEV_DEBUG: ${{ !github.event.repository.private && 'none' || '' }}
+      CARGO_PROFILE_TEST_DEBUG: ${{ !github.event.repository.private && 'none' || '' }}
     strategy:
       fail-fast: false
       matrix:
         name: ${{ fromJSON(needs.changes.outputs.extensions) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           clean: true
+      - name: Hosted runner paths
+        if: ${{ !github.event.repository.private }}
+        run: echo "CI_ROOT=$HOME/ci/margin" >> "$GITHUB_ENV"
+      - name: Restore caches
+        if: ${{ !github.event.repository.private }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.CI_ROOT }}/cargo-home/registry/index
+            ${{ env.CI_ROOT }}/cargo-home/registry/cache
+            ${{ env.CI_ROOT }}/cargo-home/git/db
+            ~/.local/bin/tree-sitter
+          key: cargo-ext-${{ matrix.name }}-${{ hashFiles(format('extensions/{0}/Cargo.lock', matrix.name)) }}
+      - name: Set up hosted runner
+        if: ${{ !github.event.repository.private }}
+        run: scripts/ci/setup-hosted.sh
       - run: scripts/ci/extension.sh "${{ matrix.name }}"
+      - name: Save caches
+        if: ${{ !github.event.repository.private && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.CI_ROOT }}/cargo-home/registry/index
+            ${{ env.CI_ROOT }}/cargo-home/registry/cache
+            ${{ env.CI_ROOT }}/cargo-home/git/db
+            ~/.local/bin/tree-sitter
+          key: cargo-ext-${{ matrix.name }}-${{ hashFiles(format('extensions/{0}/Cargo.lock', matrix.name)) }}
       - name: Trim caches
-        if: always()
+        if: ${{ always() && github.event.repository.private }}
         run: |
           . scripts/ci/env.sh "ext-${{ matrix.name }}"
           scripts/ci/trim-cache.sh "$CI_ROOT/target/ext-${{ matrix.name }}" 15
@@ -111,14 +202,14 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: windows-core
       - run: scripts/ci/windows-core.sh
       # The binaries for the Windows checks on the Windows VM (scripts/windows). The
       # capture build is the same job's build, so this uses no extra runner time.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         # Also when tests failed, as long as margin.exe was built. The job stays red.
         if: ${{ !cancelled() && hashFiles('target/debug/margin.exe') != '' }}
         with:
@@ -140,13 +231,13 @@ jobs:
       matrix:
         name: ${{ fromJSON(needs.changes.outputs.windows_extensions) }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: extensions/${{ matrix.name }}
           key: windows-extension-${{ matrix.name }}
       - run: scripts/ci/windows-extension.sh "${{ matrix.name }}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: extension-${{ matrix.name }}-windows-x64
           path: dist/catalog/${{ matrix.name }}-*-windows-x64.tar.gz
@@ -156,9 +247,9 @@ jobs:
   ci:
     needs: [changes, core, margin-editor, extension, windows-core, windows-extension]
     if: always()
-    runs-on: [self-hosted, macOS, ARM64, margin]
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","macOS","ARM64","margin"]') || 'macos-26' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           clean: true
       - name: Verdict
@@ -170,22 +261,28 @@ jobs:
     needs: ci
     # Without a status function GitHub adds success(), which is false when core, margin-editor or extension was skipped.
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.ci.result == 'success' }}
-    runs-on: [self-hosted, macOS, ARM64, margin]
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","macOS","ARM64","margin"]') || 'macos-26' }}
     permissions:
       contents: write
     concurrency:
       group: publish-extensions
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           clean: true
+      - name: Hosted runner paths
+        if: ${{ !github.event.repository.private }}
+        run: echo "CI_ROOT=$HOME/ci/margin" >> "$GITHUB_ENV"
+      - name: Set up hosted runner
+        if: ${{ !github.event.repository.private }}
+        run: scripts/ci/setup-hosted.sh
       - name: Publish new extension versions
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: scripts/ci/publish-extensions.sh
       - name: Trim caches
-        if: always()
+        if: ${{ always() && github.event.repository.private }}
         run: |
           for d in "$HOME"/ci/margin/target/ext-*; do
             [ -d "$d" ] && scripts/ci/trim-cache.sh "$d" 15

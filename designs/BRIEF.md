@@ -2,8 +2,7 @@
 
 Margin is a desktop editor for any file type. Each file type opens in an editor that comes from an extension (Markdown, code, docx, xlsx, pptx, PDF, images, diagrams). Every open file gets its own chat in the margin, with whatever coding agent the user picks (Claude Code, Codex, OpenCode, Gemini CLI, any ACP agent). The agent sees the file, the selection and the editor's state, and edits the file through one shared edit contract that every editor implements.
 
-Built in Rust with GPUI (the UI framework from Zed). Builds on the Band editor work in ~/Projects/band-extensions (band-editor trait, selection format).
-
+Built in Rust with GPUI (the UI framework from Zed). Builds on earlier work on an editor trait and a selection format for editors that run as separate processes.
 
 ## Screens to design
 

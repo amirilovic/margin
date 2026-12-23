@@ -510,6 +510,10 @@ mod tests {
     /// IOSurfaces for two documents and look them up on the other side in either order.
     #[test]
     fn surfaces_travel_over_the_rendezvous() -> Result<()> {
+        if std::env::var_os("MARGIN_CI_NO_GUI").is_some_and(|v| !v.is_empty()) {
+            eprintln!("skipped: MARGIN_CI_NO_GUI is set (it creates IOSurfaces and Mach ports)");
+            return Ok(());
+        }
         let server = RendezvousServer::shared()?;
         let mut inbox = SurfaceInbox::check_in(server.name())?;
         let port = server.wait_for(std::process::id() as i32, Duration::from_secs(2))?;

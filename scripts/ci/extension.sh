@@ -13,9 +13,9 @@ case $TYPE in
     # No --all: it would also format the vendored crates and margin-editor.
     (
       cd "extensions/$NAME"
-      buildslot -- cargo fmt --check
-      buildslot -- cargo clippy --locked --all-targets -- -D warnings
-      buildslot -- cargo test --locked
+      ci_run cargo fmt --check
+      ci_run cargo clippy --locked --all-targets -- -D warnings
+      ci_run cargo test --locked
     )
     ;;
   component)
@@ -25,20 +25,20 @@ case $TYPE in
     if [ -f "extensions/$NAME/Cargo.toml" ]; then
       (
         cd "extensions/$NAME"
-        buildslot -- cargo fmt --check
-        buildslot -- cargo clippy --locked --all-targets -- -D warnings
-        buildslot -- cargo test --locked
+        ci_run cargo fmt --check
+        ci_run cargo clippy --locked --all-targets -- -D warnings
+        ci_run cargo test --locked
       )
     fi
     if [ -x "extensions/$NAME/check.sh" ]; then
       # The grammars are built by package-extensions.sh below, which checks that they exist.
-      (cd "extensions/$NAME" && buildslot -- ./check.sh --no-grammars)
+      (cd "extensions/$NAME" && ci_run ./check.sh --no-grammars)
     fi
     ;;
   web)
     # A web extension has no build of its own. check.sh, if it has one, runs its checks.
     if [ -x "extensions/$NAME/check.sh" ]; then
-      (cd "extensions/$NAME" && buildslot -- ./check.sh --no-grammars)
+      (cd "extensions/$NAME" && ci_run ./check.sh --no-grammars)
     fi
     ;;
   *)
@@ -48,7 +48,7 @@ case $TYPE in
 esac
 CATALOG_DIR=$(mktemp -d)
 trap 'rm -rf "$CATALOG_DIR"' EXIT
-PROFILE=debug CATALOG_DIR=$CATALOG_DIR buildslot -- scripts/package-extensions.sh "$NAME"
+PROFILE=debug CATALOG_DIR=$CATALOG_DIR ci_run scripts/package-extensions.sh "$NAME"
 
 # The extension against the host, in the core's target folder (the jobs of one runner run one
 # after the other, so the folder is not shared by two builds at once).
@@ -56,7 +56,7 @@ case $TYPE in
   component | web)
     (
       . scripts/ci/env.sh core
-      MARGIN_EXTENSION_DIR="$ROOT/extensions/$NAME" buildslot -- cargo test --locked -p margin --test extension_contract
+      MARGIN_EXTENSION_DIR="$ROOT/extensions/$NAME" ci_run cargo test --locked -p margin --test extension_contract
     )
     ;;
 esac

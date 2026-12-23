@@ -19,6 +19,11 @@
 #                      without debug info, as the catalog ships it).
 #   CATALOG_DIR        output folder (default: dist/catalog).
 #
+# Every archive also carries a licenses/ folder: the root licences, THIRD-PARTY-NOTICES.md, the
+# full texts in the root licenses/ folder, and the licence and NOTICE files of each vendored crate
+# (licenses/vendor/<crate>/). Install reads the manifest and the files it names, so the extra
+# folder changes nothing there.
+#
 # Extensions not named keep their archive and catalog entry from an earlier run.
 set -euo pipefail
 shopt -s nullglob
@@ -70,6 +75,27 @@ else
 fi
 [ ${#names[@]} -gt 0 ] || die "no extensions in $ROOT/extensions"
 
+# add_licenses <package folder> <extension source folder>
+add_licenses() {
+  local src=$2 dest=$1/licenses crate file
+  mkdir -p "$dest"
+  for file in LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.md; do
+    [ -f "$ROOT/$file" ] || die "$ROOT/$file is missing"
+    cp "$ROOT/$file" "$dest/$file"
+  done
+  cp -R "$ROOT"/licenses/. "$dest/"
+  for crate in "$src"/vendor/*/; do
+    [ -d "$crate" ] || continue
+    mkdir -p "$dest/vendor/$(basename "$crate")"
+    for file in "$crate"LICENSE* "$crate"NOTICE* "$crate"COPYING*; do
+      if [ -f "$file" ]; then cp "$file" "$dest/vendor/$(basename "$crate")/"; fi
+    done
+    if [ -d "${crate}licenses" ]; then
+      cp -R "${crate}licenses" "$dest/vendor/$(basename "$crate")/licenses"
+    fi
+  done
+}
+
 mkdir -p "$OUT"
 INDEX=$OUT/index.json
 [ -f "$INDEX" ] || echo '{"catalogVersion":1,"extensions":[]}' > "$INDEX"
@@ -119,6 +145,7 @@ for name in "${names[@]}"; do
       bin=$(basename "$exe")
       bin=${bin%.exe}
       if [ $BUILD = 1 ]; then
+        # shellcheck disable=SC2086
         cargo build --manifest-path "$src/Cargo.toml" --target-dir "$TARGET" $PROFILE_FLAG --bin "$bin"
       fi
       built=$TARGET/$PROFILE_DIR/$bin
@@ -153,6 +180,8 @@ for name in "${names[@]}"; do
     done < <(jq -r '[.component.module // empty, (.component.modules // {} | .[].module), .web.entry // empty,
       (.contributes.languages // [] | .[] | (.grammar // empty), (.highlights // empty), (.injections // empty), (.locals // empty))] | .[]' "$manifest")
   fi
+
+  add_licenses "$pkg" "$src"
 
   archive=$id-$version-$platform.tar.gz
   # Older archives of this extension go; the catalog lists only the new one.

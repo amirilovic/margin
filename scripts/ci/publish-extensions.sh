@@ -9,7 +9,8 @@
 #   GITHUB_SHA          commit the release tag is created at (default: HEAD).
 #   PACKAGE             packager, called as `$PACKAGE <name>` with CATALOG_DIR set (default:
 #                       scripts/package-extensions.sh).
-#   BUILDSLOT           command prefix for the packager (default: "buildslot --"; empty in tests).
+#   BUILDSLOT           command prefix for the packager (default: "buildslot --" when buildslot is on PATH, else
+#                       empty; an empty value in the environment is kept, as the tests use it).
 #   PUBLISH_HTTP        replaces curl (used by the tests). Called as
 #                       `$PUBLISH_HTTP <method> <url> <out> <body-file|-> <content-type|-> <accept|->`,
 #                       it writes the response body to <out> and prints the HTTP status.
@@ -26,7 +27,11 @@ TAG=extensions
 REPO=${GITHUB_REPOSITORY:-amirilovic/margin}
 SHA=${GITHUB_SHA:-$(git rev-parse HEAD)}
 PACKAGE=${PACKAGE:-$ROOT/scripts/package-extensions.sh}
-BUILDSLOT=${BUILDSLOT-buildslot --}
+if command -v buildslot >/dev/null 2>&1; then
+  BUILDSLOT=${BUILDSLOT-buildslot --}
+else
+  BUILDSLOT=${BUILDSLOT-}
+fi
 API=https://api.github.com/repos/$REPO
 UPLOADS=https://uploads.github.com/repos/$REPO
 NOTES="Extension archives and the catalog Margin reads. Published by CI from main."

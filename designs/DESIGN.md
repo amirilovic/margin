@@ -2,7 +2,7 @@
 
 These designs are HTML mockups of the look. They are not GPUI components. The values below are what the Rust side should turn into a GPUI theme.
 
-The neutral colours come from the measured AppKit values in `~/Projects/band-extensions/extensions/macos-look/src/parts/10-tokens.css` (macOS 26.5, light and dark). Layout density follows Zed: a 13 px UI font, 28 px rows, hairline borders and no shadows inside the window.
+The neutral colours come from AppKit values measured on macOS 26.5, in light and dark. Layout density follows Zed: a 13 px UI font, 28 px rows, hairline borders and no shadows inside the window.
 
 ## Model
 

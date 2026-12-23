@@ -110,6 +110,7 @@ fn main() -> std::process::ExitCode {
     START.get_or_init(Instant::now);
     let _ = log::set_logger(&LOGGER);
     log::set_max_level(log::LevelFilter::Info);
+    margin::panic_log::install(&session::support_dir());
     // Started from Finder, Margin has launchd's short PATH and would find no agents. No other
     // thread runs yet, which setting the environment needs.
     if !shell_env::started_from_terminal() {

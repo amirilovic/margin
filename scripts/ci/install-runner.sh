@@ -2,13 +2,15 @@
 # Install the self-hosted GitHub Actions runner for this repo on this Mac. Safe to run again:
 # each step is skipped when it is already done.
 #
+# Usage: RUNNER_NAME=<name> scripts/ci/install-runner.sh
+#
 # The runner runs as a LaunchAgent in the logged-in user's GUI session, so tests that need
 # NSPasteboard or windows work. The user must be logged in on the console.
 set -euo pipefail
 
 REPO=${REPO:-amirilovic/margin}
 DIR=${RUNNER_DIR:-$HOME/actions-runner/margin}
-NAME=${RUNNER_NAME:-mac-runner}
+NAME=${RUNNER_NAME:?set RUNNER_NAME to the name this runner shows in GitHub}
 LABELS=${RUNNER_LABELS:-margin}
 
 mkdir -p "$DIR"
@@ -31,7 +33,8 @@ fi
 # The tree-sitter CLI that extensions/*/build.sh uses to build grammars to wasm. It needs cmake,
 # which is installed with Homebrew and not here.
 TS_VERSION=0.27.3
-if ! "$HOME/.local/bin/tree-sitter" --version 2>/dev/null | grep -q "tree-sitter $TS_VERSION"; then
+have=$("$HOME/.local/bin/tree-sitter" --version 2>/dev/null || true)
+if [[ $have != "tree-sitter $TS_VERSION"* ]]; then
   cargo install tree-sitter-cli --version "$TS_VERSION" --locked --root "$HOME/.local"
 fi
 
@@ -44,7 +47,8 @@ PATHS
 if ! ls "$HOME"/Library/LaunchAgents/actions.runner.*."$NAME".plist > /dev/null 2>&1; then
   ./svc.sh install
 fi
-if ! ./svc.sh status 2>&1 | grep -q "Started:"; then
+status=$(./svc.sh status 2>&1 || true)
+if [[ $status != *"Started:"* ]]; then
   ./svc.sh start
 fi
 ./svc.sh status

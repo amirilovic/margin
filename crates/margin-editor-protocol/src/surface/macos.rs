@@ -71,6 +71,10 @@ mod tests {
 
     #[test]
     fn creates_a_bgra_surface_of_the_size() -> Result<()> {
+        if std::env::var_os("MARGIN_CI_NO_GUI").is_some_and(|v| !v.is_empty()) {
+            eprintln!("skipped: MARGIN_CI_NO_GUI is set (it creates an IOSurface)");
+            return Ok(());
+        }
         let surface = bgra_surface(64, 32)?;
         assert_eq!((surface.width(), surface.height()), (64, 32));
         assert_eq!(surface.pixel_format(), PIXEL_FORMAT_BGRA);

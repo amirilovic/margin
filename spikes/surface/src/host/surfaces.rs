@@ -122,6 +122,10 @@ mod tests {
 
     #[test]
     fn creates_bgra_pixel_buffer() -> Result<()> {
+        if std::env::var_os("MARGIN_CI_NO_GUI").is_some_and(|v| !v.is_empty()) {
+            eprintln!("skipped: MARGIN_CI_NO_GUI is set (it creates an IOSurface)");
+            return Ok(());
+        }
         let surface = SharedSurface::new(7, 64, 32, 2.0)?;
         assert_eq!(CVPixelBufferGetWidth(&surface.pixel_buffer), 64);
         assert_eq!(CVPixelBufferGetHeight(&surface.pixel_buffer), 32);
