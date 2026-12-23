@@ -2103,9 +2103,13 @@ fn an_untitled_tab_has_a_chat_that_follows_it_on_the_first_save(cx: &mut TestApp
     send(&chat, "where are you", cx);
     wait_idle(&chat, cx);
     let folder = canonical(f.dir.path());
+    // The agent is given the path without Windows' verbatim `\\?\` prefix.
+    let folder = folder.display().to_string();
+    let folder = folder.strip_prefix(r"\\?\").unwrap_or(&folder);
     assert!(
-        agent_text(&chat, cx).contains(&format!("Working in {}.", folder.display())),
-        "{}",
-        agent_text(&chat, cx)
+        agent_text(&chat, cx).contains(&format!("Working in {folder}.")),
+        "{}\n{:?}",
+        agent_text(&chat, cx),
+        chat.read_with(cx, |chat, _| format!("{:?}", chat.items()))
     );
 }
