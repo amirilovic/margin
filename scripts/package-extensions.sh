@@ -2,9 +2,9 @@
 # Packs every extension in extensions/* into dist/catalog, plus the catalog index.json that lists
 # them (designs/PROTOCOL.md, "Catalog"; designs/EXTENSIONS.md, "Catalog entry").
 #
-# A surface extension (no "type" in its manifest) is one <id>-<version>-macos-arm64.tar.gz with
-# its manifest, tools.json, the templates its `create` entries name and the executable for this
-# Mac. A component or web extension is one <id>-<version>-any.tar.gz with its manifest and every
+# A surface extension (no "type" in its manifest) is one <id>-<version>-<platform>.tar.gz, where the
+# platform is macos-arm64 (on a Mac) or windows-x64 (in Git Bash on Windows), with its manifest,
+# tools.json, the templates its `create` entries name and the executable for this system. A component or web extension is one <id>-<version>-any.tar.gz with its manifest and every
 # file it ships, the same on every platform. If it has a build.sh, that runs first (it builds
 # the .wasm files, which are never committed).
 #
@@ -28,7 +28,11 @@ PROFILE=${PROFILE:-release}
 # What ships needs no debug info, and it would only grow the build folder.
 export CARGO_PROFILE_RELEASE_DEBUG=${CARGO_PROFILE_RELEASE_DEBUG:-0}
 OUT=${CATALOG_DIR:-$ROOT/dist/catalog}
-PLATFORM=macos-arm64
+case "$(uname -s)" in
+  Darwin) PLATFORM=macos-arm64 ;;
+  MINGW* | MSYS*) PLATFORM=windows-x64 ;;
+  *) PLATFORM=unsupported ;;
+esac
 BUILD=1
 if [ "${1:-}" = --no-build ]; then
   BUILD=0
@@ -39,7 +43,11 @@ die() {
   echo "package-extensions: $*" >&2
   exit 1
 }
-[ "$(uname -m)" = arm64 ] || die "this Mac is not $PLATFORM"
+case $PLATFORM in
+  macos-arm64) [ "$(uname -m)" = arm64 ] || die "this Mac is not $PLATFORM" ;;
+  windows-x64) ;;
+  *) die "this system has no extension platform" ;;
+esac
 command -v jq >/dev/null || die "needs jq"
 
 case $PROFILE in
@@ -105,17 +113,21 @@ for name in "${names[@]}"; do
       [ -n "$exe" ] || continue
       exes=$((exes + 1))
       bin=$(basename "$exe")
+      bin=${bin%.exe}
       if [ $BUILD = 1 ]; then
         cargo build --manifest-path "$src/Cargo.toml" --target-dir "$TARGET" $PROFILE_FLAG --bin "$bin"
       fi
       built=$TARGET/$PROFILE_DIR/$bin
+      if [ $PLATFORM = windows-x64 ]; then built=$built.exe; fi
       [ -x "$built" ] || die "$built is not built"
       mkdir -p "$pkg/$(dirname "$exe")"
       cp "$built" "$pkg/$exe"
       # Symbols and debug info are a large part of the size. Stripping breaks the linker's ad-hoc
       # signature, so sign again: Apple silicon runs no unsigned code.
-      strip -S -x "$pkg/$exe"
-      codesign --force --sign - "$pkg/$exe" 2>/dev/null
+      if [ $PLATFORM = macos-arm64 ]; then
+        strip -S -x "$pkg/$exe"
+        codesign --force --sign - "$pkg/$exe" 2>/dev/null
+      fi
     done < <(jq -r --arg p "$PLATFORM" '[.contributes.fileEditors[].executable[$p] // empty] | unique | .[]' "$manifest")
     [ $exes -gt 0 ] || die "$id has no $PLATFORM executable"
 
@@ -144,8 +156,12 @@ for name in "${names[@]}"; do
     rm -f -- "$old"
   done
   COPYFILE_DISABLE=1 tar -czf "$OUT/$archive" -C "$pkg" .
-  sha=$(shasum -a 256 "$OUT/$archive" | cut -d' ' -f1)
-  size=$(stat -f%z "$OUT/$archive")
+  if command -v sha256sum >/dev/null; then
+    sha=$(sha256sum "$OUT/$archive" | cut -d' ' -f1)
+  else
+    sha=$(shasum -a 256 "$OUT/$archive" | cut -d' ' -f1)
+  fi
+  size=$(wc -c < "$OUT/$archive" | tr -d ' ')
   echo "   $archive  $size bytes  sha256 $sha"
 
   entry=$(jq --arg url "$archive" --arg sha "$sha" --argjson size "$size" --arg p "$platform" '{
@@ -158,7 +174,9 @@ for name in "${names[@]}"; do
       create: [.contributes.fileEditors[].create // [] | .[] | {label, extension}],
       platforms: {($p): {url: $url, sha256: $sha, size: $size}}
     }' "$manifest")
-  jq --argjson e "$entry" '.extensions = ([.extensions[] | select(.id != $e.id)] + [$e] | sort_by(.id))' \
+  # An entry of the same id and version from another platform keeps its platforms.
+  jq --argjson e "$entry" '(.extensions | map(select(.id == $e.id and .version == $e.version)) | first // {}) as $old
+    | .extensions = ([.extensions[] | select(.id != $e.id)] + [$e | .platforms = (($old.platforms // {}) + .platforms)] | sort_by(.id))' \
     "$INDEX" > "$INDEX.tmp"
   mv "$INDEX.tmp" "$INDEX"
 done
