@@ -12,9 +12,9 @@ use futures::channel::oneshot;
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, ExternalPaths, FocusHandle,
     Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, PathPromptOptions, Point, PromptLevel, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, actions, div,
-    prelude::FluentBuilder, px,
+    MouseMoveEvent, ParentElement, PathPromptOptions, Pixels, Point, PromptLevel, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window,
+    actions, div, linear_color_stop, linear_gradient, prelude::FluentBuilder, px,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 
@@ -43,6 +43,16 @@ mod start;
 mod untitled;
 pub use new_file::{NewFileType, new_file_types};
 pub use untitled::with_type_extension;
+
+/// Width of the fade at an edge of the tabs row that hides tabs.
+const TAB_FADE_WIDTH: Pixels = px(24.);
+
+/// Which edges of the tabs row fade, as (left, right), from the scroll offset (zero or negative
+/// once scrolled) and the largest scroll distance. A row that fits has no fade.
+fn edge_fades(offset_x: Pixels, max_x: Pixels) -> (bool, bool) {
+    let scrolled = -offset_x;
+    (scrolled > px(0.5), max_x - scrolled > px(0.5))
+}
 
 actions!(
     margin,
@@ -250,6 +260,8 @@ pub struct MarginWindow {
     chat_width: f32,
     resizing_chat: bool,
     moving_window: bool,
+    /// Scroll state of the tabs row, which also scrolls the active tab into view.
+    tabs_scroll: ScrollHandle,
     /// Presentation mode: the tab whose editor presents, whether Margin put the window into full
     /// screen for it (and so takes it out again), and whether the window has been seen full
     /// screen since.
@@ -261,7 +273,7 @@ pub struct MarginWindow {
     new_file_focus: FocusHandle,
     /// Where the press that last closed the "+" menu from outside it was, so the same press on
     /// the "+" button does not open it again.
-    new_file_closed_at: Option<Point<gpui::Pixels>>,
+    new_file_closed_at: Option<Point<Pixels>>,
     /// The window frame's system-specific parts: the app menu button on Windows.
     chrome: crate::chrome::Chrome,
     watcher: FileWatcher,
@@ -318,6 +330,7 @@ impl MarginWindow {
                 .clamp(CHAT_MIN, CHAT_MAX),
             resizing_chat: false,
             moving_window: false,
+            tabs_scroll: ScrollHandle::new(),
             presenting: None,
             present_screen: PresentScreen::default(),
             focus: cx.focus_handle(),
@@ -896,6 +909,8 @@ impl MarginWindow {
             self.end_presenting(presenting, window, cx);
         }
         self.active = Some(ix);
+        self.tabs_scroll.scroll_to_item(ix);
+        cx.notify();
         // Extension editors draw only while their tab shows, and a preview in another tab
         // pauses.
         for (i, tab) in self.tabs.iter().enumerate() {
@@ -2003,16 +2018,31 @@ impl MarginWindow {
                 .children(self.chrome.trailing(window, &t))
                 .into_any_element();
         }
-        let mut tabs: Vec<AnyElement> = (0..self.tabs.len())
+        let tabs: Vec<AnyElement> = (0..self.tabs.len())
             .map(|ix| self.render_tab(ix, &t, cx).into_any_element())
             .collect();
-        // The "+" sits right after the last tab.
-        tabs.push(self.render_new_file_button(&t, window, cx));
+        // The "+" sits right after the last tab and stays in view when the tabs scroll.
+        let new_file = self.render_new_file_button(&t, window, cx);
+        let (fade_left, fade_right) =
+            edge_fades(self.tabs_scroll.offset().x, self.tabs_scroll.max_offset().x);
+        let fade = |left: bool| {
+            let (from, to) = (t.bg_titlebar, t.bg_titlebar.opacity(0.));
+            let (start, end) = if left { (from, to) } else { (to, from) };
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .w(TAB_FADE_WIDTH)
+                .when(left, |this| this.left_0())
+                .when(!left, |this| this.right_0())
+                .bg(linear_gradient(
+                    90.,
+                    linear_color_stop(start, 0.),
+                    linear_color_stop(end, 1.),
+                ))
+        };
         let filler = self
-            .window_drag_area(
-                div().id("titlebar-fill").flex_1().h_full().min_w(px(40.)),
-                cx,
-            )
+            .window_drag_area(div().id("titlebar-fill").flex_1().h_full(), cx)
             .drag_over::<DraggedTab>(|style, _, _, _| style)
             .on_drop(cx.listener(|this, dragged: &DraggedTab, _, cx| {
                 let end = this.tabs.len();
@@ -2076,18 +2106,32 @@ impl MarginWindow {
         bar.child(lights)
             .child(
                 div()
-                    .id("tabs")
-                    .flex_1()
+                    .relative()
+                    .flex_shrink(1.)
                     .min_w_0()
                     .h_full()
                     .flex()
                     .flex_row()
-                    .overflow_x_scroll()
-                    .border_l_1()
-                    .border_color(t.border)
-                    .children(tabs)
-                    .child(filler),
+                    .child(
+                        div()
+                            .id("tabs")
+                            .flex_shrink(1.)
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.))
+                            .overflow_x_scroll()
+                            .track_scroll(&self.tabs_scroll)
+                            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+                            .children(tabs),
+                    )
+                    .when(fade_left, |this| this.child(fade(true)))
+                    .when(fade_right, |this| this.child(fade(false))),
             )
+            .child(new_file)
+            .child(filler)
             .child(
                 div()
                     .flex_none()
@@ -2259,8 +2303,8 @@ impl MarginWindow {
         let fill = t.fill;
         let close = div()
             .id(("close", id.0))
-            .ml(px(4.))
             .size(px(16.))
+            .flex_none()
             .flex()
             .items_center()
             .justify_center()
@@ -2270,7 +2314,15 @@ impl MarginWindow {
             .when(dirty, |this| {
                 this.child(div().size(px(7.)).rounded_full().bg(t.text_2))
             })
-            .when(!dirty, |this| this.child("✕"))
+            .when(!dirty, |this| {
+                // The slot is always reserved, so a tab keeps its width under the pointer.
+                this.child(
+                    div()
+                        .when(!is_active, |this| this.invisible())
+                        .group_hover("tab", |style| style.visible())
+                        .child("✕"),
+                )
+            })
             .hover(move |style| style.bg(fill).text_color(hover_text))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -2293,35 +2345,39 @@ impl MarginWindow {
             .tooltip(move |window, cx| {
                 gpui_component::tooltip::Tooltip::new(full_path.clone()).build(window, cx)
             })
+            .group("tab")
             .relative()
-            .h_full()
-            .flex_none()
+            .h(px(26.))
+            .rounded(px(6.))
             .flex()
             .flex_row()
             .items_center()
             .gap(px(7.))
-            .pl(px(14.))
-            .pr(px(10.))
-            .border_r_1()
-            .border_color(t.border)
+            .pl(px(8.))
+            .pr(px(6.))
             .text_size(px(12.5))
             .text_color(if is_active { t.text } else { t.text_2 })
             .when(is_active, |this| {
-                this.bg(t.bg_editor).child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(2.))
-                        .bg(t.accent),
-                )
+                this.bg(t.fill_strong)
+                    .font_weight(FontWeight::MEDIUM)
+                    .flex_none()
             })
-            .when(!is_active, |this| this.hover(move |style| style.bg(fill)))
+            .when(!is_active, |this| {
+                this.hover(move |style| style.bg(fill))
+                    .flex_shrink(1.)
+                    .min_w(px(120.))
+            })
             .child(badge(b.letter, b.color))
             .child(match rename_field {
                 Some(field) => field,
-                None => name.into_any_element(),
+                None => div()
+                    .max_w(px(200.))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis_middle()
+                    .child(name)
+                    .into_any_element(),
             })
             .child(close)
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -2329,7 +2385,7 @@ impl MarginWindow {
                     this.activate(ix, window, cx);
                 }
             }))
-            .on_drag(dragged, |dragged, _offset: Point<gpui::Pixels>, _, cx| {
+            .on_drag(dragged, |dragged, _offset: Point<Pixels>, _, cx| {
                 cx.new(|_| dragged.clone())
             })
             .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(fill))
@@ -2961,6 +3017,7 @@ mod tests {
     mod rename;
     mod settings_extensions;
     mod start_screen;
+    mod tabs;
 
     struct Fixture {
         dir: tempfile::TempDir,
