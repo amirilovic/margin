@@ -899,7 +899,7 @@ impl Render for ChatPanel {
             if !self.follow && self.at_end() {
                 self.follow = true;
             }
-            let hover = t.fill;
+            let hover = jump_to_end_hover_bg(&t);
             div()
                 .relative()
                 .flex_1()
@@ -1135,6 +1135,12 @@ fn status_text(text: &'static str, color: gpui::Hsla) -> AnyElement {
         .into_any_element()
 }
 
+/// GPUI's hover style replaces the background, and `fill` is a translucent tint,
+/// so draw the tint over the solid background to keep the button opaque.
+fn jump_to_end_hover_bg(t: &Tokens) -> gpui::Hsla {
+    t.bg_elevated.blend(t.fill)
+}
+
 pub fn primary_button(
     id: impl Into<gpui::ElementId>,
     label: impl Into<gpui::SharedString>,
@@ -1161,6 +1167,15 @@ pub fn primary_button(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jump_to_end_hover_is_opaque_and_differs_from_rest() {
+        for t in [Tokens::light(), Tokens::dark()] {
+            let c = jump_to_end_hover_bg(&t);
+            assert!((gpui::Rgba::from(c).a - 1.0).abs() < 1e-6);
+            assert_ne!(c, t.bg_elevated);
+        }
+    }
 
     #[test]
     fn tool_titles_drop_the_mcp_prefix() {
