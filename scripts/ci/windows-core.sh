@@ -15,3 +15,5 @@ cargo clippy --locked --workspace "${SKIP[@]}" --all-targets -- -D warnings
 cargo test --locked --workspace "${SKIP[@]}"
 # With capture: the build the Windows VM checks run (it adds the screenshot hook).
 cargo build --locked -p margin --bin margin --features capture
+# The fake agent for the VM's agent check.
+cargo build --locked -p margin-agent-cli --bin margin-fake-agent

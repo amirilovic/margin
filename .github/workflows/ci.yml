@@ -122,6 +122,7 @@ jobs:
           path: |
             target/debug/margin.exe
             target/debug/margin.pdb
+            target/debug/margin-fake-agent.exe
           if-no-files-found: error
           retention-days: 14
 
