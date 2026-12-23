@@ -505,6 +505,8 @@ mod steering {
         assert_eq!(steered_events, 1);
         let shown: Vec<(String, String)> = chat
             .transcript()
+            .current()
+            .unwrap()
             .items
             .iter()
             .filter_map(|item| match item {

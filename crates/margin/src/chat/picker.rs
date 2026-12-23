@@ -152,6 +152,18 @@ impl ChatPanel {
         }
     }
 
+    /// Highlights the model `model`, for tests.
+    #[cfg(test)]
+    pub fn pick_model(&mut self, model: &str, cx: &mut Context<Self>) {
+        let items = self.picker_items(cx);
+        if let Some(ix) = items
+            .iter()
+            .position(|i| matches!(i, PickerItem::Model { id, .. } if id == model))
+        {
+            self.highlight(ix, cx);
+        }
+    }
+
     /// Types into the model filter, for tests and keys.
     pub fn set_picker_filter(&mut self, filter: &str, cx: &mut Context<Self>) {
         let Some(picker) = &mut self.picker else {
@@ -186,7 +198,7 @@ impl ChatPanel {
 
     fn choose(&mut self, item: Option<PickerItem>, window: &mut Window, cx: &mut Context<Self>) {
         match item {
-            Some(PickerItem::Agent { id, name }) => self.switch_agent(id, name, cx),
+            Some(PickerItem::Agent { id, .. }) => self.switch_agent(id, cx),
             Some(PickerItem::Model { id, .. }) => self.choose_model(id),
             Some(PickerItem::Settings) => {
                 self.close_picker(window, cx);
@@ -198,31 +210,19 @@ impl ChatPanel {
         self.close_picker(window, cx);
     }
 
-    /// Hands the chat to `agent`, as the menu does. A running turn keeps its agent.
-    fn switch_agent(&mut self, agent: String, name: String, cx: &mut Context<Self>) {
+    /// Shows `agent`'s chat of this file, as the menu does. A running turn keeps its agent.
+    fn switch_agent(&mut self, agent: String, cx: &mut Context<Self>) {
         if self.agent.as_deref() == Some(agent.as_str()) || self.running {
             return;
         }
-        // The line marks a switch mid-chat; a chat with no message yet keeps its empty state.
-        let mark = self
-            .items
-            .iter()
-            .any(|i| matches!(i, super::ChatItem::User { .. }));
         if let Some(commands) = &self.commands {
             let _ = commands.send(Command::SwitchAgent {
                 agent: agent.clone(),
-                name: name.clone(),
-                mark,
             });
         }
-        if mark {
-            self.items.push(super::ChatItem::Switched {
-                text: super::switched_text(&name),
-            });
-        }
-        self.models = AgentHub::global(cx).and_then(|h| h.models_for(&agent).cloned());
-        self.agent = Some(agent);
+        self.agent = Some(agent.clone());
         self.canceller = None;
+        self.show_agent_chat(&agent, None, cx);
         // An image chip already in the composer learns whether the new agent takes it.
         self.learn_image_support(cx);
     }

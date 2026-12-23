@@ -541,6 +541,20 @@ impl MarginWindow {
         self.tabs.get(ix).is_some_and(|tab| tab.is_dirty(cx))
     }
 
+    /// Moves the tab at `ix` to `path` the way a file saved under another name moves, so tests
+    /// can check where its chats go.
+    #[cfg(test)]
+    pub(crate) fn move_tab_file_at(
+        &mut self,
+        ix: usize,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.tabs[ix].id;
+        self.move_tab_file(id, path, window, cx);
+    }
+
     fn tab_for_path(&self, path: &Path) -> Option<usize> {
         self.tabs.iter().position(|tab| {
             tab.path
