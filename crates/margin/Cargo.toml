@@ -64,7 +64,9 @@ objc2-web-kit = { version = "0.3", default-features = false, features = ["std", 
 block2 = "0.6"
 
 [target.'cfg(windows)'.dependencies]
+gpui_platform_windows.workspace = true
 windows = { workspace = true, features = [
+    "Win32_UI_HiDpi",
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",

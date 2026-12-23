@@ -13,6 +13,7 @@ publish = false
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit"] }
 gpui_platform_macos = "=0.3.0"
+gpui_platform_windows = "=0.3.0"
 gpui-component = "1.1.0"
 agent-client-protocol = "5.9.0"
 rmcp = "3.16.0"
@@ -44,3 +45,4 @@ panic = "deny"
 [patch.crates-io]
 gpui_platform_apple = { path = "vendor/gpui_platform_apple" }
 gpui_platform_macos = { path = "vendor/gpui_platform_macos" }
+gpui_platform_windows = { path = "vendor/gpui_platform_windows" }

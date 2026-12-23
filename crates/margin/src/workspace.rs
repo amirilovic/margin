@@ -243,6 +243,8 @@ pub struct MarginWindow {
     /// Where the press that last closed the "+" menu from outside it was, so the same press on
     /// the "+" button does not open it again.
     new_file_closed_at: Option<Point<gpui::Pixels>>,
+    /// The window frame's system-specific parts: the app menu button on Windows.
+    chrome: crate::chrome::Chrome,
     watcher: FileWatcher,
     support_dir: PathBuf,
     /// Set while restoring, so the half-built session is not written.
@@ -297,6 +299,7 @@ impl MarginWindow {
             new_file_menu: None,
             new_file_focus: cx.focus_handle(),
             new_file_closed_at: None,
+            chrome: crate::chrome::Chrome::new(cx),
             watcher,
             support_dir,
             restoring: true,
@@ -1831,6 +1834,7 @@ impl MarginWindow {
         let state = self.menu_state(window, cx);
         if self.menu_state.as_ref() != Some(&state) {
             cx.set_menus(crate::menus::app_menus(&state));
+            self.chrome.sync_menus(&state, cx);
             self.menu_state = Some(state);
         }
     }
@@ -1874,12 +1878,12 @@ impl MarginWindow {
             .bg(t.bg_titlebar)
             .border_b_1()
             .border_color(t.border);
-        // Room for the traffic lights, which also moves the window. AppKit draws them at the
-        // same size at any zoom, so the room is 84 points, not 84 pixels.
+        // Room for the traffic lights (macOS) or the menu button (Windows).
         let zoom = crate::zoom::Zoom::percent(cx) as f32 / 100.0;
-        let lights_width = px(84. / zoom);
-        let lights =
-            self.window_drag_area(div().id("lights").w(lights_width).h_full().flex_none(), cx);
+        let lights_width = self.chrome.leading_width(zoom);
+        let lights = self
+            .window_drag_area(div().id("lights").w(lights_width).h_full().flex_none(), cx)
+            .children(self.chrome.leading());
         if !has_tabs {
             let title = self.window_drag_area(
                 div()
@@ -1909,6 +1913,7 @@ impl MarginWindow {
                         .justify_end()
                         .children(self.render_zoom_indicator(&t, cx)),
                 )
+                .children(self.chrome.trailing(window, &t))
                 .into_any_element();
         }
         let mut tabs: Vec<AnyElement> = (0..self.tabs.len())
@@ -2009,6 +2014,7 @@ impl MarginWindow {
                     .child(history_button)
                     .child(chat_button),
             )
+            .children(self.chrome.trailing(window, &t))
             .into_any_element()
     }
 
@@ -2120,7 +2126,8 @@ impl MarginWindow {
         element: gpui::Stateful<Div>,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
-        element
+        self.chrome
+            .drag_area(element)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, _| {
@@ -2602,6 +2609,17 @@ impl Render for MarginWindow {
             .when(zoom != 100, |this| {
                 this.on_action(|_: &menus::ActualSize, _, cx| crate::zoom::Zoom::set(100, cx))
             })
+            .on_action(cx.listener(|this, _: &menus::OpenAppMenu, window, cx| {
+                this.chrome.toggle_menu(window, cx)
+            }))
+            .on_modifiers_changed(cx.listener(
+                |this, event: &gpui::ModifiersChangedEvent, window, cx| {
+                    this.chrome.modifiers_changed(event, window, cx)
+                },
+            ))
+            .capture_key_down(
+                cx.listener(|this, _: &gpui::KeyDownEvent, _, _| this.chrome.other_input()),
+            )
             .on_action(cx.listener(|_, _: &menus::Minimize, window, _| window.minimize_window()))
             .on_action(cx.listener(|_, _: &menus::Zoom, window, _| window.zoom_window()))
             .on_action(

@@ -43,6 +43,7 @@ actions!(
         ShowPreviousTab,
         BringAllToFront,
         OpenHelp,
+        OpenAppMenu,
     ]
 );
 
@@ -76,6 +77,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         // Margin's own, window-wide.
         crate::keys::binding(cx, "secondary-,", OpenSettings, None),
+        crate::keys::binding(cx, "f10", OpenAppMenu, None),
         crate::keys::binding(cx, "alt-secondary-b", ToggleChat, None),
         crate::keys::binding(cx, "cmd-h", HideMargin, None),
         crate::keys::binding(cx, "alt-cmd-h", HideOthers, None),
