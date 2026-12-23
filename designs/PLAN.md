@@ -836,3 +836,22 @@ Acceptance scenarios:
 - Given a file dragged onto the editor area of a tab whose extension takes no drops, then Margin opens it in a new tab as today.
 
 Evidence: real window captures of the panel as a sheet for PdfCraft and WordCraft (offscreen captures cannot show system panels; use `screencapture -l` with the window id of a Margin you started, and say how), protocol unit tests for the request and answer, a test that a second pick is cancelled, and a fake-extension test in the host for both kinds of panel answered by a test stub.
+
+---
+
+## T23 Windows version (step 6)
+
+Goal: Margin builds and runs on Windows 11 x64 with the same features. The Mac app keeps passing its gates and speed limits.
+
+What was built:
+
+- Per-system modules (`mod.rs`, `macos.rs`, `windows.rs`) for chrome, IPC, shell environment, theme, local time, extension layout, extension process and surfaces, media preview, screenshots and the web view. Shared code has no `cfg` blocks.
+- Single instance and the MCP server use a named pipe with an owner-only security descriptor.
+- The Windows frame has no system title bar. Margin draws the menu button, tabs and caption buttons. The menu button opens the same menus as the Mac menu bar, built from `menus::app_menus`. Zoom is Ctrl+= and Ctrl+-.
+- HTML editing and extensions use WebView2 through `wry`, on `http://<scheme>.<host>/` addresses because WebView2 serves custom schemes that way.
+- Media preview uses Media Foundation and WIC. Formats Windows does not decode (for example HEIC and AVIF) do not open.
+- Surface extensions share BGRA D3D11 textures with the host through NT handles (`designs/PROTOCOL.md`, "Native transport"). The child draws with wgpu on Direct3D 12.
+- Three vendored crates carry Windows-only patches, each with a `PATCHES.md`: `gpui_platform_windows` (window zoom), `gpui` (a shared surface element) and `gpui_renderer_d3d11` (drawing shared surfaces).
+- CI runs `windows-core` and `windows-extension` on hosted runners for pull requests. `scripts/windows/` runs the runtime checks on a Windows VM.
+
+Not tried: a real GPU, high-DPI and several monitors, input methods, screen readers.
