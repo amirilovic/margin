@@ -132,7 +132,7 @@ impl MarginWindow {
 
     /// Opens the tab's file again in the same place, with the editor it gets now, and a new
     /// chat for it. The tab that was active stays active.
-    fn reopen_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn reopen_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.tabs.get(ix).and_then(|t| t.path.clone()) else {
             return;
         };

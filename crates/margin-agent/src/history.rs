@@ -288,7 +288,17 @@ impl History {
 /// Moves the history of `from` to `to`, for a file that moved, so undo and the history popover
 /// follow it. A history already kept for `to` is replaced. Both paths are made canonical first.
 pub fn move_history(data: &DataDir, from: &Path, to: &Path) -> anyhow::Result<()> {
-    let (from, to) = (crate::policy::canonical(from), crate::policy::canonical(to));
+    move_history_keys(
+        data,
+        &crate::policy::canonical(from),
+        &crate::policy::canonical(to),
+    )
+}
+
+/// [`move_history`] for keys that are already canonical. It never canonicalises, so a rename
+/// that only changes case keeps both keys apart.
+pub(crate) fn move_history_keys(data: &DataDir, from: &Path, to: &Path) -> anyhow::Result<()> {
+    let (from, to) = (from.to_path_buf(), to.to_path_buf());
     let old = data.history_dir().join(path_key(&from));
     if !old.exists() || from == to {
         return Ok(());

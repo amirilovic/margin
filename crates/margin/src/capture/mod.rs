@@ -26,6 +26,8 @@
 //! - `scrollcpu:<label>,<n>,<dy>` scrolls the Markdown view `n` times by `dy` points at window
 //!   point 700, 450, drawing a frame after each and timing that draw (layout, paint, no GPU
 //!   wait). It appends `{label, n, p50_ms, p95_ms, max_ms}` to `MARGIN_MEM_OUT`.
+//! - `renamefield` opens the name field in the active tab, as Rename… in its menu does, and
+//!   `rename:<name>` renames the active tab's file to `<name>`.
 //! - `settings:<appearance|chat|extensions>` opens Settings at that section; `closesettings`
 //!   closes it.
 //! - Settings › Extensions: `extinstall:<id>` presses Install or Update in its row,
@@ -349,6 +351,17 @@ async fn run(
                         editor.update(cx, |editor, cx| editor.set_markdown_mode(mode, window, cx));
                     }
                 })?;
+            }
+            "rename" | "renamefield" => {
+                // `renamefield` opens the name field in the active tab; `rename:<name>` types
+                // `<name>` into it and presses Return.
+                let name = (verb == "rename").then(|| arg.to_string());
+                let view = view.clone();
+                cx.update_window(window, move |_, window, cx| {
+                    view.update(cx, |this, cx| {
+                        this.capture_rename(name.as_deref(), window, cx)
+                    })
+                })??;
             }
             "settings" | "closesettings" => {
                 let section = match arg {
