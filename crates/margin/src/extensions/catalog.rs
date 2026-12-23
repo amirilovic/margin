@@ -183,11 +183,13 @@ pub fn default_url() -> String {
 /// `path` as a `file://` URL. Characters a URL path can't hold are percent-encoded.
 pub fn file_url(path: &Path) -> String {
     let mut url = String::from("file://");
-    for byte in path.to_string_lossy().bytes() {
+    for byte in super::layout::url_path(path).bytes() {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
                 url.push(byte as char)
             }
+            // The drive letter's colon in `/C:/Users`.
+            b':' if cfg!(windows) => url.push(':'),
             other => url.push_str(&format!("%{other:02X}")),
         }
     }
@@ -215,7 +217,9 @@ fn file_path(url: &str) -> Option<PathBuf> {
         out.push(bytes[i]);
         i += 1;
     }
-    Some(PathBuf::from(String::from_utf8(out).ok()?))
+    Some(super::layout::path_from_url_path(
+        &String::from_utf8(out).ok()?,
+    ))
 }
 
 /// The bytes at `url`.

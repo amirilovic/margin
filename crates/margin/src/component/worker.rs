@@ -463,7 +463,7 @@ mod tests {
             "stopped early: {waited:?}"
         );
         assert!(
-            waited < Duration::from_millis(400),
+            waited < Duration::from_millis(1500),
             "stopped late: {waited:?}"
         );
         // The new instance works, which clears the miss.

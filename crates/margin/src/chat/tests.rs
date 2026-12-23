@@ -28,7 +28,7 @@ fn find_bin(name: &str) -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     std::iter::once(own.as_path())
         .chain(exe.ancestors())
-        .map(|dir| dir.join(name))
+        .map(|dir| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
         .find(|candidate| candidate.is_file())
 }
 

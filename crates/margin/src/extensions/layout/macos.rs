@@ -23,3 +23,13 @@ pub fn curl() -> PathBuf {
 pub fn tar() -> PathBuf {
     PathBuf::from("/usr/bin/tar")
 }
+
+/// The path part of the `file://` URL of `path`.
+pub fn url_path(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+/// The path a `file://` URL's path part names.
+pub fn path_from_url_path(url_path: &str) -> PathBuf {
+    PathBuf::from(url_path)
+}
