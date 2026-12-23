@@ -55,6 +55,36 @@ pub struct FieldColors {
     pub find: Hsla,
 }
 
+/// `runs` made to cover exactly `text`, each run ending on a character boundary. The spans of a
+/// field can lag behind its text for a moment after a change the view could not follow; drawing
+/// them must not panic while the parser's answer is on its way.
+fn fit_runs(runs: Vec<TextRun>, text: &str) -> Vec<TextRun> {
+    let mut out: Vec<TextRun> = Vec::with_capacity(runs.len());
+    let mut at = 0;
+    for mut run in runs {
+        let mut end = (at + run.len).min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        run.len = end - at;
+        at = end;
+        if run.len > 0 {
+            out.push(run);
+        }
+    }
+    if at < text.len() {
+        if let Some(last) = out.last_mut() {
+            last.len += text.len() - at;
+        } else {
+            out.push(TextRun {
+                len: text.len(),
+                ..TextRun::default()
+            });
+        }
+    }
+    out
+}
+
 pub struct FieldText {
     spot: Spot,
     text: StyledText,
@@ -81,6 +111,7 @@ impl FieldText {
         registry: Rc<RefCell<Vec<Painted>>>,
     ) -> Self {
         let len = text.len();
+        let runs = fit_runs(runs, &text);
         Self {
             spot,
             text: StyledText::new(text).with_runs(runs),

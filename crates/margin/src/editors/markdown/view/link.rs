@@ -174,6 +174,11 @@ pub(super) struct GuestLink {
     log: VecDeque<(u64, Range<usize>, String)>,
     /// What the person did while a command waited for its answer.
     held: VecDeque<Intent>,
+    /// A change did not fit the blocks, or the source it was meant for. The next chance with a
+    /// window reads the document again (see `recover`).
+    pub(super) misfit: bool,
+    /// Counts the guests started, so a caller can tell that one started while it worked.
+    epoch: u64,
     /// The version of the command the view waits for.
     in_flight: Option<u64>,
     pub stopped: Option<String>,
@@ -242,6 +247,7 @@ impl MarkdownView {
         self.link.log.clear();
         self.link.undo_hint = None;
         self.link.opened = false;
+        self.link.epoch += 1;
         self.link.version += 1;
         let text = self.doc.src.clone();
         self.link.worker = Some(Worker::spawn(
@@ -298,8 +304,9 @@ impl MarkdownView {
         self.link.version += 1;
         let version = self.link.version;
         self.generation += 1;
-        let range = range.start.min(self.doc.src.len())..range.end.min(self.doc.src.len());
-        self.doc.patch(range.clone(), text);
+        if !self.doc.patch(range.clone(), text) {
+            self.link.misfit = true;
+        }
         if self.link.worker.is_some() {
             self.link
                 .log
@@ -325,6 +332,48 @@ impl MarkdownView {
     pub(super) fn outside_change(&mut self, text: &str) {
         let (range, with) = diff(&self.doc.src, text);
         self.local_change(range, &with, true);
+        if self.doc.src != text {
+            self.doc = Doc::from_parts(text, Vec::new());
+            self.link.misfit = true;
+        }
+    }
+
+    /// The blocks or the source did not follow a change. The editor's text is the truth: the
+    /// document is made of it again, a new guest instance reads it, and what was typed while a
+    /// command waited goes in as plain edits, so no key is lost.
+    pub(super) fn recover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.link.misfit = false;
+        let text = self.state.read(cx).text().to_string();
+        log::warn!(
+            "the Markdown view's blocks do not fit its text ({} bytes in the view, {} in the editor); reading again",
+            self.doc.src.len(),
+            text.len()
+        );
+        if text != self.doc.src {
+            self.doc = Doc::from_parts(&text, Vec::new());
+        }
+        let in_bounds = |at: usize| {
+            let mut at = at.min(text.len());
+            while !text.is_char_boundary(at) {
+                at -= 1;
+            }
+            at
+        };
+        self.anchor = in_bounds(self.anchor);
+        self.head = in_bounds(self.head);
+        self.marked = None;
+        self.end_typing(cx);
+        let held = std::mem::take(&mut self.link.held);
+        self.start_guest(window, cx);
+        self.list.reset(self.doc.blocks.len());
+        for intent in held {
+            if let Intent::Typed(text) = intent {
+                let at = self.selection();
+                self.end_typing(cx);
+                self.default_edit(at, &text, true, window, cx);
+            }
+        }
+        cx.notify();
     }
 
     fn selection_for_guest(&self) -> wit::Selection {
@@ -358,15 +407,19 @@ impl MarkdownView {
     }
 
     fn run(&mut self, intent: Intent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.link.misfit {
+            self.recover(window, cx);
+        }
+        let epoch = self.link.epoch;
         let before = self.selection_for_guest();
         let selection = self.selection();
         let (action, default) = match intent {
             Intent::Typed(text) => {
                 if self.caret().is_none() {
-                    // An empty document: the text is the document.
-                    let all = 0..self.doc.src.len();
+                    // No block to put a caret in: an empty document, or one the guest has not
+                    // read yet. The text goes in at the selection, so what was typed stays.
                     self.end_typing(cx);
-                    self.default_edit(all, &text, true, window, cx);
+                    self.default_edit(selection, &text, true, window, cx);
                     return;
                 }
                 let blocked = self
@@ -509,6 +562,10 @@ impl MarkdownView {
                 (action, Some(applied))
             }
         };
+        if self.link.epoch != epoch {
+            // The edit made the view read the document again. The new guest's text has it.
+            return;
+        }
         let version = self.link.version;
         let after = self.selection_for_guest();
         self.send_input(version, action, default, before, after);
@@ -646,7 +703,9 @@ impl MarkdownView {
                             if self.link.in_flight.is_some_and(|v| v <= version) {
                                 self.link.in_flight = None;
                             }
-                            self.open_answer(version, text, blocks);
+                            if !self.open_answer(version, text, blocks) {
+                                return self.resync(window, cx);
+                            }
                         }
                         Step::Edit { version: v, splice } => {
                             if !self.apply_splice(v, splice) {
@@ -692,21 +751,22 @@ impl MarkdownView {
     /// The guest and the view disagree on how many blocks there are. A new instance reads the
     /// text again, which brings them back together.
     fn resync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        log::warn!("the Markdown extension's blocks do not fit the view's; reading again");
-        self.start_guest(window, cx);
+        self.recover(window, cx);
     }
 
     /// A new instance read the whole text, as of `version`.
-    fn open_answer(&mut self, version: u64, text: String, blocks: Vec<wit::Block>) {
+    fn open_answer(&mut self, version: u64, text: String, blocks: Vec<wit::Block>) -> bool {
         let blocks: Vec<_> = blocks.into_iter().map(blocks::block).collect();
         let mut doc = Doc::from_parts(&text, blocks);
+        let mut fits = true;
         for (v, range, with) in &self.link.log {
             if *v > version {
-                doc.patch(range.clone(), with);
+                fits &= doc.patch(range.clone(), with);
             }
         }
         self.doc = doc;
         self.list.reset(self.doc.blocks.len());
+        fits
     }
 
     /// The blocks the guest made of the text as of `version`, taken into the view's blocks,
@@ -718,7 +778,9 @@ impl MarkdownView {
         for (v, range, with) in &self.link.log {
             if *v > version {
                 for block in &mut blocks {
-                    block.patch(range, with, false);
+                    if !block.patch(range, with, false) {
+                        return false;
+                    }
                 }
             }
         }
@@ -891,7 +953,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use gpui::{AppContext as _, TestAppContext, VisualTestContext};
+    use gpui::{AppContext as _, EntityInputHandler as _, TestAppContext, VisualTestContext};
     use gpui_component::input::{self, EditorState};
 
     use super::*;
@@ -923,6 +985,16 @@ mod tests {
         text: &str,
         cx: &'a mut TestAppContext,
     ) -> (gpui::Entity<MarkdownView>, &'a mut VisualTestContext) {
+        let (md, cx) = open_unsettled(text, cx);
+        settle(&md, cx, |md| md.link.opened);
+        (md, cx)
+    }
+
+    /// Like `open`, but the guest has not answered yet.
+    fn open_unsettled<'a>(
+        text: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (gpui::Entity<MarkdownView>, &'a mut VisualTestContext) {
         cx.executor().allow_parking();
         cx.update(|cx| {
             gpui_component::init(cx);
@@ -950,7 +1022,6 @@ mod tests {
             Host { state, md }
         });
         let md = host.read_with(cx, |h, _| h.md.clone());
-        settle(&md, cx, |md| md.link.opened);
         (md, cx)
     }
 
@@ -1007,6 +1078,60 @@ mod tests {
             keep_selection: false,
             own_step: false,
         }
+    }
+
+    /// Types `text` as the keyboard does: one insertion per character.
+    fn key_presses(md: &gpui::Entity<MarkdownView>, text: &str, cx: &mut VisualTestContext) {
+        for ch in text.chars() {
+            md.update_in(cx, |md, window, cx| {
+                md.replace_text_in_range(None, &ch.to_string(), window, cx)
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn every_key_typed_before_the_first_answer_is_kept(cx: &mut TestAppContext) {
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        fake::script(|_| fake::nothing());
+        for typed in ["fdfdfdd", "caf\u{e9}\u{1f600}"] {
+            let (md, cx) = open_unsettled("", cx);
+            key_presses(&md, typed, cx);
+            assert_eq!(source(&md, cx), typed);
+            assert_eq!(state_text(&md, cx), typed);
+            settle(&md, cx, |md| md.link.opened);
+            quiet(&md, cx);
+            assert_eq!(source(&md, cx), typed);
+            assert_eq!(state_text(&md, cx), typed);
+            let (head, anchor) = md.read_with(cx, |md, _| (md.head, md.anchor));
+            assert_eq!((head, anchor), (typed.len(), typed.len()));
+        }
+    }
+
+    #[gpui::test]
+    fn a_block_that_does_not_fit_is_read_again_and_no_key_is_lost(cx: &mut TestAppContext) {
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        fake::script(|_| fake::nothing());
+        let (md, cx) = open("abc\n", cx);
+        // The block's shown text lost a byte its piece still claims.
+        let before = md.read_with(cx, |md, _| md.link.version);
+        md.update_in(cx, |md, window, cx| {
+            md.select_source(3, 3, window, cx);
+            md.doc.blocks[0].fields[0].text.pop();
+            md.replace_text_in_range(None, "x", window, cx);
+        });
+        // The edit is in the text, and a new guest instance was started from it.
+        assert_eq!(source(&md, cx), "abcx\n");
+        assert_eq!(state_text(&md, cx), "abcx\n");
+        assert!(md.read_with(cx, |md, _| md.link.version) > before + 1);
+        // Typing goes on before the new instance answers, and nothing is dropped.
+        key_presses(&md, "yz", cx);
+        settle(&md, cx, |md| md.link.opened);
+        quiet(&md, cx);
+        assert_eq!(source(&md, cx), "abcxyz\n");
+        assert_eq!(state_text(&md, cx), "abcxyz\n");
+        let blocks = md.read_with(cx, |md, _| md.doc().blocks.clone());
+        assert_eq!(blocks.len(), 1, "{blocks:?}");
+        assert_eq!(blocks[0].range, 0..6, "{blocks:?}");
     }
 
     #[gpui::test]
