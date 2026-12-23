@@ -308,8 +308,9 @@ const TAB_MIN_WIDTH: Pixels = px(120.);
 const TAB_NAME_MAX_WIDTH: Pixels = px(200.);
 
 /// The width of a tab's name at weight 500 and 12.5 px, up to 200 px.
-fn tab_name_width(name: &SharedString, window: &Window) -> Pixels {
+fn tab_name_width(name: &SharedString, t: &Tokens, window: &Window) -> Pixels {
     let mut font = window.text_style().font();
+    font.family = t.ui_font.clone();
     font.weight = FontWeight::MEDIUM;
     let run = TextRun {
         len: name.len(),
@@ -322,7 +323,8 @@ fn tab_name_width(name: &SharedString, window: &Window) -> Pixels {
     let line = window
         .text_system()
         .shape_line(name.clone(), px(12.5), &[run], None);
-    line.width.min(TAB_NAME_MAX_WIDTH)
+    // One extra pixel, so rounding in the layout never cuts a name that fits.
+    (line.width.ceil() + px(1.)).min(TAB_NAME_MAX_WIDTH)
 }
 
 impl MarginWindow {
@@ -2310,7 +2312,7 @@ impl MarginWindow {
             .clone()
             .unwrap_or_else(|| PathBuf::from(&tab.untitled_name));
         let b = icons::badge_for(&badge_path);
-        let name_w = tab_name_width(&name, window);
+        let name_w = tab_name_width(&name, t, window);
         // Badge, name, close slot, the two gaps and the padding on both sides.
         let full_w = name_w + px(8. + 14. + 7. + 7. + 16. + 6.);
         let dragged = DraggedTab {
