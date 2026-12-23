@@ -403,6 +403,20 @@ impl AgentConnection {
         attachments: &[Attachment],
         document: Option<&Path>,
     ) -> anyhow::Result<PromptResponse> {
+        let blocks = self.prompt_blocks(text, context, attachments, document);
+        self.request(PromptRequest::new(SessionId::new(session_id), blocks))
+            .await
+    }
+
+    /// The content blocks of a message: the text, the context's text, the attachments, and the
+    /// open document's link last. A prompt and a steered message use the same blocks.
+    pub fn prompt_blocks(
+        &self,
+        text: &str,
+        context: Option<&str>,
+        attachments: &[Attachment],
+        document: Option<&Path>,
+    ) -> Vec<ContentBlock> {
         // A message of attachments alone has no text; models reject empty text blocks.
         let mut blocks = Vec::new();
         if !text.is_empty() || attachments.is_empty() {
@@ -428,8 +442,38 @@ impl AgentConnection {
                 file_uri(path),
             )));
         }
-        self.request(PromptRequest::new(SessionId::new(session_id), blocks))
-            .await
+        blocks
+    }
+
+    /// Whether the agent takes a message while it works on a turn (`_session/steering`).
+    pub fn steering(&self) -> bool {
+        steering_supported(&self.init)
+    }
+
+    /// Send a message into the running turn with `_session/steering`. Never fails: every answer
+    /// maps to a [`SteerOutcome`].
+    pub async fn steer(&self, session_id: &str, blocks: Vec<ContentBlock>) -> SteerOutcome {
+        let params = serde_json::json!({
+            "sessionId": session_id,
+            "prompt": blocks,
+            "_meta": { "steering": { "idleBehavior": "promptRequired" } },
+        });
+        let message = agent_client_protocol::UntypedMessage {
+            method: "_session/steering".into(),
+            params,
+        };
+        match self.request(message).await {
+            Ok(answer) => match answer.get("outcome").and_then(serde_json::Value::as_str) {
+                Some("injected") => SteerOutcome::Delivered,
+                Some("promptRequired") => SteerOutcome::NotRunning,
+                Some("failed") => SteerOutcome::Failed("the agent refused the message".into()),
+                // With `promptRequired` the agent should not start a turn of its own. If it
+                // did, Margin has no prompt to follow, so the message goes back to the queue.
+                Some(other) => SteerOutcome::Failed(format!("the agent answered `{other}`")),
+                None => SteerOutcome::Failed("the agent's answer had no outcome".into()),
+            },
+            Err(e) => SteerOutcome::Failed(format!("{e:#}")),
+        }
     }
 
     /// Send `session/cancel`. The running prompt then ends with stop reason
@@ -466,6 +510,51 @@ impl Drop for AgentConnection {
         // Dropping the connection future kills the agent's process group.
         self.task.abort();
     }
+}
+
+/// What happened to a message sent with [`AgentConnection::steer`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SteerOutcome {
+    /// The running turn took the message.
+    Delivered,
+    /// No turn was running, or it ended first. Send the message as a prompt.
+    NotRunning,
+    /// The agent refused the message or did not answer.
+    Failed(String),
+}
+
+/// Whether `init` says the agent takes steered messages.
+///
+/// Checked against claude-agent-acp 0.117.0 to 0.119.2 and codex-acp 2.17.0. Before 0.117.0
+/// claude-agent-acp steers at priority `now`, which aborts the running step, so those versions
+/// count as not steering. An unparsable version counts as steering.
+fn steering_supported(init: &InitializeResponse) -> bool {
+    let advertised = init
+        .meta
+        .as_ref()
+        .and_then(|m| m.get("steering"))
+        .and_then(|s| s.get("supported"))
+        .and_then(serde_json::Value::as_bool)
+        == Some(true);
+    if !advertised {
+        return false;
+    }
+    match &init.agent_info {
+        Some(info) if info.name == "@agentclientprotocol/claude-agent-acp" => {
+            parse_version(&info.version).is_none_or(|v| v >= (0, 117, 0))
+        }
+        _ => true,
+    }
+}
+
+/// `major.minor.patch` of a version such as `0.117.0` or `0.118.0-preview.2`.
+fn parse_version(version: &str) -> Option<(u32, u32, u32)> {
+    let core = version.trim_start_matches('v').split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    parts.next().is_none().then_some((major, minor, patch))
 }
 
 /// Agent processes by agent id. One process serves every session of an
@@ -681,6 +770,69 @@ fn slice_lines(text: &str, line: Option<u32>, limit: Option<u32>) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    fn init_with(name: &str, version: &str, supported: Option<bool>) -> InitializeResponse {
+        let mut init = InitializeResponse::new(ProtocolVersion::V1)
+            .agent_info(Implementation::new(name, version));
+        if let Some(supported) = supported {
+            let meta = serde_json::json!({ "steering": { "supported": supported } });
+            if let serde_json::Value::Object(map) = meta {
+                init = init.meta(map);
+            }
+        }
+        init
+    }
+
+    #[test]
+    fn steering_needs_the_agent_to_advertise_it() {
+        assert!(steering_supported(&init_with(
+            "codex-acp",
+            "2.17.0",
+            Some(true)
+        )));
+        assert!(!steering_supported(&init_with(
+            "codex-acp",
+            "2.17.0",
+            Some(false)
+        )));
+        assert!(!steering_supported(&init_with("codex-acp", "2.17.0", None)));
+    }
+
+    #[test]
+    fn old_claude_agent_acp_does_not_steer() {
+        let claude = "@agentclientprotocol/claude-agent-acp";
+        assert!(!steering_supported(&init_with(
+            claude,
+            "0.116.9",
+            Some(true)
+        )));
+        assert!(steering_supported(&init_with(
+            claude,
+            "0.117.0",
+            Some(true)
+        )));
+        assert!(steering_supported(&init_with(
+            claude,
+            "0.119.2",
+            Some(true)
+        )));
+        assert!(steering_supported(&init_with(claude, "1.0.0", Some(true))));
+        assert!(steering_supported(&init_with(
+            claude,
+            "0.117.0-preview.3",
+            Some(true)
+        )));
+        assert!(!steering_supported(&init_with(
+            claude,
+            "0.99.0-preview.3",
+            Some(true)
+        )));
+        assert!(steering_supported(&init_with(
+            claude,
+            "nightly",
+            Some(true)
+        )));
+    }
 
     #[test]
     fn slices_lines() {

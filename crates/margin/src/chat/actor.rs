@@ -13,8 +13,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use futures::channel::mpsc::UnboundedSender;
 use margin_agent::chat_store::{Attachment, ChatRecord, ChatStore};
 use margin_agent::client::AgentPool;
+use margin_agent::client::SteerOutcome;
 use margin_agent::events::ModelSelector;
-use margin_agent::file_chat::{self, Canceller, SessionStart};
+use margin_agent::file_chat::{self, Canceller, SessionStart, Steerer};
 use margin_agent::history::HistoryEntry;
 use margin_agent::tools::EditorTools;
 use margin_agent::{
@@ -63,6 +64,8 @@ pub enum Update {
         agent: String,
         models: Option<ModelSelector>,
         canceller: Canceller,
+        /// Sends messages into a running turn.
+        steerer: Steerer,
         start: SessionStart,
         /// Whether the agent takes images in a prompt.
         images: bool,
@@ -87,6 +90,13 @@ pub enum Update {
     Permission(PermissionRequest),
     /// The first save went to another file, and the chat moved there with it.
     Moved(PathBuf),
+    /// A queued message was sent into the running turn. `generation` is the panel's Stop count
+    /// when it was sent.
+    Steered {
+        id: u64,
+        outcome: SteerOutcome,
+        generation: u64,
+    },
 }
 
 /// Everything the task needs. Built on the GPUI side, moved to tokio.
@@ -248,6 +258,7 @@ fn opened_update(agent: &str, opened: &FileChat) -> Update {
         agent: agent.to_string(),
         models: opened.models().cloned(),
         canceller: opened.canceller(),
+        steerer: opened.steerer(),
         start: opened.start().clone(),
         images: opened.takes_images(),
     }

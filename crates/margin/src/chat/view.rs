@@ -424,6 +424,135 @@ impl ChatPanel {
             .into_any_element()
     }
 
+    /// The messages waiting for the turn to end, above the composer: one row each with Edit and
+    /// Remove, and the paused line with Resume after an error.
+    fn render_queue(&self, t: &Tokens, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.queue.is_empty() {
+            return None;
+        }
+        let waits = self.queue_waits_for_permission();
+        let rows: Vec<AnyElement> =
+            self.queue
+                .iter()
+                .enumerate()
+                .map(|(ix, message)| {
+                    let id = message.id;
+                    let sending = self.is_being_steered(id);
+                    let first_line = message.text.lines().next().unwrap_or_default().to_string();
+                    let attached = message.attachments.len();
+                    let icon_button =
+                        |name: &'static str, icon: &'static str, label: &'static str| {
+                            div()
+                                .id((name, ix))
+                                .debug_selector(move || format!("{name}-{ix}"))
+                                .size(px(20.))
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(4.))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(t.fill_strong))
+                                .aria_label(label)
+                                .tooltip(move |window, cx| {
+                                    gpui_component::tooltip::Tooltip::new(label).build(window, cx)
+                                })
+                                .child(gpui::svg().path(icon).size(px(13.)).text_color(t.text_2))
+                        };
+                    div()
+                        .id(("queued", ix))
+                        .debug_selector(move || format!("queued-row-{ix}"))
+                        .h(px(28.))
+                        .px(px(8.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .rounded(px(6.))
+                        .bg(t.fill)
+                        .text_size(px(12.5))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(if first_line.is_empty() {
+                                    "Attachments".to_string()
+                                } else {
+                                    first_line
+                                }),
+                        )
+                        .when(attached > 0, |this| {
+                            this.child(div().flex_none().text_color(t.text_3).child(
+                                if attached == 1 {
+                                    "1 attachment".to_string()
+                                } else {
+                                    format!("{attached} attachments")
+                                },
+                            ))
+                        })
+                        .when(waits, |this| {
+                            this.child(
+                                div()
+                                    .flex_none()
+                                    .text_color(t.text_3)
+                                    .child("Sent after you answer"),
+                            )
+                        })
+                        .when(!sending, |this| {
+                            this.child(
+                                icon_button("queued-edit", crate::assets::PENCIL, "Edit").on_click(
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.edit_queued(id, window, cx)
+                                    }),
+                                ),
+                            )
+                            .child(
+                                icon_button("queued-remove", crate::assets::CLOSE, "Remove")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.remove_queued(id, cx)
+                                    })),
+                            )
+                        })
+                        .into_any_element()
+                })
+                .collect();
+        let paused = self.queue_paused().then(|| {
+            div()
+                .h(px(24.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(px(12.5))
+                .child(div().text_color(t.text_3).child("Paused after the error."))
+                .child(
+                    div()
+                        .id("resume-queue")
+                        .debug_selector(|| "resume-queue".into())
+                        .cursor_pointer()
+                        .text_color(t.accent)
+                        .child("Resume")
+                        .on_click(cx.listener(|this, _, _, cx| this.resume_queue(cx))),
+                )
+        });
+        Some(
+            div()
+                .debug_selector(|| "message-queue".into())
+                .mb(px(6.))
+                .p(px(4.))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .rounded(px(8.))
+                .bg(t.bg_panel)
+                .children(rows)
+                .when_some(paused, |this, line| this.child(line))
+                .into_any_element(),
+        )
+    }
+
     fn render_composer(
         &self,
         window: &mut Window,
@@ -475,48 +604,50 @@ impl ChatPanel {
             .child(model_label)
             .child(div().text_size(px(9.)).text_color(t.text_3).child("▾"))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_picker(window, cx)));
-        // Send and Stop share one spot, size and shape; both are icons only.
-        let action = if self.running {
-            div()
-                .id("stop")
-                .debug_selector(|| "stop-button".into())
-                .size(px(26.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(6.))
-                .bg(t.fill_strong)
-                .cursor_pointer()
-                .aria_label("Stop")
-                .tooltip(|window, cx| {
-                    gpui_component::tooltip::Tooltip::new("Stop").build(window, cx)
-                })
-                .child(div().size(px(9.)).rounded(px(1.5)).bg(t.text))
-                .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
-        } else {
-            // Greyed out, and not clickable, while there is nothing to send.
-            let ready = self.has_message(cx);
-            div()
-                .id("send")
-                .debug_selector(|| "send-button".into())
-                .size(px(26.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(6.))
-                .bg(if ready { t.accent } else { t.fill_strong })
-                .when(ready, |this| this.cursor_pointer())
-                .aria_label("Send")
-                .child(
-                    gpui::svg()
-                        .path(crate::assets::SEND)
-                        .size(px(14.))
-                        .text_color(if ready { gpui::white() } else { t.text_3 }),
-                )
-                .when(ready, |this| {
-                    this.on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
-                })
-        };
+        // Send and Stop share one size and shape; both are icons only. During a turn Stop stays
+        // at the end and Send, when there is something to send, sits before it.
+        let ready = self.has_message(cx);
+        let stop_button = div()
+            .id("stop")
+            .debug_selector(|| "stop-button".into())
+            .size(px(26.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .bg(t.fill_strong)
+            .cursor_pointer()
+            .aria_label("Stop")
+            .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new("Stop").build(window, cx))
+            .child(div().size(px(9.)).rounded(px(1.5)).bg(t.text))
+            .on_click(cx.listener(|this, _, window, cx| this.stop(window, cx)));
+        // Greyed out, and not clickable, while there is nothing to send.
+        let send_button = div()
+            .id("send")
+            .debug_selector(|| "send-button".into())
+            .size(px(26.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .bg(if ready { t.accent } else { t.fill_strong })
+            .when(ready, |this| this.cursor_pointer())
+            .aria_label("Send")
+            .child(
+                gpui::svg()
+                    .path(crate::assets::SEND)
+                    .size(px(14.))
+                    .text_color(if ready { gpui::white() } else { t.text_3 }),
+            )
+            .when(ready, |this| {
+                this.on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
+            });
+        let action = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .when(!self.running || ready, |this| this.child(send_button))
+            .when(self.running, |this| this.child(stop_button));
         let attach_button = div()
             .id("attach")
             .debug_selector(|| "attach-button".into())
@@ -563,6 +694,7 @@ impl ChatPanel {
             })
             .collect();
         let panel = cx.entity().downgrade();
+        let queue = self.render_queue(t, cx);
         div()
             .relative()
             .flex_none()
@@ -570,6 +702,7 @@ impl ChatPanel {
             // space above the box, only the side and bottom inset.
             .px(px(12.))
             .pb(px(12.))
+            .when_some(queue, |this, queue| this.child(queue))
             .child(
                 div()
                     .debug_selector(|| "composer-box".into())
@@ -725,7 +858,7 @@ impl Render for ChatPanel {
                 if this.picker.is_some() {
                     this.close_picker(window, cx);
                 } else if this.running {
-                    this.stop(cx);
+                    this.stop(window, cx);
                 } else {
                     cx.propagate();
                 }

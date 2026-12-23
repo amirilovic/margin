@@ -12,15 +12,16 @@
 //!    history entry that points at the mark.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
 
 use crate::chat_store::{Attachment, ChatRecord, ChatStore};
-use crate::client::{AgentConnection, SessionRoute};
+use crate::client::{AgentConnection, SessionRoute, SteerOutcome};
 use crate::data_dir::{DataDir, write_atomic};
-use crate::document::TextBuffer;
+use crate::document::{TextBuffer, lock};
 use crate::events::{ChangeVia, ModelSelector, SessionEvent};
 use crate::history::{Author, EntryKind, History, HistoryEntry, one_line};
 use crate::mcp::{McpEndpoint, ShimCommand, ToolActivity};
@@ -148,6 +149,94 @@ impl Canceller {
     }
 }
 
+/// A message the running turn took, on its way into the transcript.
+#[derive(Debug)]
+pub struct SteeredMessage {
+    text: String,
+    context: Option<String>,
+    attachments: Vec<Attachment>,
+}
+
+/// Sends messages into the running turn of a chat from another task. Unlike a prompt, a steered
+/// message does not wait for the turn to end.
+#[derive(Clone)]
+pub struct Steerer {
+    conn: Arc<AgentConnection>,
+    session_id: String,
+    supported: bool,
+    /// The open document, which the steered message links last, as a prompt does.
+    document: Arc<Mutex<PathBuf>>,
+    /// Steers sent and not answered yet. The turn waits for them before it ends.
+    in_flight: Arc<AtomicUsize>,
+    tx: mpsc::UnboundedSender<SteeredMessage>,
+}
+
+impl Steerer {
+    /// Whether the agent takes steered messages.
+    pub fn supported(&self) -> bool {
+        self.supported
+    }
+
+    /// Send a message into the running turn. [`SteerOutcome::Delivered`] means the chat records
+    /// it in the transcript, in the turn it joined.
+    ///
+    /// The steer counts as in flight from this call on, not from the first poll of the returned
+    /// future, so a turn that ends in between still waits for it.
+    pub fn steer(
+        &self,
+        text: &str,
+        context: Option<&PromptContext>,
+        attachments: &[Attachment],
+    ) -> impl std::future::Future<Output = SteerOutcome> + Send + 'static {
+        let supported = self.supported;
+        let guard = supported.then(|| InFlight::new(&self.in_flight));
+        let document = lock(&self.document).clone();
+        let blocks = self.conn.prompt_blocks(
+            text,
+            context.map(|c| c.text.as_str()),
+            attachments,
+            Some(&document),
+        );
+        let conn = self.conn.clone();
+        let session_id = self.session_id.clone();
+        let tx = self.tx.clone();
+        let message = SteeredMessage {
+            text: text.to_string(),
+            context: context.map(|c| c.label.clone()).filter(|l| !l.is_empty()),
+            attachments: attachments.to_vec(),
+        };
+        async move {
+            // The guard lowers the count when this future ends or is dropped, after the
+            // message is queued for the chat.
+            let _guard = guard;
+            if !supported {
+                return SteerOutcome::NotRunning;
+            }
+            let outcome = conn.steer(&session_id, blocks).await;
+            if outcome == SteerOutcome::Delivered {
+                let _ = tx.send(message);
+            }
+            outcome
+        }
+    }
+}
+
+/// Keeps a steer counted as in flight until it is dropped.
+struct InFlight(Arc<AtomicUsize>);
+
+impl InFlight {
+    fn new(count: &Arc<AtomicUsize>) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self(count.clone())
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// One file's chat.
 pub struct FileChat {
     path: PathBuf,
@@ -170,6 +259,9 @@ pub struct FileChat {
     store: ChatStore,
     record: ChatRecord,
     models: Option<ModelSelector>,
+    /// Messages a [`Steerer`] delivered, not yet in the transcript.
+    steered: mpsc::UnboundedReceiver<SteeredMessage>,
+    steerer: Steerer,
 }
 
 impl FileChat {
@@ -295,6 +387,15 @@ impl FileChat {
         } else {
             None
         };
+        let (steered_tx, steered) = mpsc::unbounded_channel();
+        let steerer = Steerer {
+            supported: conn.steering(),
+            conn: conn.clone(),
+            session_id: session_id.clone(),
+            document: Arc::new(Mutex::new(path.clone())),
+            in_flight: Arc::new(AtomicUsize::new(0)),
+            tx: steered_tx,
+        };
         Ok(Self {
             path,
             write_to: None,
@@ -312,6 +413,8 @@ impl FileChat {
             store,
             record,
             models,
+            steered,
+            steerer,
         })
     }
 
@@ -356,6 +459,39 @@ impl FileChat {
             conn: self.conn.clone(),
             session_id: self.session_id.clone(),
         }
+    }
+
+    /// Sends messages into a running turn.
+    pub fn steerer(&self) -> Steerer {
+        self.steerer.clone()
+    }
+
+    /// Records a delivered steered message in the transcript, after the text that streamed
+    /// before it.
+    fn take_steered(
+        &mut self,
+        message: SteeredMessage,
+        on_event: &mut impl FnMut(&SessionEvent),
+    ) -> anyhow::Result<()> {
+        while let Ok(event) = self.events.try_recv() {
+            self.apply(&event);
+            on_event(&event);
+        }
+        let SteeredMessage {
+            text,
+            context,
+            attachments,
+        } = message;
+        self.emit(
+            SessionEvent::UserSteered {
+                text,
+                context,
+                attachments,
+            },
+            on_event,
+        );
+        self.store.save(&self.record)?;
+        Ok(())
     }
 
     /// Pick a model by its id.
@@ -461,6 +597,10 @@ impl FileChat {
             Vec::new()
         };
         while self.activity.try_recv().is_ok() {}
+        // A message delivered after the last turn ended still belongs in the transcript.
+        while let Ok(message) = self.steered.try_recv() {
+            self.take_steered(message, &mut on_event)?;
+        }
 
         self.record.push_user_with_attachments(
             text,
@@ -492,9 +632,28 @@ impl FileChat {
                     self.apply(&event);
                     on_event(&event);
                 }
+                Some(message) = self.steered.recv() => {
+                    self.take_steered(message, &mut on_event)?;
+                }
                 result = &mut prompt => break result,
             }
         };
+        // A steer the agent has not answered yet may still deliver: wait for it, so the message
+        // is in this turn's transcript.
+        let waited = std::time::Instant::now();
+        while self.steerer.in_flight.load(Ordering::SeqCst) > 0
+            && waited.elapsed() < Duration::from_secs(10)
+        {
+            tokio::select! {
+                Some(message) = self.steered.recv() => {
+                    self.take_steered(message, &mut on_event)?;
+                }
+                () = tokio::time::sleep(Duration::from_millis(10)) => {}
+            }
+        }
+        while let Ok(message) = self.steered.try_recv() {
+            self.take_steered(message, &mut on_event)?;
+        }
         // A tool call can still be running when the agent answers, for
         // example after a cancel. Let it land before saving.
         if !self.endpoint.wait_idle(Duration::from_secs(10)).await {
@@ -675,6 +834,7 @@ impl FileChat {
         self.history = History::open(&self.data, &path)?;
         self.record.path = path.clone();
         self.store.save(&self.record)?;
+        *lock(&self.steerer.document) = path.clone();
         self.conn.register(
             &self.session_id,
             SessionRoute {

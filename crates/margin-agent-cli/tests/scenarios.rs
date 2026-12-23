@@ -428,3 +428,169 @@ fn undo_is_refused_when_the_file_changed_after_the_turn() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("changed after"));
     assert_eq!(std::fs::read_to_string(&notes).unwrap(), text);
 }
+
+/// A `FileChat` against the fake agent with steering on, in this process.
+mod steering {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use margin_agent::chat_store::TranscriptItem;
+    use margin_agent::client::{AgentPool, SteerOutcome};
+    use margin_agent::mcp::ShimCommand;
+    use margin_agent::policy::AutoPolicy;
+    use margin_agent::registry::{AgentSpec, Launch, Registry};
+    use margin_agent::{FileChat, FileChatOptions, MemoryDocument, SessionEvent};
+
+    use super::{Env, NOTES};
+
+    async fn open(env: &Env, file: &str, mode: &str) -> FileChat {
+        let mut registry = Registry::default();
+        registry.add(AgentSpec {
+            id: "fake".into(),
+            name: "Fake".into(),
+            launches: vec![Launch {
+                command: env!("CARGO_BIN_EXE_margin-fake-agent").into(),
+                args: Vec::new(),
+                requires: Vec::new(),
+            }],
+            env: [
+                ("MARGIN_FAKE_AGENT_STEERING".to_string(), mode.to_string()),
+                (
+                    "MARGIN_FAKE_AGENT_STATE".to_string(),
+                    env.path("fake-state").to_string_lossy().into_owned(),
+                ),
+            ]
+            .into(),
+            multi_session: true,
+        });
+        let pool = AgentPool::new(registry, Arc::new(AutoPolicy));
+        let conn = pool.connect("fake").await.unwrap();
+        let options = FileChatOptions::new(
+            env.data(),
+            ShimCommand::new(
+                env!("CARGO_BIN_EXE_margin-agent-cli"),
+                vec!["mcp-shim".into()],
+            ),
+        );
+        let path = env.path(file);
+        let doc = Arc::new(MemoryDocument::new(std::fs::read_to_string(&path).unwrap()));
+        FileChat::open(conn, &path, doc, &options).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_steered_message_is_in_the_saved_transcript_once_and_in_order() {
+        let env = Env::new();
+        env.write("notes.md", NOTES);
+        let mut chat = open(&env, "notes.md", "on").await;
+        let steerer = chat.steerer();
+        assert!(steerer.supported());
+
+        let mut events = Vec::new();
+        let (outcome, steered) = tokio::join!(
+            chat.prompt("slow please", |e| events.push(e.clone())),
+            async {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                steerer.steer("also mention cheese", None, &[]).await
+            }
+        );
+        assert_eq!(steered, SteerOutcome::Delivered);
+        let outcome = outcome.unwrap();
+        assert_eq!(outcome.stop_reason, "end_turn");
+        assert_eq!(outcome.saves, 0);
+
+        let steered_events = events
+            .iter()
+            .filter(|e| matches!(e, SessionEvent::UserSteered { .. }))
+            .count();
+        assert_eq!(steered_events, 1);
+        let shown: Vec<(String, String)> = chat
+            .transcript()
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                TranscriptItem::User { text, .. } => Some(("user".to_string(), text.clone())),
+                TranscriptItem::Agent { text } => Some(("agent".to_string(), text.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            vec![
+                ("user".into(), "slow please".into()),
+                ("agent".into(), "Working on it. ".into()),
+                ("user".into(), "also mention cheese".into()),
+                (
+                    "agent".into(),
+                    "Done waiting. Steered: also mention cheese".into()
+                ),
+            ]
+        );
+        // The saved file holds the same transcript.
+        let saved = margin_agent::chat_store::ChatStore::new(&env.data())
+            .load(chat.path())
+            .unwrap()
+            .unwrap();
+        assert_eq!(&saved, chat.transcript());
+    }
+
+    #[tokio::test]
+    async fn a_steered_edit_is_one_history_step_saved_once_at_the_end_of_the_turn() {
+        let env = Env::new();
+        let notes = env.write("notes.md", NOTES);
+        let mut chat = open(&env, "notes.md", "on").await;
+        let steerer = chat.steerer();
+
+        let disk_when_answered = notes.clone();
+        let (outcome, (steered, disk)) = tokio::join!(chat.prompt("slow please", |_| {}), async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let steered = steerer.steer("edit the file", None, &[]).await;
+            (
+                steered,
+                std::fs::read_to_string(disk_when_answered).unwrap(),
+            )
+        });
+        assert_eq!(steered, SteerOutcome::Delivered);
+        // Margin saves when the prompt answers, not when the steered message was answered.
+        assert_eq!(disk, NOTES);
+        let outcome = outcome.unwrap();
+        assert!(outcome.changed);
+        assert_eq!(outcome.saves, 1);
+        assert!(
+            std::fs::read_to_string(&notes)
+                .unwrap()
+                .contains("## Summary")
+        );
+
+        let history = env.history(&notes);
+        assert_eq!(history.entries().len(), 1);
+        assert_eq!(history.entries()[0].summary, "slow please");
+
+        drop(chat);
+        env.cli(&["--file", "notes.md", "--undo"]);
+        assert_eq!(std::fs::read(&notes).unwrap(), NOTES.as_bytes());
+    }
+
+    #[tokio::test]
+    async fn without_a_running_turn_the_agent_answers_prompt_required() {
+        let env = Env::new();
+        env.write("notes.md", NOTES);
+        let chat = open(&env, "notes.md", "on").await;
+        let outcome = chat.steerer().steer("hello", None, &[]).await;
+        assert_eq!(outcome, SteerOutcome::NotRunning);
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_does_not_advertise_steering_is_not_asked() {
+        let env = Env::new();
+        env.write("notes.md", NOTES);
+        let mut chat = open(&env, "notes.md", "").await;
+        let steerer = chat.steerer();
+        assert!(!steerer.supported());
+        assert_eq!(
+            steerer.steer("hello", None, &[]).await,
+            SteerOutcome::NotRunning
+        );
+        let outcome = chat.prompt("echo hi", |_| {}).await.unwrap();
+        assert_eq!(outcome.stop_reason, "end_turn");
+    }
+}

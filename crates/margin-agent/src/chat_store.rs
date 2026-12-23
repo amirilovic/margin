@@ -103,6 +103,11 @@ impl ChatRecord {
     /// previous item of the same kind; tool call updates change their call.
     pub fn apply(&mut self, event: &SessionEvent) {
         match event {
+            SessionEvent::UserSteered {
+                text,
+                context,
+                attachments,
+            } => self.push_user_with_attachments(text, context.as_deref(), attachments),
             SessionEvent::AgentMessage { text } => {
                 if let Some(TranscriptItem::Agent { text: last }) = self.items.last_mut() {
                     last.push_str(text);
@@ -285,6 +290,44 @@ impl ChatStore {
     }
 }
 
+/// A message that waited in the queue when Margin closed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueuedDraft {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
+}
+
+impl ChatStore {
+    fn queue_file(&self, path: &Path) -> PathBuf {
+        self.dir.join(format!("{}.queue.json", path_key(path)))
+    }
+
+    /// Keep the undelivered messages of `path`'s chat. An empty list deletes the file.
+    pub fn save_queue(&self, path: &Path, queue: &[QueuedDraft]) -> anyhow::Result<()> {
+        if queue.is_empty() {
+            return match std::fs::remove_file(self.queue_file(path)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+                _ => Ok(()),
+            };
+        }
+        write_atomic(&self.queue_file(path), &serde_json::to_vec_pretty(queue)?)?;
+        Ok(())
+    }
+
+    /// The saved queue of `path`'s chat, deleting its file. A file that cannot be read gives an
+    /// empty list.
+    pub fn take_queue(&self, path: &Path) -> Vec<QueuedDraft> {
+        let file = self.queue_file(path);
+        let queue = std::fs::read(&file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        let _ = std::fs::remove_file(&file);
+        queue
+    }
+}
+
 /// Moves the saved chat of `from` to `to`, for a file the person saved under another name. A
 /// chat already saved for `to` is replaced. Both paths are made canonical first.
 pub fn move_chat(data: &DataDir, from: &Path, to: &Path) -> anyhow::Result<()> {
@@ -347,6 +390,51 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn the_queue_is_kept_until_taken_and_an_empty_one_deletes_the_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ChatStore::new(&DataDir::new(tmp.path()));
+        let path = Path::new("/x/notes.md");
+        assert!(store.take_queue(path).is_empty());
+        let queue = vec![
+            QueuedDraft {
+                text: "first".into(),
+                attachments: vec![Attachment::file(Path::new("/x/a.png"))],
+            },
+            QueuedDraft {
+                text: "second".into(),
+                attachments: Vec::new(),
+            },
+        ];
+        store.save_queue(path, &queue).unwrap();
+        // The chat's own file is separate.
+        assert!(store.load(path).unwrap().is_none());
+        assert_eq!(store.take_queue(path), queue);
+        assert!(store.take_queue(path).is_empty(), "taking deletes the file");
+        store.save_queue(path, &queue).unwrap();
+        store.save_queue(path, &[]).unwrap();
+        assert!(store.take_queue(path).is_empty());
+    }
+
+    #[test]
+    fn a_steered_message_joins_the_transcript_in_order() {
+        let mut rec = ChatRecord::new(Path::new("/x/notes.md"));
+        rec.push_user("go");
+        rec.apply(&SessionEvent::AgentMessage { text: "One".into() });
+        rec.apply(&SessionEvent::UserSteered {
+            text: "also this".into(),
+            context: Some("Line 2".into()),
+            attachments: Vec::new(),
+        });
+        rec.apply(&SessionEvent::AgentMessage { text: "Two".into() });
+        assert!(matches!(&rec.items[1], TranscriptItem::Agent { text } if text == "One"));
+        assert!(matches!(
+            &rec.items[2],
+            TranscriptItem::User { text, context: Some(c), .. } if text == "also this" && c == "Line 2"
+        ));
+        assert!(matches!(&rec.items[3], TranscriptItem::Agent { text } if text == "Two"));
     }
 
     #[test]
