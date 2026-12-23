@@ -365,16 +365,19 @@ fn print_event(event: &SessionEvent, json: bool, in_message: &mut bool) {
 
 fn print_record(record: &margin_agent::chat_store::ChatRecord, json: bool) -> anyhow::Result<()> {
     use margin_agent::chat_store::TranscriptItem;
+    // The current agent's chat; an empty one when it has none yet.
+    let empty = margin_agent::chat_store::AgentChat::default();
+    let chat = record.current().unwrap_or(&empty);
     if json {
         println!(
             "{}",
             serde_json::json!({"type": "transcript", "file": record.path, "agent": record.agent,
-                "session_id": record.session_id, "items": record.items})
+                "session_id": chat.session_id, "items": chat.items})
         );
         return Ok(());
     }
-    println!("[transcript] {} items", record.items.len());
-    for item in &record.items {
+    println!("[transcript] {} items", chat.items.len());
+    for item in &chat.items {
         match item {
             TranscriptItem::User { text, .. } => println!("  you: {text}"),
             TranscriptItem::Agent { text } => println!("  agent: {text}"),

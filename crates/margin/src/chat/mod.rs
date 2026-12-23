@@ -30,7 +30,8 @@ use gpui::{
 use gpui_component::input::{InputEvent, RopeExt, TextareaState};
 use margin_agent::PromptContext;
 use margin_agent::chat_store::{
-    Attachment, ChatStore, QueuedDraft, TranscriptItem, attachments_dir,
+    Attachment, ChatStore, LOST_SESSION_TEXT, QueuedDraft, TranscriptItem, UNKNOWN_AGENT,
+    attachments_dir,
 };
 use margin_agent::client::SteerOutcome;
 use margin_agent::events::{ModelSelector, PlanItem, SessionEvent, ToolStatus};
@@ -142,10 +143,6 @@ pub enum ChatItem {
         text: String,
     },
     Notice {
-        text: String,
-    },
-    /// "Switched to Codex": the person gave the chat to another agent.
-    Switched {
         text: String,
     },
     Error {
@@ -432,20 +429,59 @@ impl ChatPanel {
         if next == self.agent {
             return;
         }
-        self.models = next.as_deref().and_then(|a| hub.models_for(a)).cloned();
-        let start_model = settings
-            .default_model
-            .clone()
-            .filter(|_| next.is_some() && next == settings.default_agent);
-        self.agent = next;
-        if let (Some(model), Some(commands)) = (start_model, &self.commands) {
-            let _ = commands.send(Command::SetModel(model.clone()));
+        self.agent = next.clone();
+        match next {
+            Some(agent) => {
+                if let Some(commands) = &self.commands {
+                    let _ = commands.send(Command::SwitchAgent {
+                        agent: agent.clone(),
+                    });
+                }
+                // The new agent's own model wins; the default model starts a chat that has none.
+                let fallback = settings
+                    .default_model
+                    .clone()
+                    .filter(|_| Some(&agent) == settings.default_agent.as_ref());
+                self.show_agent_chat(&agent, fallback, cx);
+            }
+            None => {
+                self.models = None;
+                cx.notify();
+            }
+        }
+    }
+
+    /// Shows `agent`'s chat of this file: its saved messages, or the empty chat when it has
+    /// none, and its model. The composer, its attachments and the queue stay as they are.
+    /// Call it after `Command::SwitchAgent`, which forgets a model that waits for the session.
+    /// `fallback_model` applies when the agent's chat has no saved model.
+    pub(crate) fn show_agent_chat(
+        &mut self,
+        agent: &str,
+        fallback_model: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let (items, saved_model) = match (&self.data, &self.path) {
+            (Some(data), Some(path)) => load_agent_chat(data, path, agent),
+            _ => (Vec::new(), None),
+        };
+        self.items = items;
+        self.open_groups.clear();
+        self.undo_turn = None;
+        self.redo_turn = None;
+        self.pending_turn_op = None;
+        self.models = AgentHub::global(cx).and_then(|h| h.models_for(agent).cloned());
+        if let Some(model) = saved_model.or(fallback_model) {
+            if let Some(commands) = &self.commands {
+                let _ = commands.send(Command::SetModel(model.clone()));
+            }
             if let Some(models) = &mut self.models
                 && models.options.iter().any(|o| o.id == model)
             {
                 models.current = model;
             }
         }
+        self.scroll.scroll_to_bottom();
         cx.notify();
     }
 
@@ -537,25 +573,31 @@ impl ChatPanel {
         // The saved chat comes back as it was; the agent connects on the
         // first prompt.
         let record = ChatStore::new(&data).load(&canonical(&path)).ok().flatten();
-        let history = History::open(&data, &canonical(&path)).ok();
         // The agent the chat last used, while it is still installed; otherwise the default.
         let saved_agent = record
             .as_ref()
             .and_then(|r| r.agent.clone())
             .filter(|a| hub.installed().any(|d| &d.spec.id == a));
-        // A chat that starts on the default agent starts on the default model too.
-        let start_model = settings
+        // A chat that starts on the default agent starts on the default model too, unless the
+        // agent's chat has a model of its own.
+        let default_model = settings
             .default_model
             .clone()
             .filter(|_| saved_agent.is_none() && default_agent == settings.default_agent);
-        self.agent = saved_agent.or(default_agent);
+        let shown = saved_agent
+            .or_else(|| default_agent.clone())
+            .or_else(|| record.as_ref().and_then(|r| r.agent.clone()));
+        self.agent = shown.clone();
         self.models = self
             .agent
             .as_deref()
             .and_then(|a| AgentHub::global(cx).and_then(|h| h.models_for(a)).cloned());
-        if let Some(record) = &record {
-            self.items = items_from_transcript(&record.items, history.as_ref());
-        }
+        let saved_model = shown.as_deref().and_then(|agent| {
+            let (items, model) = load_agent_chat(&data, &path, agent);
+            self.items = items;
+            model
+        });
+        let start_model = saved_model.or(default_model);
         self.scroll.scroll_to_bottom();
         self.restore_to_composer(saved_queue, window, cx);
 
@@ -759,10 +801,8 @@ impl ChatPanel {
                 self.set_models(&agent, models, cx);
                 // The turn that opened the session may already have messages waiting.
                 self.steer_next(cx);
-                if let margin_agent::file_chat::SessionStart::LoadFailed { reason } = start {
-                    self.items.push(ChatItem::Notice {
-                        text: format!("Started a new session: {reason}"),
-                    });
+                if let margin_agent::file_chat::SessionStart::LoadFailed { .. } = start {
+                    self.note_lost_session();
                 }
             }
             Update::ConnectFailed(err) => {
@@ -858,8 +898,6 @@ impl ChatPanel {
                     self.items.push(ChatItem::Notice { text });
                 }
             },
-            // The panel showed the line when the person switched, so it sits before
-            // any message sent right after; the tokio side only saved it.
             Update::Switched => {}
             Update::Permission(request) => self.push_permission(request),
             Update::Moved(path) => {
@@ -887,6 +925,32 @@ impl ChatPanel {
         }
         self.scroll.scroll_to_bottom();
         cx.notify();
+    }
+
+    /// The agent could not load its saved session: say so once, after its old messages. The saved
+    /// chat has the line before the message that opened the session, so it goes before it here.
+    fn note_lost_session(&mut self) {
+        let at = if self.running {
+            self.items
+                .iter()
+                .rposition(|i| matches!(i, ChatItem::User { .. }))
+                .unwrap_or(self.items.len())
+        } else {
+            self.items.len()
+        };
+        let already = at > 0
+            && matches!(
+                self.items.get(at - 1),
+                Some(ChatItem::Notice { text }) if text == LOST_SESSION_TEXT
+            );
+        if !already {
+            self.items.insert(
+                at,
+                ChatItem::Notice {
+                    text: LOST_SESSION_TEXT.into(),
+                },
+            );
+        }
     }
 
     fn set_models(&mut self, agent: &str, models: Option<ModelSelector>, cx: &mut Context<Self>) {
@@ -2112,21 +2176,41 @@ fn items_from_transcript(items: &[TranscriptItem], history: Option<&History>) ->
                     change: None,
                 },
             },
-            TranscriptItem::Notice { text } if text.starts_with(SWITCHED_PREFIX) => {
-                ChatItem::Switched { text: text.clone() }
-            }
             TranscriptItem::Notice { text } => ChatItem::Notice { text: text.clone() },
         });
     }
     out
 }
 
-/// How the line that marks an agent switch starts. Saved transcripts keep it as a notice.
-const SWITCHED_PREFIX: &str = "Switched to ";
-
-/// The line that marks an agent switch: "Switched to Codex".
-pub(crate) fn switched_text(agent_name: &str) -> String {
-    format!("{SWITCHED_PREFIX}{agent_name}")
+/// The rows and the saved model of `agent`'s chat of the file at `path`. A chat of an old file
+/// that named no agent moves to `agent` first. An agent with no chat gets no rows.
+fn load_agent_chat(
+    data: &margin_agent::DataDir,
+    path: &std::path::Path,
+    agent: &str,
+) -> (Vec<ChatItem>, Option<String>) {
+    let path = canonical(path);
+    let store = ChatStore::new(data);
+    let Some(mut record) = store.load(&path).ok().flatten() else {
+        return (Vec::new(), None);
+    };
+    if record.chats.contains_key(UNKNOWN_AGENT) && agent != UNKNOWN_AGENT {
+        record.adopt_unknown(agent);
+        if record.agent.is_none() {
+            record.agent = Some(agent.to_string());
+        }
+        if let Err(err) = store.save(&record) {
+            log::warn!("cannot move the unnamed chat to {agent}: {err:#}");
+        }
+    }
+    let history = History::open(data, &path).ok();
+    match record.chat(agent) {
+        Some(chat) => (
+            items_from_transcript(&chat.items, history.as_ref()),
+            chat.model.clone(),
+        ),
+        None => (Vec::new(), None),
+    }
 }
 
 /// One line for a step that is not an agent change.

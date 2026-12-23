@@ -9,7 +9,7 @@ The neutral colours come from the measured AppKit values in `~/Projects/band-ext
 The editor protocol, and what every editor must implement, is in `PROTOCOL.md`.
 
 
-One tab is one file, and one file has exactly one chat with one agent. There is no folder view, no file tree and no chat history. The tabs sit in the title bar next to the window controls. Below the tabs is the editor, with the file's chat in the left margin by default; Settings › Chat can move it to the right. Each tab has its own chat, so switching tabs switches the chat. There is no status bar. Extensions open as a dialog, because they are not a file.
+One tab is one file, and one file has one chat per agent. The composer's dropdown chooses which chat shows. There is no folder view, no file tree and no chat history. The tabs sit in the title bar next to the window controls. Below the tabs is the editor, with the file's chat in the left margin by default; Settings › Chat can move it to the right. Each tab has its own chat, so switching tabs switches the chat. There is no status bar. Extensions open as a dialog, because they are not a file.
 
 Agent edits apply immediately. No editor shows a diff, a proposal or Accept and Reject buttons. Each edit becomes one step in the file's history. The chat shows what changed with an Undo button, and the history popover (clock icon in the title bar, ⌘Y) lists every step by the user or the agent, with Undo on the latest agent step and Restore on every earlier version, including the opened one. Restore records a new step, so no version is lost.
 
@@ -78,7 +78,7 @@ A 4 px grid: 2, 4, 6, 8, 12, 16, 24, 32.
 
 - Pane borders are 1 px `border`. No gaps or cards between panes.
 - Tabs are the only navigation. They show the file icon and the name. The active tab has `bg-editor` and a 2 px `accent` line on top.
-- The chat has no header, and the transcript does not name the agent above its replies. The agent and model dropdown sits in the composer's footer and opens the agent picker. Changing the agent hands the same chat to the new agent.
+- The chat has no header, and the transcript does not name the agent above its replies. The agent and model dropdown sits in the composer's footer and opens the agent picker. Changing the agent shows that agent's chat for this file, or an empty chat when it has none. Switching back shows the earlier messages and resumes that agent's session.
 - The composer shows one context chip: the person's current selection, in the `context` colour with the selection's label from the editor protocol (`Budget!F5:F14`, `Lines 14–18`, `Path · moon`). There is no chip for the file: the chat always refers to the file open in the tab.
 - The person's messages are right-aligned bubbles in `accent` with white text, radius 8 except the lower-right corner, which is square. A context chip inside a bubble is drawn in white so it stays visible on the accent.
 - Links in the agent's replies open by kind. A file opens in a tab, a folder opens in Finder, and any other URL opens with the system. Relative paths resolve against the file's folder, which is the agent's working directory, and a `:line` or `#L12` suffix is dropped. A code span that names an existing file or folder, such as `src/main.rs:12`, is drawn as a link too.

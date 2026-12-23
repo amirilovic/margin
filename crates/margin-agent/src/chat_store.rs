@@ -1,8 +1,12 @@
 //! Chat persistence: the transcript and the ACP session id per file, so
 //! reopening a file shows the same chat and can resume the session.
 //!
-//! One JSON file per document under `chats/<path key>.json`.
+//! One JSON file per document under `chats/<path key>.json`. The file holds one chat per agent
+//! (its session id, model and messages) and the id of the agent whose chat shows. Files from
+//! before that held one chat for all agents; `ChatStore::load` splits them and keeps the old
+//! bytes in `<path key>.v1.json`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -56,15 +60,57 @@ pub enum TranscriptItem {
     },
 }
 
-/// A file's saved chat.
+/// The record format this build writes. Version 1 had one `items` list and one `session_id`.
+pub const RECORD_VERSION: u32 = 2;
+
+/// The agent id that holds the chat of a version 1 record that named no agent.
+pub const UNKNOWN_AGENT: &str = "unknown";
+
+/// The line that follows messages the agent cannot load again: its session is gone or was never
+/// kept, so its next answer comes from a new session.
+pub const LOST_SESSION_TEXT: &str = "The agent does not have the messages above.";
+
+/// What an old record wrote for "the person gave the chat to another agent".
+const SWITCHED_PREFIX: &str = "Switched to ";
+
+/// One agent's chat about a file: its session, its model and its messages.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct ChatRecord {
-    pub path: PathBuf,
-    /// Registry id of the agent the session belongs to.
-    pub agent: Option<String>,
+pub struct AgentChat {
     /// The ACP session id, for `session/load`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// The model the person picked, by its id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     pub items: Vec<TranscriptItem>,
+}
+
+/// A file's saved chats: one per agent, and which agent shows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChatRecord {
+    #[serde(default = "record_version")]
+    pub version: u32,
+    pub path: PathBuf,
+    /// Registry id of the agent whose chat shows.
+    pub agent: Option<String>,
+    /// The chats by agent id.
+    #[serde(default)]
+    pub chats: BTreeMap<String, AgentChat>,
+}
+
+fn record_version() -> u32 {
+    RECORD_VERSION
+}
+
+impl Default for ChatRecord {
+    fn default() -> Self {
+        Self {
+            version: RECORD_VERSION,
+            path: PathBuf::new(),
+            agent: None,
+            chats: BTreeMap::new(),
+        }
+    }
 }
 
 impl ChatRecord {
@@ -75,6 +121,46 @@ impl ChatRecord {
         }
     }
 
+    /// The chat of agent `agent`, if it has one.
+    pub fn chat(&self, agent: &str) -> Option<&AgentChat> {
+        self.chats.get(agent)
+    }
+
+    /// The chat of agent `agent`, created empty when it has none.
+    pub fn chat_mut(&mut self, agent: &str) -> &mut AgentChat {
+        self.chats.entry(agent.to_string()).or_default()
+    }
+
+    /// The chat of the current agent.
+    pub fn current(&self) -> Option<&AgentChat> {
+        self.chat(self.agent.as_deref()?)
+    }
+
+    /// The chat of the current agent, created when there is a current agent without one.
+    pub fn current_mut(&mut self) -> Option<&mut AgentChat> {
+        let agent = self.agent.clone()?;
+        Some(self.chat_mut(&agent))
+    }
+
+    /// Give the chat of a version 1 record that named no agent to `agent`. A chat that `agent`
+    /// already has stays; the unnamed one goes in front of it.
+    pub fn adopt_unknown(&mut self, agent: &str) {
+        if agent == UNKNOWN_AGENT {
+            return;
+        }
+        let Some(unknown) = self.chats.remove(UNKNOWN_AGENT) else {
+            return;
+        };
+        let chat = self.chat_mut(agent);
+        let own = std::mem::take(&mut chat.items);
+        chat.items = unknown.items;
+        chat.items.extend(own);
+        chat.session_id = chat.session_id.take().or(unknown.session_id);
+        chat.model = chat.model.take().or(unknown.model);
+    }
+}
+
+impl AgentChat {
     /// Add the person's prompt.
     pub fn push_user(&mut self, text: &str) {
         self.push_user_with_context(text, None);
@@ -250,12 +336,14 @@ pub fn attachments_dir(data: &DataDir, path: &Path) -> PathBuf {
 /// Reads and writes saved chats.
 #[derive(Debug, Clone)]
 pub struct ChatStore {
+    data: DataDir,
     dir: PathBuf,
 }
 
 impl ChatStore {
     pub fn new(data: &DataDir) -> Self {
         Self {
+            data: data.clone(),
             dir: data.chats_dir(),
         }
     }
@@ -264,13 +352,48 @@ impl ChatStore {
         self.dir.join(format!("{}.json", path_key(path)))
     }
 
-    /// The saved chat of `path`, or `None` when there is none.
+    /// Where the bytes of a version 1 file are kept once it is migrated.
+    fn v1_copy(&self, path: &Path) -> PathBuf {
+        self.dir.join(format!("{}.v1.json", path_key(path)))
+    }
+
+    /// The saved chat of `path`, or `None` when there is none. A version 1 file (one chat for
+    /// the file, with "Switched to" lines) is split into one chat per agent in memory; its
+    /// bytes are copied to `<key>.v1.json` first, if that copy does not exist yet, and the file
+    /// itself is rewritten at the next save.
     pub fn load(&self, path: &Path) -> anyhow::Result<Option<ChatRecord>> {
-        match std::fs::read(self.file(path)) {
-            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
+        let bytes = match std::fs::read(self.file(path)) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let value: serde_json::Value = serde_json::from_slice(&bytes)?;
+        if value.get("chats").is_some() {
+            return Ok(Some(serde_json::from_value(value)?));
         }
+        let old: RecordV1 = serde_json::from_value(value)?;
+        let copy = self.v1_copy(path);
+        if !copy.exists() {
+            write_atomic(&copy, &bytes)?;
+        }
+        let registry = crate::registry::Registry::load(&self.data.agents_config())
+            .map_err(|e| log::warn!("cannot read the agent list to migrate a chat: {e:#}"))
+            .unwrap_or_default();
+        let history = crate::history::History::open(&self.data, path)
+            .map_err(|e| log::warn!("cannot read the history to migrate a chat: {e:#}"))
+            .ok();
+        let by_name = |name: &str| {
+            registry
+                .agents()
+                .iter()
+                .find(|spec| spec.name == name)
+                .map(|spec| spec.id.clone())
+        };
+        let edited_by = |entry_id: &str| match history.as_ref()?.entry(entry_id)?.by {
+            crate::history::Author::Agent { ref agent } => Some(agent.clone()),
+            crate::history::Author::Person => None,
+        };
+        Ok(Some(migrate_v1(old, &by_name, &edited_by)))
     }
 
     pub fn save(&self, record: &ChatRecord) -> anyhow::Result<()> {
@@ -288,6 +411,96 @@ impl ChatStore {
             _ => Ok(()),
         }
     }
+}
+
+/// A chat file as version 1 wrote it: one list of items and one session for all agents.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RecordV1 {
+    pub path: PathBuf,
+    #[serde(default)]
+    pub agent: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub items: Vec<TranscriptItem>,
+}
+
+/// Split a version 1 record into one chat per agent.
+///
+/// Each "Switched to <name>" notice starts a new part and is dropped. `agent_named` maps the name
+/// to an agent id. The first part has no name; its agent is the author of the first Edited card
+/// that `edited_by` can map from a history entry id to an agent id. A part whose agent cannot be
+/// found goes to the record's current agent, in front of that agent's own parts. The record's
+/// session id belongs to the current agent's last part. Every other non-empty part ends with the
+/// lost-session line, because no session holds its messages.
+pub fn migrate_v1(
+    old: RecordV1,
+    agent_named: &dyn Fn(&str) -> Option<String>,
+    edited_by: &dyn Fn(&str) -> Option<String>,
+) -> ChatRecord {
+    let current = old
+        .agent
+        .clone()
+        .unwrap_or_else(|| UNKNOWN_AGENT.to_string());
+    // Parts in order: the agent's display name (none for the first) and its items.
+    let mut parts: Vec<(Option<String>, Vec<TranscriptItem>)> = vec![(None, Vec::new())];
+    for item in old.items {
+        match &item {
+            TranscriptItem::Notice { text } if text.starts_with(SWITCHED_PREFIX) => {
+                parts.push((Some(text[SWITCHED_PREFIX.len()..].to_string()), Vec::new()));
+            }
+            _ => {
+                if let Some((_, items)) = parts.last_mut() {
+                    items.push(item);
+                }
+            }
+        }
+    }
+    let resolved: Vec<Option<String>> = parts
+        .iter()
+        .map(|(name, items)| match name {
+            Some(name) => agent_named(name),
+            None => items.iter().find_map(|item| match item {
+                TranscriptItem::Edited { entry_id, .. } => edited_by(entry_id),
+                _ => None,
+            }),
+        })
+        .collect();
+    // Unresolved parts go in front of the current agent's own.
+    let mut order: Vec<(String, usize)> = Vec::new();
+    for (ix, agent) in resolved.iter().enumerate() {
+        if agent.is_none() {
+            order.push((current.clone(), ix));
+        }
+    }
+    for (ix, agent) in resolved.iter().enumerate() {
+        if let Some(agent) = agent {
+            order.push((agent.clone(), ix));
+        }
+    }
+    let live = order.iter().rposition(|(agent, _)| *agent == current);
+    let mut record = ChatRecord {
+        path: old.path,
+        agent: old.agent,
+        ..ChatRecord::default()
+    };
+    record.chat_mut(&current);
+    for (pos, (agent, ix)) in order.into_iter().enumerate() {
+        let items = std::mem::take(&mut parts[ix].1);
+        let chat = record.chat_mut(&agent);
+        let had_items = !items.is_empty();
+        chat.items.extend(items);
+        if Some(pos) == live {
+            chat.session_id = old.session_id.clone();
+        } else if had_items
+            && !matches!(chat.items.last(), Some(TranscriptItem::Notice { text }) if text == LOST_SESSION_TEXT)
+        {
+            chat.items.push(TranscriptItem::Notice {
+                text: LOST_SESSION_TEXT.into(),
+            });
+        }
+    }
+    record
 }
 
 /// A message that waited in the queue when Margin closed.
@@ -377,10 +590,12 @@ mod tests {
         let path = Path::new("/x/notes.md");
         assert!(store.load(path).unwrap().is_none());
         let mut rec = ChatRecord::new(path);
-        rec.push_user("hi");
-        rec.apply(&SessionEvent::AgentMessage { text: "Hel".into() });
-        rec.apply(&SessionEvent::AgentMessage { text: "lo".into() });
-        rec.apply(&SessionEvent::ToolCall {
+        rec.agent = Some("fake".into());
+        let chat = rec.chat_mut("fake");
+        chat.push_user("hi");
+        chat.apply(&SessionEvent::AgentMessage { text: "Hel".into() });
+        chat.apply(&SessionEvent::AgentMessage { text: "lo".into() });
+        chat.apply(&SessionEvent::ToolCall {
             id: "t1".into(),
             title: "Edit".into(),
             kind: "edit".into(),
@@ -388,7 +603,7 @@ mod tests {
             input: Some("{\"line\": 2}".into()),
             output: None,
         });
-        rec.apply(&SessionEvent::ToolCallUpdate {
+        chat.apply(&SessionEvent::ToolCallUpdate {
             id: "t1".into(),
             title: None,
             status: Some(ToolStatus::Completed),
@@ -396,18 +611,19 @@ mod tests {
             input: None,
             output: Some("Inserted.".into()),
         });
-        rec.session_id = Some("s1".into());
+        chat.session_id = Some("s1".into());
         store.save(&rec).unwrap();
         let back = store.load(path).unwrap().unwrap();
         assert_eq!(back, rec);
+        let items = &back.current().unwrap().items;
         assert_eq!(
-            back.items[1],
+            items[1],
             TranscriptItem::Agent {
                 text: "Hello".into()
             }
         );
         assert!(matches!(
-            back.items[2],
+            items[2],
             TranscriptItem::ToolCall {
                 status: ToolStatus::Completed,
                 input: Some(_),
@@ -445,7 +661,7 @@ mod tests {
 
     #[test]
     fn a_steered_message_joins_the_transcript_in_order() {
-        let mut rec = ChatRecord::new(Path::new("/x/notes.md"));
+        let mut rec = AgentChat::default();
         rec.push_user("go");
         rec.apply(&SessionEvent::AgentMessage { text: "One".into() });
         rec.apply(&SessionEvent::UserSteered {
@@ -478,6 +694,248 @@ mod tests {
         ));
     }
 
+    fn user(text: &str) -> TranscriptItem {
+        TranscriptItem::User {
+            text: text.into(),
+            context: None,
+            attachments: Vec::new(),
+        }
+    }
+
+    fn agent(text: &str) -> TranscriptItem {
+        TranscriptItem::Agent { text: text.into() }
+    }
+
+    fn notice(text: &str) -> TranscriptItem {
+        TranscriptItem::Notice { text: text.into() }
+    }
+
+    fn lost() -> TranscriptItem {
+        notice(LOST_SESSION_TEXT)
+    }
+
+    fn edited(id: &str) -> TranscriptItem {
+        TranscriptItem::Edited {
+            entry_id: id.into(),
+            summary: "Added a line".into(),
+            bytes: 3,
+        }
+    }
+
+    fn names(name: &str) -> Option<String> {
+        match name {
+            "Fake agent" => Some("fake".into()),
+            "Second fake" => Some("fake2".into()),
+            _ => None,
+        }
+    }
+
+    fn authors(entry: &str) -> Option<String> {
+        (entry == "e1").then(|| "fake".to_string())
+    }
+
+    fn v1(agent: Option<&str>, session: Option<&str>, items: Vec<TranscriptItem>) -> RecordV1 {
+        RecordV1 {
+            path: PathBuf::from("/x/notes.md"),
+            agent: agent.map(str::to_string),
+            session_id: session.map(str::to_string),
+            items,
+        }
+    }
+
+    #[test]
+    fn an_old_chat_with_switches_splits_into_one_chat_per_agent() {
+        let old = v1(
+            Some("fake"),
+            Some("s-fake"),
+            vec![
+                user("one"),
+                agent("first"),
+                edited("e1"),
+                notice("Switched to Second fake"),
+                user("two"),
+                agent("second"),
+                notice("Switched to Fake agent"),
+                user("three"),
+                agent("third"),
+            ],
+        );
+        let rec = migrate_v1(old, &names, &authors);
+        assert_eq!(rec.version, 2);
+        assert_eq!(rec.agent.as_deref(), Some("fake"));
+        let fake = rec.chat("fake").unwrap();
+        assert_eq!(
+            fake.items,
+            vec![
+                user("one"),
+                agent("first"),
+                edited("e1"),
+                lost(),
+                user("three"),
+                agent("third"),
+            ]
+        );
+        assert_eq!(fake.session_id.as_deref(), Some("s-fake"));
+        let fake2 = rec.chat("fake2").unwrap();
+        assert_eq!(fake2.items, vec![user("two"), agent("second"), lost()]);
+        assert_eq!(fake2.session_id, None);
+    }
+
+    #[test]
+    fn a_first_part_without_an_agent_edit_goes_to_the_current_agent() {
+        let old = v1(
+            Some("fake2"),
+            Some("s2"),
+            vec![
+                user("one"),
+                agent("first"),
+                notice("Switched to Second fake"),
+                user("two"),
+                notice("Switched to Gone agent"),
+                user("three"),
+            ],
+        );
+        let rec = migrate_v1(old, &names, &authors);
+        assert_eq!(rec.chats.len(), 1);
+        let chat = rec.chat("fake2").unwrap();
+        // The part by an agent that is no longer known goes to the current agent too, in order,
+        // before the current agent's own part; only the last part has the session.
+        assert_eq!(
+            chat.items,
+            vec![
+                user("one"),
+                agent("first"),
+                lost(),
+                user("three"),
+                lost(),
+                user("two"),
+            ]
+        );
+        assert_eq!(chat.session_id.as_deref(), Some("s2"));
+    }
+
+    #[test]
+    fn an_old_chat_without_a_switch_keeps_its_session_and_gets_no_line() {
+        let old = v1(Some("fake"), Some("s1"), vec![user("hi"), agent("hello")]);
+        let rec = migrate_v1(old, &names, &authors);
+        let chat = rec.chat("fake").unwrap();
+        assert_eq!(chat.items, vec![user("hi"), agent("hello")]);
+        assert_eq!(chat.session_id.as_deref(), Some("s1"));
+    }
+
+    #[test]
+    fn an_old_chat_without_an_agent_is_kept_as_unknown_until_adopted() {
+        let old = v1(None, Some("s1"), vec![user("hi")]);
+        let mut rec = migrate_v1(old, &names, &authors);
+        assert_eq!(rec.agent, None);
+        assert_eq!(rec.chat(UNKNOWN_AGENT).unwrap().items, vec![user("hi")]);
+        rec.adopt_unknown("fake");
+        assert!(rec.chat(UNKNOWN_AGENT).is_none());
+        let chat = rec.chat("fake").unwrap();
+        assert_eq!(chat.items, vec![user("hi")]);
+        assert_eq!(chat.session_id.as_deref(), Some("s1"));
+    }
+
+    #[test]
+    fn loading_an_old_file_migrates_it_and_keeps_the_original_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = DataDir::new(tmp.path());
+        let store = ChatStore::new(&data);
+        let path = Path::new("/x/notes.md");
+        let original = r#"{
+  "path": "/x/notes.md",
+  "agent": "fake",
+  "session_id": "s1",
+  "items": [
+    {"type": "user", "text": "hi"},
+    {"type": "agent", "text": "hello"}
+  ]
+}"#;
+        std::fs::create_dir_all(data.chats_dir()).unwrap();
+        let key = path_key(path);
+        std::fs::write(data.chats_dir().join(format!("{key}.json")), original).unwrap();
+        let rec = store.load(path).unwrap().unwrap();
+        assert_eq!(rec.chat("fake").unwrap().items.len(), 2);
+        let copy = data.chats_dir().join(format!("{key}.v1.json"));
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), original);
+        // Saving writes the new format; the copy stays and a second load does not touch it.
+        store.save(&rec).unwrap();
+        assert_eq!(store.load(path).unwrap().unwrap(), rec);
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), original);
+    }
+
+    #[test]
+    fn moving_a_chat_carries_every_agents_chat() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = DataDir::new(tmp.path());
+        let store = ChatStore::new(&data);
+        let (from, to) = (Path::new("/x/draft.md"), Path::new("/x/notes.md"));
+        let mut rec = ChatRecord::new(from);
+        rec.agent = Some("fake2".into());
+        rec.chat_mut("fake").push_user("one");
+        rec.chat_mut("fake2").push_user("two");
+        store.save(&rec).unwrap();
+        move_chat(&data, from, to).unwrap();
+        let moved = store.load(to).unwrap().unwrap();
+        assert_eq!(moved.agent.as_deref(), Some("fake2"));
+        assert_eq!(moved.chat("fake").unwrap().items.len(), 1);
+        assert_eq!(moved.chat("fake2").unwrap().items.len(), 1);
+    }
+
+    #[test]
+    fn loading_an_old_file_with_switches_finds_the_first_agent_in_the_history() {
+        use crate::history::{Author, EntryKind, History};
+        let tmp = tempfile::tempdir().unwrap();
+        let data = DataDir::new(tmp.path());
+        let path = Path::new("/x/notes.md");
+        std::fs::write(
+            data.agents_config(),
+            r#"[{"id":"fake","name":"Fake agent","command":"true"},
+{"id":"fake2","name":"Second fake","command":"true"}]"#,
+        )
+        .unwrap();
+        let mut history = History::open(&data, path).unwrap();
+        let entry = history
+            .record(
+                Author::Agent {
+                    agent: "fake".into(),
+                },
+                EntryKind::Change,
+                "Added a line",
+                b"a\n",
+                b"a\nb\n",
+            )
+            .unwrap();
+        let original = format!(
+            r#"{{"path":"/x/notes.md","agent":"fake","session_id":"s1","items":[
+{{"type":"user","text":"one"}},
+{{"type":"agent","text":"first"}},
+{{"type":"edited","entry_id":"{}","summary":"Added a line","bytes":4}},
+{{"type":"notice","text":"Switched to Second fake"}},
+{{"type":"user","text":"two"}},
+{{"type":"agent","text":"second"}},
+{{"type":"notice","text":"Switched to Fake agent"}},
+{{"type":"user","text":"three"}}
+]}}"#,
+            entry.id
+        );
+        std::fs::create_dir_all(data.chats_dir()).unwrap();
+        let key = path_key(path);
+        std::fs::write(data.chats_dir().join(format!("{key}.json")), &original).unwrap();
+        let rec = ChatStore::new(&data).load(path).unwrap().unwrap();
+        let fake = rec.chat("fake").unwrap();
+        assert_eq!(fake.session_id.as_deref(), Some("s1"));
+        assert_eq!(fake.items.len(), 5, "{:?}", fake.items);
+        assert_eq!(fake.items[3], lost());
+        assert_eq!(fake.items[4], user("three"));
+        let fake2 = rec.chat("fake2").unwrap();
+        assert_eq!(fake2.items, vec![user("two"), agent("second"), lost()]);
+        let all = format!("{:?}", rec.chats);
+        assert!(!all.contains("Switched to"), "{all}");
+        let copy = data.chats_dir().join(format!("{key}.v1.json"));
+        assert_eq!(std::fs::read_to_string(copy).unwrap(), original);
+    }
+
     #[test]
     fn move_file_data_moves_chat_history_and_attachments() {
         use crate::history::{EntryKind, History};
@@ -486,7 +944,9 @@ mod tests {
         let store = ChatStore::new(&data);
         let (from, to) = (Path::new("/x/a.md"), Path::new("/x/b.md"));
         let mut rec = ChatRecord::new(from);
-        rec.push_user("hi");
+        rec.agent = Some("fake2".into());
+        rec.chat_mut("fake").push_user("hi");
+        rec.chat_mut("fake2").push_user("there");
         store.save(&rec).unwrap();
         let mut h = History::open(&data, from).unwrap();
         let entry = h
@@ -509,7 +969,9 @@ mod tests {
         assert!(store.load(from).unwrap().is_none());
         let moved = store.load(to).unwrap().unwrap();
         assert_eq!(moved.path, to);
-        assert_eq!(moved.items, rec.items);
+        // Every agent's chat moves, and the current agent stays.
+        assert_eq!(moved.agent.as_deref(), Some("fake2"));
+        assert_eq!(moved.chats, rec.chats);
         assert!(History::open(&data, from).unwrap().entries().is_empty());
         assert_eq!(
             History::open(&data, to).unwrap().entries(),

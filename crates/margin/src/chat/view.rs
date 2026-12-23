@@ -203,12 +203,6 @@ impl ChatPanel {
                 .text_color(t.text_2)
                 .child(format!("↺ {text}"))
                 .into_any_element(),
-            ChatItem::Switched { text } => div()
-                .text_size(px(12.))
-                .line_height(px(17.))
-                .text_color(t.text_3)
-                .child(text.clone())
-                .into_any_element(),
             ChatItem::Notice { text } => div()
                 .text_size(px(12.))
                 .line_height(px(17.))

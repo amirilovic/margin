@@ -39,14 +39,9 @@ pub enum Command {
     /// Pick a model. Applied now when the session is open, otherwise when it
     /// opens.
     SetModel(String),
-    /// Hand the chat to another agent: the transcript stays, the next prompt
-    /// starts a new session.
-    /// `mark` saves the "Switched to" line, for a switch mid-chat.
-    SwitchAgent {
-        agent: String,
-        name: String,
-        mark: bool,
-    },
+    /// Show another agent's chat of this file. The next prompt goes to that agent's own
+    /// session, resumed when it has one.
+    SwitchAgent { agent: String },
     /// Undo a history entry, or the newest undoable one.
     Undo(Option<String>),
     /// Put back the version the file had when it was opened.
@@ -217,11 +212,10 @@ pub async fn run(
                 }
                 _ => wanted_model = Some(model),
             },
-            Command::SwitchAgent { agent, name, mark } => {
+            Command::SwitchAgent { agent } => {
                 chat = None;
                 wanted_model = None;
-                let notice = mark.then(|| super::switched_text(&name));
-                if let Err(err) = save_agent_choice(&options, &path, &agent, notice.as_deref()) {
+                if let Err(err) = save_agent_choice(&options, &path, &agent) {
                     log::warn!("cannot save the agent choice: {err:#}");
                 }
                 send(Update::Switched);
@@ -281,23 +275,17 @@ async fn open(
     }
 }
 
-/// Record the new agent in the saved chat so a restart shows it, and drop
-/// the old session id, which belongs to the old agent.
+/// Record the new agent in the saved chat so a restart shows it. Each agent keeps its own
+/// session id, so nothing else changes.
 fn save_agent_choice(
     options: &FileChatOptions,
     path: &std::path::Path,
     agent: &str,
-    notice: Option<&str>,
 ) -> anyhow::Result<()> {
     let path = margin_agent::policy::canonical(path);
     let store = ChatStore::new(&options.data);
     let mut record = store.load(&path)?.unwrap_or_else(|| ChatRecord::new(&path));
     record.agent = Some(agent.to_string());
-    record.session_id = None;
-    if let Some(notice) = notice {
-        record.apply(&SessionEvent::Notice {
-            text: notice.to_string(),
-        });
-    }
+    record.adopt_unknown(agent);
     store.save(&record)
 }

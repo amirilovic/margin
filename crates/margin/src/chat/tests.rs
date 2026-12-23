@@ -178,6 +178,43 @@ fn chat(view: &Entity<MarginWindow>, cx: &mut VisualTestContext) -> Entity<ChatP
     view.read_with(cx, |this, _| this.active_chat()).unwrap()
 }
 
+/// Picks `agent` in the composer's menu.
+fn switch_to(chat: &Entity<ChatPanel>, agent: &str, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        chat.update(cx, |chat, cx| {
+            chat.toggle_picker(window, cx);
+            chat.pick_agent(agent, cx);
+            chat.apply_picker(window, cx);
+        })
+    });
+    cx.run_until_parked();
+}
+
+/// The person's and the agent's rows, as `user: text` and `agent: text`.
+fn rows(chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> Vec<String> {
+    chat.read_with(cx, |chat, _| {
+        chat.items()
+            .iter()
+            .filter_map(|i| match i {
+                ChatItem::User { text, .. } => Some(format!("user: {text}")),
+                ChatItem::Agent { text } => Some(format!("agent: {text}")),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
+fn saved_record(f: &Fixture, path: &Path) -> margin_agent::chat_store::ChatRecord {
+    ChatStore::new(&margin_agent::DataDir::new(&f.home))
+        .load(&canonical(path))
+        .unwrap()
+        .unwrap()
+}
+
+fn current_agent(chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> Option<String> {
+    chat.read_with(cx, |chat, _| chat.agent().map(str::to_string))
+}
+
 fn send(chat: &Entity<ChatPanel>, text: &str, cx: &mut VisualTestContext) {
     let text = text.to_string();
     cx.update(|window, cx| {
@@ -278,10 +315,13 @@ fn agent_edit_lands_in_the_editor_is_saved_and_undone(cx: &mut TestAppContext) {
     // Undo from the card.
     let entry = edited_entry(&chat, cx).unwrap();
     chat.update(cx, |chat, cx| chat.undo(Some(entry), cx));
-    wait_for(cx, "the undo", |cx| editor_text(&view, cx) == NOTES);
-    // The undo's history entry is written after the editor text changes.
-    wait_for(cx, "the undo entry", |cx| {
-        chat.read_with(cx, |chat, cx| chat.history_entries(cx).len() == 2)
+    // The actor sets the editor text before it records the history entry, so wait for both.
+    wait_for(cx, "the undo and its history entry", |cx| {
+        editor_text(&view, cx) == NOTES
+            && chat
+                .read_with(cx, |chat, cx| chat.history_entries(cx))
+                .len()
+                == 2
     });
     assert_eq!(std::fs::read(&md).unwrap(), NOTES.as_bytes());
     let entries = chat.read_with(cx, |chat, cx| chat.history_entries(cx));
@@ -405,68 +445,365 @@ fn the_agent_menu_switches_the_agent(cx: &mut TestAppContext) {
         Some(2)
     );
 
-    cx.update(|window, cx| {
-        chat.update(cx, |chat, cx| {
-            chat.toggle_picker(window, cx);
-            chat.pick_agent("fake2", cx);
-            chat.apply_picker(window, cx);
-        })
-    });
-    assert_eq!(
-        chat.read_with(cx, |chat, _| chat.agent().map(str::to_string))
-            .as_deref(),
-        Some("fake2")
-    );
+    // The first time the other agent is picked, its chat is empty: no rows, no line.
+    switch_to(&chat, "fake2", cx);
+    assert_eq!(current_agent(&chat, cx).as_deref(), Some("fake2"));
+    assert!(chat.read_with(cx, |chat, _| chat.items().is_empty()));
     // The menu changes this file's chat only; the default stays in Settings.
     assert_eq!(
         Settings::load(&f.home).default_agent.as_deref(),
         Some("fake")
     );
 
-    // The next turn runs on the new agent, in a new session, and the
-    // transcript is still there.
+    // The next turn runs on the new agent, in its own session.
     send(&chat, "echo again", cx);
     wait_idle(&chat, cx);
-    let record = ChatStore::new(&margin_agent::DataDir::new(&f.home))
-        .load(&canonical(&md))
-        .unwrap()
-        .unwrap();
+    let record = saved_record(&f, &md);
     assert_eq!(record.agent.as_deref(), Some("fake2"));
-    let users = record
-        .items
-        .iter()
-        .filter(|i| matches!(i, margin_agent::chat_store::TranscriptItem::User { .. }))
-        .count();
-    assert_eq!(users, 2);
-    // No agent name above the replies; one quiet line marks the switch, at the switch.
-    let rows = chat.read_with(cx, |chat, _| {
-        chat.items()
+    let users = |agent: &str| {
+        record
+            .chat(agent)
+            .unwrap()
+            .items
             .iter()
-            .map(|i| match i {
-                ChatItem::User { .. } => "user".to_string(),
-                ChatItem::Agent { .. } => "agent".to_string(),
-                ChatItem::Switched { text } => text.clone(),
-                _ => String::new(),
-            })
-            .filter(|r| !r.is_empty())
-            .collect::<Vec<_>>()
-    });
-    assert_eq!(
-        rows,
-        ["user", "agent", "Switched to Second fake", "user", "agent"]
+            .filter(|i| matches!(i, margin_agent::chat_store::TranscriptItem::User { .. }))
+            .count()
+    };
+    assert_eq!((users("fake"), users("fake2")), (1, 1));
+    assert_ne!(
+        record.chat("fake").unwrap().session_id,
+        record.chat("fake2").unwrap().session_id
     );
-    let saved = format!("{:?}", record.items);
-    assert!(saved.contains("Switched to Second fake"), "{saved}");
+    let saved = format!("{:?}", record.chats);
+    assert!(!saved.contains("Switched to"), "{saved}");
+    assert_eq!(
+        rows(&chat, cx)
+            .iter()
+            .map(|r| r.split(':').next().unwrap().to_string())
+            .collect::<Vec<_>>(),
+        ["user", "agent"]
+    );
 
     // A file opened next starts with the default from Settings, not the menu's choice.
     let other = f.file("other.md", "x\n");
     view.update_in(cx, |this, window, cx| this.open_path(&other, window, cx))
         .unwrap();
     let chat = view.read_with(cx, |this, _| this.active_chat()).unwrap();
+    assert_eq!(current_agent(&chat, cx).as_deref(), Some("fake"));
+}
+
+#[gpui::test]
+fn switching_back_and_forth_shows_each_agents_own_messages(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    let (view, cx) = open_window(cx, &f.home, vec![md.clone()]);
+    let chat = chat(&view, cx);
+    send(&chat, "echo one", cx);
+    wait_idle(&chat, cx);
+    let first = rows(&chat, cx);
+    assert_eq!(first.len(), 2);
+    switch_to(&chat, "fake2", cx);
+    send(&chat, "echo two", cx);
+    wait_idle(&chat, cx);
+    let second = rows(&chat, cx);
+    assert_eq!(second.len(), 2);
+    assert_ne!(first, second);
+    for _ in 0..2 {
+        switch_to(&chat, "fake", cx);
+        assert_eq!(rows(&chat, cx), first);
+        switch_to(&chat, "fake2", cx);
+        assert_eq!(rows(&chat, cx), second);
+    }
+}
+
+#[gpui::test]
+fn a_session_resumes_after_the_other_agent_took_a_turn(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    let (view, cx) = open_window(cx, &f.home, vec![md.clone()]);
+    let chat = chat(&view, cx);
+    send(&chat, "echo first prompt", cx);
+    wait_idle(&chat, cx);
+    let before = saved_record(&f, &md)
+        .chat("fake")
+        .unwrap()
+        .session_id
+        .clone();
+    assert!(before.is_some());
+    switch_to(&chat, "fake2", cx);
+    send(&chat, "echo other", cx);
+    wait_idle(&chat, cx);
+    switch_to(&chat, "fake", cx);
+    send(&chat, "recall", cx);
+    wait_idle(&chat, cx);
+    let record = saved_record(&f, &md);
+    assert_eq!(record.chat("fake").unwrap().session_id, before);
+    assert!(
+        agent_text(&chat, cx).contains("you said: echo first prompt"),
+        "{}",
+        agent_text(&chat, cx)
+    );
+}
+
+#[gpui::test]
+fn the_last_agent_and_every_chat_come_back_after_a_restart(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    let (fake_rows, fake2_rows) = {
+        let (view, cx) = open_window(cx, &f.home, vec![md.clone()]);
+        let chat = chat(&view, cx);
+        send(&chat, "echo one", cx);
+        wait_idle(&chat, cx);
+        let fake_rows = rows(&chat, cx);
+        switch_to(&chat, "fake2", cx);
+        send(&chat, "echo two", cx);
+        wait_idle(&chat, cx);
+        let fake2_rows = rows(&chat, cx);
+        cx.update(|window, _| window.remove_window());
+        (fake_rows, fake2_rows)
+    };
+    let (view, cx) = open_window(cx, &f.home, vec![]);
+    let chat = chat(&view, cx);
+    assert_eq!(current_agent(&chat, cx).as_deref(), Some("fake2"));
+    assert_eq!(rows(&chat, cx), fake2_rows);
+    switch_to(&chat, "fake", cx);
+    assert_eq!(rows(&chat, cx), fake_rows);
+}
+
+/// A long saved chat for each of `fake` and `fake2`, written before the window opens.
+fn save_long_chats(f: &Fixture, md: &Path, current: &str) {
+    use margin_agent::chat_store::{ChatRecord, TranscriptItem};
+    let mut record = ChatRecord::new(&canonical(md));
+    record.agent = Some(current.into());
+    for agent in ["fake", "fake2"] {
+        let chat = record.chat_mut(agent);
+        for n in 0..60 {
+            chat.items.push(TranscriptItem::User {
+                text: format!("{agent} question {n}"),
+                context: None,
+                attachments: Vec::new(),
+            });
+            chat.items.push(TranscriptItem::Agent {
+                text: format!("{agent} answer {n}\n\nwith a second paragraph"),
+            });
+        }
+    }
+    ChatStore::new(&margin_agent::DataDir::new(&f.home))
+        .save(&record)
+        .unwrap();
+}
+
+#[gpui::test]
+fn a_switch_scrolls_the_new_chat_to_the_bottom(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    save_long_chats(&f, &md, "fake");
+    let (view, cx) = open_window(cx, &f.home, vec![md]);
+    let chat = chat(&view, cx);
+    let at_bottom = |chat: &Entity<ChatPanel>, cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        chat.read_with(cx, |chat, _| {
+            let max = chat.scroll.max_offset().y;
+            (max, chat.scroll.offset().y)
+        })
+    };
+    for agent in ["fake2", "fake", "fake2"] {
+        // Away from the bottom first, so the switch has to bring it back.
+        chat.read_with(cx, |chat, _| {
+            chat.scroll
+                .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)))
+        });
+        switch_to(&chat, agent, cx);
+        let (max, offset) = at_bottom(&chat, cx);
+        assert!(max > gpui::px(0.), "the chat is long enough to scroll");
+        assert_eq!(offset, -max, "{agent} shows at the bottom");
+        assert!(
+            rows(&chat, cx)
+                .last()
+                .unwrap()
+                .starts_with(&format!("agent: {agent} answer 59"))
+        );
+    }
+}
+
+#[gpui::test]
+fn a_file_saved_under_another_name_takes_every_agents_chat_along(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    save_long_chats(&f, &md, "fake2");
+    let (view, cx) = open_window(cx, &f.home, vec![md.clone()]);
+    let target = f.dir.path().join("renamed.md");
+    std::fs::write(&target, NOTES).unwrap();
+    view.update_in(cx, |this, window, cx| {
+        this.move_tab_file_at(0, target.clone(), window, cx)
+    });
+    cx.run_until_parked();
+    let moved = saved_record(&f, &target);
+    assert_eq!(moved.agent.as_deref(), Some("fake2"));
+    assert_eq!(moved.chat("fake").unwrap().items.len(), 120);
+    assert_eq!(moved.chat("fake2").unwrap().items.len(), 120);
+    // The panel follows: the current agent is unchanged and shows its own messages.
+    let chat = chat(&view, cx);
+    assert_eq!(current_agent(&chat, cx).as_deref(), Some("fake2"));
+    assert!(rows(&chat, cx)[0].starts_with("user: fake2 question 0"));
+}
+
+#[gpui::test]
+fn switching_keeps_the_text_and_attachments_in_the_composer(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    let note = f.file("extra.txt", "extra\n");
+    let (view, cx) = open_window(cx, &f.home, vec![md]);
+    let chat = chat(&view, cx);
+    cx.update(|window, cx| {
+        chat.update(cx, |chat, cx| {
+            chat.set_draft("keep this", window, cx);
+            chat.attach_paths(vec![note.clone()], cx);
+        })
+    });
+    switch_to(&chat, "fake2", cx);
+    let draft = |cx: &mut VisualTestContext| {
+        chat.read_with(cx, |chat, cx| chat.composer().read(cx).value().to_string())
+    };
+    assert_eq!(draft(cx), "keep this");
     assert_eq!(
-        chat.read_with(cx, |chat, _| chat.agent().map(str::to_string))
-            .as_deref(),
-        Some("fake")
+        chat.read_with(cx, |chat, _| chat
+            .attachments()
+            .iter()
+            .map(|a| a.path.clone())
+            .collect::<Vec<_>>()),
+        vec![note]
+    );
+}
+
+#[gpui::test]
+fn undo_from_the_history_works_while_the_other_agent_shows(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    let (view, cx) = open_window(cx, &f.home, vec![md.clone()]);
+    let chat = chat(&view, cx);
+    send(&chat, "add a summary heading", cx);
+    wait_idle(&chat, cx);
+    assert_ne!(editor_text(&view, cx), NOTES);
+    switch_to(&chat, "fake2", cx);
+    let entries = chat.read_with(cx, |chat, cx| chat.history_entries(cx));
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    let id = entries[0].id.clone();
+    chat.update(cx, |chat, cx| chat.undo(Some(id), cx));
+    wait_for(cx, "the undo", |cx| editor_text(&view, cx) == NOTES);
+    assert_eq!(std::fs::read(&md).unwrap(), NOTES.as_bytes());
+    // The undo is recorded in the chat that shows, not in the edit's own.
+    wait_for(cx, "the undo in the saved chat", |_| {
+        saved_record(&f, &md)
+            .chat("fake2")
+            .is_some_and(|c| format!("{:?}", c.items).contains("Undid"))
+    });
+    let record = saved_record(&f, &md);
+    assert!(!format!("{:?}", record.chat("fake").unwrap().items).contains("Undid"));
+}
+
+#[gpui::test]
+fn a_session_the_agent_cannot_load_gives_one_line_and_a_new_session(cx: &mut TestAppContext) {
+    use margin_agent::chat_store::{LOST_SESSION_TEXT, TranscriptItem};
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    {
+        let (view, cx) = open_window(cx, &f.home, vec![md.clone()]);
+        let chat = chat(&view, cx);
+        send(&chat, "echo old", cx);
+        wait_idle(&chat, cx);
+        cx.update(|window, _| window.remove_window());
+    }
+    let old = saved_record(&f, &md)
+        .chat("fake")
+        .unwrap()
+        .session_id
+        .clone()
+        .unwrap();
+    std::fs::remove_file(f.dir.path().join("fake-state").join(format!("{old}.json"))).unwrap();
+
+    let (view, cx) = open_window(cx, &f.home, vec![]);
+    let chat = chat(&view, cx);
+    assert_eq!(rows(&chat, cx).len(), 2, "the old messages show");
+    send(&chat, "echo new", cx);
+    wait_idle(&chat, cx);
+    let shown: Vec<String> = chat.read_with(cx, |chat, _| {
+        chat.items()
+            .iter()
+            .map(|i| match i {
+                ChatItem::User { .. } => "user".to_string(),
+                ChatItem::Agent { .. } => "agent".to_string(),
+                ChatItem::Notice { text } => text.clone(),
+                _ => String::new(),
+            })
+            .filter(|r| !r.is_empty())
+            .collect()
+    });
+    assert_eq!(
+        shown,
+        ["user", "agent", LOST_SESSION_TEXT, "user", "agent"],
+        "{shown:?}"
+    );
+    let saved = saved_record(&f, &md);
+    let chat = saved.chat("fake").unwrap();
+    assert_ne!(chat.session_id.as_deref(), Some(old.as_str()));
+    assert!(chat.session_id.is_some());
+    let notices = chat
+        .items
+        .iter()
+        .filter(|i| matches!(i, TranscriptItem::Notice { text } if text == LOST_SESSION_TEXT))
+        .count();
+    assert_eq!(notices, 1);
+}
+
+#[gpui::test]
+fn a_model_picked_for_one_agent_comes_back_with_it(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    let (view, cx) = open_window(cx, &f.home, vec![md.clone()]);
+    let chat = chat(&view, cx);
+    send(&chat, "echo hi", cx);
+    wait_idle(&chat, cx);
+    let first = chat.read_with(cx, |chat, _| chat.models().unwrap().clone());
+    let other = first
+        .options
+        .iter()
+        .find(|o| o.id != first.current)
+        .unwrap()
+        .id
+        .clone();
+    cx.update(|window, cx| {
+        chat.update(cx, |chat, cx| {
+            chat.toggle_picker(window, cx);
+            chat.pick_model(&other, cx);
+            chat.apply_picker(window, cx);
+        })
+    });
+    wait_for(cx, "the model to be saved", |_| {
+        saved_record(&f, &md).chat("fake").unwrap().model.as_deref() == Some(other.as_str())
+    });
+    switch_to(&chat, "fake2", cx);
+    send(&chat, "echo there", cx);
+    wait_idle(&chat, cx);
+    let second = chat.read_with(cx, |chat, _| chat.models().unwrap().current.clone());
+    assert_eq!(second, first.current, "the other agent has its own model");
+    switch_to(&chat, "fake", cx);
+    assert_eq!(
+        chat.read_with(cx, |chat, _| chat.models().unwrap().current.clone()),
+        other
+    );
+    assert_eq!(
+        saved_record(&f, &md).chat("fake").unwrap().model.as_deref(),
+        Some(other.as_str())
     );
 }
 
@@ -500,7 +837,6 @@ fn reopening_shows_the_saved_transcript(cx: &mut TestAppContext) {
 /// core's formats did not change with the move, so these files are what the app made before.
 #[gpui::test]
 fn a_home_from_before_the_move_still_opens_with_its_chats_and_history(cx: &mut TestAppContext) {
-    use margin_agent::chat_store::{ChatRecord, TranscriptItem};
     use margin_agent::history::{Author, EntryKind};
     let f = Fixture::new();
     let files = [
@@ -525,13 +861,27 @@ fn a_home_from_before_the_move_still_opens_with_its_chats_and_history(cx: &mut T
                 &bytes,
             )
             .unwrap();
-        let mut record = ChatRecord::new(&path);
-        record.agent = Some("fake".into());
-        record.push_user(&format!("about {}", path.display()));
-        record.items.push(TranscriptItem::Agent {
-            text: "An answer from before the move.".into(),
-        });
-        ChatStore::new(&data).save(&record).unwrap();
+        // The record as the first release wrote it: one list of items, one session id.
+        let old = format!(
+            r#"{{
+  "path": {path},
+  "agent": "fake",
+  "session_id": null,
+  "items": [
+    {{"type": "user", "text": {text}}},
+    {{"type": "agent", "text": "An answer from before the move."}}
+  ]
+}}"#,
+            path = serde_json::to_string(&path).unwrap(),
+            text = serde_json::to_string(&format!("about {}", path.display())).unwrap(),
+        );
+        let chats = data.chats_dir();
+        std::fs::create_dir_all(&chats).unwrap();
+        std::fs::write(
+            chats.join(format!("{}.json", margin_agent::data_dir::path_key(&path))),
+            old,
+        )
+        .unwrap();
     }
     Settings {
         default_agent: Some("fake".into()),
@@ -1722,6 +2072,10 @@ fn an_untitled_tab_has_a_chat_that_follows_it_on_the_first_save(cx: &mut TestApp
     // The turn's save went to the draft, and the tab is still untitled.
     assert_eq!(std::fs::read_to_string(&draft).unwrap(), text);
     assert!(view.read_with(cx, |this, _| this.tab_untitled(0)));
+    // The other agent has a chat of this file too.
+    switch_to(&chat, "fake2", cx);
+    send(&chat, "echo from the second agent", cx);
+    wait_idle(&chat, cx);
 
     // The first save moves the text, the transcript and the history.
     let target = f.dir.path().join("summary.md");
@@ -1736,12 +2090,17 @@ fn an_untitled_tab_has_a_chat_that_follows_it_on_the_first_save(cx: &mut TestApp
     let data = margin_agent::DataDir::new(&f.home);
     let target = canonical(&target);
     let record = ChatStore::new(&data).load(&target).unwrap().unwrap();
-    assert!(format!("{:?}", record.items).contains("add a summary heading"));
+    // Both agents' chats moved, and the current agent is unchanged.
+    assert_eq!(record.agent.as_deref(), Some("fake2"));
+    assert!(format!("{:?}", record.chat("fake").unwrap().items).contains("add a summary heading"));
+    assert!(
+        format!("{:?}", record.chat("fake2").unwrap().items).contains("echo from the second agent")
+    );
     assert!(ChatStore::new(&data).load(&draft).unwrap().is_none());
     assert_eq!(History::open(&data, &target).unwrap().entries().len(), 1);
     assert!(History::open(&data, &draft).unwrap().entries().is_empty());
     let items = chat.read_with(cx, |chat, _| format!("{:?}", chat.items()));
-    assert!(items.contains("Added a summary heading."), "{items}");
+    assert!(items.contains("from the second agent"), "{items}");
 
     // The agent works in the new folder from its next turn.
     send(&chat, "where are you", cx);

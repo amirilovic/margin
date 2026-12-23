@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
-use crate::chat_store::{Attachment, ChatRecord, ChatStore};
+use crate::chat_store::{Attachment, ChatRecord, ChatStore, LOST_SESSION_TEXT, TranscriptItem};
 use crate::client::{AgentConnection, SessionRoute, SteerOutcome};
 use crate::data_dir::{DataDir, write_atomic};
 use crate::document::{TextBuffer, lock};
@@ -305,9 +305,9 @@ impl FileChat {
         let (events_tx, events) = mpsc::unbounded_channel();
 
         let saved_session = record
-            .session_id
-            .clone()
-            .filter(|_| options.resume && record.agent.as_deref() == Some(conn.agent_id()));
+            .chat(conn.agent_id())
+            .and_then(|chat| chat.session_id.clone())
+            .filter(|_| options.resume);
 
         let mut start = SessionStart::New;
         let mut session = None;
@@ -374,11 +374,19 @@ impl FileChat {
         );
 
         record.agent = Some(conn.agent_id().to_string());
-        record.session_id = Some(session_id.clone());
+        let chat = record.chat_mut(conn.agent_id());
+        chat.session_id = Some(session_id.clone());
         if let SessionStart::LoadFailed { reason } = &start {
-            record.apply(&SessionEvent::Notice {
-                text: format!("Started a new session: {reason}"),
-            });
+            log::warn!(
+                "{} could not load its saved session: {reason}",
+                conn.agent_id()
+            );
+            if !matches!(chat.items.last(), Some(TranscriptItem::Notice { text }) if text == LOST_SESSION_TEXT)
+            {
+                chat.items.push(TranscriptItem::Notice {
+                    text: LOST_SESSION_TEXT.into(),
+                });
+            }
         }
         store.save(&record)?;
 
@@ -516,6 +524,8 @@ impl FileChat {
             s.current = model_id.to_string();
             Some(s)
         });
+        self.record.chat_mut(self.conn.agent_id()).model = Some(model_id.to_string());
+        self.store.save(&self.record)?;
         Ok(())
     }
 
@@ -602,11 +612,9 @@ impl FileChat {
             self.take_steered(message, &mut on_event)?;
         }
 
-        self.record.push_user_with_attachments(
-            text,
-            context.map(|c| c.label.as_str()),
-            attachments,
-        );
+        self.record
+            .chat_mut(self.conn.agent_id())
+            .push_user_with_attachments(text, context.map(|c| c.label.as_str()), attachments);
         self.store.save(&self.record)?;
 
         let conn = self.conn.clone();
@@ -834,7 +842,7 @@ impl FileChat {
         if let SessionEvent::Models { models: Some(m) } = event {
             self.models = Some(m.clone());
         }
-        self.record.apply(event);
+        self.record.chat_mut(self.conn.agent_id()).apply(event);
     }
 
     /// Undo history entry `id`, or the newest change that is not undone yet.
@@ -862,9 +870,11 @@ impl FileChat {
     pub fn undo(&mut self, id: Option<&str>) -> anyhow::Result<HistoryEntry> {
         let entry = undo_in(&mut self.history, &self.path, &*self.buffer, id)?;
         self.known_disk = self.buffer.bytes().ok();
-        self.record.apply(&SessionEvent::HistoryRecorded {
-            entry: entry.clone(),
-        });
+        self.record
+            .chat_mut(self.conn.agent_id())
+            .apply(&SessionEvent::HistoryRecorded {
+                entry: entry.clone(),
+            });
         self.store.save(&self.record)?;
         Ok(entry)
     }
@@ -883,9 +893,11 @@ impl FileChat {
     pub fn restore(&mut self, bytes: &[u8], summary: &str) -> anyhow::Result<HistoryEntry> {
         let entry = restore_in(&mut self.history, &self.path, &*self.buffer, bytes, summary)?;
         self.known_disk = Some(bytes.to_vec());
-        self.record.apply(&SessionEvent::HistoryRecorded {
-            entry: entry.clone(),
-        });
+        self.record
+            .chat_mut(self.conn.agent_id())
+            .apply(&SessionEvent::HistoryRecorded {
+                entry: entry.clone(),
+            });
         self.store.save(&self.record)?;
         Ok(entry)
     }
@@ -929,9 +941,11 @@ pub fn undo(
     let entry = undo_in(&mut history, &path, buffer, id)?;
     let store = ChatStore::new(data);
     if let Some(mut record) = store.load(&path)? {
-        record.apply(&SessionEvent::HistoryRecorded {
-            entry: entry.clone(),
-        });
+        if let Some(chat) = record.current_mut() {
+            chat.apply(&SessionEvent::HistoryRecorded {
+                entry: entry.clone(),
+            });
+        }
         store.save(&record)?;
     }
     Ok(entry)
@@ -951,9 +965,11 @@ pub fn restore(
     let entry = restore_in(&mut history, &path, buffer, bytes, summary)?;
     let store = ChatStore::new(data);
     if let Some(mut record) = store.load(&path)? {
-        record.apply(&SessionEvent::HistoryRecorded {
-            entry: entry.clone(),
-        });
+        if let Some(chat) = record.current_mut() {
+            chat.apply(&SessionEvent::HistoryRecorded {
+                entry: entry.clone(),
+            });
+        }
         store.save(&record)?;
     }
     Ok(entry)

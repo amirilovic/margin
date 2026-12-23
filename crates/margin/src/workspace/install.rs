@@ -204,6 +204,7 @@ impl MarginWindow {
             .child(
                 div()
                     .id("install-card")
+                    .debug_selector(|| "install-card".into())
                     .w(px(440.))
                     .p(px(16.))
                     .flex()
@@ -542,24 +543,45 @@ fn card_header(entry: &CatalogEntry, install: impl IntoElement, t: &Tokens) -> i
 
 /// "Opens" with the file types as chips.
 fn facts(entry: &CatalogEntry, t: &Tokens) -> impl IntoElement {
-    let chips = entry.extensions().into_iter().map(|ext| {
+    let chips = entry.extensions().into_iter().enumerate().map(|(ix, ext)| {
         div()
+            .debug_selector(|| format!("install-chip-{ix}"))
             .px(px(5.))
             .rounded(px(4.))
             .bg(t.fill)
             .font_family(t.mono_font.clone())
             .text_size(px(12.))
+            .line_height(px(16.))
             .text_color(t.text)
             .child(format!(".{ext}"))
     });
     div()
+        .debug_selector(|| "install-facts".into())
         .flex()
         .flex_row()
-        .items_center()
+        .items_start()
         .gap(px(6.))
         .text_size(px(12.))
-        .child(div().w(px(56.)).text_color(t.text_2).child("Opens"))
-        .children(chips)
+        .child(
+            div()
+                .debug_selector(|| "install-opens-label".into())
+                .flex_none()
+                .w(px(56.))
+                .line_height(px(16.))
+                .text_color(t.text_2)
+                .child("Opens"),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap_x(px(6.))
+                .gap_y(px(4.))
+                .children(chips),
+        )
 }
 
 fn primary_button(

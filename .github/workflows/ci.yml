@@ -31,7 +31,9 @@ jobs:
           fetch-depth: 0
           clean: true
       - name: Script tests
-        run: scripts/ci/affected-test.sh
+        run: |
+          scripts/ci/affected-test.sh
+          scripts/ci/publish-test.sh
       - name: Decide what the change affects
         id: affected
         env:
@@ -161,3 +163,28 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: printf '%s' "$NEEDS" | scripts/ci/verdict.sh
+
+  publish-extensions:
+    needs: ci
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.ci.result == 'success'
+    runs-on: [self-hosted, macOS, ARM64, margin]
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-extensions
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: true
+      - name: Publish new extension versions
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/ci/publish-extensions.sh
+      - name: Trim caches
+        if: always()
+        run: |
+          for d in "$HOME"/ci/margin/target/ext-*; do
+            [ -d "$d" ] && scripts/ci/trim-cache.sh "$d" 15
+          done
+          scripts/ci/trim-cache.sh "$HOME/ci/margin/cargo-home" 10

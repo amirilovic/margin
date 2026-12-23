@@ -20,7 +20,10 @@ fn seed(f: &Fixture, files: &[&PathBuf]) -> margin_agent::DataDir {
     for file in files {
         let key = canonical(file);
         let mut record = ChatRecord::new(&key);
-        record.push_user("hello");
+        // Two agents have a chat of the file; the second is the current one.
+        record.agent = Some("fake2".into());
+        record.chat_mut("fake").push_user("hello");
+        record.chat_mut("fake2").push_user("hello again");
         ChatStore::new(&data).save(&record).unwrap();
         History::open(&data, &key)
             .unwrap()
@@ -139,7 +142,10 @@ fn renaming_moves_the_file_the_chat_and_the_history(cx: &mut TestAppContext) {
     assert!(store.load(&old_key).unwrap().is_none());
     let moved = store.load(&canonical(&b)).unwrap().unwrap();
     assert_eq!(moved.path, canonical(&b));
-    assert_eq!(moved.items.len(), 1);
+    // Every agent's chat moved with the file, and the current agent is unchanged.
+    assert_eq!(moved.agent.as_deref(), Some("fake2"));
+    assert_eq!(moved.chats.len(), 2);
+    assert!(moved.chats.values().all(|chat| chat.items.len() == 1));
     assert_eq!(history_len(&data, &b), 1);
     assert_eq!(history_len(&data, &a), 0);
     // A restart reads the same session and finds the chat under the new name.
