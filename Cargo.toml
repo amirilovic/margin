@@ -26,9 +26,11 @@ futures = "0.3"
 tempfile = "3"
 sha2 = "0.11"
 base64 = "0.23"
-# The component runtime (crates/margin/src/component). One version for the core and the spike.
-wasmtime = { version = "52", default-features = false, features = ["runtime", "cranelift", "component-model", "std", "parallel-compilation"] }
-wasmtime-wasi = "52"
+# The component runtime (crates/margin/src/component). The version follows tree-sitter's
+# `wasmtime-c-api-impl` pin (tree-sitter 0.27.3 needs ^48.0.11), so the binary links one copy of
+# wasmtime. Both move together when tree-sitter moves.
+wasmtime = { version = "48", default-features = false, features = ["runtime", "cranelift", "component-model", "std", "parallel-compilation"] }
+wasmtime-wasi = "48"
 # Mermaid diagrams in Markdown (Plan T17): the 12 core diagram types, SVG only.
 
 [workspace.lints.clippy]
