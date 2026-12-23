@@ -15,7 +15,6 @@ path = "src/main.rs"
 [dependencies]
 gpui.workspace = true
 gpui_platform.workspace = true
-gpui_platform_macos.workspace = true
 raw-window-handle = "0.6"
 # The highlighter only. Every grammar comes from an extension as a .wasm file
 # (`languages.rs`), so no `tree-sitter-<language>` feature is listed here.
@@ -34,13 +33,24 @@ futures.workspace = true
 tokio.workspace = true
 margin-agent = { path = "../margin-agent" }
 margin-editor-protocol = { path = "../margin-editor-protocol" }
-libc = "0.2"
 shell-words = "1"
 sha2.workspace = true
 tempfile.workspace = true
 margin-blocks = { path = "../margin-blocks" }
 unicode-segmentation = "1"
 png = "0.18"
+
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+
+# The HTML editor's rendered mode: the system web view, through wry (see `webview`). WKWebView
+# on macOS, WebView2 on Windows.
+wry = { version = "0.58", default-features = false, features = ["os-webview"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform_macos.workspace = true
 objc2-core-foundation = "0.3"
 objc2-core-video = { version = "0.3", features = ["objc2-io-surface"] }
 objc2-io-surface = "0.3"
@@ -50,14 +60,24 @@ objc2-av-foundation = { version = "0.3", default-features = false, features = ["
 objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMTime"] }
 objc2-image-io = { version = "0.3", default-features = false, features = ["std", "CGImageSource", "CGImageDestination", "objc2-core-graphics"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSCursor", "NSPasteboard", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSView", "NSResponder", "NSGraphics", "objc2-core-foundation"] }
-
-image = { version = "0.25", default-features = false, features = ["png"], optional = true }
-
-# The HTML editor's rendered mode: the system web view, through wry (see `webview`).
-[target.'cfg(target_os = "macos")'.dependencies]
-wry = { version = "0.58", default-features = false, features = ["os-webview"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "objc2-app-kit", "block2", "WKWebView", "WKSnapshotConfiguration", "WKNavigation", "WKUserContentController", "WKScriptMessage", "WKScriptMessageHandler", "WKNavigationDelegate", "WKNavigationAction", "WKFrameInfo", "WKContentWorld", "WKUserScript"] }
 block2 = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_Time",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+] }
 
 [features]
 # Offscreen screenshots for evidence: `MARGIN_CAPTURE` steps, see `capture.rs`.

@@ -167,13 +167,12 @@ impl Catalog {
 }
 
 /// The catalog URL Margin uses when the settings name none: `catalog/index.json` next to
-/// `Margin.app` when it runs from a bundle, otherwise this source tree's `dist/catalog`.
+/// `Margin.app` (macOS) or the `Margin` folder (Windows) when it runs from a package, otherwise
+/// this source tree's `dist/catalog`.
 pub fn default_url() -> String {
-    let next_to_app = std::env::current_exe().ok().and_then(|exe| {
-        // <dist>/Margin.app/Contents/MacOS/margin
-        let app = exe.parent()?.parent()?.parent()?;
-        (app.extension()? == "app").then(|| app.parent().map(|d| d.join("catalog/index.json")))?
-    });
+    let next_to_app = std::env::current_exe()
+        .ok()
+        .and_then(|exe| super::layout::catalog_next_to_app(&exe));
     let path = next_to_app.filter(|p| p.is_file()).unwrap_or_else(|| {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist/catalog/index.json")
     });
@@ -243,7 +242,7 @@ fn curl(url: &str) -> Result<Command> {
     if !url.starts_with("https://") {
         bail!("Margin reads only file:// and https:// URLs, not {url}");
     }
-    let mut curl = Command::new("/usr/bin/curl");
+    let mut curl = Command::new(super::layout::curl());
     curl.args(["--fail", "--silent", "--show-error", "--location"])
         .args(["--proto", "=https", "--proto-redir", "=https"])
         .args(["--max-time", "600", "--connect-timeout", "20"]);
@@ -560,7 +559,7 @@ pub fn install_with(
 ) -> Result<Installed> {
     let archive = entry
         .archive()
-        .with_context(|| format!("{} has no build for this Mac ({PLATFORM})", entry.name))?;
+        .with_context(|| format!("{} has no build for this system ({PLATFORM})", entry.name))?;
     safe_component(&entry.id)?;
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let staging = tempfile::Builder::new()
@@ -590,7 +589,7 @@ pub fn install_with(
     let unpacked = staging.path().join("unpacked");
     std::fs::create_dir(&unpacked)?;
     // bsdtar refuses absolute paths and `..` in an archive unless told otherwise.
-    let out = Command::new("/usr/bin/tar")
+    let out = Command::new(super::layout::tar())
         .arg("-xzf")
         .arg(&archive_path)
         .arg("-C")
@@ -720,7 +719,7 @@ pub(crate) fn packed_with_selector_for_tests(
             r#"{{"id":"{id}","name":"Grid","version":"{version}","marginApi":1,
             "contributes":{{"fileEditors":[{{"id":"sheet","label":"Grid","selector":{selector_json},
                 "create":[{{"label":"Spreadsheet","extension":"xlsx","init":"empty"}}],
-            "executable":{{"macos-arm64":"bin/{id}-margin"}}}}]}}}}"#
+            "executable":{{"{PLATFORM}":"bin/{id}-margin"}}}}]}}}}"#
         ),
     )
     .unwrap();
@@ -730,7 +729,7 @@ pub(crate) fn packed_with_selector_for_tests(
     let out = dir.join("catalog");
     std::fs::create_dir_all(&out).unwrap();
     let archive = out.join(format!("{id}-{version}.tar.gz"));
-    let status = Command::new("/usr/bin/tar")
+    let status = Command::new(super::layout::tar())
         .arg("-czf")
         .arg(&archive)
         .arg("-C")
@@ -744,7 +743,7 @@ pub(crate) fn packed_with_selector_for_tests(
             "id": id, "name": "Grid", "version": version, "description": "Sheets",
             "selector": selector,
             "create": [{"label": "Spreadsheet", "extension": "xlsx"}],
-            "platforms": {"macos-arm64": {
+            "platforms": {(PLATFORM): {
                 "url": format!("{id}-{version}.tar.gz"),
                 "sha256": sha256_file(&archive).unwrap(),
                 "size": std::fs::metadata(&archive).unwrap().len(),

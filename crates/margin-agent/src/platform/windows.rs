@@ -232,6 +232,19 @@ pub fn address_is_private(_address: &Path) -> bool {
     true
 }
 
+/// A folder under the person's profile is already closed to other users by the ACL it
+/// inherits, so there is nothing to change.
+pub fn restrict_to_owner(_dir: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// The person's home folder, `%USERPROFILE%`.
+pub fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {

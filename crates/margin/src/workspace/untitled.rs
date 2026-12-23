@@ -86,8 +86,7 @@ fn new_draft_dir(support: &Path) -> Result<PathBuf> {
         .tempdir_in(&root)
         .with_context(|| format!("creating a draft in {}", root.display()))?;
     let dir = dir.keep();
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+    margin_agent::platform::restrict_to_owner(&dir)
         .with_context(|| format!("protecting {}", dir.display()))?;
     Ok(dir)
 }
@@ -153,7 +152,7 @@ impl MarginWindow {
                 Some(draft) => Some(draft.save_dir.clone()),
                 None => tab.path.as_ref()?.parent().map(Path::to_path_buf),
             })
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Documents")))
+            .or_else(|| margin_agent::platform::home_dir().map(|h| h.join("Documents")))
             .unwrap_or_else(|| PathBuf::from("/"))
     }
 
@@ -634,15 +633,18 @@ mod tests {
 
     #[test]
     fn a_draft_folder_has_a_random_name_and_only_margin_reads_it() {
-        use std::os::unix::fs::PermissionsExt as _;
         let support = tempfile::tempdir().unwrap();
         let a = new_draft_dir(support.path()).unwrap();
         let b = new_draft_dir(support.path()).unwrap();
         assert_ne!(a, b);
         assert_eq!(a.parent(), Some(support.path().join(DRAFTS).as_path()));
         assert_eq!(file_name(&a).len(), 24);
-        let mode = a.metadata().map(|m| m.permissions().mode() & 0o777).ok();
-        assert_eq!(mode, Some(0o700));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = a.metadata().map(|m| m.permissions().mode() & 0o777).ok();
+            assert_eq!(mode, Some(0o700));
+        }
     }
 
     #[test]

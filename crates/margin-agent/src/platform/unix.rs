@@ -130,3 +130,15 @@ pub fn address_is_private(address: &Path) -> bool {
         .and_then(|dir| std::fs::metadata(dir).ok())
         .is_some_and(|m| m.permissions().mode() & 0o777 == 0o700)
 }
+
+/// Makes a folder readable by this user only (mode 0700).
+pub fn restrict_to_owner(dir: &Path) -> io::Result<()> {
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+}
+
+/// The person's home folder.
+pub fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}

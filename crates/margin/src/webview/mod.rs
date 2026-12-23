@@ -1,20 +1,27 @@
-//! The system web view, as Tauri uses it: WKWebView on macOS, later WebView2 on Windows and
+//! The system web view, as Tauri uses it: WKWebView on macOS, WebView2 on Windows and later
 //! WebKitGTK on Linux. Margin never bundles a browser engine.
 //!
-//! [`WebView`] is the one type that holds platform code. The web view is created with `wry` and
-//! shown through GPUI's native view support ([`gpui::NativeView`]), which composites it below
-//! GPUI's own layer: whatever GPUI paints after it, such as a popover or a menu, covers the
-//! page. Another platform adds a back end next to `macos.rs`.
+//! [`WebView`] is the one type the rest of Margin sees. The web view is created with `wry`.
+//! `macos.rs` shows it through GPUI's native view support ([`gpui::NativeView`]), which
+//! composites it below GPUI's own layer: whatever GPUI paints after it, such as a popover or a
+//! menu, covers the page. `windows.rs` places a WebView2 child window. Another platform adds a
+//! back end next to them.
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+use macos as system;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as system;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
 use futures::channel::mpsc::UnboundedSender;
-use gpui::{App, NativeView, Window};
+use gpui::{Action, AnyElement, App, FocusHandle, Window};
 
 /// Where a navigation would load.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +31,7 @@ pub(crate) enum Target {
     /// An iframe in the page.
     Frame,
     /// A new window, as `target="_blank"` asks for.
+    #[cfg_attr(windows, allow(dead_code))]
     NewWindow,
 }
 
@@ -85,9 +93,7 @@ pub struct WebViewConfig {
 
 /// A web view in one GPUI window.
 pub struct WebView {
-    #[cfg(target_os = "macos")]
-    inner: macos::Inner,
-    native: NativeView,
+    inner: system::Inner,
     /// Loads Margin started that the view has not asked about yet. Only those may replace the
     /// document; the page's own navigations (a script, a form, a meta refresh) may not.
     expected: Arc<std::sync::atomic::AtomicUsize>,
@@ -119,75 +125,52 @@ impl WebView {
                 allow
             }
         };
-        #[cfg(target_os = "macos")]
-        {
-            let (inner, native) = macos::Inner::new(config, Box::new(decide), events, window, cx)?;
-            Ok(Self {
-                inner,
-                native,
-                expected,
-            })
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = (config, decide, events, window, cx, expected);
-            anyhow::bail!("this platform has no web view back end yet")
-        }
+        let inner = system::Inner::new(config, Box::new(decide), events, window, cx)?;
+        Ok(Self { inner, expected })
     }
 
     /// The element that shows the page. Paint it where the page goes.
-    pub fn element(&self) -> NativeView {
-        self.native.clone()
+    pub fn element(&self) -> AnyElement {
+        self.inner.element()
+    }
+
+    /// The focus handle of the page, so a click or a tab stop gives it the keyboard.
+    pub fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.inner.focus_handle(cx)
+    }
+
+    /// Margin's shortcut for `A` reaches Margin before the page can take it.
+    pub fn reserve_action<A: Action>(&self) {
+        self.inner.reserve_action::<A>();
     }
 
     /// Loads `url`, one of the schemes this view serves.
     pub fn load_url(&self, url: &str) {
         self.expected
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        #[cfg(target_os = "macos")]
         self.inner.load_url(url);
-        #[cfg(not(target_os = "macos"))]
-        let _ = url;
     }
 
     /// Runs `js` in the extension's page (the main frame, in the page's world). Its result is
     /// dropped.
     pub fn eval_page(&self, js: &str) {
-        #[cfg(target_os = "macos")]
         self.inner.eval_page(js);
-        #[cfg(not(target_os = "macos"))]
-        let _ = js;
     }
 
     /// Runs `js` in the user's frame, in the inspector's world, once the inspector has said
     /// hello from it.
     pub fn eval_inspector(&self, js: &str) {
-        #[cfg(target_os = "macos")]
         self.inner.eval_inspector(js);
-        #[cfg(not(target_os = "macos"))]
-        let _ = js;
     }
 
     /// Scales the page, as the window zoom scales Margin.
     pub fn set_zoom(&self, zoom: f64) {
-        #[cfg(target_os = "macos")]
         self.inner.set_zoom(zoom);
-        #[cfg(not(target_os = "macos"))]
-        let _ = zoom;
     }
 
     /// A PNG of what the view shows now, at the view's size and the screen's resolution.
     pub fn snapshot(&self) -> futures::channel::oneshot::Receiver<Result<Vec<u8>>> {
-        #[cfg(target_os = "macos")]
-        {
-            self.inner.snapshot()
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let (tx, rx) = futures::channel::oneshot::channel();
-            let _ = tx.send(Err(anyhow::anyhow!("no web view on this platform")));
-            rx
-        }
+        self.inner.snapshot()
     }
 }
 

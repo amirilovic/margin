@@ -10,9 +10,11 @@
 
 pub mod agent;
 pub mod catalog;
+mod layout;
 pub mod manifest;
 pub mod panels;
 pub mod process;
+pub mod surface;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
@@ -33,14 +35,15 @@ use manifest::FileEditor;
 use process::ExtensionProcess;
 pub use view::{ExtensionView, ExtensionViewEvent};
 
-/// `Margin.app/Contents/Resources/extensions` for the running app, or the folder
-/// `MARGIN_BUNDLED_EXTENSIONS_DIR` names. `None` outside an app bundle.
+/// The extensions that ship inside the app (`Margin.app/Contents/Resources/extensions` on macOS,
+/// `extensions` next to `margin.exe` on Windows), or the folder `MARGIN_BUNDLED_EXTENSIONS_DIR`
+/// names. `None` outside a package.
 pub fn bundled_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("MARGIN_BUNDLED_EXTENSIONS_DIR") {
         return Some(PathBuf::from(dir));
     }
     let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?.parent()?.join("Resources").join("extensions");
+    let dir = layout::bundled_extensions_dir(&exe)?;
     dir.is_dir().then_some(dir)
 }
 

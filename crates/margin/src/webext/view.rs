@@ -656,7 +656,7 @@ fn reserve_margin_keys(web: &WebView) {
         ActivateTab7, ActivateTab8, ActivateTab9, CloseTab, NewFile, OpenFile, Quit, Save, SaveAs,
         ToggleHistory,
     };
-    let view = web.element();
+    let view = web;
     view.reserve_action::<Save>();
     view.reserve_action::<SaveAs>();
     view.reserve_action::<CloseTab>();
@@ -683,7 +683,7 @@ fn reserve_margin_keys(web: &WebView) {
 impl Focusable for WebExtView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match &self.web {
-            Some(web) => web.element().focus_handle(cx),
+            Some(web) => web.focus_handle(cx),
             None => self.focus.clone(),
         }
     }

@@ -12,7 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{Action, App, KeyBinding, Menu, MenuItem, SystemMenuType, actions};
+use gpui::{Action, App, Menu, MenuItem, SystemMenuType, actions};
 use gpui_component::input;
 
 use crate::workspace::{
@@ -75,41 +75,41 @@ const INPUT_CONTEXT: &str = "Input";
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         // Margin's own, window-wide.
-        KeyBinding::new("cmd-,", OpenSettings, None),
-        KeyBinding::new("alt-cmd-b", ToggleChat, None),
-        KeyBinding::new("cmd-h", HideMargin, None),
-        KeyBinding::new("alt-cmd-h", HideOthers, None),
-        KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
-        KeyBinding::new("cmd-m", Minimize, None),
-        KeyBinding::new("ctrl-tab", ShowNextTab, None),
-        KeyBinding::new("ctrl-shift-tab", ShowPreviousTab, None),
+        crate::keys::binding(cx, "secondary-,", OpenSettings, None),
+        crate::keys::binding(cx, "alt-secondary-b", ToggleChat, None),
+        crate::keys::binding(cx, "cmd-h", HideMargin, None),
+        crate::keys::binding(cx, "alt-cmd-h", HideOthers, None),
+        crate::keys::binding(cx, "ctrl-cmd-f", ToggleFullScreen, None),
+        crate::keys::binding(cx, "cmd-m", Minimize, None),
+        crate::keys::binding(cx, "ctrl-tab", ShowNextTab, None),
+        crate::keys::binding(cx, "ctrl-shift-tab", ShowPreviousTab, None),
         // Find Next and Previous in the text editors. Extension editors get the keys as keys.
-        KeyBinding::new("cmd-g", FindNext, Some(INPUT_CONTEXT)),
-        KeyBinding::new("cmd-shift-g", FindPrevious, Some(INPUT_CONTEXT)),
+        crate::keys::binding(cx, "secondary-g", FindNext, Some(INPUT_CONTEXT)),
+        crate::keys::binding(cx, "secondary-shift-g", FindPrevious, Some(INPUT_CONTEXT)),
         // Window zoom. The menu shows the first binding, ⌘+; ⌘= is the same key unshifted.
-        KeyBinding::new("cmd-+", ZoomIn, None),
-        KeyBinding::new("cmd-=", ZoomIn, None),
-        KeyBinding::new("cmd-shift-=", ZoomIn, None),
-        KeyBinding::new("cmd--", ZoomOut, None),
-        KeyBinding::new("cmd-0", ActualSize, None),
+        crate::keys::binding(cx, "secondary-+", ZoomIn, None),
+        crate::keys::binding(cx, "secondary-=", ZoomIn, None),
+        crate::keys::binding(cx, "secondary-shift-=", ZoomIn, None),
+        crate::keys::binding(cx, "secondary--", ZoomOut, None),
+        crate::keys::binding(cx, "secondary-0", ActualSize, None),
         // ⌘C itself stays gpui-base's input::Copy; see the Copy item.
-        KeyBinding::new("cmd-c", Copy, Some(MENU_ONLY)),
+        crate::keys::binding(cx, "secondary-c", Copy, Some(MENU_ONLY)),
     ]);
     // In an extension editor the Edit keys are bound to the Edit items' actions, which the view
     // forwards as the same key. Unbound, the key would go to the editor and then, reported as
     // unhandled, also to the menu item with that key equivalent, and act twice.
     let ext = Some(crate::extensions::view::KEY_CONTEXT);
     cx.bind_keys([
-        KeyBinding::new("cmd-z", input::Undo, ext),
-        KeyBinding::new("cmd-shift-z", input::Redo, ext),
-        KeyBinding::new("cmd-x", input::Cut, ext),
-        KeyBinding::new("cmd-c", input::Copy, ext),
-        KeyBinding::new("cmd-v", input::Paste, ext),
-        KeyBinding::new("cmd-a", input::SelectAll, ext),
-        KeyBinding::new("delete", input::Delete, ext),
-        KeyBinding::new("cmd-f", input::Search, ext),
-        KeyBinding::new("cmd-g", FindNext, ext),
-        KeyBinding::new("cmd-shift-g", FindPrevious, ext),
+        crate::keys::binding(cx, "secondary-z", input::Undo, ext),
+        crate::keys::binding(cx, "secondary-shift-z", input::Redo, ext),
+        crate::keys::binding(cx, "secondary-x", input::Cut, ext),
+        crate::keys::binding(cx, "secondary-c", input::Copy, ext),
+        crate::keys::binding(cx, "secondary-v", input::Paste, ext),
+        crate::keys::binding(cx, "secondary-a", input::SelectAll, ext),
+        crate::keys::binding(cx, "delete", input::Delete, ext),
+        crate::keys::binding(cx, "secondary-f", input::Search, ext),
+        crate::keys::binding(cx, "secondary-g", FindNext, ext),
+        crate::keys::binding(cx, "secondary-shift-g", FindPrevious, ext),
     ]);
 }
 

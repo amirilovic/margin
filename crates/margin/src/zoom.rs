@@ -184,6 +184,12 @@ pub fn sync_window(window: &Window, actual: bool, cx: &App) {
     let _ = (window, zoom);
 }
 
+/// The zoom the platform layer applies to `window`, 1 when it applies none.
+#[cfg(windows)]
+pub fn window_zoom(_window: &Window) -> f32 {
+    1.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

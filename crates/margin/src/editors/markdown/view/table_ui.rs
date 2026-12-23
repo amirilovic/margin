@@ -3,9 +3,9 @@
 //! [`crate::editors::markdown::table`].
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, KeyBinding,
-    MouseButton, MouseDownEvent, ParentElement, StatefulInteractiveElement, Styled, Window,
-    actions, deferred, div, font, prelude::FluentBuilder, px,
+    AnyElement, App, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, StatefulInteractiveElement, Styled, Window, actions, deferred,
+    div, font, prelude::FluentBuilder, px,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 
@@ -38,12 +38,12 @@ actions!(
 pub(super) fn bind_keys(cx: &mut App) {
     let c = Some(super::KEY_CONTEXT);
     cx.bind_keys([
-        KeyBinding::new("cmd-enter", InsertRowBelow, c),
-        KeyBinding::new("cmd-shift-enter", InsertRowAbove, c),
-        KeyBinding::new("alt-cmd-right", InsertColumnRight, c),
-        KeyBinding::new("alt-cmd-left", InsertColumnLeft, c),
-        KeyBinding::new("cmd-shift-backspace", DeleteRow, c),
-        KeyBinding::new("alt-cmd-shift-backspace", DeleteColumn, c),
+        crate::keys::binding(cx, "secondary-enter", InsertRowBelow, c),
+        crate::keys::binding(cx, "secondary-shift-enter", InsertRowAbove, c),
+        crate::keys::binding(cx, "alt-secondary-right", InsertColumnRight, c),
+        crate::keys::binding(cx, "alt-secondary-left", InsertColumnLeft, c),
+        crate::keys::binding(cx, "secondary-shift-backspace", DeleteRow, c),
+        crate::keys::binding(cx, "alt-secondary-shift-backspace", DeleteColumn, c),
     ]);
 }
 

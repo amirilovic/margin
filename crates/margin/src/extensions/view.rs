@@ -11,35 +11,31 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, DragMoveEvent, ElementInputHandler,
     EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle, Focusable, FontWeight,
-    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
-    Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString, Task, TouchPhase,
-    UTF16Selection, Window, actions, canvas, div, prelude::*, px, surface,
+    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, Render, ScrollDelta, ScrollEvent, SharedString, Task, TouchPhase, UTF16Selection,
+    Window, actions, canvas, div, prelude::*, px,
 };
 use margin_editor_protocol::protocol::{
     CAP_FILES, CAP_FILES_DROP, CursorShape, EditorMessage, FileInfo, HostMessage, InputEvent,
     Modifiers, PickRequest, PointerButton, Rect, Selection, ThemeMode, View, WheelPhase, WheelUnit,
 };
-use margin_editor_protocol::surface::{bgra_surface, read_rgba};
-use objc2_core_foundation::CFRetained;
-use objc2_core_video::{CVPixelBuffer, CVPixelBufferCreateWithIOSurface, kCVReturnSuccess};
-use objc2_io_surface::IOSurfaceRef;
 
 use super::ExtensionHost;
 use super::agent::DocLink;
 use super::manifest::FileEditor;
 use super::panels::{self, PanelRequest};
 use super::process::{DocEvent, ExtensionProcess};
+use super::surface::{HostSurface, hide_cursor_until_mouse_moves};
 use crate::menus;
 use crate::theme::{self, Appearance};
 use gpui_component::input;
@@ -111,39 +107,6 @@ struct PixelSize {
     width: u32,
     height: u32,
     scale: f32,
-}
-
-/// One BGRA IOSurface plus the `CVPixelBuffer` view of it that GPUI's `surface()` paints.
-struct HostSurface {
-    width: u32,
-    height: u32,
-    scale: f32,
-    surface: CFRetained<IOSurfaceRef>,
-    pixel_buffer: CFRetained<CVPixelBuffer>,
-}
-
-impl HostSurface {
-    fn new(width: u32, height: u32, scale: f32) -> Result<Self> {
-        let surface = bgra_surface(width, height)?;
-        let mut pixel_buffer: *mut CVPixelBuffer = std::ptr::null_mut();
-        // SAFETY: The surface is valid and the out pointer is writable.
-        let status = unsafe {
-            CVPixelBufferCreateWithIOSurface(None, &surface, None, NonNull::from(&mut pixel_buffer))
-        };
-        if status != kCVReturnSuccess {
-            bail!("CVPixelBufferCreateWithIOSurface failed: {status}");
-        }
-        let pixel_buffer = NonNull::new(pixel_buffer).context("CVPixelBuffer is null")?;
-        // SAFETY: The create call returned a +1 reference.
-        let pixel_buffer = unsafe { CFRetained::from_raw(pixel_buffer) };
-        Ok(Self {
-            width,
-            height,
-            scale,
-            surface,
-            pixel_buffer,
-        })
-    }
 }
 
 pub struct ExtensionView {
@@ -491,7 +454,7 @@ impl ExtensionView {
             .displayed
             .and_then(|id| self.surfaces.get(&id))
             .context("no frame on screen")?;
-        let (width, height, rgba) = read_rgba(&surface.surface)?;
+        let (width, height, rgba) = surface.read_rgba()?;
         write_png(path, width, height, &rgba)
     }
 
@@ -759,8 +722,9 @@ impl ExtensionView {
             }
         };
         if let Err(error) = process.send_surfaces(
+            &self.doc,
             ids,
-            [&pair[0].surface, &pair[1].surface],
+            [pair[0].native(), pair[1].native()],
             wanted.width,
             wanted.height,
         ) {
@@ -1080,11 +1044,6 @@ fn cursor_style(shape: CursorShape) -> CursorStyle {
     }
 }
 
-/// Hides the pointer until the mouse moves, as AppKit does while typing.
-fn hide_cursor_until_mouse_moves() {
-    objc2_app_kit::NSCursor::setHiddenUntilMouseMoves(true);
-}
-
 impl Focusable for ExtensionView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -1159,8 +1118,7 @@ impl Render for ExtensionView {
             .displayed
             .and_then(|id| self.surfaces.get(&id))
             .map(|surface| {
-                (
-                    surface.pixel_buffer.clone(),
+                surface.element(
                     surface.width as f32 / surface.scale,
                     surface.height as f32 / surface.scale,
                 )
@@ -1217,18 +1175,8 @@ impl Render for ExtensionView {
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up));
 
-        if let Some((pixel_buffer, width, height)) = displayed {
-            // Drawn at the surface's own pixel size, pinned top left, so a frame is never
-            // scaled (and blurred) while a resize is in flight.
-            content = content.child(
-                surface(pixel_buffer)
-                    .object_fit(ObjectFit::Fill)
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .w(px(width))
-                    .h(px(height)),
-            );
+        if let Some(frame) = displayed {
+            content = content.child(frame);
         }
         let input_entity = entity.clone();
         content = content.child(

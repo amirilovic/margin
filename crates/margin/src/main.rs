@@ -1,12 +1,14 @@
-//! Margin: a macOS editor where each file has its own chat.
+//! Margin: an editor for any file type where each file has its own chat.
+
+// A Windows release build is a window app with no console, so its log goes to a file (see
+// `StderrLogger`). The capture build keeps the console, because its evidence comes from it.
+#![cfg_attr(all(windows, not(feature = "capture")), windows_subsystem = "windows")]
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use gpui::{
-    App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
-};
+use gpui::{App, AppContext, Bounds, WindowBounds, WindowOptions, px, size};
 use gpui_component::Root;
 
 use margin::agents::Settings;
@@ -14,6 +16,8 @@ use margin::agents::{AgentHub, SHIM_ARG};
 use margin::workspace::{self, MarginWindow, Quit};
 use margin::{ipc, menus, session, shell_env, theme};
 
+/// Logs to stderr and, where Margin has no console (Windows), to `margin.log` in the support
+/// folder, which each start replaces.
 struct StderrLogger;
 
 impl log::Log for StderrLogger {
@@ -24,12 +28,19 @@ impl log::Log for StderrLogger {
     fn log(&self, record: &log::Record) {
         if self.enabled(record.metadata()) {
             let ms = START.get_or_init(Instant::now).elapsed().as_millis();
-            eprintln!(
+            let line = format!(
                 "{ms:>6} ms {} {}: {}",
                 record.level(),
                 record.target(),
                 record.args()
             );
+            eprintln!("{line}");
+            if let Some(file) = LOG_FILE.get()
+                && let Ok(mut file) = file.lock()
+            {
+                use std::io::Write as _;
+                let _ = writeln!(file, "{line}");
+            }
         }
     }
 
@@ -38,6 +49,7 @@ impl log::Log for StderrLogger {
 
 static LOGGER: StderrLogger = StderrLogger;
 static START: OnceLock<Instant> = OnceLock::new();
+static LOG_FILE: OnceLock<std::sync::Mutex<std::fs::File>> = OnceLock::new();
 
 /// Turns a `file://` URL from an open-document event into a path.
 fn path_from_file_url(url: &str) -> Option<PathBuf> {
@@ -118,6 +130,12 @@ fn main() -> std::process::ExitCode {
         .map(|arg| cwd.join(PathBuf::from(arg)))
         .collect();
     let support_dir = session::support_dir();
+    if let Some(path) = session::log_path(&support_dir)
+        && std::fs::create_dir_all(&support_dir).is_ok()
+        && let Ok(file) = std::fs::File::create(&path)
+    {
+        let _ = LOG_FILE.set(std::sync::Mutex::new(file));
+    }
 
     // Hand the files to a running Margin when there is one.
     match ipc::send_to_running(&support_dir, &paths) {
@@ -167,15 +185,9 @@ fn main() -> std::process::ExitCode {
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Margin".into()),
-                appears_transparent: true,
-                traffic_light_position: Some(point(px(13.), px(13.))),
-            }),
+            titlebar: Some(margin::chrome::titlebar_options()),
             window_min_size: Some(size(px(720.), px(480.))),
-            // The tabs sit in the title bar, so AppKit must not move the window when a tab is
-            // dragged: Margin moves it from its own empty title bar areas (`window_drag_area`).
-            app_owns_titlebar_drag: true,
+            app_owns_titlebar_drag: margin::chrome::APP_OWNS_TITLEBAR_DRAG,
             ..Default::default()
         };
         let window = cx.open_window(options, move |window, cx| {

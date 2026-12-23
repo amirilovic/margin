@@ -9,6 +9,15 @@ use gpui_component::{Theme, ThemeMode};
 
 use crate::settings::{AccentChoice, ThemeChoice};
 
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos as platform;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as platform;
+
 /// Title bar and tab height.
 pub const TITLEBAR_HEIGHT: Pixels = px(38.);
 /// Default, minimum and maximum chat margin width.
@@ -135,8 +144,8 @@ impl Tokens {
             ok: hex(0x1a7f37),
             danger: hex(0xc9302c),
             warn: hex(0xb25e00),
-            ui_font: ".SystemUIFont".into(),
-            mono_font: "Menlo".into(),
+            ui_font: platform::DEFAULT_UI_FONT.into(),
+            mono_font: platform::DEFAULT_MONO_FONT.into(),
             prose_size: px(14.),
             prose_line_height: px(21.),
             code_size: px(14.),
@@ -168,8 +177,8 @@ impl Tokens {
             ok: hex(0x5bd17a),
             danger: hex(0xff7b72),
             warn: hex(0xffb340),
-            ui_font: ".SystemUIFont".into(),
-            mono_font: "Menlo".into(),
+            ui_font: platform::DEFAULT_UI_FONT.into(),
+            mono_font: platform::DEFAULT_MONO_FONT.into(),
             prose_size: px(14.),
             prose_line_height: px(21.),
             code_size: px(14.),
@@ -239,6 +248,19 @@ pub enum Accent {
 }
 
 impl Accent {
+    /// Every accent.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub const ALL: [Accent; 8] = [
+        Accent::Blue,
+        Accent::Purple,
+        Accent::Pink,
+        Accent::Red,
+        Accent::Orange,
+        Accent::Yellow,
+        Accent::Green,
+        Accent::Graphite,
+    ];
+
     /// The macOS accent colours, as AppKit draws controls with them.
     pub fn hex(self, dark: bool) -> u32 {
         match (self, dark) {
@@ -261,11 +283,11 @@ impl Accent {
         }
     }
 
-    /// The accent for a setting. System reads the accent set in System Settings; Multicolour
+    /// The accent for a setting. System reads the accent set in the system's settings; Multicolour
     /// (no accent set) is blue.
     pub fn resolve(choice: AccentChoice) -> Self {
         match choice {
-            AccentChoice::System => system_accent(),
+            AccentChoice::System => platform::system_accent(),
             AccentChoice::Blue => Accent::Blue,
             AccentChoice::Purple => Accent::Purple,
             AccentChoice::Pink => Accent::Pink,
@@ -275,36 +297,6 @@ impl Accent {
             AccentChoice::Green => Accent::Green,
             AccentChoice::Graphite => Accent::Graphite,
         }
-    }
-}
-
-/// The accent colour set in System Settings › Appearance, from the global `AppleAccentColor`
-/// default: -1 graphite, 0 red, 1 orange, 2 yellow, 3 green, 4 blue, 5 purple, 6 pink, and no
-/// value for Multicolour.
-fn system_accent() -> Accent {
-    use objc2_core_foundation::{CFPreferencesGetAppIntegerValue, CFString};
-    let key = CFString::from_static_str("AppleAccentColor");
-    let mut exists: u8 = 0;
-    // SAFETY: both strings are valid CFStrings and `exists` outlives the call.
-    let value = unsafe {
-        CFPreferencesGetAppIntegerValue(
-            &key,
-            objc2_core_foundation::kCFPreferencesAnyApplication,
-            &mut exists,
-        )
-    };
-    if exists == 0 {
-        return Accent::Blue;
-    }
-    match value {
-        -1 => Accent::Graphite,
-        0 => Accent::Red,
-        1 => Accent::Orange,
-        2 => Accent::Yellow,
-        3 => Accent::Green,
-        5 => Accent::Purple,
-        6 => Accent::Pink,
-        _ => Accent::Blue,
     }
 }
 
@@ -339,17 +331,6 @@ pub fn tokens(cx: &App) -> &Tokens {
     cx.global::<Tokens>()
 }
 
-/// Picks SF Mono when Core Text knows it, as `DESIGN.md` asks, and Menlo
-/// otherwise.
-fn mono_font_name(cx: &App) -> SharedString {
-    let names = cx.text_system().all_font_names();
-    if names.iter().any(|name| name == "SF Mono") {
-        "SF Mono".into()
-    } else {
-        "Menlo".into()
-    }
-}
-
 /// Installs the tokens for the window's system `appearance` and the settings: the Theme setting
 /// picks light or dark (System follows `appearance`), and the accent and text size apply too.
 pub fn apply_for_window(appearance: WindowAppearance, cx: &mut App) {
@@ -364,7 +345,8 @@ pub fn apply(appearance: Appearance, cx: &mut App) {
     let mut tokens = Tokens::for_appearance(appearance)
         .with_accent(Accent::resolve(settings.accent))
         .with_text_scale(settings.text_scale());
-    tokens.mono_font = mono_font_name(cx);
+    tokens.ui_font = platform::ui_font_name(cx);
+    tokens.mono_font = platform::mono_font_name(cx);
     let mode = match appearance {
         Appearance::Light => ThemeMode::Light,
         Appearance::Dark => ThemeMode::Dark,

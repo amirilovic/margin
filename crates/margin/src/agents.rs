@@ -298,7 +298,7 @@ pub fn badge_for(agent: &str) -> AgentBadge {
 
 /// `~/…` for paths in the home folder, for display.
 pub fn display_path(path: &Path) -> String {
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
+    if let Some(home) = margin_agent::platform::home_dir()
         && let Ok(rest) = path.strip_prefix(&home)
     {
         return format!("~/{}", rest.display());

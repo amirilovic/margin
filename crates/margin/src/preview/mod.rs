@@ -198,9 +198,7 @@ impl MediaPreview {
     }
 
     /// The video frame on screen, for captures.
-    pub fn frame(
-        &self,
-    ) -> Option<objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>> {
+    pub fn frame(&self) -> Option<av::Frame> {
         self.player().and_then(PlayerPreview::frame)
     }
 

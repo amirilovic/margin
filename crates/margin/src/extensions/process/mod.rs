@@ -11,24 +11,38 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead as _, BufReader};
-use std::os::fd::{AsRawFd as _, OwnedFd};
-use std::os::unix::net::UnixStream;
-use std::os::unix::process::CommandExt as _;
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use futures::channel::mpsc::UnboundedSender;
-use margin_editor_protocol::mach::{RENDEZVOUS_ENV, RendezvousServer, SendRight, send_surfaces};
 use margin_editor_protocol::protocol::{API, EDITOR_ARG, EditorMessage, HostMessage};
 use margin_editor_protocol::transport::{read_message, write_message_with_bytes};
-use objc2_io_surface::IOSurfaceRef;
 use serde_json::Value;
 
-/// How long the process has to check in over Mach.
+use super::surface::Native;
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos as system;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as system;
+
+/// What `system::spawn` hands back: the running child and the channels to it.
+struct Started {
+    pid: u32,
+    control: system::Control,
+    stderr: Option<Box<dyn std::io::Read + Send>>,
+    child: system::Child,
+    link: system::SurfaceLink,
+}
+
+/// How long the process has to check in, where it has to (over Mach on macOS).
 const CHECK_IN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What a document's view hears from the process.
@@ -52,7 +66,8 @@ struct Shared {
     /// For answers the reader thread sends itself. Cleared when the process handle drops, so
     /// the writer channel can close.
     writer: Mutex<Option<mpsc::Sender<Outgoing>>>,
-    port: Mutex<Option<SendRight>>,
+    ready: AtomicBool,
+    link: Arc<system::SurfaceLink>,
     docs: Mutex<HashMap<String, UnboundedSender<DocEvent>>>,
     pending: Mutex<HashMap<u64, mpsc::Sender<Reply>>>,
     alive: AtomicBool,
@@ -69,7 +84,7 @@ pub struct ExtensionProcess {
     writer: mpsc::Sender<Outgoing>,
     shared: Arc<Shared>,
     next_id: AtomicU64,
-    /// Surface ids are unique in the process, because its documents share one Mach inbox.
+    /// Surface ids are unique in the process, because its documents share one surface inbox.
     next_surface: std::sync::atomic::AtomicU32,
 }
 
@@ -87,48 +102,29 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl ExtensionProcess {
-    /// Starts `executable` with the control channel on fd 3 and says hello.
+    /// Starts `executable` with the control channel and says hello.
     pub fn spawn(executable: &Path) -> Result<Arc<Self>> {
-        let server = RendezvousServer::shared()?;
-        let (host_end, child_end) = UnixStream::pair().context("socketpair")?;
-        let child_fd: OwnedFd = child_end.into();
-        let raw = child_fd.as_raw_fd();
         let spawned_at = Instant::now();
-        let mut command = Command::new(executable);
-        command
-            .arg(EDITOR_ARG)
-            .env(RENDEZVOUS_ENV, server.name())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
-        // SAFETY: Only async-signal-safe calls (dup2, fcntl) run between fork and exec.
-        unsafe {
-            command.pre_exec(move || {
-                if raw == 3 {
-                    let flags = libc::fcntl(3, libc::F_GETFD);
-                    if flags < 0 || libc::fcntl(3, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                } else if libc::dup2(raw, 3) < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let mut child = command
-            .spawn()
+        let Started {
+            pid: raw_pid,
+            control,
+            stderr,
+            mut child,
+            link,
+        } = system::spawn(executable, EDITOR_ARG)
             .with_context(|| format!("starting {}", executable.display()))?;
-        drop(child_fd);
-        let pid = i32::try_from(child.id()).context("pid")?;
+        let pid = i32::try_from(raw_pid).context("pid")?;
         let name = executable
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         log::info!("started {name}, pid {pid}");
+        let link = Arc::new(link);
 
         let shared = Arc::new(Shared {
             writer: Mutex::new(None),
-            port: Mutex::new(None),
+            ready: AtomicBool::new(false),
+            link: link.clone(),
             docs: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
             alive: AtomicBool::new(true),
@@ -138,7 +134,7 @@ impl ExtensionProcess {
         });
 
         // The editor's log goes to ours.
-        if let Some(stderr) = child.stderr.take() {
+        if let Some(stderr) = stderr {
             let name = name.clone();
             std::thread::Builder::new()
                 .name("extension-stderr".into())
@@ -152,7 +148,7 @@ impl ExtensionProcess {
         // Writer thread: callers never block on the socket.
         let (writer, outbox) = mpsc::channel::<Outgoing>();
         *lock(&shared.writer) = Some(writer.clone());
-        let mut write_stream = host_end.try_clone()?;
+        let mut write_stream = control.writer;
         std::thread::Builder::new()
             .name("extension-writer".into())
             .spawn(move || {
@@ -165,11 +161,11 @@ impl ExtensionProcess {
                     }
                 }
                 // Margin let go of the process: the editor reads the end of its input and exits.
-                let _ = write_stream.shutdown(std::net::Shutdown::Write);
+                write_stream.close();
             })?;
 
         // Reader thread.
-        let mut read_stream = host_end;
+        let mut read_stream = control.reader;
         let reader_shared = shared.clone();
         std::thread::Builder::new()
             .name("extension-reader".into())
@@ -188,39 +184,38 @@ impl ExtensionProcess {
                 }
             })?;
 
-        // Rendezvous thread: waits for the Mach check-in.
-        let rendezvous_shared = shared.clone();
+        // Check-in thread: waits until surfaces can go to the process.
+        let ready_shared = shared.clone();
         std::thread::Builder::new()
-            .name("extension-rendezvous".into())
-            .spawn(move || match server.wait_for(pid, CHECK_IN_TIMEOUT) {
-                Ok(port) => {
-                    log::debug!("pid {pid} checked in after {:?}", spawned_at.elapsed());
-                    *lock(&rendezvous_shared.port) = Some(port);
-                    let docs = lock(&rendezvous_shared.docs);
-                    for sender in docs.values() {
-                        let _ = sender.unbounded_send(DocEvent::Ready);
+            .name("extension-checkin".into())
+            .spawn(
+                move || match ready_shared.link.wait_ready(CHECK_IN_TIMEOUT) {
+                    Ok(()) => {
+                        log::debug!("pid {pid} checked in after {:?}", spawned_at.elapsed());
+                        // Under the document map, so `attach` sees the flag or the document is told.
+                        let docs = lock(&ready_shared.docs);
+                        ready_shared.ready.store(true, Ordering::SeqCst);
+                        for sender in docs.values() {
+                            let _ = sender.unbounded_send(DocEvent::Ready);
+                        }
                     }
-                }
-                Err(error) => {
-                    log::error!("{error:#}");
-                    kill_unless_reaped(pid, &rendezvous_shared.reaped);
-                }
-            })?;
+                    Err(error) => {
+                        log::error!("{error:#}");
+                        kill_unless_reaped(raw_pid, &ready_shared.reaped);
+                    }
+                },
+            )?;
 
         // Waiter thread: owns the child and reports its exit.
         let waiter_shared = shared.clone();
-        let waiter_server = RendezvousServer::shared()?;
         std::thread::Builder::new()
             .name("extension-waiter".into())
             .spawn(move || {
-                let status = match child.wait() {
-                    Ok(status) => status.to_string(),
-                    Err(error) => format!("wait failed: {error}"),
-                };
+                let status = child.wait();
                 log::info!("{name} (pid {pid}) exited: {status}");
                 waiter_shared.reaped.store(true, Ordering::SeqCst);
                 waiter_shared.alive.store(false, Ordering::SeqCst);
-                waiter_server.forget(pid);
+                waiter_shared.link.forget();
                 let docs = lock(&waiter_shared.docs);
                 *lock(&waiter_shared.exit) = Some(status.clone());
                 // Requests waiting for an answer get none.
@@ -262,7 +257,7 @@ impl ExtensionProcess {
 
     /// Whether the process checked in, so surfaces can be sent.
     pub fn is_ready(&self) -> bool {
-        lock(&self.shared.port).is_some()
+        self.shared.ready.load(Ordering::SeqCst)
     }
 
     /// Routes `doc`'s messages to `events`. When the process is already ready or gone, the
@@ -297,22 +292,29 @@ impl ExtensionProcess {
         }
     }
 
-    /// Sends a pair of IOSurfaces, before the `init` or `resize` that names them.
+    /// Sends a pair of surfaces, before the `init` or `resize` that names them. On macOS they
+    /// travel over the Mach channel. On Windows the link duplicates their handles into the
+    /// process and the `surfaces` message that names them goes on the control channel.
     pub fn send_surfaces(
         &self,
+        doc: &str,
         ids: [u32; 2],
-        surfaces: [&IOSurfaceRef; 2],
+        surfaces: [&Native; 2],
         width: u32,
         height: u32,
     ) -> Result<()> {
-        let port = lock(&self.shared.port);
-        let port = port.as_ref().context("the extension has not checked in")?;
-        send_surfaces(port, ids, surfaces, width, height)
+        if !self.is_ready() {
+            bail!("the extension has not checked in");
+        }
+        if let Some(message) = self.shared.link.send(doc, ids, surfaces, width, height)? {
+            self.send(message, None);
+        }
+        Ok(())
     }
 
     /// Ends the process at once, as a crash would.
     pub fn kill(&self) {
-        kill_unless_reaped(self.pid, &self.shared.reaped);
+        kill_unless_reaped(self.pid as u32, &self.shared.reaped);
     }
 
     fn next_id(&self) -> u64 {
@@ -443,12 +445,9 @@ fn route(shared: &Shared, message: EditorMessage, bytes: Option<Vec<u8>>) {
     }
 }
 
-/// Sends SIGKILL unless the process was already reaped and its pid may be reused.
-fn kill_unless_reaped(pid: i32, reaped: &AtomicBool) {
+/// Ends the process unless it was already reaped and its pid may be reused.
+fn kill_unless_reaped(pid: u32, reaped: &AtomicBool) {
     if !reaped.load(Ordering::SeqCst) {
-        // SAFETY: Plain kill(2) on our own child, not yet reaped.
-        unsafe {
-            libc::kill(pid, libc::SIGKILL);
-        }
+        system::kill(pid);
     }
 }

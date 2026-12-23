@@ -23,12 +23,24 @@ const PIXEL_FORMAT_BGRA: u32 = u32::from_be_bytes(*b"BGRA");
 /// Seek precision, in units per second.
 const TIMESCALE: i32 = 600;
 
-/// Where loading the file stands.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Status {
-    Loading,
-    Ready,
-    Failed(String),
+use super::Status;
+
+/// A video frame GPUI paints: a BGRA `CVPixelBuffer` backed by an IOSurface.
+pub type Frame = CFRetained<CVPixelBuffer>;
+
+/// The element that paints `frame` fitted into its parent with the aspect ratio kept.
+pub fn frame_element(frame: Frame) -> gpui::AnyElement {
+    use gpui::{IntoElement as _, ObjectFit, Styled as _, surface};
+    surface(frame)
+        .object_fit(ObjectFit::Contain)
+        .size_full()
+        .into_any_element()
+}
+
+/// The frame's pixels as RGBA rows with their size, for captures.
+pub fn frame_rgba(frame: &Frame) -> Option<(u32, u32, Vec<u8>)> {
+    let surface = objc2_core_video::CVPixelBufferGetIOSurface(Some(frame))?;
+    margin_editor_protocol::surface::read_rgba(&surface).ok()
 }
 
 pub struct Player {
@@ -163,7 +175,7 @@ impl Player {
     }
 
     /// The frame for the current play position, when the output has a new one.
-    pub fn new_frame(&self) -> Option<CFRetained<CVPixelBuffer>> {
+    pub fn new_frame(&self) -> Option<Frame> {
         let output = self.output.as_ref()?;
         // SAFETY: Valid output and item; a null display-time pointer is allowed.
         unsafe {

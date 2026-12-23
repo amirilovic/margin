@@ -273,6 +273,7 @@ mod tests {
         std::fs::write(root.join("index.html"), "<p>hi</p>").unwrap();
         std::fs::write(root.join("sub/page.js"), "1").unwrap();
         std::fs::write(dir.path().join("secret.txt"), "secret").unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(dir.path().join("secret.txt"), root.join("link.txt")).unwrap();
         let serve = |uri: &str| ext_response(&root, "html", "1.0.0", &get(uri));
         let ok = serve("margin-ext://html/1.0.0/index.html");

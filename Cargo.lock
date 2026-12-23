@@ -4654,6 +4654,7 @@ dependencies = [
  "unicode-segmentation",
  "wasmtime 52.0.0",
  "wasmtime-wasi",
+ "windows 0.61.3",
  "wry",
 ]
 
