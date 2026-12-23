@@ -35,6 +35,7 @@ use crate::settings_view::{Section, SettingsDialog, SettingsDialogEvent};
 use crate::theme::{self, CHAT_MAX, CHAT_MIN, CHAT_WIDTH, TITLEBAR_HEIGHT, Tokens};
 use crate::watcher::FileWatcher;
 
+mod control;
 mod install;
 mod new_file;
 mod recovery;
@@ -705,6 +706,21 @@ impl MarginWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.push_tab_with(path, untitled_name, spec, text, true, window, cx);
+    }
+
+    /// Adds a tab. With `activate` false the tab in front stays in front (`control.rs`).
+    #[allow(clippy::too_many_arguments)]
+    fn push_tab_with(
+        &mut self,
+        path: Option<PathBuf>,
+        untitled_name: String,
+        spec: EditorSpec,
+        text: String,
+        activate: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let id = TabId(self.next_id);
         self.next_id += 1;
         let mut known_bytes = None;
@@ -868,7 +884,11 @@ impl MarginWindow {
         self.tabs.push(tab);
         let ix = self.tabs.len() - 1;
         self.tabs[ix].set_known(known_bytes);
-        self.activate(ix, window, cx);
+        if activate {
+            self.activate(ix, window, cx);
+        } else {
+            self.settle_background_tab(ix, cx);
+        }
     }
 
     fn prompt_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2990,6 +3010,7 @@ mod tests {
     use super::*;
     use crate::editors::TextDocument;
 
+    mod control;
     mod install_card;
     mod recovery;
     mod rename;
