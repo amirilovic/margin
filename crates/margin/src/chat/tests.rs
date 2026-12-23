@@ -309,7 +309,14 @@ fn agent_edit_lands_in_the_editor_is_saved_and_undone(cx: &mut TestAppContext) {
     // Undo from the card.
     let entry = edited_entry(&chat, cx).unwrap();
     chat.update(cx, |chat, cx| chat.undo(Some(entry), cx));
-    wait_for(cx, "the undo", |cx| editor_text(&view, cx) == NOTES);
+    // The actor sets the editor text before it records the history entry, so wait for both.
+    wait_for(cx, "the undo and its history entry", |cx| {
+        editor_text(&view, cx) == NOTES
+            && chat
+                .read_with(cx, |chat, cx| chat.history_entries(cx))
+                .len()
+                == 2
+    });
     assert_eq!(std::fs::read(&md).unwrap(), NOTES.as_bytes());
     let entries = chat.read_with(cx, |chat, cx| chat.history_entries(cx));
     assert_eq!(entries.len(), 2, "{entries:?}");
