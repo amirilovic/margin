@@ -240,7 +240,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: extension-${{ matrix.name }}-windows-x64
-          path: dist/catalog/${{ matrix.name }}-*-windows-x64.tar.gz
+          path: |
+            dist/catalog/${{ matrix.name }}-*-windows-x64.tar.gz
+            dist/catalog/index.json
           if-no-files-found: error
           retention-days: 14
 
