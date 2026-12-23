@@ -2886,6 +2886,7 @@ mod tests {
     use super::*;
     use crate::editors::TextDocument;
 
+    mod install_card;
     mod rename;
     mod settings_extensions;
     mod start_screen;
