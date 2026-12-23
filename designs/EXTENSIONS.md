@@ -2,8 +2,6 @@
 
 Status: proposal for approval, 22 December 2026. Nothing in this file is built for the new types yet. The surface type is what `PROTOCOL.md` describes and what the five ArtCraft editors use today. The numbers come from the spike in `spikes/component/` (see its `README.md` for method and raw results).
 
-Issue: https://github.com/amirilovic/margin/issues/2
-
 ## What this document decides
 
 Margin has three types of extension. Every editor built into the core today becomes an extension of one of them, ships inside the app, works offline on first launch and updates from the catalog without a new Margin.
