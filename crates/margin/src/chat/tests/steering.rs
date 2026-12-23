@@ -66,7 +66,15 @@ fn pending_permission(chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> O
 
 /// How many times `needle` is in the fake agent's memory of the session, asked with `recall`.
 fn times_agent_saw(needle: &str, chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> usize {
+    let before = agent_replies(chat, cx).len();
     send(chat, "recall", cx);
+    wait_for(cx, "the reply to recall", |cx| {
+        let replies = agent_replies(chat, cx);
+        replies.len() > before
+            && replies
+                .last()
+                .is_some_and(|last| last.starts_with("Earlier in this session"))
+    });
     wait_idle(chat, cx);
     let replies = agent_replies(chat, cx);
     let last = replies.last().cloned().unwrap_or_default();

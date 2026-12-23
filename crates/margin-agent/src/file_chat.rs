@@ -21,7 +21,7 @@ use tokio::sync::mpsc;
 use crate::chat_store::{
     Attachment, ChatRecord, ChatStore, LOST_SESSION_TEXT, TranscriptItem, move_file_data,
 };
-use crate::client::{AgentConnection, SessionRoute, SteerOutcome};
+use crate::client::{AgentConnection, RouteToken, SessionRoute, SteerOutcome};
 use crate::data_dir::{DataDir, write_atomic};
 use crate::document::{TextBuffer, lock};
 use crate::draft::{DraftSaver, DraftTools};
@@ -293,6 +293,8 @@ pub struct FileChat {
     /// The session's event channel, kept to register the session again after a move.
     events_tx: mpsc::UnboundedSender<SessionEvent>,
     session_id: String,
+    /// Which route of the session is this chat's, so closing it leaves a newer chat's route alone.
+    route: RouteToken,
     start: SessionStart,
     endpoint: McpEndpoint,
     /// The file's bytes as Margin last read or wrote them.
@@ -372,7 +374,7 @@ impl FileChat {
                 // Replayed history goes to a separate channel: the saved
                 // transcript is already the record of it.
                 let (replay_tx, mut replay_rx) = mpsc::unbounded_channel();
-                conn.register(
+                let replay_route = conn.register(
                     &saved,
                     SessionRoute {
                         document: path.clone(),
@@ -395,7 +397,7 @@ impl FileChat {
                         ));
                     }
                     Err(e) => {
-                        conn.unregister(&saved);
+                        conn.unregister_route(&saved, replay_route);
                         start = SessionStart::LoadFailed {
                             reason: e.to_string(),
                         };
@@ -420,7 +422,7 @@ impl FileChat {
                 )
             }
         };
-        conn.register(
+        let route = conn.register(
             &session_id,
             SessionRoute {
                 document: path.clone(),
@@ -468,6 +470,7 @@ impl FileChat {
             buffer,
             events_tx,
             session_id,
+            route,
             start,
             endpoint,
             known_disk,
@@ -1058,7 +1061,7 @@ impl FileChat {
         self.record.path = path.clone();
         self.store.save(&self.record)?;
         *lock(&self.steerer.document) = path.clone();
-        self.conn.register(
+        self.route = self.conn.register(
             &self.session_id,
             SessionRoute {
                 document: path.clone(),
@@ -1129,7 +1132,7 @@ fn moved_notice(opened: &Path, saved: &Path) -> String {
 
 impl Drop for FileChat {
     fn drop(&mut self) {
-        self.conn.unregister(&self.session_id);
+        self.conn.unregister_route(&self.session_id, self.route);
     }
 }
 

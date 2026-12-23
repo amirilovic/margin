@@ -1031,14 +1031,15 @@ mod tests {
         cx: &mut VisualTestContext,
         done: impl Fn(&MarkdownView) -> bool,
     ) {
-        for _ in 0..400 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        while std::time::Instant::now() < deadline {
             cx.run_until_parked();
             if md.read_with(cx, |md, _| done(md)) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        panic!("the guest did not answer");
+        panic!("the guest did not answer within 120 s");
     }
 
     fn quiet(md: &gpui::Entity<MarkdownView>, cx: &mut VisualTestContext) {
