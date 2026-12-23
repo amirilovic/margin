@@ -573,6 +573,61 @@ mod steering {
     }
 
     #[tokio::test]
+    async fn work_after_the_prompt_is_saved_in_arrival_order_before_the_next_question() {
+        let env = Env::new();
+        env.write("notes.md", NOTES);
+        let mut chat = open(&env, "notes.md", "").await;
+        chat.prompt("later please", |_| {}).await.unwrap();
+
+        let first = chat.next_unprompted().await.unwrap();
+        let mut events = Vec::new();
+        let outcome = chat
+            .run_unprompted(first, Duration::from_millis(700), |e| {
+                events.push(e.clone())
+            })
+            .await
+            .unwrap();
+        assert_eq!(outcome.stop_reason, "end_turn");
+        assert!(!outcome.changed);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, SessionEvent::ToolCallUpdate { .. }))
+        );
+
+        chat.prompt("echo hi", |_| {}).await.unwrap();
+        let saved = margin_agent::chat_store::ChatStore::new(&env.data())
+            .load(chat.path())
+            .unwrap()
+            .unwrap();
+        assert_eq!(&saved, chat.transcript());
+        let shown: Vec<String> = saved
+            .current()
+            .unwrap()
+            .items
+            .iter()
+            .map(|item| match item {
+                TranscriptItem::User { text, .. } => format!("user: {text}"),
+                TranscriptItem::Agent { text } => format!("agent: {text}"),
+                TranscriptItem::ToolCall { title, .. } => format!("tool: {title}"),
+                TranscriptItem::Thought { .. } => "thought".into(),
+                _ => "other".into(),
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "user: later please",
+                "agent: Working on it in the background.Background work done.",
+                "tool: Background command",
+                "user: echo hi",
+                "thought",
+                "agent: You sent: echo hi",
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn without_a_running_turn_the_agent_answers_prompt_required() {
         let env = Env::new();
         env.write("notes.md", NOTES);

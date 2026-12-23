@@ -9,7 +9,9 @@ pub mod buffer;
 mod history;
 mod links;
 mod picker;
-pub use picker::PickerItem;
+pub use picker::{PickerColumn, PickerRow};
+mod quote;
+pub use quote::SelectionAsk;
 mod tools;
 mod view;
 
@@ -105,6 +107,8 @@ pub enum ChatItem {
     User {
         text: String,
         context: Option<String>,
+        /// The part of an earlier message the question is about.
+        quote: Option<String>,
         attachments: Vec<Attachment>,
     },
     Agent {
@@ -178,6 +182,7 @@ impl QueuedMessage {
     fn draft(&self) -> QueuedDraft {
         QueuedDraft {
             text: self.text.clone(),
+            quote: self.context.as_ref().and_then(|c| c.quote.clone()),
             attachments: self.attachments.clone(),
         }
     }
@@ -195,12 +200,19 @@ pub struct SelectionChip {
 
 /// The agent menu while it is open.
 pub struct PickerState {
-    /// The highlighted row, kept as the row itself so it stays right when the models arrive
-    /// or the filter changes. `None` when nothing is highlighted, such as a filter that
-    /// matches no model.
-    pub highlighted: Option<PickerItem>,
-    /// What the person typed to narrow a long model list.
+    /// The list the highlight is in.
+    pub column: PickerColumn,
+    /// The highlighted agent, by registry id, so it stays right when the list changes.
+    pub agent: Option<String>,
+    /// The highlighted model, by id. `None` while the models are not known yet or the filter
+    /// matches none.
+    pub model: Option<String>,
+    /// The list Down came from when it went to "Agent settings…", where Up goes back to.
+    pub settings_from: PickerColumn,
+    /// What the person typed to narrow the model list.
     pub filter: String,
+    /// The text cursor in the filter, as a character index.
+    pub cursor: usize,
     pub focus: FocusHandle,
     pub agents_scroll: gpui::ScrollHandle,
     pub models_scroll: gpui::ScrollHandle,
@@ -221,7 +233,16 @@ pub struct ChatPanel {
     /// Registry id of the agent this chat uses.
     agent: Option<String>,
     models: Option<ModelSelector>,
+    /// A model picked while the agent may still report the old one. It wins over a `Models`
+    /// update until one carries it, so a reply in flight cannot put the old model back.
+    picked_model: Option<String>,
+    /// The composer's width, measured when it lays out, for the agent menu above it.
+    composer_width: std::rc::Rc<std::cell::Cell<f32>>,
     running: bool,
+    /// The running turn is one the agent started on its own.
+    own_turn: bool,
+    /// The person pressed Stop during the agent's own turn.
+    stopped_own_turn: bool,
     connecting: bool,
     canceller: Option<Canceller>,
     /// Sends queued messages into the running turn, once the session is open.
@@ -246,6 +267,12 @@ pub struct ChatPanel {
     policy: Option<Arc<AppPolicy>>,
     composer: Entity<TextareaState>,
     selection: Option<SelectionChip>,
+    /// The quote of an earlier message in the composer, sent with the next message.
+    quote: Option<String>,
+    /// The "Ask about this" button, while text in a message is selected.
+    selection_ask: Option<SelectionAsk>,
+    /// The message row the mouse went down in, for the selection it starts.
+    pressed_row: Option<usize>,
     /// A selection whose chip the person removed.
     dismissed: Option<SelectionChip>,
     picker: Option<PickerState>,
@@ -356,7 +383,11 @@ impl ChatPanel {
             items: Vec::new(),
             agent: None,
             models: None,
+            picked_model: None,
+            composer_width: Default::default(),
             running: false,
+            own_turn: false,
+            stopped_own_turn: false,
             connecting: false,
             canceller: None,
             steerer: None,
@@ -371,6 +402,9 @@ impl ChatPanel {
             policy: None,
             composer,
             selection: None,
+            quote: None,
+            selection_ask: None,
+            pressed_row: None,
             dismissed: None,
             picker: None,
             history_open: false,
@@ -475,6 +509,7 @@ impl ChatPanel {
         self.redo_turn = None;
         self.pending_turn_op = None;
         self.models = AgentHub::global(cx).and_then(|h| h.models_for(agent).cloned());
+        self.picked_model = None;
         if let Some(model) = saved_model.or(fallback_model) {
             if let Some(commands) = &self.commands {
                 let _ = commands.send(Command::SetModel(model.clone()));
@@ -538,6 +573,9 @@ impl ChatPanel {
         let carried: Vec<QueuedDraft> = self.queue.drain(..).map(|m| m.draft()).collect();
         self.save_queue();
         self.detach();
+        self.quote = None;
+        self.selection_ask = None;
+        self.pressed_row = None;
         self.restore_to_composer(carried, window, cx);
         self.path = path.clone();
         self.running = false;
@@ -823,38 +861,14 @@ impl ChatPanel {
                     self.set_models(&agent, models, cx);
                 }
             }
-            Update::TurnDone(result) => {
-                let failed = result.is_err();
-                // The turn may have created or moved files that code spans name.
-                self.link_cache.borrow_mut().clear();
-                self.running = false;
-                self.connecting = false;
-                self.cancel_pending_permissions();
-                cx.emit(ChatPanelEvent::TurnEnded);
-                match result {
-                    Ok(outcome) => {
-                        if let (Some(entry), Some(editor)) = (
-                            outcome.entry,
-                            self.editor.as_ref().and_then(PanelEditor::text),
-                        ) {
-                            self.undo_turn = Some((entry.id, editor.read(cx).text(cx)));
-                            self.redo_turn = None;
-                        }
-                        if outcome.stop_reason == "cancelled" {
-                            self.items.push(ChatItem::Notice {
-                                text: "Stopped.".into(),
-                            });
-                        }
-                    }
-                    Err(err) => self.items.push(ChatItem::Error {
-                        text: self.plain_error(&err, cx),
-                    }),
-                }
-                self.steer_failed = false;
-                // A turn that ended with an error sends nothing more until the person resumes.
-                self.paused = failed;
-                self.send_next_queued(cx);
+            Update::TurnDone(result) => self.turn_done(result, false, cx),
+            Update::OwnTurnStarted => {
+                self.running = true;
+                self.own_turn = true;
+                self.stopped_own_turn = false;
+                cx.notify();
             }
+            Update::OwnTurnDone(result) => self.turn_done(result, true, cx),
             Update::Stopped => {
                 self.running = false;
                 self.connecting = false;
@@ -960,15 +974,22 @@ impl ChatPanel {
     }
 
     fn set_models(&mut self, agent: &str, models: Option<ModelSelector>, cx: &mut Context<Self>) {
-        if let Some(models) = &models
-            && cx.has_global::<AgentHub>()
-        {
+        if cx.has_global::<AgentHub>() {
             cx.global_mut::<AgentHub>()
                 .remember_models(agent, models.clone());
         }
-        if models.is_some() {
-            self.models = models;
+        if let Some(mut models) = models {
+            if let Some(picked) = self.picked_model.clone() {
+                if models.current == picked {
+                    self.picked_model = None;
+                } else if models.options.iter().any(|o| o.id == picked) {
+                    models.current = picked;
+                }
+            }
+            self.models = Some(models);
+            self.models_arrived(cx);
         }
+        cx.notify();
     }
 
     /// Folds a session event into the transcript, the same way T3a's
@@ -1074,10 +1095,12 @@ impl ChatPanel {
             SessionEvent::UserSteered {
                 text,
                 context,
+                quote,
                 attachments,
             } => self.items.push(ChatItem::User {
                 text,
                 context: context.filter(|l| !l.is_empty()),
+                quote,
                 attachments,
             }),
             SessionEvent::PermissionDecided { .. }
@@ -1154,6 +1177,50 @@ impl ChatPanel {
         }
         self.steer_next(cx);
         cx.notify();
+    }
+
+    /// A turn ended: the person's prompt, or one the agent started on its own (`own`).
+    fn turn_done(
+        &mut self,
+        result: Result<margin_agent::TurnOutcome, String>,
+        own: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let failed = result.is_err();
+        // The turn may have created or moved files that code spans name.
+        self.link_cache.borrow_mut().clear();
+        self.running = false;
+        self.own_turn = false;
+        self.connecting = false;
+        // A permission asked in the agent's own turn is still open when that turn goes quiet.
+        if !own {
+            self.cancel_pending_permissions();
+        }
+        cx.emit(ChatPanelEvent::TurnEnded);
+        match result {
+            Ok(outcome) => {
+                if let (Some(entry), Some(editor)) = (
+                    outcome.entry,
+                    self.editor.as_ref().and_then(PanelEditor::text),
+                ) {
+                    self.undo_turn = Some((entry.id, editor.read(cx).text(cx)));
+                    self.redo_turn = None;
+                }
+                if outcome.stop_reason == "cancelled" || (own && self.stopped_own_turn) {
+                    self.items.push(ChatItem::Notice {
+                        text: "Stopped.".into(),
+                    });
+                }
+            }
+            Err(err) => self.items.push(ChatItem::Error {
+                text: self.plain_error(&err, cx),
+            }),
+        }
+        self.steer_failed = false;
+        // A turn that ended with an error sends nothing more until the person resumes.
+        self.paused = failed;
+        self.stopped_own_turn = false;
+        self.send_next_queued(cx);
     }
 
     fn cancel_pending_permissions(&mut self) {
@@ -1449,8 +1516,8 @@ impl ChatPanel {
             // The set-up message under the transcript already says what to do.
             return;
         }
-        // The selection and attachments of this moment stay with the message, however long
-        // it waits.
+        // The selection, the quote and the attachments of this moment stay with the message,
+        // however long it waits.
         let chip = self.selection_chip().cloned();
         let context = chip.as_ref().and_then(|chip| match self.editor.as_ref()? {
             PanelEditor::Text(editor) => {
@@ -1486,6 +1553,10 @@ impl ChatPanel {
             )),
             (context, _) => context,
         };
+        let context = match self.quote.clone() {
+            Some(quote) => Some(PromptContext::with_quote(context, &quote)),
+            None => context,
+        };
         self.next_message_id += 1;
         let message = QueuedMessage {
             id: self.next_message_id,
@@ -1508,6 +1579,7 @@ impl ChatPanel {
             return;
         }
         self.attachments.clear();
+        self.quote = None;
         self.composer
             .update(cx, |composer, cx| composer.clean(window, cx));
         self.follow = true;
@@ -1526,6 +1598,7 @@ impl ChatPanel {
         self.items.push(ChatItem::User {
             text: message.text.clone(),
             context: message.context_label.clone(),
+            quote: message.context.as_ref().and_then(|c| c.quote.clone()),
             attachments: message.attachments.clone(),
         });
         // A Stop pressed earlier does not apply to this message.
@@ -1732,8 +1805,16 @@ impl ChatPanel {
             parts.push(existing);
         }
         for draft in drafts {
-            if !draft.text.is_empty() {
-                parts.push(draft.text);
+            let mut text = draft.text;
+            if let Some(quote) = draft.quote {
+                if self.quote.is_none() {
+                    self.quote = Some(quote);
+                } else {
+                    text = format!("{}\n{text}", quote::quoted_lines(&quote));
+                }
+            }
+            if !text.is_empty() {
+                parts.push(text);
             }
             for attachment in draft.attachments {
                 if !self.attachments.iter().any(|a| a.path == attachment.path) {
@@ -1802,6 +1883,9 @@ impl ChatPanel {
             && let Err(err) = canceller.cancel()
         {
             log::warn!("cannot stop the turn: {err:#}");
+        }
+        if self.own_turn {
+            self.stopped_own_turn = true;
         }
         self.cancel_pending_permissions();
         cx.notify();
@@ -2052,6 +2136,7 @@ fn element_context(
         text: format!(
             "The person selected an element in the rendered page of {file_name}, CSS selector `{selector}`{source}"
         ),
+        quote: None,
     }
 }
 
@@ -2072,6 +2157,7 @@ fn extension_context(
         return PromptContext {
             label: String::new(),
             text,
+            quote: None,
         };
     };
     text.push_str(&format!(
@@ -2084,6 +2170,7 @@ fn extension_context(
     PromptContext {
         label: selection.label.clone(),
         text,
+        quote: None,
     }
 }
 
@@ -2154,10 +2241,12 @@ fn items_from_transcript(items: &[TranscriptItem], history: Option<&History>) ->
             TranscriptItem::User {
                 text,
                 context,
+                quote,
                 attachments,
             } => ChatItem::User {
                 text: text.clone(),
                 context: context.clone().filter(|l| !l.is_empty()),
+                quote: quote.clone(),
                 attachments: attachments.clone(),
             },
             TranscriptItem::Agent { text } => ChatItem::Agent { text: text.clone() },

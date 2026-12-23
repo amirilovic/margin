@@ -242,5 +242,25 @@ check "dry run no writes" "" "$(writes)"
 check "dry run says the release is missing" "release extensions is missing" "$(sed -n 1p <<< "$OUT")"
 check "dry run lists all nine" "to publish: $NAMES" "$(sed -n 2p <<< "$OUT")"
 
+# The job-level condition of publish-extensions needs a status function. Without one GitHub
+# adds success(), which is false when an earlier build job was skipped.
+WORKFLOW=${CI_WORKFLOW:-$ROOT/.github/workflows/ci.yml}
+COND=$(awk '
+  /^  publish-extensions:/ { injob = 1; next }
+  injob && /^  [A-Za-z0-9_-]+:/ { exit }
+  injob && /^    if:/ { print; exit }
+' "$WORKFLOW")
+has() { grep -qF -- "$1" <<< "$COND" && echo 1 || echo 0; }
+check "workflow: publish-extensions has a job-level if" 1 "$([ -n "$COND" ] && echo 1 || echo 0)"
+STATUS_FN='^    if: \$\{\{ !cancelled\(\) &&'
+HAS_STATUS_FN=$(grep -qE "$STATUS_FN" <<< "$COND" && echo 1 || echo 0)
+check "workflow: if is wrapped in \${{ }} and starts with !cancelled() &&" 1 "$HAS_STATUS_FN"
+check "workflow: if checks the push event" 1 "$(has "github.event_name == 'push'")"
+check "workflow: if checks the main ref" 1 "$(has "github.ref == 'refs/heads/main'")"
+check "workflow: if checks the ci result" 1 "$(has "needs.ci.result == 'success'")"
+if [ "$HAS_STATUS_FN" = 0 ]; then
+  echo "publish-extensions: the job's if: needs a status function such as !cancelled()"
+fi
+
 echo "publish-test: $pass passed, $fail failed"
 [ $fail = 0 ]

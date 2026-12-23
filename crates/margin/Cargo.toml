@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 gpui.workspace = true
 gpui_platform.workspace = true
+gpui-base.workspace = true
 raw-window-handle = "0.6"
 # The highlighter only. Every grammar comes from an extension as a .wasm file
 # (`languages.rs`), so no `tree-sitter-<language>` feature is listed here.

@@ -49,15 +49,38 @@ impl FileChatOptions {
 }
 
 /// Context the person attached to a prompt, such as their selection.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PromptContext {
     /// Short label shown in the chat, for example `Lines 14–18`.
     pub label: String,
     /// What the agent receives as an extra text block with the prompt.
     pub text: String,
+    /// The part of an earlier message the question is about. The transcript keeps it.
+    pub quote: Option<String>,
 }
 
 impl PromptContext {
+    /// `context` with a quote of an earlier message added. The label stays as it was, empty when
+    /// there was no context. The quote block comes first in the text.
+    pub fn with_quote(context: Option<PromptContext>, quote: &str) -> PromptContext {
+        let longest_run = quote.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+        let fence = "`".repeat((longest_run + 1).max(3));
+        let block = format!(
+            "The person is asking about this part of an earlier message in this chat:\n{fence}\n{quote}\n{fence}"
+        );
+        let context = context.unwrap_or_default();
+        let text = if context.text.is_empty() {
+            block
+        } else {
+            format!("{block}\n\n{}", context.text)
+        };
+        PromptContext {
+            label: context.label,
+            text,
+            quote: Some(quote.to_string()),
+        }
+    }
+
     /// The person's selection in a text document: `range` is a byte range
     /// into `text`. The label names the lines, the agent gets the lines and
     /// the selected text.
@@ -87,6 +110,7 @@ impl PromptContext {
                 range.end,
                 &text[range.clone()]
             ),
+            quote: None,
             label,
         })
     }
@@ -154,6 +178,7 @@ impl Canceller {
 pub struct SteeredMessage {
     text: String,
     context: Option<String>,
+    quote: Option<String>,
     attachments: Vec<Attachment>,
 }
 
@@ -203,6 +228,7 @@ impl Steerer {
         let message = SteeredMessage {
             text: text.to_string(),
             context: context.map(|c| c.label.clone()).filter(|l| !l.is_empty()),
+            quote: context.and_then(|c| c.quote.clone()),
             attachments: attachments.to_vec(),
         };
         async move {
@@ -488,12 +514,14 @@ impl FileChat {
         let SteeredMessage {
             text,
             context,
+            quote,
             attachments,
         } = message;
         self.emit(
             SessionEvent::UserSteered {
                 text,
                 context,
+                quote,
                 attachments,
             },
             on_event,
@@ -555,15 +583,12 @@ impl FileChat {
         self.conn.takes_images()
     }
 
-    /// Run one turn with context and attachments. The transcript keeps the
-    /// context's label and the attachments.
-    pub async fn prompt_with_attachments(
+    /// Step 1 of a turn: reload a change on disk the document has not diverged from, and take
+    /// the mark and the disk as Margin knows it. Returns `(mark, disk_before)`.
+    fn begin_turn(
         &mut self,
-        text: &str,
-        context: Option<&PromptContext>,
-        attachments: &[Attachment],
-        mut on_event: impl FnMut(&SessionEvent),
-    ) -> anyhow::Result<TurnOutcome> {
+        on_event: &mut impl FnMut(&SessionEvent),
+    ) -> anyhow::Result<(Vec<u8>, Option<Vec<u8>>)> {
         // A change on disk since Margin last saw the file: reload it when the
         // document has no unsaved edits; otherwise the turn's end treats it
         // as a conflict.
@@ -590,7 +615,7 @@ impl FileChat {
                 SessionEvent::Notice {
                     text: "Reloaded the file: it changed on disk since the last turn.".into(),
                 },
-                &mut on_event,
+                on_event,
             );
         } else if disk_now != self.known_disk && disk_now.as_deref() == Some(doc_now.as_slice()) {
             // The disk already holds the document, for example after the
@@ -609,12 +634,91 @@ impl FileChat {
         while self.activity.try_recv().is_ok() {}
         // A message delivered after the last turn ended still belongs in the transcript.
         while let Ok(message) = self.steered.try_recv() {
+            self.take_steered(message, on_event)?;
+        }
+        Ok((mark, disk_before))
+    }
+
+    /// Waits for the next session update outside a prompt. Cancel-safe.
+    pub async fn next_unprompted(&mut self) -> Option<SessionEvent> {
+        self.events.recv().await
+    }
+
+    /// Runs a turn the agent started on its own, which began with `first`. The turn ends after
+    /// `quiet` without an update, once Margin's tools are idle. The mark is the document when
+    /// `first` arrived, so the turn's edit gets its own history entry.
+    pub async fn run_unprompted(
+        &mut self,
+        first: SessionEvent,
+        quiet: Duration,
+        mut on_event: impl FnMut(&SessionEvent),
+    ) -> anyhow::Result<TurnOutcome> {
+        let (mark, disk_before) = self.begin_turn(&mut on_event)?;
+        self.apply(&first);
+        on_event(&first);
+        loop {
+            tokio::select! {
+                biased;
+                Some(event) = self.events.recv() => {
+                    self.apply(&event);
+                    on_event(&event);
+                }
+                Some(message) = self.steered.recv() => {
+                    self.take_steered(message, &mut on_event)?;
+                }
+                () = tokio::time::sleep(quiet) => {
+                    if !self.endpoint.wait_idle(Duration::from_secs(10)).await {
+                        log::warn!("a Margin tool call was still running 10 s after the turn ended");
+                    }
+                    // An update that came in while the tools finished keeps the turn going.
+                    if self.events.is_empty() {
+                        break;
+                    }
+                }
+            }
+        }
+        while let Ok(message) = self.steered.try_recv() {
             self.take_steered(message, &mut on_event)?;
         }
+        while let Ok(event) = self.events.try_recv() {
+            self.apply(&event);
+            on_event(&event);
+        }
+        let mut tools = Vec::new();
+        while let Ok(activity) = self.activity.try_recv() {
+            tools.push(activity);
+        }
+        let mut outcome = self.finish_turn(
+            "The agent's own turn",
+            &mark,
+            disk_before.as_deref(),
+            &mut on_event,
+        )?;
+        outcome.stop_reason = "end_turn".into();
+        outcome.tools = tools;
+        self.store.save(&self.record)?;
+        Ok(outcome)
+    }
+
+    /// Run one turn with context and attachments. The transcript keeps the
+    /// context's label and the attachments.
+    pub async fn prompt_with_attachments(
+        &mut self,
+        text: &str,
+        context: Option<&PromptContext>,
+        attachments: &[Attachment],
+        mut on_event: impl FnMut(&SessionEvent),
+    ) -> anyhow::Result<TurnOutcome> {
+        let (mark, disk_before) = self.begin_turn(&mut on_event)?;
 
         self.record
             .chat_mut(self.conn.agent_id())
-            .push_user_with_attachments(text, context.map(|c| c.label.as_str()), attachments);
+            .push_user_with_attachments(
+                text,
+                context.map(|c| c.label.as_str()).filter(|l| !l.is_empty()),
+                context.and_then(|c| c.quote.as_deref()),
+                attachments,
+            );
         self.store.save(&self.record)?;
 
         let conn = self.conn.clone();
@@ -1029,6 +1133,28 @@ fn undo_in(
 mod tests {
     use super::*;
     use crate::document::MemoryDocument;
+
+    #[test]
+    fn a_quote_goes_first_in_the_context_text_and_keeps_the_label() {
+        let sel = PromptContext::selection("a.md", "one\ntwo\n", 0..3);
+        let ctx = PromptContext::with_quote(sel.clone(), "some words");
+        assert_eq!(ctx.label, "Line 1");
+        assert_eq!(ctx.quote.as_deref(), Some("some words"));
+        let quote_block = "The person is asking about this part of an earlier message in this chat:\n```\nsome words\n```";
+        assert_eq!(ctx.text, format!("{quote_block}\n\n{}", sel.unwrap().text));
+        let alone = PromptContext::with_quote(None, "some words");
+        assert_eq!(alone.label, "");
+        assert_eq!(alone.text, quote_block);
+    }
+
+    #[test]
+    fn a_quote_with_a_fence_gets_a_longer_fence() {
+        let ctx = PromptContext::with_quote(None, "see:\n```rust\nfn a() {}\n```");
+        assert!(ctx.text.contains("\n````\nsee:"), "{}", ctx.text);
+        assert!(ctx.text.ends_with("\n```\n````"), "{}", ctx.text);
+        let ticks = PromptContext::with_quote(None, "a `````` b");
+        assert!(ticks.text.contains("\n```````\na `````` b\n```````"));
+    }
 
     #[test]
     fn selection_labels_name_the_lines() {

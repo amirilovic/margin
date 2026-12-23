@@ -25,6 +25,12 @@
 //!   2 s before it answers, so a capture can see the edit while the turn runs.
 //!
 //! - `explode`: fails the turn with an error after 700 ms.
+//! - `later`: answers "Working on it in the background." and ends the prompt. About 300 ms
+//!   later, outside any prompt, it sends a message chunk "Background work done." and a tool call
+//!   that completes, the way an adapter reports work that finishes after the turn. Add `edit` to
+//!   also make the default edit through Margin's MCP tools (its tool call goes out first), or
+//!   `permission` to ask permission outside the prompt, or `slow` to send a thought chunk every
+//!   300 ms for up to 10 s, or until the session is cancelled.
 //!
 //! The open document's path comes from the prompt's resource link.
 //!
@@ -61,7 +67,45 @@ use rmcp::model::CallToolRequestParams;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-const MODELS: [(&str, &str); 2] = [("fake-fast", "Fake fast"), ("fake-smart", "Fake smart")];
+/// The models the agent offers, as (id, name). `MARGIN_FAKE_AGENT_MODELS` replaces the two
+/// defaults with names separated by `|`; each id is its name in lower case with dashes between
+/// the words. The first one is the session's starting model. `none` offers no model choice.
+fn models() -> &'static [(String, String)] {
+    static MODELS: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+    MODELS.get_or_init(|| {
+        let var = std::env::var("MARGIN_FAKE_AGENT_MODELS").unwrap_or_default();
+        if var == "none" {
+            return Vec::new();
+        }
+        let named: Vec<(String, String)> = var
+            .split('|')
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(|name| {
+                let id = name
+                    .to_lowercase()
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|w| !w.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("-");
+                (id, name.to_string())
+            })
+            .collect();
+        if named.is_empty() {
+            vec![
+                ("fake-fast".to_string(), "Fake fast".to_string()),
+                ("fake-smart".to_string(), "Fake smart".to_string()),
+            ]
+        } else {
+            named
+        }
+    })
+}
+
+/// The id of the model a new session starts on.
+fn first_model() -> String {
+    models().first().map(|m| m.0.clone()).unwrap_or_default()
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct SavedSession {
@@ -196,14 +240,17 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 fn model_option(current: &str) -> Vec<SessionConfigOption> {
+    if models().is_empty() {
+        return Vec::new();
+    }
     vec![
         SessionConfigOption::select(
             "model",
             "Model",
             current.to_string(),
-            MODELS
+            models()
                 .iter()
-                .map(|(id, name)| SessionConfigSelectOption::new(*id, *name))
+                .map(|(id, name)| SessionConfigSelectOption::new(id.clone(), name.clone()))
                 .collect::<Vec<_>>(),
         )
         .category(SessionConfigOptionCategory::Model),
@@ -272,14 +319,15 @@ async fn main() -> agent_client_protocol::Result<()> {
                         turns: Vec::new(),
                     },
                     mcp: req.mcp_servers.clone(),
-                    model: MODELS[0].0.to_string(),
+                    model: first_model(),
                     cancelled: Default::default(),
                     steer: Default::default(),
                 };
                 save(&id, &live.saved);
                 lock(&new_state.sessions).insert(id.clone(), live);
-                responder
-                    .respond(NewSessionResponse::new(id).config_options(model_option(MODELS[0].0)))
+                responder.respond(
+                    NewSessionResponse::new(id).config_options(model_option(&first_model())),
+                )
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -315,13 +363,14 @@ async fn main() -> agent_client_protocol::Result<()> {
                     LiveSession {
                         saved,
                         mcp: req.mcp_servers.clone(),
-                        model: MODELS[0].0.to_string(),
+                        model: first_model(),
                         cancelled: Default::default(),
                         steer: Default::default(),
                     },
                 );
-                responder
-                    .respond(LoadSessionResponse::new().config_options(model_option(MODELS[0].0)))
+                responder.respond(
+                    LoadSessionResponse::new().config_options(model_option(&first_model())),
+                )
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -337,7 +386,8 @@ async fn main() -> agent_client_protocol::Result<()> {
                         agent_client_protocol::Error::invalid_params().data("unknown session"),
                     );
                 };
-                if req.config_id.0.as_ref() != "model" || !MODELS.iter().any(|(id, _)| *id == value)
+                if req.config_id.0.as_ref() != "model"
+                    || !models().iter().any(|(id, _)| *id == value)
                 {
                     return responder.respond_with_error(
                         agent_client_protocol::Error::invalid_params().data("unknown option"),
@@ -541,6 +591,32 @@ async fn run_turn(
     let mut recalled: Vec<String> = Vec::new();
     let lower = prompt.to_lowercase();
     let session = &req.session_id;
+    if lower.contains("later") {
+        let reply = "Working on it in the background.";
+        say(
+            cx,
+            session,
+            SessionUpdate::AgentMessageChunk(text_chunk(reply)),
+        );
+        let mut saved = live.saved.clone();
+        saved.turns.push((prompt, reply.to_string()));
+        save(&id, &saved);
+        if let Some(l) = lock(&state.sessions).get_mut(&id) {
+            l.saved = saved;
+        }
+        lock(&live.steer.inner).running = false;
+        let (cx, session) = (cx.clone(), session.clone());
+        tokio::spawn(async move {
+            if let Err(err) = work_later(&cx, &session, &live, &lower).await {
+                say(
+                    &cx,
+                    &session,
+                    SessionUpdate::AgentMessageChunk(text_chunk(&format!("Failed: {err:#}"))),
+                );
+            }
+        });
+        return Ok(StopReason::EndTurn);
+    }
     say(
         cx,
         session,
@@ -889,6 +965,77 @@ async fn run_turn(
         l.saved = saved;
     }
     Ok(stop)
+}
+
+/// The work of a `later` prompt, sent after the prompt response.
+async fn work_later(
+    cx: &ConnectionTo<Client>,
+    session: &SessionId,
+    live: &LiveSession,
+    lower: &str,
+) -> anyhow::Result<()> {
+    use std::sync::atomic::Ordering::SeqCst;
+    live.cancelled.store(false, SeqCst);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    if lower.contains("slow") {
+        let give_up = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < give_up && !live.cancelled.load(SeqCst) {
+            say(
+                cx,
+                session,
+                SessionUpdate::AgentThoughtChunk(text_chunk("Still working. ")),
+            );
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        return Ok(());
+    }
+    if lower.contains("permission") {
+        let outcome = cx
+            .send_request(RequestPermissionRequest::new(
+                session.clone(),
+                ToolCallUpdate::new(
+                    "perm-later",
+                    ToolCallUpdateFields::new()
+                        .kind(ToolKind::Execute)
+                        .title("rm -rf build".to_string()),
+                ),
+                vec![
+                    PermissionOption::new("allow", "Allow", PermissionOptionKind::AllowOnce),
+                    PermissionOption::new("reject", "Reject", PermissionOptionKind::RejectOnce),
+                ],
+            ))
+            .block_task()
+            .await?;
+        let text = match outcome.outcome {
+            RequestPermissionOutcome::Selected(s) => format!("Permission answer: {}.", s.option_id),
+            _ => "Permission answer: cancelled.".into(),
+        };
+        say(
+            cx,
+            session,
+            SessionUpdate::AgentMessageChunk(text_chunk(&text)),
+        );
+        return Ok(());
+    }
+    say(
+        cx,
+        session,
+        SessionUpdate::AgentMessageChunk(text_chunk("Background work done.")),
+    );
+    if lower.contains("edit") {
+        default_edit(cx, session, live).await?;
+    } else {
+        tool_call(
+            cx,
+            session,
+            "later-1",
+            "Background command",
+            ToolKind::Execute,
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        tool_done(cx, session, "later-1");
+    }
+    Ok(())
 }
 
 /// The default turn: a plan, then a `## Summary` heading through Margin's MCP tools.
