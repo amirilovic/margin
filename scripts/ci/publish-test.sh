@@ -22,6 +22,11 @@ check() { # name expected actual
 NAMES="code deckcraft figcraft gridcraft html markdown media pdfcraft wordcraft"
 
 # The fake backend. State lives in $STATE: release.json, assets/<id>, requests.log.
+#   FAKE_CUT_AFTER, FAKE_CUT_COUNT  after the n-th request with this log line, $STATE/cut exists and
+#                                   every request answers 500 and logs "CUT <line>" (a cancelled run).
+#   FAKE_PATCH_FAILS                the first n renames to index.json answer 500.
+# After every rename to index.json the fake checks that each url in the new index names an
+# uploaded asset, and writes $STATE/bad-index when one does not.
 cat > "$TMP/fake-http.sh" <<'FAKE'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -31,46 +36,76 @@ mkdir -p "$S/assets"
 path=${url#https://api.github.com/repos/*/*/}
 path=${path#https://uploads.github.com/repos/*/*/}
 reply() { printf '%s' "$2" > "$out"; echo "$1"; }
+asset_name() { jq -r --argjson id "$1" '.assets[] | select(.id == $id) | .name' "$S/release.json"; }
 case "$method $path" in
-  "GET releases/tags/extensions")
-    echo "GET $path" >> "$S/requests.log"
-    if [ -f "$S/release.json" ]; then cp "$S/release.json" "$out"; echo 200; else reply 404 '{"message":"Not Found"}'; fi ;;
-  "GET releases/assets/"*)
-    echo "GET $path" >> "$S/requests.log"
-    cp "$S/assets/${path##*/}" "$out"; echo 200 ;;
-  "POST releases")
-    echo "POST $path" >> "$S/requests.log"
-    cp "$body" "$S/create.json"
-    echo '{"id":7,"assets":[]}' > "$S/release.json"
-    cp "$S/release.json" "$out"; echo 201 ;;
-  "POST releases/7/assets?name="*)
-    name=${path#*name=}
-    echo "POST upload $name" >> "$S/requests.log"
-    if jq -e --arg n "$name" '.assets[] | select(.name == $n)' "$S/release.json" >/dev/null; then
-      reply 422 '{"message":"already_exists"}'; exit 0
-    fi
-    id=$(( $(cat "$S/next-id" 2>/dev/null || echo 100) + 1 ))
-    echo "$id" > "$S/next-id"
-    cp "$body" "$S/assets/$id"
-    jq --arg n "$name" --argjson id "$id" --argjson size "$(wc -c < "$body" | tr -d ' ')" \
-      '.assets += [{id: $id, name: $n, size: $size}]' "$S/release.json" > "$S/release.tmp"
-    mv "$S/release.tmp" "$S/release.json"
-    reply 201 "{\"id\":$id,\"name\":\"$name\"}" ;;
-  "DELETE releases/assets/"*)
-    id=${path##*/}
-    echo "DELETE asset $(jq -r --argjson id "$id" '.assets[] | select(.id == $id) | .name' "$S/release.json")" >> "$S/requests.log"
-    jq --argjson id "$id" '.assets |= map(select(.id != $id))' "$S/release.json" > "$S/release.tmp"
-    mv "$S/release.tmp" "$S/release.json"
-    reply 204 '' ;;
-  "PATCH releases/assets/"*)
-    id=${path##*/}
-    newname=$(jq -r .name "$body")
-    echo "PATCH asset $(jq -r --argjson id "$id" '.assets[] | select(.id == $id) | .name' "$S/release.json") -> $newname" >> "$S/requests.log"
-    jq --argjson id "$id" --arg n "$newname" '.assets |= map(if .id == $id then .name = $n else . end)' "$S/release.json" > "$S/release.tmp"
-    mv "$S/release.tmp" "$S/release.json"
-    reply 200 '{}' ;;
-  *) echo "unexpected request: $method $url" >&2; reply 500 '{}' ;;
+  "GET releases/tags/extensions") line="GET $path" ;;
+  "GET releases/assets/"*) line="GET $path" ;;
+  "POST releases") line="POST $path" ;;
+  "POST releases/7/assets?name="*) line="POST upload ${path#*name=}" ;;
+  "DELETE releases/assets/"*) line="DELETE asset $(asset_name "${path##*/}")" ;;
+  "PATCH releases/assets/"*) line="PATCH asset $(asset_name "${path##*/}") -> $(jq -r .name "$body")" ;;
+  *) line="unexpected request: $method $url" ;;
 esac
+if [ -f "$S/cut" ]; then
+  echo "CUT $line" >> "$S/requests.log"
+  reply 500 '{}'; exit 0
+fi
+echo "$line" >> "$S/requests.log"
+handle() {
+  case "$method $path" in
+    "GET releases/tags/extensions")
+      if [ -f "$S/release.json" ]; then cp "$S/release.json" "$out"; echo 200; else reply 404 '{"message":"Not Found"}'; fi ;;
+    "GET releases/assets/"*)
+      cp "$S/assets/${path##*/}" "$out"; echo 200 ;;
+    "POST releases")
+      cp "$body" "$S/create.json"
+      echo '{"id":7,"assets":[]}' > "$S/release.json"
+      cp "$S/release.json" "$out"; echo 201 ;;
+    "POST releases/7/assets?name="*)
+      name=${path#*name=}
+      if jq -e --arg n "$name" '.assets[] | select(.name == $n)' "$S/release.json" >/dev/null; then
+        reply 422 '{"message":"already_exists"}'; return 0
+      fi
+      id=$(( $(cat "$S/next-id" 2>/dev/null || echo 100) + 1 ))
+      echo "$id" > "$S/next-id"
+      cp "$body" "$S/assets/$id"
+      jq --arg n "$name" --argjson id "$id" --argjson size "$(wc -c < "$body" | tr -d ' ')" \
+        '.assets += [{id: $id, name: $n, size: $size, state: "uploaded"}]' "$S/release.json" > "$S/release.tmp"
+      mv "$S/release.tmp" "$S/release.json"
+      reply 201 "{\"id\":$id,\"name\":\"$name\"}" ;;
+    "DELETE releases/assets/"*)
+      id=${path##*/}
+      jq --argjson id "$id" '.assets |= map(select(.id != $id))' "$S/release.json" > "$S/release.tmp"
+      mv "$S/release.tmp" "$S/release.json"
+      reply 204 '' ;;
+    "PATCH releases/assets/"*)
+      id=${path##*/}
+      newname=$(jq -r .name "$body")
+      if [ "$newname" = index.json ]; then
+        fails=$(cat "$S/patch-fails" 2>/dev/null || echo 0)
+        if [ "$fails" -lt "${FAKE_PATCH_FAILS:-0}" ]; then
+          echo $((fails + 1)) > "$S/patch-fails"
+          reply 500 '{}'; return 0
+        fi
+      fi
+      jq --argjson id "$id" --arg n "$newname" '.assets |= map(if .id == $id then .name = $n else . end)' "$S/release.json" > "$S/release.tmp"
+      mv "$S/release.tmp" "$S/release.json"
+      if [ "$newname" = index.json ]; then
+        while IFS= read -r u; do
+          jq -e --arg n "$u" '.assets[] | select(.name == $n and .state == "uploaded")' "$S/release.json" >/dev/null \
+            || echo "index.json names $u, which is not an uploaded asset" >> "$S/bad-index"
+        done < <(jq -r '.extensions[].platforms[].url' "$S/assets/$id")
+      fi
+      reply 200 '{}' ;;
+    *) echo "unexpected request: $method $url" >&2; reply 500 '{}' ;;
+  esac
+}
+handle
+if [ "${FAKE_CUT_AFTER:-}" = "$line" ]; then
+  n=$(( $(cat "$S/cut-count" 2>/dev/null || echo 0) + 1 ))
+  echo "$n" > "$S/cut-count"
+  if [ "$n" -ge "${FAKE_CUT_COUNT:-1}" ]; then touch "$S/cut"; fi
+fi
 FAKE
 chmod +x "$TMP/fake-http.sh"
 
@@ -79,6 +114,10 @@ cat > "$TMP/fake-package.sh" <<'PKG'
 #!/usr/bin/env bash
 set -euo pipefail
 name=$1
+echo "$name" >> "$STATE/package.log"
+for f in ${FAKE_FAIL_BUILD:-}; do
+  if [ "$f" = "$name" ]; then echo "stub packager: $name fails" >&2; exit 1; fi
+done
 m=extensions/$name/margin-extension.json
 id=$(jq -r .id "$m")
 version=$(jq -r .version "$m")
@@ -119,17 +158,27 @@ commit() {
 # publish [args]: runs the script in $REPO, sets OUT, ERR and RC, and starts a new request log.
 publish() {
   : > "$STATE/requests.log"
+  : > "$STATE/package.log"
   RC=0
   (
     cd "$REPO"
-    export STATE PUBLISH_HTTP=$TMP/fake-http.sh PACKAGE=$TMP/fake-package.sh BUILDSLOT="" \
+    export STATE FAKE_CUT_AFTER FAKE_CUT_COUNT FAKE_PATCH_FAILS FAKE_FAIL_BUILD PUBLISH_RETRY_SLEEP=0 PUBLISH_HTTP=$TMP/fake-http.sh PACKAGE=$TMP/fake-package.sh BUILDSLOT="" \
       CI_ROOT=$TMP/ci GITHUB_TOKEN=secret-token GITHUB_SHA=abc123 GITHUB_REPOSITORY=o/r
     "$SCRIPT" "$@"
   ) > "$TMP/out" 2> "$TMP/err" || RC=$?
   OUT=$(cat "$TMP/out")
   ERR=$(cat "$TMP/err")
   LOG=$(cat "$STATE/requests.log")
+  RUNS=$((RUNS + 1))
+  # S4: at every rename the fake checked that the index names only uploaded assets.
+  check "run $RUNS: index.json never names a missing asset" "" "$(cat "$STATE/bad-index" 2>/dev/null || true)"
+  # S5: a delete of index.json is followed directly by its replacement.
+  check "run $RUNS: delete of index.json is followed by its rename" 0 "$(awk '
+    prev == "DELETE asset index.json" && $0 !~ /^(CUT )?PATCH asset index.json.new -> index.json$/ { bad++ }
+    { prev = $0 }
+    END { if (prev == "DELETE asset index.json") bad++; print bad + 0 }' <<< "$LOG")"
 }
+RUNS=0
 published_index() {
   local id
   id=$(jq -r '[.assets[] | select(.name == "index.json") | .id][0]' "$STATE/release.json")
@@ -142,8 +191,14 @@ new_fixture s1
 publish
 check "S1 exit status" 0 "$RC"
 expected=$(printf 'GET releases/tags/extensions\nPOST releases\n'
-  for n in $NAMES; do echo "POST upload $n-1.0.0-macos-arm64.tar.gz"; done
-  printf 'POST upload index.json.new\nPATCH asset index.json.new -> index.json\n')
+  first=1
+  for n in $NAMES; do
+    echo "POST upload $n-1.0.0-macos-arm64.tar.gz"
+    echo "POST upload index.json.new"
+    [ $first = 1 ] || echo "DELETE asset index.json"
+    echo "PATCH asset index.json.new -> index.json"
+    first=0
+  done)
 check "S1 request order" "$expected" "$LOG"
 check "S7 create request" '{"tag_name":"extensions","target_commitish":"abc123","name":"Extensions","prerelease":true,"make_latest":"false"}' \
   "$(jq -c 'del(.body)' "$STATE/create.json")"
@@ -156,6 +211,7 @@ check "S1 code sha256 and size" "$(shasum -a 256 "$STATE/assets/$asset" | cut -d
 check "S1 every entry has a source" 9 "$(published_index | jq '[.extensions[] | select(.source | length == 64)] | length')"
 check "token is never printed" 0 "$(cat "$TMP/out" "$TMP/err" | grep -c secret-token || true)"
 index_before=$(published_index)
+check "S1 no extension failed" "" "$ERR"
 
 # S4: nothing changed.
 publish
@@ -192,12 +248,14 @@ publish
 check "S3 exit status" 1 "$RC"
 check "S3 names the extension" "publish-extensions: html 1.0.0 changed since it was published; raise its version" "$ERR"
 check "S3 no writes" "" "$(writes)"
+check "S3 the packager was never called" "" "$(cat "$STATE/package.log" 2>/dev/null || true)"
 # A version bump elsewhere in the same run does not hide the failure.
 printf '{"id":"media","version":"1.0.1"}\n' > "$REPO/extensions/media/margin-extension.json"
 commit "bump media"
 publish
 check "S3 still fails with a bump elsewhere" 1 "$RC"
 check "S3 still no writes" "" "$(writes)"
+check "S3 still no build" "" "$(cat "$STATE/package.log" 2>/dev/null || true)"
 # A version below the published one fails too.
 git -C "$REPO" reset -q --hard HEAD~2
 printf '{"id":"code","version":"0.9.0"}\n' > "$REPO/extensions/code/margin-extension.json"
@@ -212,7 +270,7 @@ publish
 printf '{"id":"pdfcraft","version":"2.0.0"}\n' > "$REPO/extensions/pdfcraft/margin-extension.json"
 commit "bump pdfcraft"
 echo "leftover archive" > "$TMP/leftover"
-jq '.assets += [{id: 900, name: "pdfcraft-2.0.0-macos-arm64.tar.gz", size: 17}]' "$STATE/release.json" > "$STATE/release.tmp"
+jq '.assets += [{id: 900, name: "pdfcraft-2.0.0-macos-arm64.tar.gz", size: 17, state: "uploaded"}]' "$STATE/release.json" > "$STATE/release.tmp"
 mv "$STATE/release.tmp" "$STATE/release.json"
 cp "$TMP/leftover" "$STATE/assets/900"
 publish
@@ -222,12 +280,136 @@ check "S5 index.json uploaded" 1 "$(grep -c '^POST upload index.json.new' <<< "$
 check "S5 sha256 and size from the asset" "$(shasum -a 256 "$TMP/leftover" | cut -d' ' -f1) 17" \
   "$(published_index | jq -r '.extensions[] | select(.id == "pdfcraft") | .platforms["macos-arm64"] | "\(.sha256) \(.size)"')"
 
+# inject <name> <id> <state> <content>: an asset the fake release already holds.
+inject() {
+  jq --arg n "$1" --argjson id "$2" --arg st "$3" '.assets += [{id: $id, name: $n, size: 5, state: $st}]' "$STATE/release.json" > "$STATE/release.tmp"
+  mv "$STATE/release.tmp" "$STATE/release.json"
+  mkdir -p "$STATE/assets"
+  printf '%s' "$4" > "$STATE/assets/$2"
+}
+index_names() { published_index | jq -r '[.extensions[].id] | join(" ")'; }
+asset_names() { jq -r '[.assets[].name] | sort | join(" ")' "$STATE/release.json"; }
+ARCH=-1.0.0-macos-arm64.tar.gz
+
+# S6: one extension fails to build. The others are published and the run ends red.
+new_fixture s6
+FAKE_FAIL_BUILD=html publish
+check "S6 exit status" 1 "$RC"
+check "S6 names the extension" 1 "$(grep -c '^publish-extensions: html failed to build$' <<< "$ERR")"
+check "S6 the other eight are in the index" "code deckcraft figcraft gridcraft markdown media pdfcraft wordcraft" "$(index_names)"
+check "S6 no html archive" 0 "$(grep -c '^POST upload html' <<< "$LOG" || true)"
+check "S6 every other extension was built" 9 "$(wc -l < "$STATE/package.log" | tr -d ' ')"
+check "S6 published line leaves html out" "published: code deckcraft figcraft gridcraft markdown media pdfcraft wordcraft" "$(grep '^published:' <<< "$OUT")"
+publish
+check "S6 rerun exit status" 0 "$RC"
+check "S6 rerun uploads only html" "POST upload html$ARCH" "$(grep '^POST upload .*tar.gz' <<< "$LOG")"
+check "S6 rerun has one index swap" 1 "$(grep -c '^POST upload index.json.new' <<< "$LOG")"
+check "S6 rerun has nine entries" 9 "$(published_index | jq '.extensions | length')"
+
+# S7: two extensions fail to build.
+new_fixture s7
+FAKE_FAIL_BUILD="figcraft media" publish
+check "S7 exit status" 1 "$RC"
+check "S7 names figcraft" 1 "$(grep -c '^publish-extensions: figcraft failed to build$' <<< "$ERR")"
+check "S7 names media" 1 "$(grep -c '^publish-extensions: media failed to build$' <<< "$ERR")"
+check "S7 the other seven are published" "code deckcraft gridcraft html markdown pdfcraft wordcraft" "$(index_names)"
+
+# S8: a cancel after an archive, before its index.
+new_fixture s8
+FAKE_CUT_AFTER="POST upload figcraft$ARCH" publish || true
+check "S8 exit status" 1 "$RC"
+check "S8 index lists code and deckcraft" "code deckcraft" "$(index_names)"
+rm -f "$STATE/cut"
+publish
+check "S8 rerun exit status" 0 "$RC"
+check "S8 rerun uploads no earlier archive" 0 "$(grep -c -E '^POST upload (code|deckcraft|figcraft)-' <<< "$LOG" || true)"
+check "S8 rerun deletes no archive" 0 "$(grep -c '^DELETE asset .*tar.gz' <<< "$LOG" || true)"
+asset=$(jq -r --arg n "figcraft$ARCH" '[.assets[] | select(.name == $n) | .id][0]' "$STATE/release.json")
+check "S8 figcraft sha256 and size from the uploaded asset" "$(shasum -a 256 "$STATE/assets/$asset" | cut -d' ' -f1) $(wc -c < "$STATE/assets/$asset" | tr -d ' ')" \
+  "$(published_index | jq -r '.extensions[] | select(.id == "figcraft") | .platforms["macos-arm64"] | "\(.sha256) \(.size)"')"
+check "S8 rerun has nine entries" 9 "$(published_index | jq '.extensions | length')"
+
+# S9: a cancel between the delete and the rename.
+new_fixture s9
+FAKE_CUT_AFTER="DELETE asset index.json" FAKE_CUT_COUNT=2 publish || true
+check "S9 exit status" 1 "$RC"
+check "S9 no index.json" 0 "$(jq '[.assets[] | select(.name == "index.json")] | length' "$STATE/release.json")"
+check "S9 index.json.new is uploaded" uploaded "$(jq -r '.assets[] | select(.name == "index.json.new") | .state' "$STATE/release.json")"
+rm -f "$STATE/cut"
+publish
+check "S9 rerun exit status" 0 "$RC"
+check "S9 rerun first write is the rename" "PATCH asset index.json.new -> index.json" "$(writes | sed -n 1p)"
+check "S9 rerun uploads no archive twice" 0 "$(grep -c -E '^POST upload (code|deckcraft|figcraft)-' <<< "$LOG" || true)"
+check "S9 rerun has nine entries" 9 "$(published_index | jq '.extensions | length')"
+
+# S10: the state S9 leaves, and an extension changed without a bump.
+new_fixture s10
+FAKE_CUT_AFTER="DELETE asset index.json" FAKE_CUT_COUNT=2 publish || true
+rm -f "$STATE/cut"
+publish --dry-run
+check "S10 dry run exit status" 0 "$RC"
+check "S10 dry run writes nothing" "" "$(writes)"
+check "S10 dry run lists the rest from index.json.new" "to publish: gridcraft html markdown media pdfcraft wordcraft" "$(grep '^to publish' <<< "$OUT")"
+echo "changed" >> "$REPO/extensions/code/main.rs"
+commit "change code"
+publish --dry-run
+check "S10 dry run with a failed check exits 1" 1 "$RC"
+check "S10 dry run with a failed check writes nothing" "" "$(writes)"
+publish
+check "S10 exit status" 1 "$RC"
+check "S10 names the extension" "publish-extensions: code 1.0.0 changed since it was published; raise its version" "$ERR"
+check "S10 only write is the rename" "PATCH asset index.json.new -> index.json" "$(writes)"
+check "S10 index.json is back" 1 "$(jq '[.assets[] | select(.name == "index.json")] | length' "$STATE/release.json")"
+
+# S11: a cancel after index.json.new, before the delete.
+new_fixture s11
+FAKE_CUT_AFTER="POST upload index.json.new" FAKE_CUT_COUNT=3 publish || true
+check "S11 exit status" 1 "$RC"
+rm -f "$STATE/cut"
+publish
+check "S11 rerun exit status" 0 "$RC"
+check "S11 rerun deletes the leftover first" "DELETE asset index.json.new" "$(writes | sed -n 1p)"
+check "S11 rerun does not upload figcraft again" 0 "$(grep -c "^POST upload figcraft-" <<< "$LOG" || true)"
+check "S11 rerun has nine entries" 9 "$(published_index | jq '.extensions | length')"
+
+# S12: unfinished uploads.
+new_fixture s12
+publish
+printf '{"id":"pdfcraft","version":"2.0.0"}\n' > "$REPO/extensions/pdfcraft/margin-extension.json"
+commit "bump pdfcraft"
+inject "pdfcraft-2.0.0-macos-arm64.tar.gz" 900 open "half"
+publish
+check "S12 exit status" 0 "$RC"
+check "S12 deletes the unfinished archive" "DELETE asset pdfcraft-2.0.0-macos-arm64.tar.gz" "$(grep '^DELETE asset .*tar.gz' <<< "$LOG")"
+check "S12 uploads it again" 1 "$(grep -c '^POST upload pdfcraft-2.0.0-macos-arm64.tar.gz' <<< "$LOG")"
+asset=$(jq -r '[.assets[] | select(.name == "pdfcraft-2.0.0-macos-arm64.tar.gz") | .id][0]' "$STATE/release.json")
+check "S12 sha256 and size match the new upload" "$(shasum -a 256 "$STATE/assets/$asset" | cut -d' ' -f1) $(wc -c < "$STATE/assets/$asset" | tr -d ' ')" \
+  "$(published_index | jq -r '.extensions[] | select(.id == "pdfcraft") | .platforms["macos-arm64"] | "\(.sha256) \(.size)"')"
+new_fixture s12b
+echo '{"id":7,"assets":[]}' > "$STATE/release.json"
+inject "index.json.new" 901 open "{"
+publish
+check "S12 open index.json.new, no index.json: exit status" 0 "$RC"
+check "S12 deletes it first" "DELETE asset index.json.new" "$(writes | sed -n 1p)"
+check "S12 starts from an empty index" 9 "$(published_index | jq '.extensions | length')"
+
+# S13: the rename fails twice and then works, or never works.
+new_fixture s13
+FAKE_PATCH_FAILS=2 publish
+check "S13 exit status" 0 "$RC"
+check "S13 three rename tries for the first swap" 3 "$(grep -c '^PATCH asset index.json.new -> index.json' <<< "$(head -n 7 <<< "$LOG")")"
+check "S13 index is in place" 9 "$(published_index | jq '.extensions | length')"
+new_fixture s13b
+FAKE_PATCH_FAILS=99 publish
+check "S13 exit status when it never works" 1 "$RC"
+check "S13 gives up after 3 tries" 3 "$(grep -c '^PATCH asset index.json.new -> index.json' <<< "$LOG")"
+
 # A leftover index.json.new from a failed run is replaced.
 new_fixture stale
 publish
 printf '{"id":"code","version":"1.0.1"}\n' > "$REPO/extensions/code/margin-extension.json"
 commit "bump code"
-jq '.assets += [{id: 901, name: "index.json.new", size: 3}]' "$STATE/release.json" > "$STATE/release.tmp"
+jq '.assets += [{id: 901, name: "index.json.new", size: 3, state: "uploaded"}]' "$STATE/release.json" > "$STATE/release.tmp"
 mv "$STATE/release.tmp" "$STATE/release.json"
 echo old > "$STATE/assets/901"
 publish
