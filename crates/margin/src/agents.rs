@@ -411,10 +411,12 @@ impl CustomAgent {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn shim() -> ShimCommand {
         ShimCommand::new("/bin/margin", vec![SHIM_ARG.into()])
     }
 
+    #[cfg(unix)]
     fn executable(path: &Path) -> Result<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -428,6 +430,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
     fn pi_state(support: &Path) -> Result<Option<DetectedAgent>> {
         let registry = load_registry(&DataDir::new(support), &shim());
         Ok(registry.detect().into_iter().find(|a| a.spec.id == "pi"))

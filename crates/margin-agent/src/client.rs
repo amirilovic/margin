@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use agent_client_protocol::schema::ProtocolVersion;
@@ -43,16 +44,53 @@ pub struct SessionRoute {
 
 type Job = Box<dyn FnOnce(ConnectionTo<Agent>) + Send>;
 
+/// What `register` returns, so that the chat that registered a route can remove that route and no
+/// other. Two chats of one file share a session id: the newer one's route must survive the
+/// older one's cleanup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RouteToken(u64);
+
 #[derive(Default)]
 struct Routes {
-    sessions: Mutex<HashMap<String, Arc<SessionRoute>>>,
+    /// Each route with the token `register` gave for it.
+    sessions: Mutex<HashMap<String, (RouteToken, Arc<SessionRoute>)>>,
+    next_token: AtomicU64,
     /// Updates for sessions not registered yet, delivered on registration.
     pending: Mutex<HashMap<String, Vec<SessionNotification>>>,
 }
 
 impl Routes {
     fn get(&self, id: &SessionId) -> Option<Arc<SessionRoute>> {
-        lock(&self.sessions).get(id.0.as_ref()).cloned()
+        lock(&self.sessions)
+            .get(id.0.as_ref())
+            .map(|(_, route)| route.clone())
+    }
+
+    fn register(&self, session_id: &str, route: SessionRoute) -> RouteToken {
+        let route = Arc::new(route);
+        let token = RouteToken(self.next_token.fetch_add(1, Ordering::Relaxed));
+        lock(&self.sessions).insert(session_id.to_string(), (token, route.clone()));
+        let pending = lock(&self.pending).remove(session_id);
+        for n in pending.into_iter().flatten() {
+            if let Some(event) = SessionEvent::from_update(n.update) {
+                let _ = route.events.send(event);
+            }
+        }
+        token
+    }
+
+    fn unregister(&self, session_id: &str) {
+        lock(&self.sessions).remove(session_id);
+        lock(&self.pending).remove(session_id);
+    }
+
+    fn unregister_route(&self, session_id: &str, token: RouteToken) {
+        let mut sessions = lock(&self.sessions);
+        if sessions.get(session_id).is_some_and(|(t, _)| *t == token) {
+            sessions.remove(session_id);
+            drop(sessions);
+            lock(&self.pending).remove(session_id);
+        }
     }
 
     fn deliver(&self, notification: SessionNotification) {
@@ -309,20 +347,23 @@ impl AgentConnection {
 
     /// Route a session's traffic to `route`, and deliver updates that arrived
     /// before the session was registered.
-    pub fn register(&self, session_id: &str, route: SessionRoute) {
-        let route = Arc::new(route);
-        lock(&self.routes.sessions).insert(session_id.to_string(), route.clone());
-        let pending = lock(&self.routes.pending).remove(session_id);
-        for n in pending.into_iter().flatten() {
-            if let Some(event) = SessionEvent::from_update(n.update) {
-                let _ = route.events.send(event);
-            }
-        }
+    ///
+    /// The returned token is for [`AgentConnection::unregister_route`], which removes this route
+    /// only while it is still the session's route.
+    pub fn register(&self, session_id: &str, route: SessionRoute) -> RouteToken {
+        self.routes.register(session_id, route)
     }
 
+    /// Drops whatever route the session has now, and its undelivered updates.
     pub fn unregister(&self, session_id: &str) {
-        lock(&self.routes.sessions).remove(session_id);
-        lock(&self.routes.pending).remove(session_id);
+        self.routes.unregister(session_id);
+    }
+
+    /// Drops the route that `register` gave `token`, unless a newer registration has replaced it.
+    /// A closed chat cleans up after itself this way without cutting off the chat that reopened
+    /// the same session.
+    pub fn unregister_route(&self, session_id: &str, token: RouteToken) {
+        self.routes.unregister_route(session_id, token);
     }
 
     /// Send `request` and wait for the answer.
@@ -902,11 +943,14 @@ mod tests {
         let (events, _rx) = mpsc::unbounded_channel();
         lock(&routes.sessions).insert(
             "s".into(),
-            Arc::new(SessionRoute {
-                document: doc.clone(),
-                buffer: Arc::new(Untracked),
-                events,
-            }),
+            (
+                RouteToken(0),
+                Arc::new(SessionRoute {
+                    document: doc.clone(),
+                    buffer: Arc::new(Untracked),
+                    events,
+                }),
+            ),
         );
         let policy = crate::policy::AutoPolicy;
         let read =
@@ -922,6 +966,48 @@ mod tests {
             std::fs::read_to_string(&doc).unwrap(),
             "<svg fill=\"red\"/>"
         );
+    }
+
+    fn route(document: &Path) -> (SessionRoute, mpsc::UnboundedReceiver<SessionEvent>) {
+        let (events, rx) = mpsc::unbounded_channel();
+        let route = SessionRoute {
+            document: document.to_path_buf(),
+            buffer: Arc::new(Untracked),
+            events,
+        };
+        (route, rx)
+    }
+
+    fn text_update(session: &str, text: &str) -> SessionNotification {
+        SessionNotification::new(
+            session.to_string(),
+            agent_client_protocol::v1::schema::SessionUpdate::AgentMessageChunk(
+                agent_client_protocol::v1::schema::ContentChunk::new(text.into()),
+            ),
+        )
+    }
+
+    #[test]
+    fn a_closed_chats_cleanup_leaves_the_route_of_the_chat_that_reopened_the_session() {
+        let routes = Routes::default();
+        let doc = Path::new("/doc.md");
+        let (route_a, mut rx_a) = route(doc);
+        let (route_b, mut rx_b) = route(doc);
+        let a = routes.register("s", route_a);
+        let b = routes.register("s", route_b);
+        // The window that was closed cleans up after the one that reopened the session.
+        routes.unregister_route("s", a);
+        routes.deliver(text_update("s", "hello"));
+        assert!(rx_a.try_recv().is_err(), "the closed chat hears nothing");
+        assert!(
+            rx_b.try_recv().is_ok(),
+            "the reopened chat still gets the update"
+        );
+        // Its own cleanup removes its route: later updates wait for a new registration.
+        routes.unregister_route("s", b);
+        routes.deliver(text_update("s", "later"));
+        assert!(rx_b.try_recv().is_err());
+        assert!(lock(&routes.pending).contains_key("s"));
     }
 
     #[test]

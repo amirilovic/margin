@@ -230,7 +230,13 @@ mod tests {
 
     use super::*;
 
-    /// The next update, or `None` after `wait`.
+    /// How long a test waits for something that must happen. A slow runner can take seconds for
+    /// what takes milliseconds here, so this is far above any honest delay. It only matters when
+    /// the test is about to fail.
+    const LONG: Duration = Duration::from_secs(120);
+
+    /// The next update, or `None` after `wait`. Waits with `LONG` for an update that must come,
+    /// and with a short time to check that none does.
     fn next<A>(rx: &mut UnboundedReceiver<Update<A>>, wait: Duration) -> Option<Update<A>> {
         let end = Instant::now() + wait;
         while Instant::now() < end {
@@ -242,22 +248,51 @@ mod tests {
         None
     }
 
-    /// A guest in plain Rust, for the rules that do not need WebAssembly: it is slow, and it
-    /// counts what it was told.
-    struct Slow;
+    /// Holds a [`Slow`] guest's `apply` until the test lets it go, so the test decides when the
+    /// guest is busy instead of racing a timer.
+    struct Gate {
+        open: std::sync::Mutex<bool>,
+        opened: std::sync::Condvar,
+    }
+
+    impl Gate {
+        fn new() -> Arc<Self> {
+            Arc::new(Gate {
+                open: std::sync::Mutex::new(false),
+                opened: std::sync::Condvar::new(),
+            })
+        }
+
+        fn open(&self) {
+            *self.open.lock().unwrap() = true;
+            self.opened.notify_all();
+        }
+
+        fn wait(&self) {
+            let open = self.open.lock().unwrap();
+            let _ = self
+                .opened
+                .wait_timeout_while(open, LONG, |open| !*open)
+                .unwrap();
+        }
+    }
+
+    /// A guest in plain Rust, for the rules that do not need WebAssembly: it is busy until its
+    /// gate opens, and it counts what it was told.
+    struct Slow(Arc<Gate>);
 
     impl Guest for Slow {
         type Change = (usize, usize, String);
         type Answer = usize;
-        type Env = Duration;
+        type Env = Arc<Gate>;
 
         fn open(
             _: &Runtime,
-            _: &Duration,
+            gate: &Arc<Gate>,
             _: &mut Store<Ctx>,
             text: &str,
         ) -> Result<(Self, usize), GuestError> {
-            Ok((Slow, text.len()))
+            Ok((Slow(gate.clone()), text.len()))
         }
 
         fn apply(
@@ -265,7 +300,7 @@ mod tests {
             _: &mut Store<Ctx>,
             changes: &[Self::Change],
         ) -> Result<usize, GuestError> {
-            std::thread::sleep(Duration::from_millis(40));
+            self.0.wait();
             Ok(changes.len())
         }
 
@@ -349,11 +384,11 @@ mod tests {
             None,
             Deadlines {
                 edit: Duration::from_millis(100),
-                open: Duration::from_secs(5),
+                open: LONG,
             },
             tx,
         );
-        match next(&mut rx, Duration::from_secs(5)) {
+        match next(&mut rx, LONG) {
             Some(Update::Answer { version: 0, answer }) => {
                 assert_eq!(answer, format!("open {text}"))
             }
@@ -366,9 +401,10 @@ mod tests {
     fn changes_that_wait_are_answered_once_for_the_newest_version() {
         let runtime = Arc::new(Runtime::new(None).unwrap());
         let (tx, mut rx) = unbounded();
+        let gate = Gate::new();
         let worker = Worker::<Slow>::spawn(
             runtime,
-            Duration::ZERO,
+            gate.clone(),
             "abc".into(),
             0,
             None,
@@ -376,26 +412,32 @@ mod tests {
             tx,
         );
         assert!(matches!(
-            next(&mut rx, Duration::from_secs(2)),
+            next(&mut rx, LONG),
             Some(Update::Answer {
                 version: 0,
                 answer: 3
             })
         ));
-        // Ten keystrokes arrive while the guest is busy with the first.
+        // Ten keystrokes arrive while the guest is busy with the first: it stays busy until the
+        // gate opens.
         for version in 1..=10u64 {
             worker.send(version, (0, 0, "x".into()));
-            std::thread::sleep(Duration::from_millis(2));
         }
+        gate.open();
         let mut told = 0;
         let mut newest = 0;
         let mut answers = 0;
-        while let Some(Update::Answer { version, answer }) =
-            next(&mut rx, Duration::from_millis(300))
-        {
-            told += answer;
-            newest = version;
-            answers += 1;
+        while told < 10 {
+            match next(&mut rx, LONG) {
+                Some(Update::Answer { version, answer }) => {
+                    told += answer;
+                    newest = version;
+                    answers += 1;
+                }
+                other => {
+                    panic!("waiting for the guest to hear of 10 changes, told {told}: {other:?}")
+                }
+            }
         }
         assert_eq!(told, 10, "the guest heard of every change once");
         assert_eq!(newest, 10, "the last answer is for the newest version");
@@ -403,6 +445,8 @@ mod tests {
             answers < 10,
             "{answers} answers for 10 changes: the guest caught up in batches"
         );
+        // Nothing more comes: no change is told twice.
+        assert!(next(&mut rx, Duration::from_millis(300)).is_none());
     }
 
     #[test]
@@ -423,11 +467,11 @@ mod tests {
         let (worker, mut rx) = wat_worker(&runtime, "doc");
         worker.send(1, 0);
         assert!(matches!(
-            next(&mut rx, Duration::from_secs(2)),
+            next(&mut rx, LONG),
             Some(Update::Answer { version: 1, .. })
         ));
         worker.send(2, 1);
-        match next(&mut rx, Duration::from_secs(2)) {
+        match next(&mut rx, LONG) {
             Some(Update::Stopped(GuestError::Trapped(_))) => {}
             other => panic!("expected a trap, got {other:?}"),
         }
@@ -435,7 +479,7 @@ mod tests {
         let (other, mut other_rx) = wat_worker(&runtime, "other");
         other.send(1, 0);
         assert!(matches!(
-            next(&mut other_rx, Duration::from_secs(2)),
+            next(&mut other_rx, LONG),
             Some(Update::Answer { version: 1, .. })
         ));
     }
@@ -448,7 +492,7 @@ mod tests {
         // the text answers.
         let started = Instant::now();
         worker.send(1, 2);
-        match next(&mut rx, Duration::from_secs(3)) {
+        match next(&mut rx, LONG) {
             Some(Update::Answer { version: 1, answer }) => {
                 assert_eq!(
                     answer, "open doc[2]",
@@ -470,17 +514,17 @@ mod tests {
         // The new instance works, which clears the miss.
         worker.send(2, 0);
         assert!(matches!(
-            next(&mut rx, Duration::from_secs(2)),
+            next(&mut rx, LONG),
             Some(Update::Answer { version: 2, .. })
         ));
         worker.send(3, 2);
         assert!(matches!(
-            next(&mut rx, Duration::from_secs(3)),
+            next(&mut rx, LONG),
             Some(Update::Answer { version: 3, .. })
         ));
         // Two misses in a row end it.
         worker.send(4, 2);
-        match next(&mut rx, Duration::from_secs(3)) {
+        match next(&mut rx, LONG) {
             Some(Update::Stopped(GuestError::TimedOut(after))) => {
                 assert_eq!(after, Duration::from_millis(100))
             }

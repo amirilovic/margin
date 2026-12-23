@@ -13,7 +13,7 @@ use gpui::{
 use gpui::prelude::FluentBuilder as _;
 
 use crate::menus::{self, MenuState};
-use crate::theme::{self, TITLEBAR_HEIGHT, Tokens};
+use crate::theme::{self, Tokens};
 
 const PANEL_WIDTH: f32 = 220.0;
 
@@ -438,9 +438,14 @@ impl AppMenu {
             .gap(px(2.))
             .child(panel("app-menu-tops").children(tops))
             .child(panel("app-menu-items").children(items));
+        // The anchored element is absolute and has no offset, so its origin is where the layout
+        // puts it: below the button, one title bar height down. The position is added to that
+        // origin, so it stays zero. A position of the title bar height would count it twice.
+        #[cfg(test)]
+        let both = both.debug_selector(|| "app-menu-panels".into());
         deferred(
             anchored()
-                .position(gpui::Point::new(px(0.), TITLEBAR_HEIGHT))
+                .position(gpui::Point::new(px(0.), px(0.)))
                 .position_mode(gpui::AnchoredPositionMode::Local)
                 .child(both),
         )
@@ -509,6 +514,7 @@ impl AppMenu {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -562,6 +568,49 @@ mod tests {
         let window = labels(&rows(&all[4], &none));
         assert!(!window.contains(&"Bring All to Front".to_string()));
         assert!(window.contains(&"a.md".to_string()));
+    }
+
+    /// A title bar like the window's: the menu button at the left, 100 px in, the bar 38 px high.
+    struct Bar {
+        menu: gpui::Entity<AppMenu>,
+    }
+
+    impl Render for Bar {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(600.)).h(px(300.)).child(
+                div()
+                    .h(px(38.))
+                    .flex()
+                    .flex_row()
+                    .child(div().w(px(100.)))
+                    .child(self.menu.clone()),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn the_open_menu_sits_under_the_button_and_lines_up_with_its_left_edge(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::apply(theme::Appearance::Light, cx);
+        });
+        let (bar, cx) = cx.add_window_view(|_, cx| Bar {
+            menu: gpui::AppContext::new(cx, AppMenu::new),
+        });
+        let menu = bar.read_with(cx, |bar, _| bar.menu.clone());
+        cx.update(|window, cx| menu.update(cx, |menu, cx| menu.toggle(window, cx)));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let panels = cx
+            .debug_bounds("app-menu-panels")
+            .expect("the menu is drawn");
+        // The button is 46 px wide and 38 px high, at x = 100. The panels start at its left edge
+        // and directly under it, not one bar height further down.
+        assert_eq!(panels.origin.x, px(100.), "left edge");
+        assert_eq!(panels.origin.y, px(38.), "top edge");
     }
 
     #[test]

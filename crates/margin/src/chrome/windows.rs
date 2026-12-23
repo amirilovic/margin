@@ -27,6 +27,9 @@ pub const APP_OWNS_TITLEBAR_DRAG: bool = false;
 /// The width of one caption button.
 const CAPTION_BUTTON: f32 = 46.0;
 
+/// The space between the menu button and the first tab.
+const MENU_GAP: f32 = 8.0;
+
 /// The red of the close button under the pointer, as Windows draws it.
 const CLOSE_HOVER: u32 = 0xC42B1C;
 
@@ -44,9 +47,9 @@ impl Chrome {
         }
     }
 
-    /// The menu button's width.
+    /// The menu button's width and the gap after it, so the first tab does not touch the button.
     pub fn leading_width(&self, _zoom: f32) -> Pixels {
-        px(CAPTION_BUTTON)
+        px(CAPTION_BUTTON + MENU_GAP)
     }
 
     /// The menu button, in the place the traffic lights take on macOS.

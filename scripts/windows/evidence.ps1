@@ -27,9 +27,26 @@ $Results = [ordered]@{}
 function Pass($id, $note) { $Results[$id] = [ordered]@{ result = 'pass'; note = $note }; Write-Host "$id pass: $note" }
 function Fail($id, $note) { $Results[$id] = [ordered]@{ result = 'fail'; note = $note }; Write-Host "$id FAIL: $note" }
 
+# The ids of the margin.exe processes this script started. It stops only those, never one by its
+# name: a person may have Margin open in this session.
+$Started = New-Object System.Collections.Generic.List[int]
+function Track($process) { $Started.Add($process.Id); return $process }
+
 function Stop-Margin {
-    Get-Process margin -ErrorAction SilentlyContinue | Stop-Process -Force
+    foreach ($id in $Started) {
+        if (Get-Process -Id $id -ErrorAction SilentlyContinue) { & taskkill.exe /PID $id /T /F *> $null }
+    }
+    $Started.Clear()
     Start-Sleep -Seconds 1
+}
+
+# A running margin.exe is not ours: a second start would hand its file to that window, and the
+# checks would read its state. Stop before touching anything.
+if (Get-Process margin -ErrorAction SilentlyContinue) {
+    $Results = [ordered]@{ abort = [ordered]@{ result = 'not run'; note = 'a margin.exe was already running; nothing was started or stopped' } }
+    $Results | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $Out 'results.json') -Encoding UTF8
+    Set-Content (Join-Path $Out 'done') 'done'
+    exit 3
 }
 
 function Desktop-Shot($path) {
@@ -68,7 +85,7 @@ function Run-Capture($name, $steps, [int]$timeout = 240, $extraEnv = @{}) {
     $psi.UseShellExecute = $false
     $psi.EnvironmentVariables['MARGIN_CAPTURE'] = ($steps -join ';')
     foreach ($k in $extraEnv.Keys) { $psi.EnvironmentVariables[$k] = $extraEnv[$k] }
-    $p = [System.Diagnostics.Process]::Start($psi)
+    $p = Track ([System.Diagnostics.Process]::Start($psi))
     if (-not $p.WaitForExit($timeout * 1000)) { $p.Kill(); return $false }
     Copy-Item $Log (Join-Path $Out "$name.log") -ErrorAction SilentlyContinue
     return $true
@@ -87,7 +104,7 @@ function Crlf-Only($path) {
 # --- S1: the app starts in the logged-in session ---
 Stop-Margin
 if (Test-Path $Log) { Remove-Item $Log }
-$p = Start-Process $App -PassThru
+$p = Track (Start-Process $App -PassThru)
 $window = $null
 for ($i = 0; $i -lt 60; $i++) {
     Start-Sleep -Seconds 1
@@ -111,12 +128,12 @@ if ($null -eq $window) {
 if ($null -ne $window -and -not $p.HasExited) {
     $b = Join-Path $Work 'b.md'
     [System.IO.File]::WriteAllText($b, "# Second start`r`nOpened by a second margin.exe.`r`n")
-    $second = Start-Process $App -ArgumentList "`"$b`"" -PassThru
+    $second = Track (Start-Process $App -ArgumentList "`"$b`"" -PassThru)
     if (-not $second.WaitForExit(30000)) { $second.Kill(); Fail 'S6' 'the second process did not exit in 30 s' }
     else {
         Start-Sleep -Seconds 3
         Desktop-Shot (Join-Path $Out 's6-desktop.png')
-        $count = (Get-Process margin -ErrorAction SilentlyContinue | Measure-Object).Count
+        $count = ($Started | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue } | Measure-Object).Count
         if ($second.ExitCode -ne 0) { Fail 'S6' "the second process exited with $($second.ExitCode)" }
         elseif ($count -ne 1) { Fail 'S6' "$count margin processes are running, expected 1" }
         else { Pass 'S6' 'the second start exited 0 and one window remains (see s6-desktop.png for the tab)' }
@@ -221,7 +238,7 @@ Stop-Margin
 $psi = New-Object System.Diagnostics.ProcessStartInfo $Capture
 $psi.UseShellExecute = $false
 $psi.EnvironmentVariables['MARGIN_CAPTURE'] = "open:$($rec.Replace('\','/'));wait:2500;type:UNSAVED-TEXT;wait:60000"
-$p7 = [System.Diagnostics.Process]::Start($psi)
+$p7 = Track ([System.Diagnostics.Process]::Start($psi))
 Start-Sleep -Seconds 15
 Stop-Process -Id $p7.Id -Force
 Start-Sleep -Seconds 2
