@@ -47,8 +47,20 @@ impl Gpu {
         })
     }
 
+    /// Wraps the pair of IOSurfaces the host sent as render targets.
+    pub fn targets(
+        &self,
+        received: margin_editor_protocol::mach::ReceivedSurfaces,
+    ) -> Result<[Target; 2]> {
+        let [a, b] = received.surfaces;
+        Ok([
+            self.target(received.ids[0], a)?,
+            self.target(received.ids[1], b)?,
+        ])
+    }
+
     /// Wraps an IOSurface from the host as a render target.
-    pub fn target(&self, id: u32, surface: CFRetained<IOSurfaceRef>) -> Result<Target> {
+    fn target(&self, id: u32, surface: CFRetained<IOSurfaceRef>) -> Result<Target> {
         let width = surface.width() as u32;
         let height = surface.height() as u32;
         // SAFETY: The device is a Metal device because the instance only enables Metal.

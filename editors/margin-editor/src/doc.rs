@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use crate::channel::Received;
 use anyhow::{Context as _, Result};
-use margin_editor_protocol::mach::ReceivedSurfaces;
 use margin_editor_protocol::protocol::{
     CursorShape, EditorMessage, FileInfo, HostMessage, InputEvent, Rect, Selection, ThemeMode, View,
 };
@@ -118,25 +118,20 @@ impl Doc {
         self.editor.open(file, bytes)
     }
 
-    pub(crate) fn set_surfaces(&mut self, gpu: &Gpu, received: ReceivedSurfaces) -> Result<()> {
-        let [a, b] = received.surfaces;
+    pub(crate) fn set_surfaces(&mut self, gpu: &Gpu, received: Received) -> Result<()> {
+        let (ids, width, height) = (received.ids, received.width, received.height);
+        let [a, b] = gpu.targets(received)?;
         self.slots = vec![
             Slot {
-                target: gpu.target(received.ids[0], a)?,
+                target: a,
                 held: false,
             },
             Slot {
-                target: gpu.target(received.ids[1], b)?,
+                target: b,
                 held: false,
             },
         ];
-        log::debug!(
-            "{}: surfaces {:?} at {}x{} px",
-            self.id,
-            received.ids,
-            received.width,
-            received.height
-        );
+        log::debug!("{}: surfaces {:?} at {}x{} px", self.id, ids, width, height);
         self.needs_frame = true;
         Ok(())
     }

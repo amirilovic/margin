@@ -5,7 +5,6 @@
 //! so this crate does both. Tests never touch the real pasteboard.
 
 /// The text on the general pasteboard, when it holds any.
-#[cfg(not(test))]
 pub fn read_text() -> Option<String> {
     use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
     let pasteboard = NSPasteboard::generalPasteboard();
@@ -15,7 +14,6 @@ pub fn read_text() -> Option<String> {
 }
 
 /// Puts `text` on the general pasteboard in place of what it held.
-#[cfg(not(test))]
 pub fn write_text(text: &str) {
     use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
     use objc2_foundation::NSString;
@@ -27,20 +25,4 @@ pub fn write_text(text: &str) {
     if !written {
         log::warn!("the pasteboard did not take the copied text");
     }
-}
-
-#[cfg(test)]
-thread_local! {
-    /// The pasteboard tests read and write.
-    pub static TEST_PASTEBOARD: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(test)]
-pub fn read_text() -> Option<String> {
-    TEST_PASTEBOARD.with(|board| board.borrow().clone())
-}
-
-#[cfg(test)]
-pub fn write_text(text: &str) {
-    TEST_PASTEBOARD.with(|board| *board.borrow_mut() = Some(text.to_string()));
 }
