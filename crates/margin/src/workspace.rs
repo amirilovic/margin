@@ -14,7 +14,7 @@ use gpui::{
     Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, MouseButton,
     MouseDownEvent, MouseMoveEvent, ParentElement, PathPromptOptions, Point, PromptLevel, Render,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, actions, div,
-    prelude::FluentBuilder, px, relative,
+    prelude::FluentBuilder, px,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 
@@ -2702,20 +2702,6 @@ fn button(
         .child(label)
 }
 
-fn kbd(label: &'static str, t: &Tokens) -> impl IntoElement {
-    div()
-        .px(px(4.))
-        .py(px(1.))
-        .rounded(px(4.))
-        .border_1()
-        .border_color(t.border_strong)
-        .font_family(t.mono_font.clone())
-        .text_size(px(10.5))
-        .line_height(relative(1.2))
-        .text_color(t.text_2)
-        .child(label)
-}
-
 pub fn badge(letter: &'static str, color: gpui::Hsla) -> impl IntoElement {
     div()
         .size(px(14.))
@@ -2729,40 +2715,6 @@ pub fn badge(letter: &'static str, color: gpui::Hsla) -> impl IntoElement {
         .font_weight(FontWeight::BOLD)
         .text_color(gpui::white())
         .child(letter)
-}
-
-/// The Margin mark: a page with a purple margin bar, as in screen 05.
-fn logo(t: &Tokens) -> impl IntoElement {
-    div()
-        .size(px(44.))
-        .mb(px(16.))
-        .rounded(px(11.))
-        .bg(gpui::rgb(0x1c1c1e))
-        // Keeps the dark tile visible on the dark editor background.
-        .when(t.is_dark(), |this| {
-            this.border_1().border_color(t.border_strong)
-        })
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            div()
-                .relative()
-                .w(px(22.))
-                .h(px(26.))
-                .rounded(px(3.))
-                .bg(gpui::white())
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(24.))
-                        .top(px(4.))
-                        .w(px(6.))
-                        .h(px(18.))
-                        .rounded(px(2.))
-                        .bg(gpui::rgb(0xbf5af2)),
-                ),
-        )
 }
 
 /// A file's modification time and size, to notice changes FSEvents missed.
@@ -2891,6 +2843,7 @@ mod tests {
     use crate::editors::TextDocument;
 
     mod settings_extensions;
+    mod start_screen;
 
     struct Fixture {
         dir: tempfile::TempDir,
@@ -4648,10 +4601,11 @@ mod tests {
         let (view, cx, _tx) = open(cx, &f.home, vec![]);
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
-        // With the window focused: down twice and up once highlight the second file.
-        cx.simulate_keystrokes("down down down up");
+        // The first file is highlighted at first. With the window focused, down twice and up once
+        // highlight the second.
+        cx.simulate_keystrokes("down down up");
         assert_eq!(
-            view.read_with(cx, |this, _| this.start_highlight()),
+            view.read_with(cx, |this, cx| this.start_highlight(cx)),
             Some(1)
         );
         cx.simulate_keystrokes("enter");
@@ -4672,7 +4626,7 @@ mod tests {
             ["report.pdf", "invoice.pdf", "manual.pdf"]
         );
         cx.simulate_keystrokes("down down enter");
-        assert_eq!(tab_names(&view, cx), ["invoice.pdf"]);
+        assert_eq!(tab_names(&view, cx), ["manual.pdf"]);
     }
 
     #[gpui::test]
