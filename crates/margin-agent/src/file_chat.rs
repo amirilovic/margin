@@ -18,10 +18,13 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
-use crate::chat_store::{Attachment, ChatRecord, ChatStore, LOST_SESSION_TEXT, TranscriptItem};
+use crate::chat_store::{
+    Attachment, ChatRecord, ChatStore, LOST_SESSION_TEXT, TranscriptItem, move_file_data,
+};
 use crate::client::{AgentConnection, SessionRoute, SteerOutcome};
 use crate::data_dir::{DataDir, write_atomic};
 use crate::document::{TextBuffer, lock};
+use crate::draft::{DraftSaver, DraftTools};
 use crate::events::{ChangeVia, ModelSelector, SessionEvent};
 use crate::history::{Author, EntryKind, History, HistoryEntry, one_line};
 use crate::mcp::{McpEndpoint, ShimCommand, ToolActivity};
@@ -29,13 +32,27 @@ use crate::policy::canonical;
 use crate::tools::{EditorTools, FilteredTools, TextDocumentTools};
 
 /// Settings for opening a file's chat.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct FileChatOptions {
     pub data: DataDir,
     /// How the agent starts the MCP shim.
     pub shim: ShimCommand,
     /// Try `session/load` for a saved chat. Default true.
     pub resume: bool,
+    /// Saves the document's untitled draft, for the `save_draft` tool. `None` for the CLI and
+    /// for files that are saved already.
+    pub draft: Option<Arc<dyn DraftSaver>>,
+}
+
+impl std::fmt::Debug for FileChatOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileChatOptions")
+            .field("data", &self.data)
+            .field("shim", &self.shim)
+            .field("resume", &self.resume)
+            .field("draft", &self.draft.is_some())
+            .finish()
+    }
 }
 
 impl FileChatOptions {
@@ -44,6 +61,7 @@ impl FileChatOptions {
             data,
             shim,
             resume: true,
+            draft: None,
         }
     }
 }
@@ -288,6 +306,9 @@ pub struct FileChat {
     /// Messages a [`Steerer`] delivered, not yet in the transcript.
     steered: mpsc::UnboundedReceiver<SteeredMessage>,
     steerer: Steerer,
+    /// Paths the agent saved the untitled draft at, through `save_draft`. The turn moves the chat
+    /// there.
+    relocated: mpsc::UnboundedReceiver<PathBuf>,
 }
 
 impl FileChat {
@@ -321,8 +342,17 @@ impl FileChat {
             .unwrap_or_else(|| PathBuf::from("/"));
         let doc_id = path.to_string_lossy().into_owned();
         let (activity_tx, activity) = mpsc::unbounded_channel();
-        let endpoint =
-            McpEndpoint::start(Arc::new(FilteredTools::new(tools, doc_id)), activity_tx).await?;
+        let (relocated_tx, relocated) = mpsc::unbounded_channel();
+        let draft = options.draft.clone().map(|saver| DraftTools {
+            saver,
+            relocated: relocated_tx,
+        });
+        let endpoint = McpEndpoint::start_with_draft(
+            Arc::new(FilteredTools::new(tools, doc_id)),
+            activity_tx,
+            draft,
+        )
+        .await?;
         let mcp = vec![endpoint.acp_server(&options.shim)];
 
         let store = ChatStore::new(&options.data);
@@ -449,6 +479,7 @@ impl FileChat {
             models,
             steered,
             steerer,
+            relocated,
         })
     }
 
@@ -653,7 +684,9 @@ impl FileChat {
         quiet: Duration,
         mut on_event: impl FnMut(&SessionEvent),
     ) -> anyhow::Result<TurnOutcome> {
-        let (mark, disk_before) = self.begin_turn(&mut on_event)?;
+        let (mark, mut disk_before) = self.begin_turn(&mut on_event)?;
+        // The agent saved the untitled draft during this turn: the chat moved with it.
+        let mut relocated = false;
         self.apply(&first);
         on_event(&first);
         loop {
@@ -665,6 +698,12 @@ impl FileChat {
                 }
                 Some(message) = self.steered.recv() => {
                     self.take_steered(message, &mut on_event)?;
+                }
+                Some(path) = self.relocated.recv() => {
+                    if self.relocate(path) {
+                        disk_before = self.known_disk.clone();
+                        relocated = true;
+                    }
                 }
                 () = tokio::time::sleep(quiet) => {
                     if !self.endpoint.wait_idle(Duration::from_secs(10)).await {
@@ -680,6 +719,12 @@ impl FileChat {
         while let Ok(message) = self.steered.try_recv() {
             self.take_steered(message, &mut on_event)?;
         }
+        while let Ok(path) = self.relocated.try_recv() {
+            if self.relocate(path) {
+                disk_before = self.known_disk.clone();
+                relocated = true;
+            }
+        }
         while let Ok(event) = self.events.try_recv() {
             self.apply(&event);
             on_event(&event);
@@ -692,6 +737,7 @@ impl FileChat {
             "The agent's own turn",
             &mark,
             disk_before.as_deref(),
+            relocated,
             &mut on_event,
         )?;
         outcome.stop_reason = "end_turn".into();
@@ -709,7 +755,9 @@ impl FileChat {
         attachments: &[Attachment],
         mut on_event: impl FnMut(&SessionEvent),
     ) -> anyhow::Result<TurnOutcome> {
-        let (mark, disk_before) = self.begin_turn(&mut on_event)?;
+        let (mark, mut disk_before) = self.begin_turn(&mut on_event)?;
+        // The agent saved the untitled draft during this turn: the chat moved with it.
+        let mut relocated = false;
 
         self.record
             .chat_mut(self.conn.agent_id())
@@ -747,6 +795,12 @@ impl FileChat {
                 Some(message) = self.steered.recv() => {
                     self.take_steered(message, &mut on_event)?;
                 }
+                Some(path) = self.relocated.recv() => {
+                    if self.relocate(path) {
+                        disk_before = self.known_disk.clone();
+                        relocated = true;
+                    }
+                }
                 result = &mut prompt => break result,
             }
         };
@@ -771,6 +825,13 @@ impl FileChat {
         if !self.endpoint.wait_idle(Duration::from_secs(10)).await {
             log::warn!("a Margin tool call was still running 10 s after the turn ended");
         }
+        // A save the agent asked for as the turn ended.
+        while let Ok(path) = self.relocated.try_recv() {
+            if self.relocate(path) {
+                disk_before = self.known_disk.clone();
+                relocated = true;
+            }
+        }
         // Updates sent before the prompt response are already queued.
         while let Ok(event) = self.events.try_recv() {
             self.apply(&event);
@@ -783,13 +844,25 @@ impl FileChat {
         let response = match response {
             Ok(Ok(r)) => r,
             Ok(Err(e)) => {
-                self.finish_turn(text, &mark, disk_before.as_deref(), &mut on_event)?;
+                self.finish_turn(
+                    text,
+                    &mark,
+                    disk_before.as_deref(),
+                    relocated,
+                    &mut on_event,
+                )?;
                 self.store.save(&self.record)?;
                 return Err(e);
             }
             Err(e) => anyhow::bail!("prompt task failed: {e}"),
         };
-        let mut outcome = self.finish_turn(text, &mark, disk_before.as_deref(), &mut on_event)?;
+        let mut outcome = self.finish_turn(
+            text,
+            &mark,
+            disk_before.as_deref(),
+            relocated,
+            &mut on_event,
+        )?;
         outcome.stop_reason = serde_json::to_value(response.stop_reason)
             .ok()
             .and_then(|v| v.as_str().map(str::to_string))
@@ -799,12 +872,16 @@ impl FileChat {
         Ok(outcome)
     }
 
-    /// Steps 3 and 4 of a turn: pick up disk changes, save, record history.
+    /// Steps 3 and 4 of a turn: pick up disk changes, save, record history. `relocated` is set
+    /// when the agent saved the untitled draft during the turn. `disk_before` is then the bytes
+    /// of that save, and the unsaved edits from before the turn are not a separate history step,
+    /// since the save wrote them.
     fn finish_turn(
         &mut self,
         prompt: &str,
         mark: &[u8],
         disk_before: Option<&[u8]>,
+        relocated: bool,
         on_event: &mut impl FnMut(&SessionEvent),
     ) -> anyhow::Result<TurnOutcome> {
         let mut outcome = TurnOutcome {
@@ -887,7 +964,9 @@ impl FileChat {
             // of their own, so every version this save replaces stays in history. A conflict
             // already kept the disk version above, and a save to another file replaces nothing.
             let carried = disk_before
-                .filter(|disk| *disk != mark && target == self.path && !outcome.external_conflict)
+                .filter(|disk| {
+                    *disk != mark && target == self.path && !outcome.external_conflict && !relocated
+                })
                 .map(<[u8]>::to_vec);
             if target != self.path || disk_after.as_deref() != Some(doc.as_slice()) {
                 let to_save = self.buffer.bytes_to_save()?;
@@ -949,8 +1028,29 @@ impl FileChat {
         self.record.chat_mut(self.conn.agent_id()).apply(event);
     }
 
-    /// Undo history entry `id`, or the newest change that is not undone yet.
-    /// Fails when the file changed after that entry.
+    /// The agent saved the untitled draft at `path` (already written there by the app): move the
+    /// chat's record, history and attachments to the new file and follow it. Returns the bytes of
+    /// the file in `known_disk`. Returns whether the chat moved.
+    fn relocate(&mut self, path: PathBuf) -> bool {
+        let path = canonical(&path);
+        if path == self.path {
+            return false;
+        }
+        if let Err(err) = self
+            .store
+            .save(&self.record)
+            .and_then(|()| move_file_data(&self.data, &self.path, &path))
+        {
+            log::warn!("cannot move the chat data to {}: {err:#}", path.display());
+        }
+        if let Err(err) = self.move_to(path.clone()) {
+            log::warn!("cannot move the chat to {}: {err:#}", path.display());
+            return false;
+        }
+        self.known_disk = std::fs::read(&path).ok();
+        true
+    }
+
     /// Moves the chat to `path` after the first save there: the transcript, the history and the
     /// session's document all follow. The file it came from is left as it is.
     fn move_to(&mut self, path: PathBuf) -> anyhow::Result<()> {
@@ -971,6 +1071,8 @@ impl FileChat {
         Ok(())
     }
 
+    /// Undo history entry `id`, or the newest change that is not undone yet.
+    /// Fails when the file changed after that entry.
     pub fn undo(&mut self, id: Option<&str>) -> anyhow::Result<HistoryEntry> {
         let entry = undo_in(&mut self.history, &self.path, &*self.buffer, id)?;
         self.known_disk = self.buffer.bytes().ok();

@@ -7,13 +7,15 @@
 //! restored tabs cost nothing until they are used.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use futures::channel::mpsc::UnboundedSender;
 use margin_agent::chat_store::{Attachment, ChatRecord, ChatStore};
 use margin_agent::client::AgentPool;
 use margin_agent::client::SteerOutcome;
+use margin_agent::draft::DraftSaver;
 use margin_agent::events::ModelSelector;
 use margin_agent::file_chat::{self, Canceller, SessionStart, Steerer};
 use margin_agent::history::HistoryEntry;
@@ -89,6 +91,8 @@ pub enum Update {
     Permission(PermissionRequest),
     /// The first save went to another file, and the chat moved there with it.
     Moved(PathBuf),
+    /// The agent asks to save the untitled draft: the window answers it.
+    SaveRequest(SaveRequest),
     /// A queued message was sent into the running turn. `generation` is the panel's Stop count
     /// when it was sent.
     Steered {
@@ -96,6 +100,67 @@ pub enum Update {
         outcome: SteerOutcome,
         generation: u64,
     },
+}
+
+/// Where the answer to a [`SaveRequest`] goes.
+type SaveReply = std::sync::mpsc::Sender<Result<PathBuf, String>>;
+
+/// The agent's `save_draft` call, on its way to the window. The window answers it once, with the
+/// path the draft was saved at or the reason it was not.
+#[derive(Clone)]
+pub struct SaveRequest {
+    /// The path as the agent gave it.
+    pub path: String,
+    reply: Arc<Mutex<Option<SaveReply>>>,
+}
+
+impl SaveRequest {
+    /// A request for `path`, and where its answer arrives.
+    pub fn channel(path: String) -> (Self, std::sync::mpsc::Receiver<Result<PathBuf, String>>) {
+        let (reply, answer) = std::sync::mpsc::channel();
+        let request = Self {
+            path,
+            reply: Arc::new(Mutex::new(Some(reply))),
+        };
+        (request, answer)
+    }
+
+    /// Answer the agent. Only the first answer counts.
+    pub fn answer(&self, result: Result<PathBuf, String>) {
+        let reply = self.reply.lock().ok().and_then(|mut reply| reply.take());
+        if let Some(reply) = reply {
+            let _ = reply.send(result);
+        }
+    }
+}
+
+/// How long the agent's `save_draft` call waits for the window.
+const SAVE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Hands the agent's `save_draft` call to the window, through the panel's updates.
+struct WindowDraftSaver {
+    updates: UnboundedSender<Update>,
+    saved: Mutex<Option<PathBuf>>,
+}
+
+impl DraftSaver for WindowDraftSaver {
+    fn saved_at(&self) -> Option<PathBuf> {
+        self.saved.lock().ok().and_then(|saved| saved.clone())
+    }
+
+    fn save(&self, path: &str) -> Result<PathBuf, String> {
+        let (request, answer) = SaveRequest::channel(path.to_string());
+        self.updates
+            .unbounded_send(Update::SaveRequest(request))
+            .map_err(|_| "Margin closed this tab.".to_string())?;
+        let saved = answer
+            .recv_timeout(SAVE_TIMEOUT)
+            .map_err(|_| "Margin did not answer within 60 seconds.".to_string())??;
+        if let Ok(mut state) = self.saved.lock() {
+            *state = Some(saved.clone());
+        }
+        Ok(saved)
+    }
 }
 
 /// Everything the task needs. Built on the GPUI side, moved to tokio.
@@ -109,6 +174,8 @@ pub struct ActorSetup {
     pub pool: Arc<AgentPool>,
     pub options: FileChatOptions,
     pub updates: UnboundedSender<Update>,
+    /// Set while the tab is an untitled draft: a chat opened then offers the agent `save_draft`.
+    pub untitled: Arc<AtomicBool>,
 }
 
 /// `stop` is set by the panel's Stop button; it is checked once the session
@@ -127,6 +194,7 @@ pub async fn run(
         pool,
         options,
         updates,
+        untitled,
     } = setup;
     // The chat keeps its path canonical; compare against the same form, so only a real move
     // (a `.jam` saved as `.figcraft`) counts as one.
@@ -134,7 +202,20 @@ pub async fn run(
     let send = |update: Update| {
         let _ = updates.unbounded_send(update);
     };
+    // The options for a chat opened now: the draft tool only while the tab is untitled.
+    let options_now = || {
+        let mut options = options.clone();
+        if untitled.load(Ordering::SeqCst) {
+            options.draft = Some(Arc::new(WindowDraftSaver {
+                updates: updates.clone(),
+                saved: Mutex::new(None),
+            }));
+        }
+        options
+    };
     let mut chat: Option<FileChat> = None;
+    // Whether the open chat offers `save_draft`.
+    let mut draft_chat = false;
     let mut wanted_model: Option<String> = None;
     // Set when the agent's event channel closes, so the first branch stops spinning on `None`.
     let mut events_closed = false;
@@ -179,7 +260,9 @@ pub async fn run(
                     send(Update::Connecting);
                     // Only a warm start for the image chip: give up rather than hold
                     // the commands queued behind it.
-                    let opening = open(&pool, &agent, &path, &buffer, tools.as_ref(), &options);
+                    let now = options_now();
+                    draft_chat = now.draft.is_some();
+                    let opening = open(&pool, &agent, &path, &buffer, tools.as_ref(), &now);
                     match tokio::time::timeout(CONNECT_TIMEOUT, opening).await {
                         Ok(Ok(mut opened)) => {
                             opened.set_write_to(write_to.clone());
@@ -204,7 +287,9 @@ pub async fn run(
                 if chat.as_ref().is_none_or(|c| c.agent_id() != agent) {
                     chat = None;
                     send(Update::Connecting);
-                    match open(&pool, &agent, &path, &buffer, tools.as_ref(), &options).await {
+                    let now = options_now();
+                    draft_chat = now.draft.is_some();
+                    match open(&pool, &agent, &path, &buffer, tools.as_ref(), &now).await {
                         Ok(mut opened) => {
                             opened.set_write_to(write_to.clone());
                             send(opened_update(&agent, &opened));
@@ -237,12 +322,19 @@ pub async fn run(
                         send(Update::Event(event.clone()));
                     })
                     .await;
-                if open_chat.path() != path {
+                let moved = open_chat.path() != path;
+                if moved {
                     path = open_chat.path().to_path_buf();
                     write_to = None;
                     send(Update::Moved(path.clone()));
                 }
                 send(Update::TurnDone(result.map_err(|e| format!("{e:#}"))));
+                // The agent saved the draft: the session lives on in the new folder, so the next
+                // prompt opens it again with `session/load` there.
+                if moved && draft_chat {
+                    chat = None;
+                    draft_chat = false;
+                }
             }
             Command::SetModel(model) => match chat.as_mut() {
                 Some(open_chat) if open_chat.models().is_some() => {

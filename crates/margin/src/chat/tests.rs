@@ -2063,6 +2063,7 @@ fn an_untitled_tab_has_a_chat_that_follows_it_on_the_first_save(cx: &mut TestApp
     // The turn's save went to the draft, and the tab is still untitled.
     assert_eq!(std::fs::read_to_string(&draft).unwrap(), text);
     assert!(view.read_with(cx, |this, _| this.tab_untitled(0)));
+    let session = session_of(&f, &draft, "fake");
     // The other agent has a chat of this file too.
     switch_to(&chat, "fake2", cx);
     send(&chat, "echo from the second agent", cx);
@@ -2093,6 +2094,19 @@ fn an_untitled_tab_has_a_chat_that_follows_it_on_the_first_save(cx: &mut TestApp
     let items = chat.read_with(cx, |chat, _| format!("{:?}", chat.items()));
     assert!(items.contains("from the second agent"), "{items}");
 
+    // The next prompt goes to the same session, which `session/load` brings back: the agent
+    // still knows what was said before the save.
+    assert_eq!(session_of(&f, &target, "fake"), session);
+    switch_to(&chat, "fake", cx);
+    send(&chat, "recall", cx);
+    wait_idle(&chat, cx);
+    assert!(
+        agent_text(&chat, cx).contains("add a summary heading"),
+        "{}",
+        agent_text(&chat, cx)
+    );
+    assert_eq!(session_of(&f, &target, "fake"), session);
+
     // The agent works in the new folder from its next turn.
     send(&chat, "where are you", cx);
     wait_idle(&chat, cx);
@@ -2102,4 +2116,310 @@ fn an_untitled_tab_has_a_chat_that_follows_it_on_the_first_save(cx: &mut TestApp
         "{}",
         agent_text(&chat, cx)
     );
+}
+
+/// Opens a new untitled Markdown tab and returns its draft folder.
+fn new_markdown_draft(view: &Entity<MarginWindow>, cx: &mut VisualTestContext) -> PathBuf {
+    let markdown = cx.update(|_, cx| {
+        workspace::new_file_types(cx)
+            .into_iter()
+            .find(|k| k.extension == "md")
+            .unwrap()
+    });
+    let ix = view.read_with(cx, |this, _| this.tab_count());
+    view.update_in(cx, |this, window, cx| {
+        this.choose_new_file_type(markdown, window, cx)
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |this, _| this.tab_draft_dir(ix))
+        .unwrap()
+}
+
+/// The person types `text` into the active text editor.
+fn type_into_editor(view: &Entity<MarginWindow>, text: &str, cx: &mut VisualTestContext) {
+    let editor = view
+        .read_with(cx, |this, _| this.active_text_editor())
+        .unwrap();
+    cx.update(|window, cx| {
+        let state = editor.read(cx).state().clone();
+        state.update(cx, |state, cx| state.insert(text, window, cx));
+    });
+    cx.run_until_parked();
+}
+
+fn session_of(f: &Fixture, path: &Path, agent: &str) -> String {
+    saved_record(f, path)
+        .chat(agent)
+        .and_then(|chat| chat.session_id.clone())
+        .unwrap()
+}
+
+/// Files and folders under `root`, as paths relative to it, for "nothing else was written".
+fn tree(root: &Path) -> Vec<String> {
+    fn walk(dir: &Path, root: &Path, out: &mut Vec<String>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().collect();
+        entries.sort_by_key(|e| e.path());
+        for entry in entries {
+            let path = entry.path();
+            out.push(path.strip_prefix(root).unwrap().display().to_string());
+            if path.is_dir() {
+                walk(&path, root, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out);
+    out
+}
+
+#[gpui::test]
+fn the_agent_saves_an_untitled_draft_and_its_session_goes_on(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    // The folder does not exist yet.
+    let folder = f.dir.path().join("Notes");
+    let target = folder.join("Weekly notes.md");
+    let session = {
+        let (view, cx) = open_window(cx, &f.home, vec![]);
+        let draft_dir = new_markdown_draft(&view, cx);
+        let draft = canonical(&draft_dir.join("Untitled.md"));
+        let chat = chat(&view, cx);
+        send(&chat, "echo before the save", cx);
+        wait_idle(&chat, cx);
+        let session = session_of(&f, &draft, "fake");
+        // The person has unsaved edits when the agent saves.
+        type_into_editor(&view, NOTES, cx);
+        let typed = editor_text(&view, cx);
+
+        // The agent sees the tool while the document is a draft.
+        send(&chat, "probe", cx);
+        wait_idle(&chat, cx);
+        assert!(agent_text(&chat, cx).contains("save_draft"));
+
+        send(
+            &chat,
+            &format!("save to {}", folder.join("Weekly notes").display()),
+            cx,
+        );
+        wait_idle(&chat, cx);
+        let reply = agent_text(&chat, cx);
+        assert!(reply.contains("Saved the draft at"), "{reply}");
+
+        // The file holds the editor's text, with its unsaved edits.
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), typed);
+        assert_eq!(
+            view.read_with(cx, |this, _| this.tab_name(0)).as_deref(),
+            Some("Weekly notes.md")
+        );
+        assert!(!view.read_with(cx, |this, _| this.tab_untitled(0)));
+        assert!(!view.read_with(cx, |this, cx| this.tab_dirty(0, cx)));
+        assert_eq!(
+            view.read_with(cx, |this, _| this.tab_path(0)),
+            Some(target.clone())
+        );
+        // The draft folder is gone, and no copy is left anywhere else.
+        assert!(!draft_dir.exists());
+        assert_eq!(
+            tree(f.dir.path())
+                .into_iter()
+                .filter(|p| !p.starts_with("home") && !p.starts_with("fake-state"))
+                .collect::<Vec<_>>(),
+            ["Notes", "Notes/Weekly notes.md"]
+        );
+        assert!(tree(&f.home.join("drafts")).is_empty());
+
+        // The conversation is still in the chat, and the chat and its data are the saved file's.
+        let shown = rows(&chat, cx);
+        assert!(
+            shown.iter().any(|r| r.contains("before the save")),
+            "{shown:?}"
+        );
+        let data = margin_agent::DataDir::new(&f.home);
+        assert!(ChatStore::new(&data).load(&draft).unwrap().is_none());
+        assert_eq!(session_of(&f, &target, "fake"), session);
+        assert_eq!(
+            History::open(&data, &canonical(&target))
+                .unwrap()
+                .entries()
+                .len(),
+            0
+        );
+
+        // The agent answers from the same session, now working in the new folder.
+        send(&chat, "recall", cx);
+        wait_idle(&chat, cx);
+        assert!(
+            agent_text(&chat, cx).contains("echo before the save"),
+            "{}",
+            agent_text(&chat, cx)
+        );
+        send(&chat, "where are you", cx);
+        wait_idle(&chat, cx);
+        assert!(
+            agent_text(&chat, cx)
+                .contains(&format!("Working in {}.", canonical(&folder).display())),
+            "{}",
+            agent_text(&chat, cx)
+        );
+        assert_eq!(session_of(&f, &target, "fake"), session);
+        // The saved file's chat no longer offers the tool.
+        send(&chat, "probe", cx);
+        wait_idle(&chat, cx);
+        assert!(!agent_text(&chat, cx).ends_with("save_draft"));
+        cx.update(|window, _| window.remove_window());
+        session
+    };
+
+    // After Margin restarts the chat is the saved file's, and the session goes on.
+    let (view, cx) = open_window(cx, &f.home, vec![]);
+    assert_eq!(
+        view.read_with(cx, |this, _| this.tab_path(0)),
+        Some(target.clone())
+    );
+    let chat = chat(&view, cx);
+    assert!(
+        rows(&chat, cx)
+            .iter()
+            .any(|r| r.contains("before the save"))
+    );
+    send(&chat, "recall", cx);
+    wait_idle(&chat, cx);
+    let said = agent_text(&chat, cx);
+    assert!(said.contains("echo before the save"), "{said}");
+    send(&chat, "where are you", cx);
+    wait_idle(&chat, cx);
+    assert!(
+        agent_text(&chat, cx).ends_with(&format!("Working in {}.", canonical(&folder).display())),
+        "{}",
+        agent_text(&chat, cx)
+    );
+    assert_eq!(session_of(&f, &target, "fake"), session);
+}
+
+#[gpui::test]
+fn a_turn_that_saves_and_then_edits_keeps_its_edits_history_and_queue(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let folder = f.dir.path().join("Notes");
+    let target = folder.join("Summary.md");
+    let (view, cx) = open_window(cx, &f.home, vec![]);
+    let draft_dir = new_markdown_draft(&view, cx);
+    let chat = chat(&view, cx);
+    type_into_editor(&view, NOTES, cx);
+
+    send(
+        &chat,
+        &format!("save to {} then edit", target.display()),
+        cx,
+    );
+    // Messages sent while the turn runs wait in the queue.
+    send(&chat, "echo first queued", cx);
+    send(&chat, "echo second queued", cx);
+    assert!(chat.read_with(cx, |chat, _| chat.is_running()));
+    wait_for(cx, "the queued messages", |cx| {
+        chat.read_with(cx, |chat, _| !chat.is_running())
+            && agent_text(&chat, cx).contains("second queued")
+    });
+    let composer = chat.read_with(cx, |chat, cx| chat.composer().read(cx).value().to_string());
+    assert_eq!(
+        composer, "",
+        "queued messages stay queued, not in the composer"
+    );
+    let said = agent_text(&chat, cx);
+    assert!(
+        said.contains("first queued") && said.contains("second queued"),
+        "{said}"
+    );
+
+    // The edit is in the editor and the saved file, after the save in the same turn.
+    let text = editor_text(&view, cx);
+    assert!(text.contains("## Summary"), "{text}");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), text);
+    assert!(!draft_dir.exists());
+    assert!(!view.read_with(cx, |this, cx| this.tab_dirty(0, cx)));
+
+    // History: one step in the saved file, from the text as typed. Nothing under the draft.
+    let data = margin_agent::DataDir::new(&f.home);
+    let history = History::open(&data, &canonical(&target)).unwrap();
+    assert_eq!(history.entries().len(), 1, "{:?}", history.entries());
+    assert_eq!(
+        history.mark(&history.entries()[0].id).unwrap(),
+        NOTES.as_bytes()
+    );
+    assert!(!history.entries()[0].summary.contains("replaced"));
+
+    // Undo of that turn works on the saved file.
+    let entry = edited_entry(&chat, cx).unwrap();
+    chat.update(cx, |chat, cx| chat.undo(Some(entry), cx));
+    wait_for(cx, "the undo", |cx| {
+        editor_text(&view, cx) == NOTES
+            && chat
+                .read_with(cx, |chat, cx| chat.history_entries(cx))
+                .len()
+                == 2
+    });
+    assert_eq!(std::fs::read(&target).unwrap(), NOTES.as_bytes());
+}
+
+#[gpui::test]
+fn a_target_that_exists_leaves_the_draft_as_it_was(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let taken = f.file("taken.md", "Somebody else's notes\n");
+    let (view, cx) = open_window(cx, &f.home, vec![]);
+    let draft_dir = new_markdown_draft(&view, cx);
+    let chat = chat(&view, cx);
+    type_into_editor(&view, NOTES, cx);
+    let before = tree(f.dir.path());
+
+    send(&chat, &format!("save to {}", taken.display()), cx);
+    wait_idle(&chat, cx);
+    let said = agent_text(&chat, cx);
+    assert!(
+        said.contains("Could not save") && said.contains("already exists"),
+        "{said}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&taken).unwrap(),
+        "Somebody else's notes\n"
+    );
+    assert!(view.read_with(cx, |this, _| this.tab_untitled(0)));
+    assert_eq!(
+        view.read_with(cx, |this, _| this.tab_name(0)).as_deref(),
+        Some("Untitled.md")
+    );
+    assert!(draft_dir.exists());
+    // The turn's own save went to the draft, and nothing else changed on disk.
+    assert_eq!(
+        tree(f.dir.path())
+            .into_iter()
+            .filter(|p| !p.starts_with("home") && !p.contains("fake-state"))
+            .collect::<Vec<_>>(),
+        before
+            .into_iter()
+            .filter(|p| !p.starts_with("home") && !p.contains("fake-state"))
+            .collect::<Vec<_>>()
+    );
+
+    // A relative path and another extension are refused with a reason, and the draft stays.
+    send(&chat, "save to notes/plan.md", cx);
+    wait_idle(&chat, cx);
+    assert!(
+        agent_text(&chat, cx).contains("not an absolute path"),
+        "{}",
+        agent_text(&chat, cx)
+    );
+    send(
+        &chat,
+        &format!("save to {}", f.dir.path().join("plan.txt").display()),
+        cx,
+    );
+    wait_idle(&chat, cx);
+    assert!(
+        agent_text(&chat, cx).contains("has to end in .md"),
+        "{}",
+        agent_text(&chat, cx)
+    );
+    assert!(!f.dir.path().join("plan.txt").exists());
+    assert!(view.read_with(cx, |this, _| this.tab_untitled(0)));
 }

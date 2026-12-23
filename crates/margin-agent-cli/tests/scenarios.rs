@@ -676,3 +676,180 @@ fn a_file_moved_during_the_turn_is_not_created_again() {
             .is_some_and(|t| t.contains("did not save it"))
     }));
 }
+
+/// The agent saves an untitled draft through `save_draft`, in this process.
+mod saving_a_draft {
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    use margin_agent::chat_store::ChatStore;
+    use margin_agent::client::AgentPool;
+    use margin_agent::draft::DraftSaver;
+    use margin_agent::file_chat::SessionStart;
+    use margin_agent::history::History;
+    use margin_agent::mcp::ShimCommand;
+    use margin_agent::policy::{AutoPolicy, canonical};
+    use margin_agent::registry::{AgentSpec, Launch, Registry};
+    use margin_agent::{FileChat, FileChatOptions, MemoryDocument, TextBuffer};
+
+    use super::Env;
+
+    /// What the app does: writes the editor's text to the new path.
+    struct WritesTheText {
+        doc: Arc<MemoryDocument>,
+        saved: Mutex<Option<PathBuf>>,
+    }
+
+    impl DraftSaver for WritesTheText {
+        fn saved_at(&self) -> Option<PathBuf> {
+            self.saved.lock().unwrap().clone()
+        }
+
+        fn save(&self, path: &str) -> Result<PathBuf, String> {
+            let path = PathBuf::from(path);
+            if path.exists() {
+                return Err("already exists".into());
+            }
+            std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+            std::fs::write(&path, self.doc.text()).map_err(|e| e.to_string())?;
+            self.doc.saved();
+            *self.saved.lock().unwrap() = Some(path.clone());
+            Ok(path)
+        }
+    }
+
+    fn pool(env: &Env) -> AgentPool {
+        let mut registry = Registry::default();
+        registry.add(AgentSpec {
+            id: "fake".into(),
+            name: "Fake".into(),
+            launches: vec![Launch {
+                command: env!("CARGO_BIN_EXE_margin-fake-agent").into(),
+                args: Vec::new(),
+                requires: Vec::new(),
+            }],
+            env: [(
+                "MARGIN_FAKE_AGENT_STATE".to_string(),
+                env.path("fake-state").to_string_lossy().into_owned(),
+            )]
+            .into(),
+            multi_session: true,
+        });
+        AgentPool::new(registry, Arc::new(AutoPolicy))
+    }
+
+    fn options_for(env: &Env) -> FileChatOptions {
+        FileChatOptions::new(
+            env.data(),
+            ShimCommand::new(
+                env!("CARGO_BIN_EXE_margin-agent-cli"),
+                vec!["mcp-shim".into()],
+            ),
+        )
+    }
+
+    #[tokio::test]
+    async fn the_chat_follows_the_saved_file_and_keeps_its_session() {
+        let env = Env::new();
+        let pool = pool(&env);
+        let draft_dir = env.path("drafts/abc");
+        std::fs::create_dir_all(&draft_dir).unwrap();
+        let draft = draft_dir.join("Untitled.md");
+        // The person typed this; nothing is on disk, as for a text draft.
+        let typed = "# Weekly notes\nBuy oat milk.\n";
+        let doc = Arc::new(MemoryDocument::new(typed));
+        let saver = Arc::new(WritesTheText {
+            doc: doc.clone(),
+            saved: Mutex::new(None),
+        });
+        let mut options = options_for(&env);
+        options.draft = Some(saver.clone());
+        let mut chat = FileChat::open(
+            pool.connect("fake").await.unwrap(),
+            &draft,
+            doc.clone(),
+            &options,
+        )
+        .await
+        .unwrap();
+        let session = chat.session_id().to_string();
+        chat.prompt("echo before the save", |_| {}).await.unwrap();
+
+        // One turn saves into a folder that does not exist yet, then edits the text.
+        let target = env.path("Notes/Weekly notes.md");
+        let outcome = chat
+            .prompt(&format!("save to {} then edit", target.display()), |_| {})
+            .await
+            .unwrap();
+        assert_eq!(outcome.stop_reason, "end_turn");
+        let target = canonical(&target);
+        assert_eq!(chat.path(), target);
+        let text = std::fs::read_to_string(&target).unwrap();
+        assert_eq!(text, doc.text());
+        assert!(text.contains("## Summary"), "{text}");
+        assert!(!draft.exists());
+
+        // The turn's edit is one step in the saved file's history, from the text as typed.
+        let history = History::open(&env.data(), &target).unwrap();
+        assert_eq!(history.entries().len(), 1, "{:?}", history.entries());
+        assert_eq!(
+            history.mark(&history.entries()[0].id).unwrap(),
+            typed.as_bytes()
+        );
+        // Nothing is left under the draft's name, and the record moved.
+        let canon_draft = canonical(&draft);
+        assert!(
+            History::open(&env.data(), &canon_draft)
+                .unwrap()
+                .entries()
+                .is_empty()
+        );
+        let store = ChatStore::new(&env.data());
+        assert!(store.load(&canon_draft).unwrap().is_none());
+        let record = store.load(&target).unwrap().unwrap();
+        assert!(format!("{:?}", record.chat("fake").unwrap().items).contains("before the save"));
+        assert_eq!(
+            record.chat("fake").unwrap().session_id.as_deref(),
+            Some(session.as_str())
+        );
+
+        // A second call says where the file is, and writes nothing.
+        let again = chat
+            .prompt(
+                &format!("save to {}", env.path("other.md").display()),
+                |_| {},
+            )
+            .await
+            .unwrap();
+        assert!(!env.path("other.md").exists());
+        let _ = again;
+        drop(chat);
+
+        // A new chat on the saved file resumes the same session in the new folder.
+        let mut options = options_for(&env);
+        options.draft = None;
+        let doc = Arc::new(MemoryDocument::new(text));
+        let mut reopened =
+            FileChat::open(pool.connect("fake").await.unwrap(), &target, doc, &options)
+                .await
+                .unwrap();
+        assert_eq!(reopened.session_id(), session);
+        assert!(matches!(reopened.start(), SessionStart::Loaded { .. }));
+        let mut said = String::new();
+        reopened
+            .prompt("where are you", |e| {
+                if let margin_agent::SessionEvent::AgentMessage { text } = e {
+                    said.push_str(text);
+                }
+            })
+            .await
+            .unwrap();
+        assert!(
+            said.contains(&format!(
+                "Working in {}.",
+                target.parent().unwrap().display()
+            )),
+            "{said}"
+        );
+    }
+}

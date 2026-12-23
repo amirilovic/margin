@@ -19,6 +19,7 @@ pub mod chat_store;
 pub mod client;
 pub mod data_dir;
 pub mod document;
+pub mod draft;
 pub mod events;
 pub mod file_chat;
 pub mod history;
