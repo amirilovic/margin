@@ -14,6 +14,7 @@ use anyhow::{Context as _, Result};
 use gpui::{App, Global, Hsla, rgb};
 use margin_agent::client::AgentPool;
 use margin_agent::mcp::ShimCommand;
+use margin_agent::pi::{self, PiHome};
 use margin_agent::policy::{BoxFuture, Decision, PermissionAsk, PermissionPolicy, canonical};
 use margin_agent::registry::{DetectedAgent, Registry, ResolvedLaunch};
 use margin_agent::{DataDir, FileChatOptions};
@@ -124,7 +125,7 @@ impl AgentHub {
             .build()
             .context("starting the agent runtime")?;
         let data = DataDir::new(support_dir);
-        let registry = load_registry(&data);
+        let registry = load_registry(&data, &shim);
         let policy = Arc::new(AppPolicy::default());
         let pool = Arc::new(AgentPool::new(registry.clone(), policy.clone()));
         Ok(Self {
@@ -192,7 +193,7 @@ impl AgentHub {
 
     /// Reloads `agents.json` and detects installed agents again.
     pub fn refresh(&mut self) {
-        let registry = load_registry(&self.data);
+        let registry = load_registry(&self.data, &self.shim);
         self.detected = registry.detect();
         self.pool.set_registry(registry);
     }
@@ -278,11 +279,25 @@ impl AgentHub {
     }
 }
 
-fn load_registry(data: &DataDir) -> Registry {
-    Registry::load(&data.agents_config()).unwrap_or_else(|err| {
-        log::warn!("ignoring the agents config: {err:#}");
-        Registry::default()
-    })
+/// The built-in agents, Pi from Margin's own folder, and the extras of `agents.json`. An extra
+/// with the id `pi` replaces the built-in Pi.
+fn load_registry(data: &DataDir, shim: &ShimCommand) -> Registry {
+    let mut registry = Registry::default();
+    let pi = PiHome::new(data.root());
+    if pi.has_pi() {
+        // Keeps pi-acp, the wrapper and the `margin` MCP entry current for this binary.
+        if let Err(err) = pi::write_runtime_files(&pi, shim) {
+            log::warn!("could not write Pi's files: {err:#}");
+        }
+    }
+    registry.add(pi.spec());
+    registry
+        .clone()
+        .with_config(&data.agents_config())
+        .unwrap_or_else(|err| {
+            log::warn!("ignoring the agents config: {err:#}");
+            registry
+        })
 }
 
 /// The small tile that stands for an agent in the chat and the picker.
@@ -302,6 +317,7 @@ pub fn badge_for(agent: &str) -> AgentBadge {
         "copilot" => ("icons/agents/copilot.svg", 0x24292f),
         "hermes" => ("icons/agents/hermes.svg", 0x3d2a5c),
         "openclaw" => ("icons/agents/openclaw.svg", 0xe5484d),
+        "pi" => ("π", 0x1c1c1e),
         _ => ("A", 0x6e7781),
     };
     AgentBadge {
@@ -394,6 +410,75 @@ impl CustomAgent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn shim() -> ShimCommand {
+        ShimCommand::new("/bin/margin", vec![SHIM_ARG.into()])
+    }
+
+    fn executable(path: &Path) -> Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, "#!/bin/sh\n")?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+        Ok(())
+    }
+
+    fn pi_state(support: &Path) -> Result<Option<DetectedAgent>> {
+        let registry = load_registry(&DataDir::new(support), &shim());
+        Ok(registry.detect().into_iter().find(|a| a.spec.id == "pi"))
+    }
+
+    #[test]
+    fn pi_is_installed_when_its_folder_has_pi_and_the_launcher() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let home = PiHome::new(tmp.path());
+        // Nothing in the folder: Pi is known but not installed.
+        let pi = pi_state(tmp.path())?.context("pi is in the registry")?;
+        assert_eq!(pi.spec.name, "Pi");
+        assert!(pi.launch.is_none());
+        // Pi and the adapter, no launcher.
+        executable(&home.pi_binary())?;
+        assert!(pi_state(tmp.path())?.context("pi")?.launch.is_none());
+        assert!(
+            home.pi_acp().is_file(),
+            "the adapter is written once Pi is there"
+        );
+        assert!(home.mcp_config().is_file());
+        // The launcher makes it installed.
+        executable(&home.launcher())?;
+        let launch = pi_state(tmp.path())?
+            .context("pi")?
+            .launch
+            .context("pi is installed")?;
+        assert_eq!(launch.program, home.launcher());
+        // A launcher without Pi does not count.
+        std::fs::remove_file(home.pi_binary())?;
+        assert!(pi_state(tmp.path())?.context("pi")?.launch.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn an_extra_agent_with_the_id_pi_replaces_the_built_in_one() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        std::fs::write(
+            tmp.path().join("agents.json"),
+            r#"[{"id": "pi", "name": "My Pi", "command": "/bin/echo"}]"#,
+        )?;
+        let pi = pi_state(tmp.path())?.context("pi")?;
+        assert_eq!(pi.spec.name, "My Pi");
+        assert!(!pi.spec.mcp_env);
+        assert!(pi.launch.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn pi_has_the_pi_badge() {
+        let badge = badge_for("pi");
+        assert_eq!(badge.glyph, "π");
+        assert_eq!(badge.color, rgb(0x1c1c1e).into());
+    }
 
     #[test]
     fn custom_agents_keep_unknown_fields_and_get_unique_ids() -> Result<()> {

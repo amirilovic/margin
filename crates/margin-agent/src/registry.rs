@@ -9,6 +9,7 @@
 //! | `gemini` | `gemini --acp` |
 //! | `opencode` | `opencode acp` |
 //! | `goose` | `goose acp` |
+//! | `pi` | Margin's launcher in `<support dir>/pi/`, added by the app (see [`crate::pi`]) |
 //!
 //! Extra agents come from `agents.json` in the data folder: a JSON array of
 //! `{ "id", "name", "command", "args"?, "env"?, "multi_session"? }`. An extra
@@ -45,6 +46,11 @@ pub struct AgentSpec {
     /// this to false for an agent that misbehaves with more than one.
     #[serde(default = "yes")]
     pub multi_session: bool,
+    /// Whether the agent reads the session's MCP socket and token from its environment
+    /// (`MARGIN_MCP_SOCKET`, `MARGIN_MCP_TOKEN`) instead of from `session/new`. Margin starts
+    /// such an agent with them, one process per chat.
+    #[serde(default)]
+    pub mcp_env: bool,
 }
 
 fn yes() -> bool {
@@ -75,6 +81,7 @@ impl AgentSpec {
             launches,
             env: BTreeMap::new(),
             multi_session: true,
+            mcp_env: false,
         }
     }
 
@@ -199,13 +206,18 @@ struct ConfigAgent {
 impl Registry {
     /// Built-ins plus the extras in `config` (a missing file is fine).
     pub fn load(config: &Path) -> anyhow::Result<Self> {
-        let mut registry = Self::default();
+        Self::default().with_config(config)
+    }
+
+    /// This registry plus the extras in `config` (a missing file is fine). An extra replaces an
+    /// agent with the same id.
+    pub fn with_config(mut self, config: &Path) -> anyhow::Result<Self> {
         match std::fs::read(config) {
             Ok(bytes) => {
                 let extras: Vec<ConfigAgent> = serde_json::from_slice(&bytes)
                     .map_err(|e| anyhow::anyhow!("{}: {e}", config.display()))?;
                 for extra in extras {
-                    registry.add(AgentSpec {
+                    self.add(AgentSpec {
                         name: extra.name.unwrap_or_else(|| extra.id.clone()),
                         id: extra.id,
                         launches: vec![Launch {
@@ -215,13 +227,14 @@ impl Registry {
                         }],
                         env: extra.env,
                         multi_session: extra.multi_session,
+                        mcp_env: false,
                     });
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
-        Ok(registry)
+        Ok(self)
     }
 
     /// Add an agent, replacing one with the same id.
