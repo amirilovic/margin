@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Runs the Windows checks on the Windows VM from the Mac.
+# Runs the Windows checks on a Windows 11 VM from the Mac.
 #
-#   MARGIN_WIN_HOST=margin@windows-vm scripts/windows/run-on-vm.sh <pr-number> <results-dir>
+#   MARGIN_WIN_HOST=user@host scripts/windows/run-on-vm.sh <pr-number> <results-dir>
 #
 # Needs: MARGIN_WIN_HOST (user@host), ssh and scp, gh, and MARGIN_WIN_KEY (default
-# ~/.ssh/margin_win). The binaries come from the PR's CI run, never from a build here: the
+# ~/.ssh/id_ed25519). The binaries come from the PR's CI run, never from a build here: the
 # D3D11 renderer's shaders are compiled by fxc.exe, which runs only on Windows. Nothing is
 # built or installed on the VM. Everything goes into C:\margin-test.
 #
@@ -14,8 +14,12 @@ set -euo pipefail
 
 PR=${1:?usage: run-on-vm.sh <pr-number> <results-dir>}
 RESULTS=${2:?usage: run-on-vm.sh <pr-number> <results-dir>}
-HOST=${MARGIN_WIN_HOST:?set MARGIN_WIN_HOST, for example margin@windows-vm}
-KEY=${MARGIN_WIN_KEY:-$HOME/.ssh/margin_win}
+if [ -z "${MARGIN_WIN_HOST:-}" ]; then
+  echo "run-on-vm: set MARGIN_WIN_HOST to the VM's ssh target, for example user@host" >&2
+  exit 2
+fi
+HOST=$MARGIN_WIN_HOST
+KEY=${MARGIN_WIN_KEY:-$HOME/.ssh/id_ed25519}
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 SSH=(ssh -i "$KEY" -o BatchMode=yes -o ConnectTimeout=15 "$HOST")
 SCP=(scp -i "$KEY" -o BatchMode=yes -r)

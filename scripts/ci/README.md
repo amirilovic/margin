@@ -12,7 +12,7 @@ Every pull request and every push to `main` runs `.github/workflows/ci.yml` on t
 - `affected.sh --windows` prints `{"core":bool,"extensions":[...]}` for the Windows jobs: the surface extensions (no `type` in the manifest) among the affected ones. With `GITHUB_OUTPUT` set it also writes `windows_extensions=`.
 - `windows-core.sh` is the Windows core job: clippy, tests and a build of `margin` with the `capture` feature for `x86_64-pc-windows-msvc`, without the three macOS-only spikes. It also builds `margin-fake-agent`. rustfmt runs on the Mac only. The job uploads `margin.exe` and the fake agent as the artifact `margin-windows-x64`.
 - `windows-extension.sh <name>` is the Windows extension job: clippy and tests of one surface extension, then `package-extensions.sh` into `dist/catalog`. The job uploads the `windows-x64` archive as `extension-<name>-windows-x64`.
-- `scripts/windows/run-on-vm.sh` downloads those artifacts for a PR and runs `scripts/windows/evidence.ps1` on the Windows VM.
+- `scripts/windows/run-on-vm.sh` downloads those artifacts for a PR and runs `scripts/windows/evidence.ps1` on a Windows 11 VM.
 - `affected-test.sh` tests `affected.sh` and `verdict.sh`. The `changes` job runs it before deciding anything.
 - `verdict.sh` reads `toJSON(needs)` on stdin. It exits 1 if any job result is not `success` or `skipped` (for example `failure` or `cancelled`), and 0 otherwise.
 - `env.sh <part>` sets the Cargo home, target folder and flags. Every job script sources it.
