@@ -18,6 +18,14 @@ Conventions:
 - Gates: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
 - Prose in docs and commit messages: plain sentences, sentence-case headings, no em dashes.
 
+Pictures in issues and PRs:
+
+- Pictures live on the branch `pr-screenshots`, in `issue-<number>/` or `pr-<number>/`. It shares no history with `main`. Never merge it.
+- Before building from an issue, download its folder, if it has one, and open every picture. The UI must match them. Run `git fetch origin pr-screenshots`, then `git archive origin/pr-screenshots issue-<number> | tar -x -C <temp dir>`.
+- A PR that changes the UI has a Screenshots section, in light and dark, next to the design it follows. Use sample data and a temporary `MARGIN_HOME`, never the user's own files or chats.
+- `gh` cannot upload images. Add them to `pr-screenshots` through a temporary worktree, push without force, and link them as `https://github.com/amirilovic/margin/blob/pr-screenshots/pr-<number>/<name>.png?raw=true`.
+- Implementers may push to `pr-screenshots`. The rule below against pushing still covers every other branch.
+
 Repository:
 
 - The repo is private on GitHub at `amirilovic/margin`, remote `origin`. Keep it private.
