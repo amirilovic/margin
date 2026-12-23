@@ -588,14 +588,28 @@ impl AgentPool {
     /// The running process for `agent_id`, starting it if needed. Agents
     /// that serve only one session get a new process each time.
     pub async fn connect(&self, agent_id: &str) -> anyhow::Result<Arc<AgentConnection>> {
+        self.connect_for(agent_id, None).await
+    }
+
+    /// [`Self::connect`] for one file's chat. An agent whose spec has `mcp_env` gets
+    /// `endpoint`'s socket and token in its environment, so it always starts a new process.
+    pub async fn connect_for(
+        &self,
+        agent_id: &str,
+        endpoint: Option<&crate::mcp::McpEndpoint>,
+    ) -> anyhow::Result<Arc<AgentConnection>> {
         let spec = lock(&self.registry)
             .get(agent_id)
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("unknown agent `{agent_id}`"))?;
-        let launch = spec
+        let mut launch = spec
             .resolve()
             .ok_or_else(|| anyhow::anyhow!("{} is not installed", spec.name))?;
-        if !spec.multi_session {
+        let own_process = !spec.multi_session || spec.mcp_env;
+        if let Some(endpoint) = endpoint.filter(|_| spec.mcp_env) {
+            launch.env.extend(endpoint.env());
+        }
+        if own_process {
             return AgentConnection::spawn(agent_id, &launch, self.policy.clone()).await;
         }
         let mut running = self.running.lock().await;

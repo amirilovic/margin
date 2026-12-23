@@ -21,7 +21,7 @@ use tokio::sync::mpsc;
 use crate::chat_store::{
     Attachment, ChatRecord, ChatStore, LOST_SESSION_TEXT, TranscriptItem, move_file_data,
 };
-use crate::client::{AgentConnection, SessionRoute, SteerOutcome};
+use crate::client::{AgentConnection, AgentPool, SessionRoute, SteerOutcome};
 use crate::data_dir::{DataDir, write_atomic};
 use crate::document::{TextBuffer, lock};
 use crate::draft::{DraftSaver, DraftTools};
@@ -63,6 +63,30 @@ impl FileChatOptions {
             resume: true,
             draft: None,
         }
+    }
+}
+
+/// A file's MCP server, started before the agent connects.
+pub struct PreparedChat {
+    endpoint: McpEndpoint,
+    activity: mpsc::UnboundedReceiver<ToolActivity>,
+    relocated: mpsc::UnboundedReceiver<PathBuf>,
+}
+
+impl PreparedChat {
+    /// The endpoint's socket path.
+    pub fn socket_path(&self) -> &Path {
+        self.endpoint.socket_path()
+    }
+
+    /// The endpoint's token.
+    pub fn token(&self) -> &str {
+        self.endpoint.token()
+    }
+
+    /// The endpoint, for [`AgentPool::connect_for`].
+    pub fn endpoint(&self) -> &McpEndpoint {
+        &self.endpoint
     }
 }
 
@@ -319,12 +343,17 @@ impl FileChat {
         buffer: Arc<dyn TextBuffer>,
         options: &FileChatOptions,
     ) -> anyhow::Result<Self> {
+        let tools = Self::text_tools(path, buffer.clone());
+        Self::open_with_tools(conn, path, buffer, tools, options).await
+    }
+
+    /// The tools [`FileChat::open`] gives a text file, for [`FileChat::open_connecting`].
+    pub fn text_tools(path: &Path, buffer: Arc<dyn TextBuffer>) -> Arc<dyn EditorTools> {
         let file_name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "document".into());
-        let tools = Arc::new(TextDocumentTools::new(buffer.clone(), file_name));
-        Self::open_with_tools(conn, path, buffer, tools, options).await
+        Arc::new(TextDocumentTools::new(buffer, file_name))
     }
 
     /// Open the chat of a file whose editor provides its own tools.
@@ -335,11 +364,18 @@ impl FileChat {
         tools: Arc<dyn EditorTools>,
         options: &FileChatOptions,
     ) -> anyhow::Result<Self> {
+        let prepared = Self::prepare(path, tools, options).await?;
+        Self::open_prepared(conn, path, buffer, prepared, options).await
+    }
+
+    /// Start the file's MCP server before any agent process exists. An agent that gets its
+    /// endpoint through its environment is started with [`AgentPool::connect_for`] and this.
+    pub async fn prepare(
+        path: &Path,
+        tools: Arc<dyn EditorTools>,
+        options: &FileChatOptions,
+    ) -> anyhow::Result<PreparedChat> {
         let path = canonical(path);
-        let cwd = path
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("/"));
         let doc_id = path.to_string_lossy().into_owned();
         let (activity_tx, activity) = mpsc::unbounded_channel();
         let (relocated_tx, relocated) = mpsc::unbounded_channel();
@@ -353,6 +389,46 @@ impl FileChat {
             draft,
         )
         .await?;
+        Ok(PreparedChat {
+            endpoint,
+            activity,
+            relocated,
+        })
+    }
+
+    /// Connect to `agent` with the endpoint of `prepared` in its environment when the agent
+    /// wants that, then open the chat.
+    pub async fn open_connecting(
+        pool: &AgentPool,
+        agent: &str,
+        path: &Path,
+        buffer: Arc<dyn TextBuffer>,
+        tools: Arc<dyn EditorTools>,
+        options: &FileChatOptions,
+    ) -> anyhow::Result<Self> {
+        let prepared = Self::prepare(path, tools, options).await?;
+        let conn = pool.connect_for(agent, Some(&prepared.endpoint)).await?;
+        Self::open_prepared(conn, path, buffer, prepared, options).await
+    }
+
+    /// [`FileChat::open_with_tools`] with an endpoint started by [`FileChat::prepare`].
+    pub async fn open_prepared(
+        conn: Arc<AgentConnection>,
+        path: &Path,
+        buffer: Arc<dyn TextBuffer>,
+        prepared: PreparedChat,
+        options: &FileChatOptions,
+    ) -> anyhow::Result<Self> {
+        let path = canonical(path);
+        let cwd = path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("/"));
+        let PreparedChat {
+            endpoint,
+            activity,
+            relocated,
+        } = prepared;
         let mcp = vec![endpoint.acp_server(&options.shim)];
 
         let store = ChatStore::new(&options.data);

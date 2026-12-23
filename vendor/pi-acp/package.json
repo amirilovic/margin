@@ -1,0 +1,8 @@
+{
+  "name": "margin-vendored-pi-acp",
+  "private": true,
+  "description": "Pins pi-acp for scripts/vendor-pi-acp.sh. Not published.",
+  "dependencies": {
+    "pi-acp": "0.0.36"
+  }
+}

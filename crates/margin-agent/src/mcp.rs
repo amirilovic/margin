@@ -36,6 +36,9 @@ use crate::tools::{FilteredTools, is_read_only};
 /// Environment variable the shim reads the token from.
 pub const TOKEN_ENV: &str = "MARGIN_MCP_TOKEN";
 
+/// Environment variable the shim reads the socket path from when it gets no argument.
+pub const SOCKET_ENV: &str = "MARGIN_MCP_SOCKET";
+
 /// The MCP server name the agent sees. Claude Code shows tools as
 /// `mcp__margin__<tool>`.
 pub const SERVER_NAME: &str = "margin";
@@ -160,6 +163,18 @@ impl McpEndpoint {
 
     pub fn token(&self) -> &str {
         &self.token
+    }
+
+    /// The socket and token as environment variables, for an agent that starts the shim from
+    /// its own config and passes its environment on.
+    pub fn env(&self) -> std::collections::BTreeMap<String, String> {
+        std::collections::BTreeMap::from([
+            (
+                SOCKET_ENV.to_string(),
+                self.socket.to_string_lossy().into_owned(),
+            ),
+            (TOKEN_ENV.to_string(), self.token.clone()),
+        ])
     }
 
     /// The `mcpServers` entry for `session/new` and `session/load`.
@@ -425,9 +440,21 @@ pub async fn run_shim(socket: &Path, token: &str) -> anyhow::Result<()> {
     }
 }
 
-/// [`run_shim`] with the token from [`TOKEN_ENV`].
-pub async fn run_shim_from_env(socket: &Path) -> anyhow::Result<()> {
+/// [`run_shim`] with the token from [`TOKEN_ENV`] and, without a `socket` argument, the socket
+/// from [`SOCKET_ENV`].
+pub async fn run_shim_from_env(socket: Option<&Path>) -> anyhow::Result<()> {
     let token = std::env::var(TOKEN_ENV).map_err(|_| anyhow::anyhow!("{TOKEN_ENV} is not set"))?;
+    let from_env;
+    let socket = match socket {
+        Some(socket) => socket,
+        None => {
+            from_env = std::env::var_os(SOCKET_ENV)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .ok_or_else(|| anyhow::anyhow!("no socket path and {SOCKET_ENV} is not set"))?;
+            &from_env
+        }
+    };
     run_shim(socket, &token).await
 }
 
