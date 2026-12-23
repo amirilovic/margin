@@ -14,12 +14,14 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
-use windows::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
+use windows::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, HMODULE};
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ, D3D11_MAP_READ,
-    D3D11_MAPPED_SUBRESOURCE, D3D11_RESOURCE_MISC_SHARED, D3D11_RESOURCE_MISC_SHARED_NTHANDLE,
-    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, ID3D11Device, ID3D11Device1,
-    ID3D11Texture2D,
+    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
+    D3D11_RESOURCE_MISC_SHARED, D3D11_RESOURCE_MISC_SHARED_NTHANDLE, D3D11_SDK_VERSION,
+    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, D3D11CreateDevice,
+    ID3D11Device, ID3D11Device1, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
@@ -84,6 +86,11 @@ impl SharedSurface {
             width,
             height,
         })
+    }
+
+    /// The handle's value in this process, for a renderer that opens the texture itself.
+    pub fn raw_handle(&self) -> usize {
+        self.handle.as_raw_handle() as usize
     }
 
     /// Duplicates the shared handle into `target` and returns its value there.
@@ -263,40 +270,39 @@ pub fn read_rgba(device: &ID3D11Device, texture: &ID3D11Texture2D) -> Result<Vec
     Ok(rgba)
 }
 
+/// A device on the hardware adapter, or WARP where there is none (a machine without a GPU).
+pub fn create_device() -> Result<ID3D11Device> {
+    for kind in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
+        let mut device = None;
+        // SAFETY: Valid out slot; no adapter, no software module.
+        let made = unsafe {
+            D3D11CreateDevice(
+                None,
+                kind,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                None,
+            )
+        };
+        if made.is_ok()
+            && let Some(device) = device
+        {
+            return Ok(device);
+        }
+    }
+    bail!("no D3D11 device, not even WARP")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::Foundation::HMODULE;
-    use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
-    use windows::Win32::Graphics::Direct3D11::{
-        D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
-    };
 
-    /// A device on the hardware adapter, or WARP where there is none.
     fn device() -> Result<ID3D11Device> {
-        for kind in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
-            let mut device = None;
-            // SAFETY: Valid out slot; no adapter, no software module.
-            let made = unsafe {
-                D3D11CreateDevice(
-                    None,
-                    kind,
-                    HMODULE::default(),
-                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                    None,
-                    D3D11_SDK_VERSION,
-                    Some(&mut device),
-                    None,
-                    None,
-                )
-            };
-            if made.is_ok()
-                && let Some(device) = device
-            {
-                return Ok(device);
-            }
-        }
-        bail!("no D3D11 device, not even WARP")
+        create_device()
     }
 
     #[test]
