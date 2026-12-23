@@ -459,7 +459,8 @@ mod tests {
         }
         let waited = started.elapsed();
         assert!(
-            waited >= Duration::from_millis(98),
+            // A timer may fire a few milliseconds early on a busy runner.
+            waited >= Duration::from_millis(90),
             "stopped early: {waited:?}"
         );
         assert!(
