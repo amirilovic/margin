@@ -29,12 +29,16 @@ STAGE=$(mktemp -d)
 trap 'rm -rf -- "${STAGE:?}"' EXIT
 
 # The newest finished CI run of the PR's head commit.
+# RUN=<id> uses that run, for one that is still going but has uploaded its artifacts.
 head=$(gh pr view "$PR" --json headRefOid --jq .headRefOid)
-run=$(gh run list --commit "$head" --workflow ci.yml --json databaseId,status --jq '[.[] | select(.status == "completed")][0].databaseId // empty')
+run=${RUN:-$(gh run list --commit "$head" --workflow ci.yml --json databaseId,status --jq '[.[] | select(.status == "completed")][0].databaseId // empty')}
 [ -n "$run" ] || { echo "no finished CI run for $head; wait for CI" >&2; exit 1; }
 echo "CI run $run for $head"
 
 gh run download "$run" -n margin-windows-x64 -D "$STAGE/app"
+# The product build (release, no capture) is what S1 and S6 start; the capture build is only for
+# the checks that need screenshots or scripted steps.
+gh run download "$run" -n margin-windows-x64-product -D "$STAGE/product"
 mkdir -p "$STAGE/catalog"
 for id in figcraft wordcraft gridcraft deckcraft pdfcraft; do
   gh run download "$run" -n "extension-$id-windows-x64" -D "$STAGE/catalog" \
@@ -44,7 +48,7 @@ done
 # The layout evidence.ps1 expects.
 LAYOUT=$STAGE/layout
 mkdir -p "$LAYOUT/Margin/catalog" "$LAYOUT/Capture" "$LAYOUT/Fake" "$LAYOUT/scripts"
-cp "$STAGE/app/margin.exe" "$LAYOUT/Margin/margin.exe"
+cp "$STAGE/product/margin.exe" "$LAYOUT/Margin/margin.exe"
 cp "$STAGE/app/margin.exe" "$LAYOUT/Capture/margin.exe"
 [ -f "$STAGE/app/margin-fake-agent.exe" ] && cp "$STAGE/app/margin-fake-agent.exe" "$LAYOUT/Fake/"
 cp "$STAGE"/catalog/*.tar.gz "$LAYOUT/Margin/catalog/" 2>/dev/null || true

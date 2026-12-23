@@ -433,6 +433,8 @@ mod tests {
         Ok(registry.detect().into_iter().find(|a| a.spec.id == "pi"))
     }
 
+    // Pi is not offered on Windows: its launcher is a shell script.
+    #[cfg(unix)]
     #[test]
     fn pi_is_installed_when_its_folder_has_pi_and_the_launcher() -> Result<()> {
         let tmp = tempfile::tempdir()?;
@@ -462,6 +464,8 @@ mod tests {
         Ok(())
     }
 
+    // Pi is not offered on Windows: its launcher is a shell script.
+    #[cfg(unix)]
     #[test]
     fn an_extra_agent_with_the_id_pi_replaces_the_built_in_one() -> Result<()> {
         let tmp = tempfile::tempdir()?;

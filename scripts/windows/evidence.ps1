@@ -16,7 +16,11 @@ Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 $App = Join-Path $Root 'Margin\margin.exe'
 $Capture = Join-Path $Root 'Capture\margin.exe'
 $Work = Join-Path $Root 'work'
-$Log = Join-Path $env:APPDATA 'Margin\margin.log'
+# The app keeps its sessions, chats and log in its own folder. A folder under the test root keeps
+# the run away from the real one in %APPDATA%.
+$env:MARGIN_HOME = Join-Path $Root 'home'
+New-Item -ItemType Directory -Force $env:MARGIN_HOME | Out-Null
+$Log = Join-Path $env:MARGIN_HOME 'margin.log'
 New-Item -ItemType Directory -Force $Out, $Work | Out-Null
 $Results = [ordered]@{}
 

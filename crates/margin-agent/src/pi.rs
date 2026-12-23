@@ -301,6 +301,8 @@ mod tests {
         )
     }
 
+    // Pi is not offered on Windows: its launcher is a shell script.
+    #[cfg(unix)]
     #[test]
     fn launcher_sets_the_environment_and_holds_no_secret() {
         let home = PiHome::new(Path::new("/Users/a b/Library/Application Support/Margin"));
@@ -382,6 +384,8 @@ mod tests {
         assert!(is_executable(&home.launcher()));
     }
 
+    // Pi is not offered on Windows: its launcher is a shell script.
+    #[cfg(unix)]
     #[test]
     fn spec_asks_for_one_process_per_chat_with_the_endpoint_in_its_environment() {
         let spec = PiHome::new(Path::new("/s")).spec();
