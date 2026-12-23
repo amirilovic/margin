@@ -408,13 +408,11 @@ async fn open(
     tools: Option<&Arc<dyn EditorTools>>,
     options: &FileChatOptions,
 ) -> anyhow::Result<FileChat> {
-    let conn = pool.connect(agent).await?;
-    match tools {
-        Some(tools) => {
-            FileChat::open_with_tools(conn, path, buffer.clone(), tools.clone(), options).await
-        }
-        None => FileChat::open(conn, path, buffer.clone(), options).await,
-    }
+    let tools = match tools {
+        Some(tools) => tools.clone(),
+        None => FileChat::text_tools(path, buffer.clone()),
+    };
+    FileChat::open_connecting(pool, agent, path, buffer.clone(), tools, options).await
 }
 
 /// Record the new agent in the saved chat so a restart shows it. Each agent keeps its own

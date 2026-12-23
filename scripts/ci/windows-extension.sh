@@ -16,3 +16,5 @@ export CARGO_INCREMENTAL=0
   cargo test --locked
 )
 PROFILE=debug scripts/package-extensions.sh "$NAME"
+# The executables must run on a stock Windows 11: no Visual C++ runtime, only system DLLs.
+scripts/ci/windows-binary-check.sh "extensions/$NAME"/target/debug/*.exe

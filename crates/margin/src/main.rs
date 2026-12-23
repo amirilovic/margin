@@ -74,13 +74,9 @@ fn path_from_file_url(url: &str) -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf8(out).ok()?))
 }
 
-/// `margin mcp-shim <socket>`: the stdio shim an agent starts to reach the
+/// `margin mcp-shim [socket]`: the stdio shim an agent starts to reach the
 /// MCP server of one file's chat. Agents run it; people never need to.
 fn run_mcp_shim(socket: Option<std::ffi::OsString>) -> std::process::ExitCode {
-    let Some(socket) = socket else {
-        eprintln!("margin {SHIM_ARG} needs a socket path");
-        return std::process::ExitCode::from(2);
-    };
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -91,9 +87,9 @@ fn run_mcp_shim(socket: Option<std::ffi::OsString>) -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     };
-    match runtime.block_on(margin_agent::mcp::run_shim_from_env(std::path::Path::new(
-        &socket,
-    ))) {
+    match runtime.block_on(margin_agent::mcp::run_shim_from_env(
+        socket.as_deref().map(std::path::Path::new),
+    )) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("margin {SHIM_ARG}: {err:#}");

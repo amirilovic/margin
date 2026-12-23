@@ -4,10 +4,16 @@
 #
 #   MARGIN_WIN_HOST=user@host scripts/windows/install-on-vm.sh <pr-number>
 #
-# Needs MARGIN_WIN_HOST, ssh, scp, gh and jq, and MARGIN_WIN_KEY (default ~/.ssh/id_ed25519).
-# START=0 skips starting the app.
+# Needs MARGIN_WIN_HOST, ssh, scp, gh, jq and python3, and MARGIN_WIN_KEY (default
+# ~/.ssh/id_ed25519). The app is not started unless START=1 (someone may be connected, and a
+# start opens a window in their session).
+# Installs only the product build (artifact margin-windows-x64-product: release, no capture
+# feature, GUI subsystem, static C runtime). It refuses an exe with a console, a capture build, or
+# an import DLL a stock Windows 11 does not ship, the same check CI runs. The capture build is
+# for the evidence checks in C:\margin-test, never here.
 # The files come from the PR's newest CI run that has the artifacts; nothing is built here or on
-# the VM. Layout: C:\Margin\Margin\margin.exe and C:\Margin\catalog (the extension archives and an
+# the VM. An exe that is already installed becomes margin.previous.exe, and the install stops if
+# margin.exe is running. Layout: C:\Margin\Margin\margin.exe and C:\Margin\catalog (the extension archives and an
 # index.json), which is where the app looks for its catalog.
 set -euo pipefail
 
@@ -21,6 +27,7 @@ KEY=${MARGIN_WIN_KEY:-$HOME/.ssh/id_ed25519}
 SSH=(ssh -i "$KEY" -o BatchMode=yes -o ConnectTimeout=15 "$HOST")
 SCP=(scp -i "$KEY" -o BatchMode=yes -r)
 USER_NAME=${HOST%@*}
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 STAGE=$(mktemp -d)
 trap 'rm -rf -- "${STAGE:?}"' EXIT
 
@@ -36,9 +43,15 @@ fi
 [ -n "$run" ] || { echo "no CI run found; set RUN=<run id>" >&2; exit 1; }
 echo "CI run $run"
 
-gh run download "$run" -n margin-windows-x64 -D "$STAGE/app"
-mkdir -p "$STAGE/layout/Margin" "$STAGE/layout/catalog"
-cp "$STAGE/app/margin.exe" "$STAGE/layout/Margin/margin.exe"
+gh run download "$run" -n margin-windows-x64-product -D "$STAGE/app"
+EXE=$STAGE/app/margin.exe
+[ -f "$EXE" ] || { echo "run $run has no product margin.exe" >&2; exit 1; }
+"$ROOT/scripts/ci/windows-binary-check.sh" --gui "$EXE"
+if grep -qa "MARGIN_CAPTURE" "$EXE"; then
+  echo "install-on-vm: $EXE is a capture build, not the product build" >&2
+  exit 1
+fi
+mkdir -p "$STAGE/layout/catalog"
 echo '{"catalogVersion":1,"extensions":[]}' > "$STAGE/layout/catalog/index.json"
 for id in figcraft wordcraft gridcraft deckcraft pdfcraft; do
   if gh run download "$run" -n "extension-$id-windows-x64" -D "$STAGE/ext-$id" 2>/dev/null; then
@@ -51,14 +64,21 @@ for id in figcraft wordcraft gridcraft deckcraft pdfcraft; do
   fi
 done
 
-"${SSH[@]}" "Get-Process margin -ErrorAction SilentlyContinue | Stop-Process -Force; if (Test-Path C:\\Margin) { Remove-Item -Recurse -Force C:\\Margin }; New-Item -ItemType Directory C:\\Margin | Out-Null"
-"${SCP[@]}" "$STAGE/layout"/. "$HOST:/C:/Margin/"
+if "${SSH[@]}" "if (Get-Process margin -ErrorAction SilentlyContinue) { 'running' }" | grep -q running; then
+  echo "install-on-vm: margin.exe is running on the VM; not replacing it" >&2
+  exit 1
+fi
+"${SSH[@]}" "New-Item -ItemType Directory -Force C:\\Margin\\Margin, C:\\Margin\\catalog | Out-Null; \
+if (Test-Path C:\\Margin\\Margin\\margin.exe) { Move-Item -Force C:\\Margin\\Margin\\margin.exe C:\\Margin\\Margin\\margin.previous.exe }; \
+Remove-Item -Force C:\\Margin\\catalog\\* -ErrorAction SilentlyContinue"
+"${SCP[@]}" "$EXE" "$HOST:/C:/Margin/Margin/margin.exe"
+"${SCP[@]}" "$STAGE/layout/catalog"/. "$HOST:/C:/Margin/catalog/"
 
 # The shortcut on the user's desktop.
 "${SSH[@]}" "\$s = (New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Desktop') + '\\Margin.lnk'); \$s.TargetPath = 'C:\\Margin\\Margin\\margin.exe'; \$s.WorkingDirectory = 'C:\\Margin\\Margin'; \$s.Save()"
-# With START=0 the app is not started (someone may be connected, and a start opens a window in
-# their session). Otherwise it starts through a scheduled task in the logged-in session.
-if [ "${START:-1}" = 0 ]; then
+# Without START=1 the app is not started. With it, it starts through a scheduled task in the
+# logged-in session.
+if [ "${START:-0}" != 1 ]; then
   "${SSH[@]}" "Get-ChildItem C:\\Margin -Recurse -File | Select-Object @{n='Path';e={\$_.FullName}}, Length, @{n='Sha256';e={(Get-FileHash \$_.FullName).Hash}} | Format-Table -AutoSize -Wrap | Out-String -Width 200"
   exit 0
 fi
