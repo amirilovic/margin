@@ -40,7 +40,7 @@ A new crate or a new top-level folder falls under "anything else", so it runs ev
 
 ## Publishing extensions
 
-The `publish-extensions` job runs after the `ci` job, only for a push to `refs/heads/main` whose `ci` result is `success`. It never runs for a pull request. It is the only job with `permissions: contents: write`, and its token is `secrets.GITHUB_TOKEN`. It is not in the `ci` job's `needs`, so `ci` stays the only required check. A concurrency group keeps two publishes from overlapping.
+The `publish-extensions` job runs after the `ci` job, only for a push to `refs/heads/main` whose `ci` result is `success`, also when some build jobs were skipped because the change did not affect them. Its condition starts with `!cancelled()`. Without a status function GitHub applies `success()`, which is false when any earlier job in the chain was skipped. It never runs for a pull request. It is the only job with `permissions: contents: write`, and its token is `secrets.GITHUB_TOKEN`. It is not in the `ci` job's `needs`, so `ci` stays the only required check. A concurrency group keeps two publishes from overlapping.
 
 `scripts/ci/publish-extensions.sh` reads the release with the tag `extensions` and its `index.json`, then decides for each extension, before it builds or uploads anything:
 
