@@ -8,7 +8,7 @@ use gpui::{
     PromptLevel, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
-use super::{MarginWindow, TabEditor, file_name, read_head};
+use super::{MarginWindow, TabEditor, file_name, is_unplayable_media, read_head};
 use crate::editors::EditorKind;
 use crate::extensions::catalog::{CatalogEntry, human_size};
 use crate::extensions::{ExtensionHost, InstallStatus};
@@ -233,6 +233,50 @@ impl MarginWindow {
                     })),
             )
             .into_any_element()
+    }
+
+    /// The card for a file no editor opens. When the catalog could not be loaded and none is
+    /// loaded, it says so under the text and offers Retry, so the person can tell "no extension
+    /// opens this" from "Margin could not look".
+    pub(super) fn render_no_editor(
+        &self,
+        ix: usize,
+        t: &Tokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tab = &self.tabs[ix];
+        let path = tab.path.clone().unwrap_or_default();
+        let media = tab.path.as_deref().is_some_and(is_unplayable_media);
+        let (checking, error) = ExtensionHost::catalog_state(cx);
+        let error = error.filter(|_| ExtensionHost::catalog(cx).is_none());
+        let extra = error.map(|message| {
+            div()
+                .mt(px(10.))
+                .max_w(px(440.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .text_color(t.danger)
+                        .child(message),
+                )
+                .child(
+                    primary_button("retry-catalog", "Retry", checking, t)
+                        .debug_selector(|| "retry-catalog-card".into())
+                        .when(!checking, |this| {
+                            this.on_click(cx.listener(|_, _, _, cx| {
+                                ExtensionHost::check_catalog(cx);
+                                cx.notify();
+                            }))
+                        }),
+                )
+                .into_any_element()
+        });
+        crate::preview::no_editor_card_with(&path, media, extra, t).into_any_element()
     }
 
     /// A media preview, with the "Edit with" bar above it when a catalog extension that is not

@@ -409,3 +409,81 @@ fn a_bundled_default_shows_as_included_with_no_remove_and_replaces_the_core_row(
             .any(|r| r.id == "markdown" && r.core && r.included)
     );
 }
+
+#[gpui::test]
+fn without_a_catalog_installed_extensions_open_and_retry_turns_the_tab_into_the_install_card(
+    cx: &mut TestAppContext,
+) {
+    use crate::extensions::catalog::file_url;
+    let f = Fixture::new();
+    setup(cx, &f);
+    let installs = f.home.join("extensions");
+    let catalog = catalog_of(vec![
+        packed(f.dir.path(), "gridcraft", "0.21.0", &["*.xlsx"]),
+        packed(f.dir.path(), "deckcraft", "0.21.0", &["*.pptx"]),
+    ]);
+    let entry = catalog.get("gridcraft").unwrap().clone();
+    catalog::install(&catalog, &entry, &installs).unwrap();
+
+    // Two addresses that do not exist yet. The second is where the catalog turns up later.
+    let missing = file_url(&f.dir.path().join("nowhere/index.json"));
+    let later_path = f.dir.path().join("later/index.json");
+    std::fs::create_dir_all(later_path.parent().unwrap()).unwrap();
+    let urls = vec![missing, file_url(&later_path)];
+    let home = f.home.clone();
+    cx.update(|cx| ExtensionHost::init_with_bundled(&home, None, &urls, cx));
+
+    let sheet = f.file("budget.xlsx", b"PK\0\0");
+    let deck = f.file("talk.pptx", b"PK\0\0");
+    let (view, cx, _tx) = open(cx, &f.home, vec![sheet, deck]);
+    let kinds = |view: &Entity<MarginWindow>, cx: &mut VisualTestContext| -> Vec<&'static str> {
+        view.read_with(cx, |this, _| {
+            this.tabs
+                .iter()
+                .map(|t| match &t.editor {
+                    TabEditor::Extension(_) => "extension",
+                    TabEditor::Install(_) => "install",
+                    TabEditor::Unsupported => "unsupported",
+                    _ => "other",
+                })
+                .collect()
+        })
+    };
+    // The installed extension still opens its file; the other file has no editor, and the
+    // catalog says why.
+    assert_eq!(kinds(&view, cx), ["extension", "unsupported"]);
+    let (checking, error) = cx.update(|_, cx| ExtensionHost::catalog_state(cx));
+    assert!(!checking);
+    let error = error.expect("the catalog failed to load");
+    assert!(
+        error.contains("can't load the extension catalog"),
+        "{error}"
+    );
+    assert!(cx.update(|_, cx| ExtensionHost::catalog(cx)).is_none());
+
+    // The no-editor card shows Retry.
+    view.update_in(cx, |this, window, cx| this.activate(1, window, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("retry-catalog-card").is_some());
+
+    // So does Settings > Extensions.
+    let _dialog = dialog(&view, cx);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("retry-catalog-settings").is_some());
+
+    // The catalog turns up; Retry from the card reads it and the tab becomes the install card.
+    std::fs::copy(
+        f.dir.path().join("deckcraft-0.21.0/catalog/index.json"),
+        &later_path,
+    )
+    .unwrap();
+    let retry = cx.debug_bounds("retry-catalog-settings").unwrap();
+    cx.simulate_click(retry.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(kinds(&view, cx), ["extension", "install"]);
+    assert!(
+        cx.update(|_, cx| ExtensionHost::catalog_state(cx))
+            .1
+            .is_none()
+    );
+}

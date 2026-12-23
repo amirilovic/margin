@@ -2313,12 +2313,6 @@ impl MarginWindow {
             )
     }
 
-    fn render_no_editor(&self, tab: &Tab, t: &Tokens) -> impl IntoElement {
-        let path = tab.path.clone().unwrap_or_default();
-        let media = tab.path.as_deref().is_some_and(is_unplayable_media);
-        crate::preview::no_editor_card(&path, media, t)
-    }
-
     fn render_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = theme::tokens(cx).clone();
         let Some(ix) = self.active.filter(|ix| *ix < self.tabs.len()) else {
@@ -2330,7 +2324,7 @@ impl MarginWindow {
             TabEditor::Extension(view) => view.clone().into_any_element(),
             TabEditor::Install(id) => self.render_install_card(ix, id, &t, cx),
             TabEditor::Preview(preview) => self.render_preview(ix, preview.clone(), &t, cx),
-            TabEditor::Unsupported => self.render_no_editor(tab, &t).into_any_element(),
+            TabEditor::Unsupported => self.render_no_editor(ix, &t, cx),
         };
         let max_chat = (window.viewport_size().width.as_f32() - 320.).max(CHAT_MIN);
         let chat_width = self.chat_width.min(max_chat);

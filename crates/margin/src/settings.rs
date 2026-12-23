@@ -89,8 +89,9 @@ pub struct Settings {
     pub default_agent: Option<String>,
     /// The model new files start with, for [`Self::default_agent`]. Unset is the agent's own.
     pub default_model: Option<String>,
-    /// Where the extension catalog's `index.json` is: a `file://` or `https://` URL. Unset means
-    /// [`crate::extensions::catalog::default_url`].
+    /// Where the extension catalog's `index.json` is: a `file://` or `https://` URL. Margin reads
+    /// only this address. Unset means [`crate::extensions::catalog::default_urls`]: GitHub, then
+    /// the folder next to the app.
     pub catalog_url: Option<String>,
     pub theme: ThemeChoice,
     pub chat_side: ChatSide,
@@ -150,12 +151,17 @@ impl Settings {
         dir.join(FILE_NAME)
     }
 
-    /// The catalog URL to read.
-    pub fn catalog_url(&self) -> String {
-        self.catalog_url
-            .clone()
-            .filter(|url| !url.trim().is_empty())
-            .unwrap_or_else(crate::extensions::catalog::default_url)
+    /// The catalog addresses to read, in order: the setting alone when it is set, with no
+    /// fallback, else the defaults.
+    pub fn catalog_urls(&self) -> Vec<String> {
+        self.catalog_urls_or(crate::extensions::catalog::default_urls)
+    }
+
+    fn catalog_urls_or(&self, defaults: impl FnOnce() -> Vec<String>) -> Vec<String> {
+        match self.catalog_url.as_deref().map(str::trim) {
+            Some(url) if !url.is_empty() => vec![url.to_string()],
+            _ => defaults(),
+        }
     }
 
     /// The text size, clamped to the steps and rounded to a whole point.
@@ -418,6 +424,20 @@ pub fn dir(cx: &App) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_catalog_url_in_the_settings_is_the_only_address() {
+        let defaults = || vec!["https://default.test/index.json".to_string()];
+        let mut settings = Settings::default();
+        assert_eq!(settings.catalog_urls_or(defaults), defaults());
+        settings.catalog_url = Some("  ".into());
+        assert_eq!(settings.catalog_urls_or(defaults), defaults());
+        settings.catalog_url = Some(" file:///my/index.json ".into());
+        assert_eq!(
+            settings.catalog_urls_or(|| vec!["the defaults are not read".to_string()]),
+            vec!["file:///my/index.json".to_string()]
+        );
+    }
 
     #[test]
     fn round_trips_and_keeps_unknown_keys() -> Result<()> {

@@ -133,8 +133,8 @@ pub struct ExtensionHost {
     /// version runs instead.
     load_errors: HashMap<String, String>,
     catalog: Option<Arc<Catalog>>,
-    /// Where the catalog is read from.
-    catalog_url: String,
+    /// Where the catalog is read from, in order.
+    catalog_urls: Vec<String>,
     /// Why the last read of the catalog failed, until one succeeds.
     catalog_error: Option<String>,
     /// A catalog read is running.
@@ -159,16 +159,16 @@ impl Global for ExtensionHost {}
 impl ExtensionHost {
     /// Loads the extensions installed in `<support_dir>/extensions`, the default extensions in
     /// the app and those in `MARGIN_EXTENSIONS_DIR`, which win, then reads the catalog at
-    /// `catalog_url`.
-    pub fn init(support_dir: &Path, catalog_url: &str, cx: &mut App) {
-        Self::init_with_bundled(support_dir, bundled_dir().as_deref(), catalog_url, cx);
+    /// the first of `catalog_urls` that answers.
+    pub fn init(support_dir: &Path, catalog_urls: &[String], cx: &mut App) {
+        Self::init_with_bundled(support_dir, bundled_dir().as_deref(), catalog_urls, cx);
     }
 
     /// [`Self::init`] with the folder of default extensions given.
     pub fn init_with_bundled(
         support_dir: &Path,
         bundled_dir: Option<&Path>,
-        catalog_url: &str,
+        catalog_urls: &[String],
         cx: &mut App,
     ) {
         let install_dir = support_dir.join(catalog::INSTALL_DIR);
@@ -184,11 +184,11 @@ impl ExtensionHost {
             install_dir,
             bundled_dir: bundled_dir.map(Path::to_path_buf),
             load_errors,
-            catalog_url: catalog_url.to_string(),
+            catalog_urls: catalog_urls.to_vec(),
             ..Self::default()
         });
         crate::languages::sync(cx);
-        Self::load_catalog(catalog_url.to_string(), cx);
+        Self::load_catalog(catalog_urls.to_vec(), cx);
         // Read the catalog again once a day, so Settings › Extensions shows updates. Nothing is
         // updated without the person asking.
         cx.spawn(async move |cx| {
@@ -207,17 +207,18 @@ impl ExtensionHost {
             return;
         }
         let host = Self::host(cx);
-        if host.checking_catalog || host.catalog_url.is_empty() {
+        if host.checking_catalog || host.catalog_urls.is_empty() {
             return;
         }
-        let url = host.catalog_url.clone();
-        Self::load_catalog(url, cx);
+        let urls = host.catalog_urls.clone();
+        Self::load_catalog(urls, cx);
     }
 
     /// Reads the catalog from `url` from now on, and reads it now.
     pub fn set_catalog_url(url: &str, cx: &mut App) {
-        Self::host(cx).catalog_url = url.to_string();
-        Self::load_catalog(url.to_string(), cx);
+        let urls = vec![url.to_string()];
+        Self::host(cx).catalog_urls = urls.clone();
+        Self::load_catalog(urls, cx);
     }
 
     /// Whether a catalog read is running, and why the last one failed.
@@ -241,7 +242,7 @@ impl ExtensionHost {
     /// from its URL.
     pub fn set_catalog_for_tests(catalog: Catalog, install_dir: PathBuf, cx: &mut App) {
         let host = Self::host(cx);
-        host.catalog_url = String::new();
+        host.catalog_urls = Vec::new();
         host.catalog = Some(Arc::new(catalog));
         host.install_dir = install_dir;
         host.generation += 1;
@@ -279,30 +280,31 @@ impl ExtensionHost {
         Self::host(cx).download_limit = bytes_per_second;
     }
 
-    /// Reads the catalog: at once for a `file://` URL, in the background for a web one.
-    fn load_catalog(url: String, cx: &mut App) {
+    /// Reads the catalog from the first of `urls` that answers: at once when every address is a
+    /// `file://` URL, else in the background, so a slow network never holds up the window.
+    fn load_catalog(urls: Vec<String>, cx: &mut App) {
         Self::host(cx).checking_catalog = true;
-        if url.starts_with("file://") {
-            let catalog = Catalog::fetch(&url);
-            Self::catalog_loaded(&url, catalog, cx);
+        if urls.iter().all(|u| u.starts_with("file://")) {
+            let catalog = Catalog::fetch_first(&urls);
+            Self::catalog_loaded(catalog, cx);
             return;
         }
-        let fetch = cx.background_executor().spawn({
-            let url = url.clone();
-            async move { Catalog::fetch(&url) }
-        });
+        let fetch = cx
+            .background_executor()
+            .spawn(async move { Catalog::fetch_first(&urls) });
         cx.spawn(async move |cx| {
             let catalog = fetch.await;
-            cx.update(|cx| Self::catalog_loaded(&url, catalog, cx));
+            cx.update(|cx| Self::catalog_loaded(catalog, cx));
         })
         .detach();
     }
 
-    fn catalog_loaded(url: &str, catalog: Result<Catalog>, cx: &mut App) {
+    fn catalog_loaded(catalog: Result<Catalog>, cx: &mut App) {
         match catalog {
             Ok(catalog) => {
                 log::info!(
-                    "catalog at {url}: {}",
+                    "catalog at {}: {}",
+                    catalog.url,
                     catalog
                         .extensions
                         .iter()
@@ -320,10 +322,8 @@ impl ExtensionHost {
                 log::warn!("no extension catalog: {err:#}");
                 let host = Self::host(cx);
                 host.checking_catalog = false;
-                host.catalog_error = Some(format!(
-                    "Margin can't read the catalog at {url}: {}.",
-                    err.root_cause()
-                ));
+                host.catalog_error =
+                    Some(format!("Margin can't load the extension catalog. {err}."));
                 host.generation += 1;
             }
         }

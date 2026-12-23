@@ -497,6 +497,16 @@ impl Render for MediaPreview {
 /// The card for a file no editor opens. `media` adds "Open with default app", for media files
 /// macOS can't play in Margin.
 pub fn no_editor_card(path: &Path, media: bool, t: &Tokens) -> impl IntoElement + use<> {
+    no_editor_card_with(path, media, None, t)
+}
+
+/// [`no_editor_card`] with `extra` under the text, for a message and its button.
+pub fn no_editor_card_with(
+    path: &Path,
+    media: bool,
+    extra: Option<gpui::AnyElement>,
+    t: &Tokens,
+) -> impl IntoElement + use<> {
     let extension = path
         .extension()
         .map(|e| format!(".{}", e.to_string_lossy()))
@@ -526,6 +536,7 @@ pub fn no_editor_card(path: &Path, media: bool, t: &Tokens) -> impl IntoElement 
                 .child(format!("No editor for {extension} files yet")),
         )
         .child(div().text_size(px(13.)).text_color(t.text_2).child(detail))
+        .children(extra)
         .when(media, |this| {
             this.child(
                 div()

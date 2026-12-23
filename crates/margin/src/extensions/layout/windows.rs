@@ -8,9 +8,13 @@ pub fn bundled_extensions_dir(exe: &Path) -> Option<PathBuf> {
 }
 
 /// `catalog\index.json` next to the `Margin` folder, for the executable
-/// `<dist>\Margin\margin.exe`.
+/// `<dist>\Margin\margin.exe`. `None` when the executable is not in a folder named `Margin`.
 pub fn catalog_next_to_app(exe: &Path) -> Option<PathBuf> {
-    Some(exe.parent()?.parent()?.join("catalog/index.json"))
+    let folder = exe.parent()?;
+    folder
+        .file_name()?
+        .eq_ignore_ascii_case("Margin")
+        .then(|| folder.parent().map(|d| d.join("catalog/index.json")))?
 }
 
 /// `System32\curl.exe`, which Windows 10 and 11 ship.
