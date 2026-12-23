@@ -14,6 +14,7 @@ egui = { version = "0.37", default-features = false }
 egui-wgpu = { version = "0.37", default-features = false }
 anyhow = "1"
 log = "0.4"
+libc = "0.2"
 serde_json = "1"
 futures = "0.3"
 # The wgpu egui-wgpu 0.37 uses, with the one backend of each system.

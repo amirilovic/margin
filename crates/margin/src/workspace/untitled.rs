@@ -20,7 +20,8 @@ use futures::channel::oneshot;
 use gpui::{App, Context, PromptLevel, Task, Window};
 
 use super::{
-    MarginWindow, NewFileType, TabEditor, TabId, absolute, file_name, read_head, write_atomically,
+    MarginWindow, NewFileType, TabEditor, TabId, absolute, file_name, read_head, recovery,
+    write_atomically,
 };
 use crate::agents::AgentHub;
 use crate::chat::SaveRequest;
@@ -307,7 +308,10 @@ impl MarginWindow {
                     .all(|t| t.draft_dir() != Some(dir.as_path()))
             })
             .map(|dir| {
-                let time = draft_file(&dir)
+                // The copy of an untitled text tab is newer than the draft file it stands for.
+                let time = recovery::find_dot(&dir)
+                    .map(|(dot, _)| dot)
+                    .or_else(|| draft_file(&dir))
                     .unwrap_or_else(|| dir.clone())
                     .metadata()
                     .and_then(|m| m.modified())
@@ -318,11 +322,30 @@ impl MarginWindow {
         dirs.sort();
         let now = std::time::SystemTime::now();
         for (time, dir) in dirs {
-            let file = draft_file(&dir);
+            // The recovery copy of an untitled text tab wins over the draft file, which a draft
+            // that was never given text by the agent does not even have.
+            let dot = recovery::find_dot(&dir);
+            let file = dot
+                .as_ref()
+                .map(|(_, file)| file.clone())
+                .or_else(|| draft_file(&dir));
             let old = now.duration_since(time).unwrap_or_default() > DRAFT_MAX_AGE;
             let Some(file) = file.filter(|_| !old) else {
                 delete_draft(&dir, draft_file(&dir).as_deref(), cx);
                 continue;
+            };
+            let recovered = match &dot {
+                Some((dot, _)) => match std::fs::read(dot).map(String::from_utf8) {
+                    Ok(Ok(text)) => Some(text),
+                    Ok(Err(_)) | Err(_) => {
+                        log::warn!("keeping {}: its copy cannot be read as text", dot.display());
+                        if !file.exists() {
+                            continue;
+                        }
+                        None
+                    }
+                },
+                None => None,
             };
             let extension = file
                 .extension()
@@ -331,8 +354,19 @@ impl MarginWindow {
             let taken: Vec<String> = self.tabs.iter().map(|t| t.name()).collect();
             let name = untitled_name(&extension, &taken);
             let save_dir = self.save_panel_dir();
-            match self.open_draft(&dir, &file, name, save_dir, None, window, cx) {
-                Ok(()) => log::info!("reopened the draft {}", dir.display()),
+            let initial = recovered.map(String::into_bytes);
+            let from_copy = initial.is_some();
+            match self.open_draft(&dir, &file, name, save_dir, initial, window, cx) {
+                Ok(()) => {
+                    if from_copy && let Some(tab) = self.tabs.last_mut() {
+                        // Closing it asks, and the note says where the text came from.
+                        if let Some(draft) = &mut tab.draft {
+                            draft.changed = true;
+                        }
+                        tab.recovery.recovered = true;
+                    }
+                    log::info!("reopened the draft {}", dir.display())
+                }
                 Err(err) => log::warn!("cannot reopen the draft {}: {err:#}", dir.display()),
             }
         }
@@ -730,6 +764,8 @@ impl MarginWindow {
         }
         self.tabs[ix].draft = None;
         self.tabs[ix].chat.read(cx).set_untitled(false);
+        // The draft folder goes below, with its copy; no copy of the saved file is wanted.
+        self.clear_recovery(id);
         self.watcher.unwatch(&file);
         if live_chat {
             self.follow_agent_save(id, target, cx);
@@ -740,8 +776,8 @@ impl MarginWindow {
         let tab = &mut self.tabs[ix];
         tab.disk_stamp = super::DiskStamp::of(target);
         tab.disk_changed = false;
-        if let TabEditor::Extension(view) = &tab.editor {
-            tab.known_bytes = std::fs::read(target).ok();
+        if let TabEditor::Extension(view) = tab.editor.clone() {
+            tab.set_known(std::fs::read(target).ok());
             let path = target.to_path_buf();
             view.update(cx, |view, _| view.set_path(path));
         }
@@ -780,24 +816,6 @@ impl MarginWindow {
                 delete_draft(&draft.dir, Some(&draft.file), cx);
             }
         }
-    }
-
-    /// Margin quits without asking (the Dock, logout): an untitled text tab's text goes to its
-    /// draft, so it comes back on the next start. Returns whether the tab was a draft.
-    pub(super) fn keep_draft_text(&self, ix: usize, cx: &App) -> bool {
-        let tab = &self.tabs[ix];
-        let Some(draft) = &tab.draft else {
-            return false;
-        };
-        if let TabEditor::Text(editor) = &tab.editor
-            && tab.has_changes(cx)
-        {
-            match write_atomically(&draft.file, editor.read(cx).text(cx).as_bytes()) {
-                Ok(()) => log::warn!("unsaved {} kept at {}", tab.name(), draft.file.display()),
-                Err(err) => log::error!("could not keep unsaved {}: {err}", tab.name()),
-            }
-        }
-        true
     }
 }
 

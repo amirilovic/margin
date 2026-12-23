@@ -23,9 +23,10 @@ pub fn log_path(dir: &Path) -> Option<PathBuf> {
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Session {
-    /// Open files, in tab order. Untitled tabs are not kept.
+    /// Open files, in tab order. Untitled tabs are in `untitled`.
     pub tabs: Vec<PathBuf>,
-    /// Index into `tabs` of the active tab.
+    /// Index of the active tab among all tabs, files and untitled together. Session files from
+    /// before untitled tabs had a place hold no untitled tabs, so it is an index into `tabs`.
     pub active: Option<usize>,
     /// Chat margin width in points.
     pub chat_width: Option<f32>,
@@ -35,6 +36,18 @@ pub struct Session {
     /// Markdown files last shown as source rather than rendered.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markdown_source: Vec<PathBuf>,
+    /// Where the untitled tabs sit among the tabs. Their text comes back from their drafts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub untitled: Vec<UntitledSlot>,
+}
+
+/// The place of an untitled tab in the tab order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UntitledSlot {
+    /// Index among all tabs.
+    pub at: usize,
+    /// The name of the draft's folder under `<support>/drafts`.
+    pub draft: String,
 }
 
 /// A file opened lately, and when it was last opened.
@@ -130,11 +143,29 @@ mod tests {
                 },
             ],
             markdown_source: vec![PathBuf::from("/tmp/a.md")],
+            untitled: vec![UntitledSlot {
+                at: 1,
+                draft: "abc".into(),
+            }],
         };
         session.save(dir.path())?;
         assert_eq!(Session::load(dir.path()), session);
         std::fs::write(Session::path(dir.path()), b"not json")?;
         assert_eq!(Session::load(dir.path()), Session::default());
+        Ok(())
+    }
+
+    #[test]
+    fn reads_session_files_written_before_untitled_tabs_had_a_place() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(
+            Session::path(dir.path()),
+            br#"{"tabs":["/x/a.md","/x/b.rs"],"active":1,"chat_width":420.0}"#,
+        )?;
+        let session = Session::load(dir.path());
+        assert_eq!(session.tabs.len(), 2);
+        assert_eq!(session.active, Some(1));
+        assert!(session.untitled.is_empty());
         Ok(())
     }
 

@@ -329,7 +329,11 @@ impl Block {
     /// without parsing: offsets move, and a change inside one verbatim piece of one field
     /// edits the shown text too. Anything else leaves the shown text for the parser's
     /// answer to fix. `grows` lets the block's end take text typed at its very end.
-    pub fn patch(&mut self, range: &Range<usize>, text: &str, grows: bool) {
+    ///
+    /// Returns false when a field's pieces do not match its shown text, so the change could not
+    /// be followed. The block is then out of step with the source and needs [`Block::refit`].
+    pub fn patch(&mut self, range: &Range<usize>, text: &str, grows: bool) -> bool {
+        let mut fit = true;
         let delta = text.len() as isize - range.len() as isize;
         let new_end = range.start + text.len();
         let map = |pos: usize, end: bool| -> usize {
@@ -370,7 +374,12 @@ impl Block {
             on_range(source, false);
         }
         for (ix, field) in self.fields.iter_mut().enumerate() {
-            let target = shown == Some(ix);
+            let mut target = shown == Some(ix);
+            if target && !fits_text(field, range) {
+                // The pieces claim bytes the shown text does not have.
+                fit = false;
+                target = false;
+            }
             let old_empty = field.empty_at;
             field.empty_at = map(old_empty, false);
             if target && field.segs.is_empty() {
@@ -417,9 +426,11 @@ impl Block {
                         s.source.end = (s.source.end as isize + delta) as usize;
                         s.display.end = (s.display.end as isize + delta) as usize;
                     } else {
-                        s.source = map(s.source.start, false)..map(s.source.end, false);
-                        s.display =
-                            shown_map(s.display.start, false)..shown_map(s.display.end, false);
+                        // Every later piece starts at or after the end of the one that holds
+                        // the change, so it moves whole, also when the change sat on their edge.
+                        let by = |n: usize| (n as isize + delta) as usize;
+                        s.source = by(s.source.start)..by(s.source.end);
+                        s.display = by(s.display.start)..by(s.display.end);
                     }
                 }
                 for span in &mut field.spans {
@@ -434,11 +445,48 @@ impl Block {
                 continue;
             }
             for seg in &mut field.segs {
+                // A change over a piece that the shown text did not follow leaves the piece
+                // showing old bytes. It is no longer a verbatim copy, so a later edit inside it
+                // must not be mapped one to one.
+                let touched = if range.is_empty() {
+                    seg.source.start < range.start && range.start < seg.source.end
+                } else {
+                    seg.source.start < range.end && range.start < seg.source.end
+                };
+                if touched {
+                    seg.verbatim = false;
+                }
                 on_range(&mut seg.source, false);
             }
             for wrap in &mut field.wraps {
                 on_range(&mut wrap.source, true);
             }
+        }
+        fit
+    }
+
+    /// Rebuilds every field as plain source text, for a block whose pieces no longer match its
+    /// shown text. The caret and the drawing stay inside `src` until the parser answers again.
+    pub fn refit(&mut self, src: &str) {
+        let floor = |mut at: usize| {
+            at = at.min(src.len());
+            while !src.is_char_boundary(at) {
+                at -= 1;
+            }
+            at
+        };
+        let start = floor(self.range.start);
+        let end = floor(self.range.end).max(start);
+        self.range = start..end;
+        if let [field] = self.fields.as_mut_slice() {
+            // One field: it shows the whole block, signs included.
+            *field = Field::verbatim(src, start..end);
+            return;
+        }
+        for field in &mut self.fields {
+            let from = floor(field.start()).clamp(start, end);
+            let to = floor(field.end()).clamp(from, end);
+            *field = Field::verbatim(src, from..to);
         }
     }
 
@@ -461,6 +509,27 @@ impl Block {
             _ => None,
         }
     }
+}
+
+/// Whether the piece of `field` that a change inside it lands in lies inside the shown text, on
+/// character boundaries.
+fn fits_text(field: &Field, range: &Range<usize>) -> bool {
+    if field.segs.is_empty() {
+        return true;
+    }
+    let Some(seg) = field
+        .segs
+        .iter()
+        .find(|s| s.verbatim && s.source.start <= range.start && range.end <= s.source.end)
+    else {
+        return false;
+    };
+    let d_start = seg.display.start + (range.start - seg.source.start);
+    let d_end = d_start + range.len();
+    seg.display.end <= field.text.len()
+        && d_end <= field.text.len()
+        && field.text.is_char_boundary(d_start)
+        && field.text.is_char_boundary(d_end)
 }
 
 /// The parsed document.
@@ -524,16 +593,35 @@ impl Doc {
     /// Makes the document describe the source after `range` became `text`, without parsing.
     /// The blocks stay as many as they were. A parser's answer for the new text replaces the
     /// blocks this could not describe.
-    pub fn patch(&mut self, range: Range<usize>, text: &str) {
-        let range = range.start.min(self.src.len())..range.end.min(self.src.len());
+    ///
+    /// Returns false when the document could not follow the change exactly: the range does not
+    /// fit the source, or a block did not fit. In the first case the source is left as it was and
+    /// the caller must take the text from its own copy. In the second the source has the change
+    /// and the misfit blocks are plain source text, until a new parse replaces them.
+    pub fn patch(&mut self, range: Range<usize>, text: &str) -> bool {
+        if range.start > range.end
+            || range.end > self.src.len()
+            || !self.src.is_char_boundary(range.start)
+            || !self.src.is_char_boundary(range.end)
+        {
+            return false;
+        }
         let owner = self
             .blocks
             .iter()
             .position(|b| b.range.start <= range.start && range.end <= b.range.end);
+        let mut misfit = Vec::new();
         for (ix, block) in self.blocks.iter_mut().enumerate() {
-            block.patch(&range, text, owner == Some(ix));
+            if !block.patch(&range, text, owner == Some(ix)) {
+                misfit.push(ix);
+            }
         }
         self.src.replace_range(range, text);
+        for ix in &misfit {
+            if let Some(block) = self.blocks.get_mut(*ix) {
+                block.refit(&self.src);
+            }
+        }
         self.line_starts.clear();
         self.line_starts.push(0);
         self.line_starts
@@ -542,6 +630,7 @@ impl Doc {
             Some(ix) if ix > 0 && self.src.as_bytes()[ix - 1] == b'\r' => "\r\n",
             _ => "\n",
         };
+        misfit.is_empty()
     }
 
     pub fn line_of(&self, offset: usize) -> usize {
@@ -666,6 +755,147 @@ impl Doc {
             blocks,
             line_starts,
             nl,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A paragraph whose field shows `parts` as one verbatim piece each, as a parser makes it
+    /// when it splits at an escape or a sign.
+    fn paragraph(parts: &[&str]) -> Doc {
+        let src: String = parts.concat();
+        let mut field = Field::empty(0);
+        let mut at = 0;
+        for part in parts {
+            field.push(part, at..at + part.len(), true, Style::default(), None);
+            at += part.len();
+        }
+        let block = Block {
+            kind: Kind::Paragraph,
+            range: 0..src.len(),
+            quote: 0,
+            indent: 1,
+            fields: vec![field],
+            gap_before: false,
+        };
+        Doc::from_parts(&src, vec![block])
+    }
+
+    /// Every block, piece and shown text lies inside the source, and a verbatim piece shows the
+    /// bytes it comes from.
+    fn assert_agrees(doc: &Doc) {
+        for block in &doc.blocks {
+            assert!(block.range.end <= doc.src.len(), "{block:?}");
+            for field in &block.fields {
+                for pair in field.segs.windows(2) {
+                    assert!(pair[0].source.end <= pair[1].source.start, "{pair:?}");
+                    assert!(pair[0].display.end <= pair[1].display.start, "{pair:?}");
+                }
+                for seg in &field.segs {
+                    assert!(seg.source.end <= doc.src.len(), "{seg:?}");
+                    assert!(seg.display.end <= field.text.len(), "{seg:?}");
+                    if seg.verbatim {
+                        assert_eq!(
+                            field.text.get(seg.display.clone()),
+                            doc.src.get(seg.source.clone()),
+                            "{seg:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_edit_over_two_pieces_does_not_leave_a_later_edit_out_of_range() {
+        // "ab" "c" "de": delete "bc" across two pieces, type at the new spot, then at the end.
+        // The pieces kept their old shown length, so the last edit used to reach past the text
+        // and panic with "range end index 7 out of range for slice of length 6" at the logged site.
+        let mut doc = paragraph(&["ab", "c", "de"]);
+        doc.patch(1..3, "");
+        doc.patch(1..1, "x");
+        doc.patch(4..4, "x");
+        assert_eq!(doc.src, "axdex");
+        assert_agrees(&doc);
+    }
+
+    #[test]
+    fn typing_on_the_edge_between_two_pieces_moves_the_next_piece() {
+        // "ab" "c": a key typed between the pieces used to leave the second one overlapping the
+        // first, which left later edits mapped onto the wrong text.
+        let mut doc = paragraph(&["ab", "c"]);
+        doc.patch(2..2, "x");
+        assert_agrees(&doc);
+        doc.patch(4..4, "y");
+        doc.patch(4..4, "z");
+        assert_eq!(doc.src, "abxczy");
+        assert_agrees(&doc);
+    }
+
+    #[test]
+    fn a_piece_longer_than_its_text_is_refitted_and_the_edit_is_kept() {
+        let mut doc = paragraph(&["abc"]);
+        // The shown text lost a byte the piece still claims.
+        doc.blocks[0].fields[0].text.pop();
+        assert!(!doc.patch(3..3, "x"));
+        assert_eq!(doc.src, "abcx");
+        assert_agrees(&doc);
+        assert_eq!(doc.blocks[0].fields[0].text, "abcx");
+    }
+
+    #[test]
+    fn an_edit_inside_a_multi_byte_character_of_the_text_is_refitted() {
+        let mut doc = paragraph(&["a\u{e9}b"]);
+        // The shown text is off by one byte, so the mapped range falls inside the \u{e9}.
+        doc.blocks[0].fields[0].text = "\u{e9}ab".into();
+        assert!(!doc.patch(1..1, "x"));
+        assert_eq!(doc.src, "ax\u{e9}b");
+        assert_agrees(&doc);
+        let mut doc = paragraph(&["a\u{1f600}b"]);
+        doc.blocks[0].fields[0].text = "\u{1f600}ab".into();
+        assert!(!doc.patch(1..1, "x"));
+        assert_agrees(&doc);
+    }
+
+    #[test]
+    fn a_range_that_does_not_fit_the_source_leaves_it_alone() {
+        let mut doc = paragraph(&["a\u{e9}b"]);
+        assert!(!doc.patch(2..2, "x"));
+        assert!(!doc.patch(9..9, "x"));
+        assert_eq!(doc.src, "a\u{e9}b");
+    }
+
+    #[test]
+    fn random_edits_keep_blocks_and_source_in_step() {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        for _ in 0..3000 {
+            let parts = ["ab", "c", "d\u{e9}", "f"];
+            let k = 1 + next(4);
+            let mut doc = paragraph(&parts[..k]);
+            let mut edits = Vec::new();
+            for _ in 0..8 {
+                let len = doc.src.len();
+                let from = next(len + 1);
+                let to = (from + next(4)).min(len);
+                let text = ["x", "yz", "", "\u{1f600}"][next(4)];
+                if !doc.src.is_char_boundary(from) || !doc.src.is_char_boundary(to) {
+                    continue;
+                }
+                edits.push((from..to, text));
+                doc.patch(from..to, text);
+                let ok =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| assert_agrees(&doc)));
+                assert!(ok.is_ok(), "pieces {k}, edits {edits:?}, doc {doc:?}");
+            }
         }
     }
 }

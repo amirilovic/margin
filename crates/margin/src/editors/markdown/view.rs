@@ -511,6 +511,9 @@ impl MarkdownView {
         for change in &changes {
             self.local_change(change.range.clone(), &change.text, notify);
         }
+        if self.link.misfit {
+            self.recover(window, cx);
+        }
         let caret = edit.caret.min(self.doc.src.len());
         self.head = caret;
         self.anchor = caret.saturating_sub(edit.select_back);

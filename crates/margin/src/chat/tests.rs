@@ -1355,6 +1355,48 @@ fn working_dots_show_while_a_turn_runs_and_go_after(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn no_recovery_copy_is_written_during_a_turn_and_one_follows_its_end(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    let (view, cx) = open_window(cx, &f.home, vec![md]);
+    let chat = chat(&view, cx);
+    let tabs = f.home.join("recovery/tabs");
+    let entries = || std::fs::read_dir(&tabs).map(|d| d.count()).unwrap_or(0);
+
+    // The agent works on the file (the fake one stays until it is stopped); the person types.
+    send(&chat, "slow please", cx);
+    assert!(chat.read_with(cx, |chat, _| chat.is_running()));
+    cx.update(|window, cx| {
+        let editor = view.read(cx).active_text_editor().unwrap();
+        let state = editor.read(cx).state().clone();
+        state.update(cx, |state, cx| {
+            state.insert("typed ".to_string(), window, cx)
+        });
+    });
+    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.run_until_parked();
+    assert_eq!(entries(), 0, "no copy while the turn runs");
+
+    // The turn ends with the tab still unsaved: a copy follows within 3 s.
+    stop(&chat, cx);
+    wait_idle(&chat, cx);
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    assert_eq!(entries(), 1, "a copy after the turn");
+    let copy = std::fs::read_dir(&tabs)
+        .unwrap()
+        .flatten()
+        .next()
+        .unwrap()
+        .path();
+    assert_eq!(
+        std::fs::read_to_string(copy.join("copy")).unwrap(),
+        editor_text(&view, cx)
+    );
+}
+
+#[gpui::test]
 fn restored_tool_groups_show_collapsed(cx: &mut TestAppContext) {
     let f = Fixture::new();
     init(cx, &f.home);

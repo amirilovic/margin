@@ -8,7 +8,7 @@ The messages are the Rust types in `crates/margin-editor-protocol/src/protocol.r
 
 - `init` carries `file { name, path, readOnly }`, `theme` (`light` or `dark`), `view` and `surfaces`, and the file's bytes follow (`bytesLen`). The editor answers `ready { doc, error? }`; with `error` the file did not open and the editor refuses to save it.
 - `requestSave { doc, id? }` and `save { doc, id?, error? }`. Margin sets `id` when the agent core saves after a turn, so that save goes back to the waiting agent core instead of the tab. A `save` the editor sends by itself (its own File > Save) has no `id`. Each `save` without `error` is answered by `saved` or `saveFailed`, in order.
-- New: `encode { doc, id }`, answered by `encoded { doc, id, error? }` with the bytes. It encodes without saving, and Margin keeps the bytes as history snapshots. An unchanged document should encode to the same bytes.
+- New: `encode { doc, id }`, answered by `encoded { doc, id, error? }` with the bytes. It encodes without saving, and Margin keeps the bytes as history snapshots. An unchanged document should encode to the same bytes. The `encoded` reply may come after later messages: an editor can encode on a worker thread, and Margin matches replies by `id`.
 - New: `close { doc }` when a tab closes. When a process serves no document, Margin closes its control channel and the editor exits.
 - `selection` carries `rect` in document units and `viewRect` in view points. Margin draws the `context` outline and the "In chat" label at `viewRect`, so `highlight` is not needed for that. The editor sends the selection once it has stayed the same for 250 ms, and at once when only `viewRect` changes (a scroll or zoom).
 - `theme { doc, mode }` is sent when Margin's appearance changes.
