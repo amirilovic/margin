@@ -555,15 +555,12 @@ impl FileChat {
         self.conn.takes_images()
     }
 
-    /// Run one turn with context and attachments. The transcript keeps the
-    /// context's label and the attachments.
-    pub async fn prompt_with_attachments(
+    /// Step 1 of a turn: reload a change on disk the document has not diverged from, and take
+    /// the mark and the disk as Margin knows it. Returns `(mark, disk_before)`.
+    fn begin_turn(
         &mut self,
-        text: &str,
-        context: Option<&PromptContext>,
-        attachments: &[Attachment],
-        mut on_event: impl FnMut(&SessionEvent),
-    ) -> anyhow::Result<TurnOutcome> {
+        on_event: &mut impl FnMut(&SessionEvent),
+    ) -> anyhow::Result<(Vec<u8>, Option<Vec<u8>>)> {
         // A change on disk since Margin last saw the file: reload it when the
         // document has no unsaved edits; otherwise the turn's end treats it
         // as a conflict.
@@ -590,7 +587,7 @@ impl FileChat {
                 SessionEvent::Notice {
                     text: "Reloaded the file: it changed on disk since the last turn.".into(),
                 },
-                &mut on_event,
+                on_event,
             );
         } else if disk_now != self.known_disk && disk_now.as_deref() == Some(doc_now.as_slice()) {
             // The disk already holds the document, for example after the
@@ -609,8 +606,82 @@ impl FileChat {
         while self.activity.try_recv().is_ok() {}
         // A message delivered after the last turn ended still belongs in the transcript.
         while let Ok(message) = self.steered.try_recv() {
+            self.take_steered(message, on_event)?;
+        }
+        Ok((mark, disk_before))
+    }
+
+    /// Waits for the next session update outside a prompt. Cancel-safe.
+    pub async fn next_unprompted(&mut self) -> Option<SessionEvent> {
+        self.events.recv().await
+    }
+
+    /// Runs a turn the agent started on its own, which began with `first`. The turn ends after
+    /// `quiet` without an update, once Margin's tools are idle. The mark is the document when
+    /// `first` arrived, so the turn's edit gets its own history entry.
+    pub async fn run_unprompted(
+        &mut self,
+        first: SessionEvent,
+        quiet: Duration,
+        mut on_event: impl FnMut(&SessionEvent),
+    ) -> anyhow::Result<TurnOutcome> {
+        let (mark, disk_before) = self.begin_turn(&mut on_event)?;
+        self.apply(&first);
+        on_event(&first);
+        loop {
+            tokio::select! {
+                biased;
+                Some(event) = self.events.recv() => {
+                    self.apply(&event);
+                    on_event(&event);
+                }
+                Some(message) = self.steered.recv() => {
+                    self.take_steered(message, &mut on_event)?;
+                }
+                () = tokio::time::sleep(quiet) => {
+                    if !self.endpoint.wait_idle(Duration::from_secs(10)).await {
+                        log::warn!("a Margin tool call was still running 10 s after the turn ended");
+                    }
+                    // An update that came in while the tools finished keeps the turn going.
+                    if self.events.is_empty() {
+                        break;
+                    }
+                }
+            }
+        }
+        while let Ok(message) = self.steered.try_recv() {
             self.take_steered(message, &mut on_event)?;
         }
+        while let Ok(event) = self.events.try_recv() {
+            self.apply(&event);
+            on_event(&event);
+        }
+        let mut tools = Vec::new();
+        while let Ok(activity) = self.activity.try_recv() {
+            tools.push(activity);
+        }
+        let mut outcome = self.finish_turn(
+            "The agent's own turn",
+            &mark,
+            disk_before.as_deref(),
+            &mut on_event,
+        )?;
+        outcome.stop_reason = "end_turn".into();
+        outcome.tools = tools;
+        self.store.save(&self.record)?;
+        Ok(outcome)
+    }
+
+    /// Run one turn with context and attachments. The transcript keeps the
+    /// context's label and the attachments.
+    pub async fn prompt_with_attachments(
+        &mut self,
+        text: &str,
+        context: Option<&PromptContext>,
+        attachments: &[Attachment],
+        mut on_event: impl FnMut(&SessionEvent),
+    ) -> anyhow::Result<TurnOutcome> {
+        let (mark, disk_before) = self.begin_turn(&mut on_event)?;
 
         self.record
             .chat_mut(self.conn.agent_id())

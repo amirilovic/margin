@@ -71,6 +71,10 @@ pub enum Update {
     Event(SessionEvent),
     /// The turn ended.
     TurnDone(Result<TurnOutcome, String>),
+    /// The agent started working without a prompt.
+    OwnTurnStarted,
+    /// The agent's own turn ended.
+    OwnTurnDone(Result<TurnOutcome, String>),
     /// The person pressed Stop before the prompt was sent.
     Stopped,
     /// The model selector changed.
@@ -132,7 +136,42 @@ pub async fn run(
     };
     let mut chat: Option<FileChat> = None;
     let mut wanted_model: Option<String> = None;
-    while let Some(command) = commands.recv().await {
+    // Set when the agent's event channel closes, so the first branch stops spinning on `None`.
+    let mut events_closed = false;
+    loop {
+        // An update outside a prompt starts a turn of the agent's own. Commands wait while it
+        // runs. The first branch holds no borrow of `chat` once it is ready.
+        let command = tokio::select! {
+            biased;
+            first = async {
+                match chat.as_mut() {
+                    Some(open_chat) if !events_closed => open_chat.next_unprompted().await,
+                    _ => std::future::pending().await,
+                }
+            } => {
+                let (Some(first), Some(open_chat)) = (first, chat.as_mut()) else {
+                    events_closed = true;
+                    continue;
+                };
+                send(Update::OwnTurnStarted);
+                let result = open_chat
+                    .run_unprompted(first, unprompted_quiet(), |event| {
+                        send(Update::Event(event.clone()));
+                    })
+                    .await;
+                if open_chat.path() != path {
+                    path = open_chat.path().to_path_buf();
+                    write_to = None;
+                    send(Update::Moved(path.clone()));
+                }
+                send(Update::OwnTurnDone(result.map_err(|e| format!("{e:#}"))));
+                continue;
+            }
+            command = commands.recv() => match command {
+                Some(command) => command,
+                None => break,
+            },
+        };
         match command {
             Command::Connect { agent } => {
                 if chat.as_ref().is_none_or(|c| c.agent_id() != agent) {
@@ -146,6 +185,7 @@ pub async fn run(
                             opened.set_write_to(write_to.clone());
                             send(opened_update(&agent, &opened));
                             chat = Some(opened);
+                            events_closed = false;
                         }
                         Ok(Err(err)) => send(Update::ConnectFailed(format!("{err:#}"))),
                         Err(_) => send(Update::ConnectFailed(format!(
@@ -169,6 +209,7 @@ pub async fn run(
                             opened.set_write_to(write_to.clone());
                             send(opened_update(&agent, &opened));
                             chat = Some(opened);
+                            events_closed = false;
                         }
                         Err(err) => {
                             send(Update::TurnDone(Err(format!("{err:#}"))));
@@ -241,6 +282,15 @@ pub async fn run(
             }
         }
     }
+}
+
+/// How long the agent is quiet before its own turn counts as over, in milliseconds. Tests set it
+/// lower.
+pub static UNPROMPTED_QUIET_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(5000);
+
+fn unprompted_quiet() -> std::time::Duration {
+    std::time::Duration::from_millis(UNPROMPTED_QUIET_MS.load(Ordering::SeqCst))
 }
 
 /// How long a `Connect` waits for the agent to start.

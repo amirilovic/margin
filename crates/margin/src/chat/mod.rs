@@ -234,6 +234,10 @@ pub struct ChatPanel {
     /// The composer's width, measured when it lays out, for the agent menu above it.
     composer_width: std::rc::Rc<std::cell::Cell<f32>>,
     running: bool,
+    /// The running turn is one the agent started on its own.
+    own_turn: bool,
+    /// The person pressed Stop during the agent's own turn.
+    stopped_own_turn: bool,
     connecting: bool,
     canceller: Option<Canceller>,
     /// Sends queued messages into the running turn, once the session is open.
@@ -371,6 +375,8 @@ impl ChatPanel {
             picked_model: None,
             composer_width: Default::default(),
             running: false,
+            own_turn: false,
+            stopped_own_turn: false,
             connecting: false,
             canceller: None,
             steerer: None,
@@ -838,38 +844,14 @@ impl ChatPanel {
                     self.set_models(&agent, models, cx);
                 }
             }
-            Update::TurnDone(result) => {
-                let failed = result.is_err();
-                // The turn may have created or moved files that code spans name.
-                self.link_cache.borrow_mut().clear();
-                self.running = false;
-                self.connecting = false;
-                self.cancel_pending_permissions();
-                cx.emit(ChatPanelEvent::TurnEnded);
-                match result {
-                    Ok(outcome) => {
-                        if let (Some(entry), Some(editor)) = (
-                            outcome.entry,
-                            self.editor.as_ref().and_then(PanelEditor::text),
-                        ) {
-                            self.undo_turn = Some((entry.id, editor.read(cx).text(cx)));
-                            self.redo_turn = None;
-                        }
-                        if outcome.stop_reason == "cancelled" {
-                            self.items.push(ChatItem::Notice {
-                                text: "Stopped.".into(),
-                            });
-                        }
-                    }
-                    Err(err) => self.items.push(ChatItem::Error {
-                        text: self.plain_error(&err, cx),
-                    }),
-                }
-                self.steer_failed = false;
-                // A turn that ended with an error sends nothing more until the person resumes.
-                self.paused = failed;
-                self.send_next_queued(cx);
+            Update::TurnDone(result) => self.turn_done(result, false, cx),
+            Update::OwnTurnStarted => {
+                self.running = true;
+                self.own_turn = true;
+                self.stopped_own_turn = false;
+                cx.notify();
             }
+            Update::OwnTurnDone(result) => self.turn_done(result, true, cx),
             Update::Stopped => {
                 self.running = false;
                 self.connecting = false;
@@ -1176,6 +1158,50 @@ impl ChatPanel {
         }
         self.steer_next(cx);
         cx.notify();
+    }
+
+    /// A turn ended: the person's prompt, or one the agent started on its own (`own`).
+    fn turn_done(
+        &mut self,
+        result: Result<margin_agent::TurnOutcome, String>,
+        own: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let failed = result.is_err();
+        // The turn may have created or moved files that code spans name.
+        self.link_cache.borrow_mut().clear();
+        self.running = false;
+        self.own_turn = false;
+        self.connecting = false;
+        // A permission asked in the agent's own turn is still open when that turn goes quiet.
+        if !own {
+            self.cancel_pending_permissions();
+        }
+        cx.emit(ChatPanelEvent::TurnEnded);
+        match result {
+            Ok(outcome) => {
+                if let (Some(entry), Some(editor)) = (
+                    outcome.entry,
+                    self.editor.as_ref().and_then(PanelEditor::text),
+                ) {
+                    self.undo_turn = Some((entry.id, editor.read(cx).text(cx)));
+                    self.redo_turn = None;
+                }
+                if outcome.stop_reason == "cancelled" || (own && self.stopped_own_turn) {
+                    self.items.push(ChatItem::Notice {
+                        text: "Stopped.".into(),
+                    });
+                }
+            }
+            Err(err) => self.items.push(ChatItem::Error {
+                text: self.plain_error(&err, cx),
+            }),
+        }
+        self.steer_failed = false;
+        // A turn that ended with an error sends nothing more until the person resumes.
+        self.paused = failed;
+        self.stopped_own_turn = false;
+        self.send_next_queued(cx);
     }
 
     fn cancel_pending_permissions(&mut self) {
@@ -1824,6 +1850,9 @@ impl ChatPanel {
             && let Err(err) = canceller.cancel()
         {
             log::warn!("cannot stop the turn: {err:#}");
+        }
+        if self.own_turn {
+            self.stopped_own_turn = true;
         }
         self.cancel_pending_permissions();
         cx.notify();

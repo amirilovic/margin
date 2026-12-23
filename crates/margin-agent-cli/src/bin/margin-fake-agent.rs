@@ -25,6 +25,12 @@
 //!   2 s before it answers, so a capture can see the edit while the turn runs.
 //!
 //! - `explode`: fails the turn with an error after 700 ms.
+//! - `later`: answers "Working on it in the background." and ends the prompt. About 300 ms
+//!   later, outside any prompt, it sends a message chunk "Background work done." and a tool call
+//!   that completes, the way an adapter reports work that finishes after the turn. Add `edit` to
+//!   also make the default edit through Margin's MCP tools (its tool call goes out first), or
+//!   `permission` to ask permission outside the prompt, or `slow` to send a thought chunk every
+//!   300 ms for up to 10 s, or until the session is cancelled.
 //!
 //! The open document's path comes from the prompt's resource link.
 //!
@@ -585,6 +591,32 @@ async fn run_turn(
     let mut recalled: Vec<String> = Vec::new();
     let lower = prompt.to_lowercase();
     let session = &req.session_id;
+    if lower.contains("later") {
+        let reply = "Working on it in the background.";
+        say(
+            cx,
+            session,
+            SessionUpdate::AgentMessageChunk(text_chunk(reply)),
+        );
+        let mut saved = live.saved.clone();
+        saved.turns.push((prompt, reply.to_string()));
+        save(&id, &saved);
+        if let Some(l) = lock(&state.sessions).get_mut(&id) {
+            l.saved = saved;
+        }
+        lock(&live.steer.inner).running = false;
+        let (cx, session) = (cx.clone(), session.clone());
+        tokio::spawn(async move {
+            if let Err(err) = work_later(&cx, &session, &live, &lower).await {
+                say(
+                    &cx,
+                    &session,
+                    SessionUpdate::AgentMessageChunk(text_chunk(&format!("Failed: {err:#}"))),
+                );
+            }
+        });
+        return Ok(StopReason::EndTurn);
+    }
     say(
         cx,
         session,
@@ -933,6 +965,77 @@ async fn run_turn(
         l.saved = saved;
     }
     Ok(stop)
+}
+
+/// The work of a `later` prompt, sent after the prompt response.
+async fn work_later(
+    cx: &ConnectionTo<Client>,
+    session: &SessionId,
+    live: &LiveSession,
+    lower: &str,
+) -> anyhow::Result<()> {
+    use std::sync::atomic::Ordering::SeqCst;
+    live.cancelled.store(false, SeqCst);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    if lower.contains("slow") {
+        let give_up = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < give_up && !live.cancelled.load(SeqCst) {
+            say(
+                cx,
+                session,
+                SessionUpdate::AgentThoughtChunk(text_chunk("Still working. ")),
+            );
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        return Ok(());
+    }
+    if lower.contains("permission") {
+        let outcome = cx
+            .send_request(RequestPermissionRequest::new(
+                session.clone(),
+                ToolCallUpdate::new(
+                    "perm-later",
+                    ToolCallUpdateFields::new()
+                        .kind(ToolKind::Execute)
+                        .title("rm -rf build".to_string()),
+                ),
+                vec![
+                    PermissionOption::new("allow", "Allow", PermissionOptionKind::AllowOnce),
+                    PermissionOption::new("reject", "Reject", PermissionOptionKind::RejectOnce),
+                ],
+            ))
+            .block_task()
+            .await?;
+        let text = match outcome.outcome {
+            RequestPermissionOutcome::Selected(s) => format!("Permission answer: {}.", s.option_id),
+            _ => "Permission answer: cancelled.".into(),
+        };
+        say(
+            cx,
+            session,
+            SessionUpdate::AgentMessageChunk(text_chunk(&text)),
+        );
+        return Ok(());
+    }
+    say(
+        cx,
+        session,
+        SessionUpdate::AgentMessageChunk(text_chunk("Background work done.")),
+    );
+    if lower.contains("edit") {
+        default_edit(cx, session, live).await?;
+    } else {
+        tool_call(
+            cx,
+            session,
+            "later-1",
+            "Background command",
+            ToolKind::Execute,
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        tool_done(cx, session, "later-1");
+    }
+    Ok(())
 }
 
 /// The default turn: a plan, then a `## Summary` heading through Margin's MCP tools.

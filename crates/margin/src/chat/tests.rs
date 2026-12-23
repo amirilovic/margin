@@ -121,6 +121,8 @@ fn init(cx: &mut TestAppContext, home: &Path) {
     // The agent core wakes GPUI tasks from tokio threads and agent
     // processes, which the test scheduler would otherwise flag.
     cx.executor().allow_parking();
+    // The agent's own turns end after a second of quiet instead of five.
+    super::actor::UNPROMPTED_QUIET_MS.store(1000, std::sync::atomic::Ordering::SeqCst);
     cx.update(|cx| {
         gpui_component::init(cx);
         crate::settings::init(&home, cx);
@@ -261,6 +263,7 @@ fn edited_entry(chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> Option<
 mod picker;
 mod scroll;
 mod steering;
+mod unprompted;
 
 const NOTES: &str = "# Notes\n\nBody text here.\n";
 
