@@ -6469,7 +6469,7 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-margin"
-version = "0.23.3"
+version = "0.23.4"
 dependencies = [
  "anyhow",
  "base64 0.23.1",

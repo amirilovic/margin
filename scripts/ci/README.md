@@ -1,21 +1,23 @@
 # CI scripts
 
-Every pull request and every push to `main` runs `.github/workflows/ci.yml` on the self-hosted runner on the Mac mini. The `changes` job decides which parts the change affects. Only those parts are formatted, linted, tested and built. The last job, `ci`, always runs and is the only required check on `main`.
+Every pull request and every push to `main` runs `.github/workflows/ci.yml`. While the repository is public, every job runs on a GitHub-hosted macOS runner (`macos-26`, Apple silicon). While it is private, every job runs on a self-hosted runner instead (see "Runner rule" and "Private mode"). The `changes` job decides which parts the change affects. Only those parts are formatted, linted, tested and built. The last job, `ci`, always runs and is the only required check on `main`.
 
 ## Scripts
 
 - `affected.sh` prints `{"core":bool,"editor":bool,"extensions":[...]}` for a change. It takes `--base <sha> --head <sha>`, `--before <sha> --after <sha>` for a push, or `--paths` with one path per line on stdin. With `GITHUB_OUTPUT` set it also writes `core=`, `editor=`, `extensions=` and `any=` lines.
+- `workflow-test.sh` checks `ci.yml` (see "Runner rule"). The `changes` job runs it next to `affected-test.sh` and `publish-test.sh`.
+- `setup-hosted.sh` prepares a hosted runner (see "Hosted runners").
 - `affected-test.sh` tests `affected.sh` and `verdict.sh`. The `changes` job runs it before deciding anything.
 - `verdict.sh` reads `toJSON(needs)` on stdin. It exits 1 if any job result is not `success` or `skipped` (for example `failure` or `cancelled`), and 0 otherwise.
-- `env.sh <part>` sets the Cargo home, target folder and flags. Every job script sources it.
+- `env.sh <part>` sets the Cargo home, target folder and flags. Every job script sources it. It also defines `ci_run <command...>`, which runs the command through `buildslot --` when `buildslot` is on the PATH and directly otherwise.
 - `core.sh` checks the root workspace: `cargo fmt --check`, clippy with `-D warnings`, tests, and a build of the `margin` binary. It then builds each bundled extension and runs the contract target on it. The core's own tests never read `extensions/`.
 - `margin-editor.sh` checks `editors/margin-editor` through the FigCraft workspace, because the crate has no lockfile of its own. It runs rustfmt, clippy through clippy-driver, and its tests.
 - `extension.sh <name>` checks one extension: `cargo fmt --check` (without `--all`, so vendored crates and margin-editor stay out), clippy, tests, then `check.sh` if the extension has one (for a component or web extension, without the `.wasm` files), then `scripts/package-extensions.sh` with `PROFILE=debug` into a temporary catalog folder. For a component or web extension it also runs `cargo test -p margin --test extension_contract` with `MARGIN_EXTENSION_DIR` set, in the core's target folder, after the package step has built the extension's files.
 - `publish-extensions.sh [--dry-run]` publishes new extension versions to the `extensions` GitHub release (see "Publishing extensions"). `publish-test.sh` tests it against a fake GitHub backend and a stub packager, offline and without cargo. The `changes` job runs it next to `affected-test.sh`.
 - `trim-cache.sh <dir> <limit-GB>` runs `scripts/sweep-build.sh` on a folder over its limit, and deletes it if it is still over.
-- `install-runner.sh` installs the runner as a LaunchAgent, and tree-sitter-cli 0.27.3 into `$HOME/.local`. It skips steps that are already done.
+- `install-runner.sh` installs a self-hosted runner as a LaunchAgent, and tree-sitter-cli 0.27.3 into `$HOME/.local`. It skips steps that are already done. Run it as `RUNNER_NAME=<name> scripts/ci/install-runner.sh`; there is no default name.
 
-All heavy commands run through `buildslot --`.
+The job scripts run their heavy commands through `ci_run`, so they use `buildslot --` when it is installed (the self-hosted runner has it) and run the command directly when it is not (hosted runners). `publish-extensions.sh` does the same through its `BUILDSLOT` variable.
 
 The extensions that ship grammars (`code`, `html`) run `build.sh`, which needs the tree-sitter CLI 0.27.3 in `$HOME/.local/bin` (set `TREE_SITTER` to use another path) and `cmake` on the PATH. `install-runner.sh` installs the CLI, and `build.sh` installs it into `$HOME/.local` itself when it is missing. Install `cmake` with `brew install cmake`, which the script does not do.
 
@@ -51,6 +53,8 @@ The `publish-extensions` job runs after the `ci` job, only for a push to `refs/h
 
 With nothing to publish it exits 0. Otherwise it creates the release if it is missing (prerelease, not the latest release), packages the new versions with `scripts/package-extensions.sh` (release profile, one target folder per extension through `env.sh`), uploads the new archives, and last replaces `index.json` (upload as `index.json.new`, delete the old one, rename). An archive that is already in the release, left by an earlier failed run, is not uploaded again; its sha256 and size go into the index. A published archive is never replaced or deleted. The first run builds all nine extensions and is slow.
 
+The job runs on the same runner kind as the others. On a hosted runner it runs `setup-hosted.sh` first and has no cache.
+
 Because the version rule applies to every merge to `main`, a change to an extension's files without a version bump fails this job on `main`.
 
 To see what a run would do without writing anything:
@@ -66,6 +70,7 @@ From the repo root:
 ```sh
 scripts/ci/affected-test.sh
 scripts/ci/publish-test.sh
+scripts/ci/workflow-test.sh
 git diff --name-only origin/main... | scripts/ci/affected.sh --paths
 scripts/ci/core.sh
 scripts/ci/margin-editor.sh
@@ -84,8 +89,60 @@ The job scripts use the CI Cargo home and target folders below, never `~/.cargo/
 | `$CI_ROOT/target/ext-<name>` (margin-editor uses `ext-figcraft`) | 15 GB each |
 | `$CI_ROOT/cargo-home` | 10 GB |
 
-Each job trims its folders at the end, even when it failed. The first run clones the extensions' git dependencies into the CI Cargo home and is slow.
+On the self-hosted runner each job trims its folders at the end, even when it failed. A hosted runner starts empty, so there is nothing to trim. The first run clones the extensions' git dependencies into the CI Cargo home and is slow.
 
-## Runner
+## Runner rule
 
-There is one runner, named `mac-runner`, with the labels `self-hosted`, `macOS`, `ARM64` and `margin`. Jobs run one at a time. It runs as a LaunchAgent in the logged-in GUI session so pasteboard and window tests work. A second runner needs its own `CI_ROOT` (set it in that runner's `.env`), or the two would share Cargo homes and targets.
+Every job's `runs-on` is the same expression:
+
+```yaml
+runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","macOS","ARM64","margin"]') || 'macos-26' }}
+```
+
+When the repository is private it resolves to the four self-hosted labels. Otherwise it resolves to `macos-26`. A public repository must never reach a self-hosted runner, because a pull request from a fork would run its code there. `runs-on` cannot read `env` or a job output, so the expression is repeated in each job. The `a && b || c` form is safe here because a `fromJSON` array is always truthy.
+
+`workflow-test.sh` reads `ci.yml` with awk and fails when:
+
+- a job resolves to a label set that contains `self-hosted` while the repository is public;
+- a macOS job does not resolve to exactly `self-hosted, macOS, ARM64, margin` while it is private, or any job resolves to a hosted macOS label while it is private;
+- the macOS jobs do not use the same expression, or the hosted label is not `macos-<number>` (so never `macos-latest`, `-large`, `-xlarge` or `-intel`);
+- a job other than `publish-extensions` can write, `publish-extensions` can run for anything but a push to `refs/heads/main`, or the top-level permissions are not `contents: read`;
+- a `uses:` is not pinned to a 40-character commit SHA with a `# vX.Y.Z` comment.
+
+It then checks each rule against a scratch copy of the workflow that breaks it. Set `CI_WORKFLOW` to check another file; the scratch copies are skipped then.
+
+A job for another platform (a Windows job, for example) may use a hosted label of its own in both modes.
+
+## Hosted runners
+
+A hosted job sets `MARGIN_CI_NO_GUI=1`, `CARGO_PROFILE_DEV_DEBUG=none` and `CARGO_PROFILE_TEST_DEBUG=none` in its job `env`. The workflow sets the three to an empty string on a private run, and `env.sh` treats an empty value as unset. The missing debug info keeps the target folder small on a runner with limited disk.
+
+Each job then runs, only when the repository is public:
+
+1. A step that sets `CI_ROOT` to `$HOME/ci/margin` for the later steps.
+2. `actions/cache/restore` for the Cargo registry index and cache, the git database and the tree-sitter binary.
+3. `setup-hosted.sh`.
+4. The job script.
+5. `actions/cache/save`, on a push to `main` only.
+
+`setup-hosted.sh` refuses to run unless `RUNNER_ENVIRONMENT` is `github-hosted`. It prints disk and memory, and when less than 30 GB is free it deletes the Xcode versions that are not selected and the simulator runtimes. It installs the stable Rust toolchain with clippy and rustfmt, the `wasm32-wasip2` target and tree-sitter-cli 0.27.3, and checks that `cmake` and `jq` exist. It is safe to run again.
+
+The cache key is `cargo-<part>-<hash of that part's Cargo.lock>`. Only the downloaded sources are cached. There is no cache of the target folder, because the repository's 10 GB cache limit cannot hold it, so every hosted job builds from scratch. The trim-cache steps run only on a private run.
+
+### Tests that need a window session, a pasteboard or a GPU
+
+`MARGIN_CI_NO_GUI=1` makes these tests print `skipped: MARGIN_CI_NO_GUI is set` and return without running. Nobody has run them on a hosted runner yet. A later change can unset the variable and see whether they pass.
+
+| Test | What it needs |
+|---|---|
+| `crates/margin-editor-protocol/src/mach.rs`, `surfaces_travel_over_the_rendezvous` | IOSurfaces and Mach ports |
+| `crates/margin-editor-protocol/src/surface.rs`, `creates_a_bgra_surface_of_the_size` | an IOSurface |
+| `spikes/surface/src/host/surfaces.rs`, `creates_bgra_pixel_buffer` | an IOSurface |
+
+The other tests that touch these things do not need the gate. The pasteboard tests in `editors/margin-editor` use a test pasteboard, and the windows in `crates/margin` and `tests/extension_contract.rs` are GPUI's test platform. `extension_contract` runs in full on a hosted runner.
+
+## Private mode
+
+While the repository is private, the jobs run on one self-hosted runner: a macOS Apple silicon Mac with the labels `self-hosted`, `macOS`, `ARM64` and `margin`. Jobs run one at a time. The runner runs as a LaunchAgent in the logged-in GUI session, so pasteboard and window tests work, and `buildslot` is installed there, so `ci_run` uses it. A second self-hosted runner needs its own `CI_ROOT` (set it in that runner's `.env`), or the two would share Cargo homes and targets.
+
+Register a runner with `RUNNER_NAME=<name> scripts/ci/install-runner.sh`. Change the repository's visibility only together with this rule: once the repository is public, the workflow already stops using the self-hosted runner, and the runner can be removed.

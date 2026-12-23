@@ -1,7 +1,7 @@
 {
   "id": "gridcraft",
   "name": "GridCraft",
-  "version": "0.20.1",
+  "version": "0.20.2",
   "marginApi": 1,
   "contributes": {
     "fileEditors": [

@@ -12,6 +12,9 @@
 #   BUNDLE_ID, APP_NAME  default dev.margin.Margin and Margin; an evidence build uses others, so
 #                      Finder never offers it in place of the real app.
 #
+# The licences (LICENSE-MIT, LICENSE-APACHE, THIRD-PARTY-NOTICES.md and licenses/) are copied into
+# Contents/Resources, and each default extension's archive carries its own.
+#
 # The default extensions (the catalog entries marked "bundled") are unpacked into
 # Contents/Resources/extensions/<id>/<version>, so a fresh Margin opens its files with no network.
 # They come from dist/catalog, so run scripts/package-extensions.sh first.
@@ -57,6 +60,12 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/margin"
 cp "$ICON" "$APP/Contents/Resources/Margin.icns"
 cp "$ROOT/crates/margin/HELP.md" "$APP/Contents/Resources/Margin Help.md"
+# The licences: Margin's own, the third-party notices and the full texts they point to.
+for file in LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.md; do
+  [ -f "$ROOT/$file" ] || die "$ROOT/$file is missing"
+  cp "$ROOT/$file" "$APP/Contents/Resources/$file"
+done
+cp -R "$ROOT/licenses" "$APP/Contents/Resources/licenses"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
 # The default extensions: each bundled catalog entry's archive, unpacked.

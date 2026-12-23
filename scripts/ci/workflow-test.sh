@@ -1,0 +1,232 @@
+#!/usr/bin/env bash
+# Checks .github/workflows/ci.yml with plain awk and bash (no yq), then proves each check fails
+# on a scratch copy that breaks it. Run from anywhere: scripts/ci/workflow-test.sh
+#
+# Environment:
+#   CI_WORKFLOW   the workflow to check (default: .github/workflows/ci.yml). With it set, only
+#                 that file is checked and the scratch copies are skipped.
+#
+# What it checks, for every job:
+#   1. runs-on resolves, with `github.event.repository.private` false, to a label set without
+#      `self-hosted`.
+#   2. With `private` true, a job that runs on macOS when public resolves to exactly
+#      self-hosted, macOS, ARM64, margin, and no job resolves to a hosted macOS label.
+#   3. Every macOS job writes runs-on as the same expression, character for character, and its
+#      hosted label is `macos-<number>`, never `-latest`, `-large`, `-xlarge` or `-intel`.
+#   4. Only `publish-extensions` has `contents: write`. Its `if:` requires a push to
+#      refs/heads/main. The top-level permissions are `contents: read`.
+#   5. Every `uses:` is pinned to a 40-character commit SHA with a `# vX.Y.Z` comment.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+WORKFLOW=${CI_WORKFLOW:-$ROOT/.github/workflows/ci.yml}
+SELF_HOSTED="self-hosted,macOS,ARM64,margin"
+PUBLISH_JOB=publish-extensions
+
+# facts <workflow>: one tab-separated line per fact.
+#   job <name>
+#   runs-on <job> <text>
+#   if <job> <text>
+#   perm <job> <key> <value>      (job is "-" at the top level)
+#   uses <job> <text>
+facts() {
+  awk '
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    /^jobs:/ { in_jobs = 1; next }
+    /^[A-Za-z]/ { in_jobs = 0; block = ""; if ($0 ~ /^permissions:/) block = "top"; next }
+    block == "top" && /^  [A-Za-z-]+:/ {
+      split(trim($0), kv, /: */); printf "perm\t-\t%s\t%s\n", kv[1], kv[2]; next
+    }
+    !in_jobs { next }
+    /^  [A-Za-z0-9_-]+:[ \t]*$/ { job = trim($0); sub(/:$/, "", job); block = ""; printf "job\t%s\n", job; next }
+    /^    [A-Za-z-]+:/ {
+      block = ""
+      key = trim($0); sub(/:.*/, "", key)
+      val = $0; sub(/^    [A-Za-z-]+:[ \t]*/, "", val); val = trim(val)
+      if (key == "runs-on") printf "runs-on\t%s\t%s\n", job, val
+      if (key == "if") printf "if\t%s\t%s\n", job, val
+      if (key == "permissions") { block = "job"; if (val != "") printf "perm\t%s\t*\t%s\n", job, val }
+      next
+    }
+    block == "job" && /^      [A-Za-z-]+:/ {
+      split(trim($0), kv, /: */); printf "perm\t%s\t%s\t%s\n", job, kv[1], kv[2]; next
+    }
+    /^[ \t]*(- )?uses:/ {
+      v = $0; sub(/^[ \t]*(- )?uses:[ \t]*/, "", v); printf "uses\t%s\t%s\n", job, trim(v)
+    }
+  ' "$1"
+}
+
+# resolve <runs-on text> <private: true|false> prints the comma-joined labels, or "?" when the
+# text is neither the shared expression, a flow list nor a plain label.
+EXPR_RE='^\$\{\{ github\.event\.repository\.private && fromJSON\(.(\[[^]]*\]).\) \|\| .([^'"'"']+). \}\}$'
+resolve() {
+  local text=$1 private=$2 list hosted
+  if [[ $text =~ $EXPR_RE ]]; then
+    list=${BASH_REMATCH[1]}
+    hosted=${BASH_REMATCH[2]}
+    if [ "$private" = true ]; then
+      jq -r 'join(",")' <<< "$list" 2>/dev/null || echo "?"
+    else
+      echo "$hosted"
+    fi
+  elif [[ $text =~ ^\[(.*)\]$ ]]; then
+    echo "${BASH_REMATCH[1]}" | sed -e 's/[ \t]*,[ \t]*/,/g' -e 's/^[ \t]*//' -e 's/[ \t]*$//' -e "s/[\"']//g"
+  elif [[ $text =~ ^[A-Za-z0-9._-]+$ ]]; then
+    echo "$text"
+  else
+    echo "?"
+  fi
+}
+
+# lint <workflow> prints one line per violation and returns 1 if there is any.
+lint() {
+  local file=$1 bad=0 line kind job a b first_expr="" pub_if="" pub_write=0 seen_publish=0 seen_top=0
+  local facts
+  facts=$(facts "$file")
+  complain() { echo "  $*"; bad=1; }
+
+  while IFS=$'\t' read -r kind job a b; do
+    case $kind in
+      job) [ "$job" != "$PUBLISH_JOB" ] || seen_publish=1 ;;
+      runs-on)
+        local pub pri
+        pub=$(resolve "$a" false)
+        pri=$(resolve "$a" true)
+        if [ "$pub" = "?" ] || [ "$pri" = "?" ]; then
+          complain "$job: cannot read runs-on: $a"
+          continue
+        fi
+        case ",$pub," in *,self-hosted,*) complain "$job: runs on a self-hosted runner when the repository is public ($pub)" ;; esac
+        # A job that is macOS when public (or on the self-hosted macOS labels when private).
+        case $pub in
+          macos*)
+            [ "$pri" = "$SELF_HOSTED" ] || complain "$job: when private it resolves to \"$pri\", not \"$SELF_HOSTED\""
+            [[ $pub =~ ^macos-[0-9]+$ ]] || complain "$job: hosted label \"$pub\" is not macos-<number>"
+            if [ -z "$first_expr" ]; then
+              first_expr=$a
+            elif [ "$a" != "$first_expr" ]; then
+              complain "$job: runs-on differs from the first macOS job's"
+            fi
+            ;;
+        esac
+        case ",$pri," in *,macos-*) complain "$job: resolves to a hosted macOS label ($pri) when the repository is private" ;; esac
+        ;;
+      if) [ "$job" != "$PUBLISH_JOB" ] || pub_if=$a ;;
+      perm)
+        if [ "$job" = "-" ]; then
+          seen_top=$((seen_top + 1))
+          { [ "$a" = contents ] && [ "$b" = read ]; } || complain "top-level permissions: $a: $b, expected only contents: read"
+        elif [ "$b" = write ] || [ "$b" = write-all ]; then
+          if [ "$job" = "$PUBLISH_JOB" ] && [ "$a" = contents ] && [ "$b" = write ]; then
+            pub_write=1
+          else
+            complain "$job: has $a: $b; only $PUBLISH_JOB may have contents: write, and nothing else may write"
+          fi
+        fi
+        ;;
+      uses)
+            if [[ $a == ./* ]]; then continue; fi
+        [[ $a =~ ^[A-Za-z0-9._/-]+@[0-9a-f]{40}\ \#\ v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+          || complain "$job: \"$a\" is not pinned to a 40-character SHA with a # vX.Y.Z comment"
+        ;;
+    esac
+  done <<< "$facts"
+
+  [ "$seen_top" = 1 ] || complain "top-level permissions must be exactly contents: read (found $seen_top entries)"
+  [ "$seen_publish" = 1 ] || complain "there is no $PUBLISH_JOB job"
+  [ "$pub_write" = 1 ] || complain "$PUBLISH_JOB must have contents: write"
+  [[ $pub_if == *"github.event_name == 'push'"* ]] || complain "$PUBLISH_JOB: its if: does not require a push event"
+  [[ $pub_if == *"github.ref == 'refs/heads/main'"* ]] || complain "$PUBLISH_JOB: its if: does not require refs/heads/main"
+  line=$(grep -c . <<< "$facts" || true)
+  [ "$line" -gt 0 ] || complain "no jobs found in $file"
+  return $bad
+}
+
+pass=0
+fail=0
+check() { # name expected-status actual-status
+  if [ "$2" = "$3" ]; then
+    pass=$((pass + 1))
+  else
+    fail=$((fail + 1))
+    echo "FAIL: $1 (exit status $3, expected $2)"
+  fi
+}
+
+if out=$(lint "$WORKFLOW"); then rc=0; else rc=$?; fi
+if [ "$rc" = 0 ]; then
+  pass=$((pass + 1))
+else
+  fail=$((fail + 1))
+  echo "FAIL: $WORKFLOW breaks these rules:"
+  echo "$out"
+fi
+
+if [ -z "${CI_WORKFLOW:-}" ]; then
+  TMP=$(mktemp -d)
+  trap 'rm -rf -- "${TMP:?}"' EXIT
+
+  # mutate <job> <line prefix> <replacement line>: a copy of the workflow where, inside <job>,
+  # the first line that starts with <line prefix> is replaced. Prints the copy's path.
+  mutate() {
+    local out=$TMP/copy.$RANDOM.yml
+    JOB="  $1:" PREFIX=$2 REPL=$3 awk '
+      /^  [A-Za-z0-9_-]+:[ \t]*$/ { in_job = ($0 == ENVIRON["JOB"]) }
+      in_job && !done && index($0, ENVIRON["PREFIX"]) == 1 { print ENVIRON["REPL"]; done = 1; next }
+      { print }
+    ' "$WORKFLOW" > "$out"
+    cmp -s "$out" "$WORKFLOW" && { echo "workflow-test: mutation of $1 matched nothing ($2)" >&2; exit 2; }
+    echo "$out"
+  }
+
+  # expect_fail <name> <workflow copy> <text the output must contain>
+  expect_fail() {
+    local name=$1 copy=$2 needle=$3 rc=0 res
+    res=$(lint "$copy") || rc=$?
+    check "$name fails" 1 "$rc"
+    if [[ $res != *"$needle"* ]]; then
+      fail=$((fail + 1))
+      echo "FAIL: $name does not say \"$needle\""
+      echo "$res"
+    else
+      pass=$((pass + 1))
+    fi
+  }
+
+  PRIVATE_EXPR=$(awk '/^    runs-on:/ { sub(/^    runs-on: */, ""); print; exit }' "$WORKFLOW")
+  expect_fail "S3 a job set back to the self-hosted labels" \
+    "$(mutate margin-editor '    runs-on:' '    runs-on: [self-hosted, macOS, ARM64, margin]')" "margin-editor: runs on a self-hosted runner"
+  expect_fail "S3 a job with a list that names self-hosted" \
+    "$(mutate core '    runs-on:' '    runs-on: [self-hosted, macOS]')" "core: runs on a self-hosted runner"
+  expect_fail "S4 a hosted label in place of the expression" \
+    "$(mutate core '    runs-on:' '    runs-on: macos-26')" "core: when private it resolves to"
+  expect_fail "S4 macos-latest as the hosted label" \
+    "$(mutate core '    runs-on:' "    runs-on: ${PRIVATE_EXPR/macos-26/macos-latest}")" "core: hosted label"
+  expect_fail "S4 an xlarge hosted label" \
+    "$(mutate core '    runs-on:' "    runs-on: ${PRIVATE_EXPR/macos-26/macos-26-xlarge}")" "core: hosted label"
+  expect_fail "S4 a copy of the expression that differs" \
+    "$(mutate extension '    runs-on:' "    runs-on: ${PRIVATE_EXPR/macos-26/macos-15}")" "extension: runs-on differs"
+  expect_fail "S4 a private label set that is not the four labels" \
+    "$(mutate core '    runs-on:' "    runs-on: ${PRIVATE_EXPR/\"margin\"/\"other\"}")" "core: when private it resolves to"
+  expect_fail "S5 contents: write on another job" \
+    "$(mutate core '    needs:' $'    permissions:\n      contents: write\n    needs: changes')" "core: has contents: write"
+  expect_fail "S5 a write permission that is not contents" \
+    "$(mutate ci '    needs:' $'    permissions:\n      pull-requests: write\n    needs: [changes, core]')" "ci: has pull-requests: write"
+  expect_fail "S5 publish without a push-to-main condition" \
+    "$(mutate "$PUBLISH_JOB" '    if:' "    if: needs.ci.result == 'success'")" "$PUBLISH_JOB: its if: does not require a push event"
+  expect_fail "S5 publish for any ref" \
+    "$(mutate "$PUBLISH_JOB" '    if:' "    if: github.event_name == 'push' && needs.ci.result == 'success'")" "does not require refs/heads/main"
+  expect_fail "S5 publish without contents: write" \
+    "$(mutate "$PUBLISH_JOB" '      contents: write' '      contents: read')" "$PUBLISH_JOB must have contents: write"
+  sed 's/^permissions:$/permissions:\n  actions: read/' "$WORKFLOW" > "$TMP/top.yml"
+  expect_fail "S5 an extra top-level permission" "$TMP/top.yml" "top-level permissions"
+  awk '/^  contents: read$/ && !done { print "  contents: write"; done = 1; next } { print }' "$WORKFLOW" > "$TMP/topw.yml"
+  expect_fail "S5 top-level contents: write" "$TMP/topw.yml" "top-level permissions: contents: write"
+  expect_fail "S5 a tag instead of a SHA" \
+    "$(mutate core '      - uses:' '      - uses: actions/checkout@v4')" "is not pinned"
+  expect_fail "S5 a SHA without a version comment" \
+    "$(mutate core '      - uses:' '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1')" "is not pinned"
+fi
+
+echo "workflow-test: $pass passed, $fail failed"
+[ $fail = 0 ]

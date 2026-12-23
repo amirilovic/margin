@@ -1,7 +1,7 @@
 {
   "id": "wordcraft",
   "name": "WordCraft",
-  "version": "0.21.1",
+  "version": "0.21.2",
   "marginApi": 1,
   "contributes": {
     "fileEditors": [
