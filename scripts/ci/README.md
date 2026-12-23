@@ -2,9 +2,15 @@
 
 Every pull request and every push to `main` runs `.github/workflows/ci.yml` on the self-hosted runner on the Mac mini. The `changes` job decides which parts the change affects. Only those parts are formatted, linted, tested and built. The last job, `ci`, always runs and is the only required check on `main`.
 
+## Windows jobs
+
+`windows-core` runs on a GitHub-hosted `windows-2025` runner, on pull requests only, when the core is affected. It is in the `ci` job's `needs`, so a failure blocks the merge, and a skipped job passes. Hosted minutes go to the Windows jobs only. If a hosted job is refused, fails on billing or waits more than 30 minutes, stop pushing and report. Do not enable paid usage.
+
 ## Scripts
 
 - `affected.sh` prints `{"core":bool,"editor":bool,"extensions":[...]}` for a change. It takes `--base <sha> --head <sha>`, `--before <sha> --after <sha>` for a push, or `--paths` with one path per line on stdin. With `GITHUB_OUTPUT` set it also writes `core=`, `editor=`, `extensions=` and `any=` lines.
+- `affected.sh --windows` prints `{"core":bool,"extensions":[...]}` for the Windows jobs: the surface extensions (no `type` in the manifest) among the affected ones. With `GITHUB_OUTPUT` set it also writes `windows_extensions=`.
+- `windows-core.sh` is the Windows core job: clippy, tests and a build of `margin` for `x86_64-pc-windows-msvc`, without the three macOS-only spikes. rustfmt runs on the Mac only.
 - `affected-test.sh` tests `affected.sh` and `verdict.sh`. The `changes` job runs it before deciding anything.
 - `verdict.sh` reads `toJSON(needs)` on stdin. It exits 1 if any job result is not `success` or `skipped` (for example `failure` or `cancelled`), and 0 otherwise.
 - `env.sh <part>` sets the Cargo home, target folder and flags. Every job script sources it.

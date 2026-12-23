@@ -142,10 +142,24 @@ check "rename counts both sides" '{"core":true,"editor":false,"extensions":[]}' 
 # GITHUB_OUTPUT lines.
 out=$TMP/gh-output
 GITHUB_OUTPUT=$out git_affected --before "$BASE" --after "$AFTER" > /dev/null
-check "GITHUB_OUTPUT" $'core=true\neditor=false\nextensions=["figcraft"]\nany=true' "$(cat "$out")"
+check "GITHUB_OUTPUT" $'core=true\neditor=false\nextensions=["figcraft"]\nwindows_extensions=["figcraft"]\nany=true' "$(cat "$out")"
 : > "$out"
 printf 'designs/a.md\n' | GITHUB_OUTPUT=$out "$AFFECTED" --paths > /dev/null
-check "GITHUB_OUTPUT none" $'core=false\neditor=false\nextensions=[]\nany=false' "$(cat "$out")"
+check "GITHUB_OUTPUT none" $'core=false\neditor=false\nextensions=[]\nwindows_extensions=[]\nany=false' "$(cat "$out")"
+
+# S9: the Windows jobs. Only surface extensions (no "type" in the manifest) have a Windows build.
+win_case() { # name expected path...
+  local name=$1 expected=$2
+  shift 2
+  check "$name" "$expected" "$(printf '%s\n' "$@" | "$AFFECTED" --windows --paths)"
+}
+win_case "S9 core change runs the Windows core job" '{"core":true,"extensions":[]}' crates/margin/src/main.rs
+win_case "S9 a surface extension runs its Windows job" '{"core":false,"extensions":["figcraft"]}' extensions/figcraft/app/src/main.rs
+win_case "S9 a component extension has no Windows job" '{"core":false,"extensions":[]}' extensions/code/margin-extension.json
+win_case "S9 a web extension has no Windows job" '{"core":false,"extensions":[]}' extensions/html/page.js
+win_case "S9 the editor library runs every surface extension" '{"core":false,"extensions":["deckcraft","figcraft","gridcraft","pdfcraft","wordcraft"]}' editors/margin-editor/src/lib.rs
+win_case "S9 docs change runs nothing" '{"core":false,"extensions":[]}' designs/PLAN.md
+win_case "S9 the workflow runs everything" '{"core":true,"extensions":["deckcraft","figcraft","gridcraft","pdfcraft","wordcraft"]}' .github/workflows/ci.yml
 
 # Verdict.
 verdict() { echo "$1" | "$VERDICT" > /dev/null 2>&1 && echo 0 || echo 1; }
@@ -154,6 +168,8 @@ check "S5 verdict all skipped" 0 "$(verdict "{\"changes\":$(job success),\"core\
 check "verdict all success" 0 "$(verdict "{\"changes\":$(job success),\"core\":$(job success)}")"
 check "S6 verdict failure" 1 "$(verdict "{\"changes\":$(job success),\"core\":$(job failure)}")"
 check "S6 verdict cancelled" 1 "$(verdict "{\"changes\":$(job success),\"extension\":$(job cancelled)}")"
+check "S9 verdict with Windows jobs skipped" 0 "$(verdict "{\"changes\":$(job success),\"core\":$(job success),\"windows-core\":$(job skipped),\"windows-extension\":$(job skipped)}")"
+check "S9 verdict Windows failure" 1 "$(verdict "{\"changes\":$(job success),\"windows-core\":$(job failure)}")"
 check "verdict failed changes" 1 "$(verdict "{\"changes\":$(job failure),\"core\":$(job skipped)}")"
 
 echo "affected-test: $pass passed, $fail failed"

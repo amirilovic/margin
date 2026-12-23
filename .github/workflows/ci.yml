@@ -24,6 +24,7 @@ jobs:
       editor: ${{ steps.affected.outputs.editor }}
       extensions: ${{ steps.affected.outputs.extensions }}
       any: ${{ steps.affected.outputs.any }}
+      windows_extensions: ${{ steps.affected.outputs.windows_extensions }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -99,8 +100,23 @@ jobs:
           scripts/ci/trim-cache.sh "$CI_ROOT/target/ext-${{ matrix.name }}" 15
           scripts/ci/trim-cache.sh "$CI_ROOT/cargo-home" 10
 
+  # The Windows jobs run on a GitHub-hosted runner, on pull requests only (a push to main has
+  # already passed them). They are the only jobs that use hosted minutes. If one is refused,
+  # fails on billing or waits more than 30 minutes, stop and report; never enable paid usage.
+  windows-core:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.core == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-core
+      - run: scripts/ci/windows-core.sh
+
   ci:
-    needs: [changes, core, margin-editor, extension]
+    needs: [changes, core, margin-editor, extension, windows-core]
     if: always()
     runs-on: [self-hosted, macOS, ARM64, margin]
     steps:
