@@ -330,7 +330,7 @@ impl DiagramDialog {
             .line_height(px(16.))
             .text_color(t.text)
             .child(
-                button("dd-zoom-out", "−", "Zoom out (⌘−)")
+                button("dd-zoom-out", "−", crate::keys::hint("Zoom out (⌘−)"))
                     .text_size(px(15.))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.zoom_step(0.8, cx))),
             )
@@ -343,13 +343,13 @@ impl DiagramDialog {
                     .child(percent),
             )
             .child(
-                button("dd-zoom-in", "+", "Zoom in (⌘+)")
+                button("dd-zoom-in", "+", crate::keys::hint("Zoom in (⌘+)"))
                     .text_size(px(15.))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.zoom_step(1.25, cx))),
             )
             .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(t.border_strong))
             .child(
-                button("dd-fit", "Fit", "Fit the diagram (⌘0)")
+                button("dd-fit", "Fit", crate::keys::hint("Fit the diagram (⌘0)"))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.fit(cx))),
             )
     }

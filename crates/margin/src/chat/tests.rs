@@ -61,23 +61,36 @@ impl Fixture {
     /// A support folder with two fake agents, `fake` (the default) and
     /// `fake2`.
     fn new() -> Self {
+        Self::with_env(&[])
+    }
+
+    /// [`Fixture::new`] with the fake agents' `MARGIN_FAKE_AGENT_STEERING` set to `mode`.
+    fn with_steering(mode: &str) -> Self {
+        Self::with_env(&[("MARGIN_FAKE_AGENT_STEERING", mode)])
+    }
+
+    fn with_env(extra: &[(&str, &str)]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
         let (fake, _) = agent_bins();
         let state = dir.path().join("fake-state");
+        let mut env = serde_json::json!({ "MARGIN_FAKE_AGENT_STATE": state });
+        for (key, value) in extra {
+            env[*key] = (*value).into();
+        }
         let agents = serde_json::json!([
             {
                 "id": "fake",
                 "name": "Fake agent",
                 "command": fake,
-                "env": { "MARGIN_FAKE_AGENT_STATE": state },
+                "env": env,
             },
             {
                 "id": "fake2",
                 "name": "Second fake",
                 "command": fake,
-                "env": { "MARGIN_FAKE_AGENT_STATE": state },
+                "env": env,
             },
         ]);
         std::fs::write(
@@ -169,6 +182,10 @@ fn send(chat: &Entity<ChatPanel>, text: &str, cx: &mut VisualTestContext) {
     });
 }
 
+fn stop(chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| chat.update(cx, |chat, cx| chat.stop(window, cx)));
+}
+
 fn wait_idle(chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) {
     wait_for(cx, "the turn to end", |cx| {
         chat.read_with(cx, |chat, _| !chat.is_running())
@@ -202,6 +219,8 @@ fn edited_entry(chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> Option<
         })
     })
 }
+
+mod steering;
 
 const NOTES: &str = "# Notes\n\nBody text here.\n";
 
@@ -294,7 +313,7 @@ fn two_tabs_keep_their_own_chats_and_a_turn_runs_across_tab_switches(cx: &mut Te
     // Back on a.md, the turn is still running and its rows are there.
     cx.simulate_keystrokes("secondary-1");
     assert!(chat_a.read_with(cx, |chat, _| chat.is_running()));
-    chat_a.update(cx, |chat, cx| chat.stop(cx));
+    stop(&chat_a, cx);
     wait_idle(&chat_a, cx);
     assert_eq!(agent_text(&chat_a, cx), "Stopped.");
 
@@ -737,7 +756,7 @@ fn stop_while_the_agent_starts_sends_nothing(cx: &mut TestAppContext) {
     let chat = chat(&view, cx);
     send(&chat, "add a summary heading", cx);
     // No session yet, so there is nothing to cancel; Stop still holds.
-    chat.update(cx, |chat, cx| chat.stop(cx));
+    stop(&chat, cx);
     wait_idle(&chat, cx);
     assert_eq!(std::fs::read(&md).unwrap(), NOTES.as_bytes());
     assert_eq!(editor_text(&view, cx), NOTES);
@@ -965,7 +984,7 @@ fn working_dots_show_while_a_turn_runs_and_go_after(cx: &mut TestAppContext) {
         })
     });
     assert!(chat.read_with(cx, |chat, _| chat.working_dots_visible()));
-    chat.update(cx, |chat, cx| chat.stop(cx));
+    stop(&chat, cx);
     wait_idle(&chat, cx);
     assert!(!chat.read_with(cx, |chat, _| chat.working_dots_visible()));
 }
@@ -1214,9 +1233,9 @@ fn send_is_a_paper_plane_and_stop_is_a_square_that_stops(cx: &mut TestAppContext
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
     assert!(cx.debug_bounds("send-button").is_none());
-    let stop = cx.debug_bounds("stop-button").unwrap();
-    assert_eq!(stop.size, send_button.size, "same size as send");
-    assert_eq!(stop.origin, send_button.origin, "same spot as send");
+    let stop_bounds = cx.debug_bounds("stop-button").unwrap();
+    assert_eq!(stop_bounds.size, send_button.size, "same size as send");
+    assert_eq!(stop_bounds.origin, send_button.origin, "same spot as send");
     click(cx, "stop-button".into());
     wait_idle(&chat, cx);
 
@@ -1228,7 +1247,7 @@ fn send_is_a_paper_plane_and_stop_is_a_square_that_stops(cx: &mut TestAppContext
     cx.simulate_keystrokes("escape");
     assert!(!chat.read_with(cx, |chat, _| chat.picker_open()));
     assert!(chat.read_with(cx, |chat, _| chat.is_running()));
-    chat.update(cx, |chat, cx| chat.stop(cx));
+    stop(&chat, cx);
     wait_idle(&chat, cx);
 
     // Esc in the composer stops a turn too, and so does ⌘.

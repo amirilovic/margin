@@ -15,7 +15,7 @@ mod view;
 
 pub use tools::CallClass;
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,9 +29,12 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, RopeExt, TextareaState};
 use margin_agent::PromptContext;
-use margin_agent::chat_store::{Attachment, ChatStore, TranscriptItem, attachments_dir};
+use margin_agent::chat_store::{
+    Attachment, ChatStore, QueuedDraft, TranscriptItem, attachments_dir,
+};
+use margin_agent::client::SteerOutcome;
 use margin_agent::events::{ModelSelector, PlanItem, SessionEvent, ToolStatus};
-use margin_agent::file_chat::Canceller;
+use margin_agent::file_chat::{Canceller, Steerer};
 use margin_agent::history::{EntryKind, History, HistoryEntry};
 use margin_agent::policy::{Decision, canonical};
 use tokio::sync::mpsc as tokio_mpsc;
@@ -162,6 +165,27 @@ pub enum PermissionState {
     Cancelled,
 }
 
+/// A message sent while a turn runs, waiting in the queue above the composer. It keeps the
+/// attachments and the selection context it had when it was sent.
+#[derive(Debug, Clone)]
+pub struct QueuedMessage {
+    pub id: u64,
+    pub text: String,
+    pub context: Option<PromptContext>,
+    /// The chip label shown in the transcript, for example `Lines 3–5`.
+    pub context_label: Option<String>,
+    pub attachments: Vec<Attachment>,
+}
+
+impl QueuedMessage {
+    fn draft(&self) -> QueuedDraft {
+        QueuedDraft {
+            text: self.text.clone(),
+            attachments: self.attachments.clone(),
+        }
+    }
+}
+
 /// The person's selection, shown as a chip in the composer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SelectionChip {
@@ -203,6 +227,24 @@ pub struct ChatPanel {
     running: bool,
     connecting: bool,
     canceller: Option<Canceller>,
+    /// Sends queued messages into the running turn, once the session is open.
+    steerer: Option<Steerer>,
+    /// Messages sent during a turn, in order. The one being steered stays at the front until
+    /// the agent answers.
+    queue: VecDeque<QueuedMessage>,
+    next_message_id: u64,
+    /// The queued message a steer is in flight for.
+    steering_id: Option<u64>,
+    /// The agent refused or missed a steered message this turn, so the rest wait for the turn
+    /// to end.
+    steer_failed: bool,
+    /// The turn ended with an error: the queue waits for Resume.
+    paused: bool,
+    /// How many times Stop was pressed. A steer answer from before the last Stop is stale.
+    generation: u64,
+    /// Stop was pressed and the turn has not ended yet.
+    /// Margin's data folder, to keep the queue when the panel goes.
+    data: Option<margin_agent::DataDir>,
     commands: Option<tokio_mpsc::UnboundedSender<Command>>,
     policy: Option<Arc<AppPolicy>>,
     composer: Entity<TextareaState>,
@@ -317,6 +359,14 @@ impl ChatPanel {
             running: false,
             connecting: false,
             canceller: None,
+            steerer: None,
+            queue: VecDeque::new(),
+            next_message_id: 0,
+            steering_id: None,
+            steer_failed: false,
+            paused: false,
+            generation: 0,
+            data: None,
             commands: None,
             policy: None,
             composer,
@@ -443,7 +493,11 @@ impl ChatPanel {
     /// Point the chat at another file, after Save As, or set it up first.
     /// Loads the saved transcript and starts the chat's tokio side.
     pub fn set_path(&mut self, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        // Messages still waiting follow the tab to its new file, as text in the composer.
+        let carried: Vec<QueuedDraft> = self.queue.drain(..).map(|m| m.draft()).collect();
+        self.save_queue();
         self.detach();
+        self.restore_to_composer(carried, window, cx);
         self.path = path.clone();
         self.running = false;
         self.connecting = false;
@@ -471,6 +525,9 @@ impl ChatPanel {
             return;
         };
         let data = hub.data().clone();
+        // Messages that were queued when Margin last closed come back as a draft.
+        let saved_queue = ChatStore::new(&data).take_queue(&canonical(&path));
+        self.data = Some(data.clone());
         let settings = crate::settings::get(cx);
         let default_agent = hub.default_agent(&settings);
         let pool = hub.pool();
@@ -500,6 +557,7 @@ impl ChatPanel {
             self.items = items_from_transcript(&record.items, history.as_ref());
         }
         self.scroll.scroll_to_bottom();
+        self.restore_to_composer(saved_queue, window, cx);
 
         let (ops_tx, ops_rx) = unbounded::<BufferOp>();
         let (updates_tx, updates_rx) = unbounded::<Update>();
@@ -675,13 +733,14 @@ impl ChatPanel {
         }
     }
 
-    fn apply_update(&mut self, update: Update, _window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_update(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) {
         match update {
             Update::Connecting => self.connecting = true,
             Update::Opened {
                 agent,
                 models,
                 canceller,
+                steerer,
                 start,
                 images,
             } => {
@@ -696,7 +755,10 @@ impl ChatPanel {
                     return;
                 }
                 self.canceller = Some(canceller);
+                self.steerer = Some(steerer);
                 self.set_models(&agent, models, cx);
+                // The turn that opened the session may already have messages waiting.
+                self.steer_next(cx);
                 if let margin_agent::file_chat::SessionStart::LoadFailed { reason } = start {
                     self.items.push(ChatItem::Notice {
                         text: format!("Started a new session: {reason}"),
@@ -716,6 +778,7 @@ impl ChatPanel {
                 }
             }
             Update::TurnDone(result) => {
+                let failed = result.is_err();
                 // The turn may have created or moved files that code spans name.
                 self.link_cache.borrow_mut().clear();
                 self.running = false;
@@ -741,6 +804,10 @@ impl ChatPanel {
                         text: self.plain_error(&err, cx),
                     }),
                 }
+                self.steer_failed = false;
+                // A turn that ended with an error sends nothing more until the person resumes.
+                self.paused = failed;
+                self.send_next_queued(cx);
             }
             Update::Stopped => {
                 self.running = false;
@@ -749,7 +816,13 @@ impl ChatPanel {
                     text: "Stopped.".into(),
                 });
                 cx.emit(ChatPanelEvent::TurnEnded);
+                self.send_next_queued(cx);
             }
+            Update::Steered {
+                id,
+                outcome,
+                generation,
+            } => self.steer_answered(id, outcome, generation, window, cx),
             Update::Undone(result) | Update::Restored(result) => match result {
                 Ok(entry) => {
                     self.undo_turn = None;
@@ -796,12 +869,17 @@ impl ChatPanel {
                     policy.unregister(old, tx);
                     policy.register(&path, tx);
                 }
+                // The queue file follows the chat to its new file.
+                let drafts = std::mem::take(&mut self.queue);
+                self.save_queue();
+                self.queue = drafts;
                 self.file_name = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default()
                     .into();
                 self.path = Some(path.clone());
+                self.save_queue();
                 // "As opened" was the other file's content; there is no opened version of this one.
                 self.opened = None;
                 cx.emit(ChatPanelEvent::Moved(path));
@@ -921,6 +999,17 @@ impl ChatPanel {
                     cx.emit(ChatPanelEvent::FileSaved);
                 }
             }
+            // The message left the queue when the agent took it; the transcript shows it where
+            // the turn received it.
+            SessionEvent::UserSteered {
+                text,
+                context,
+                attachments,
+            } => self.items.push(ChatItem::User {
+                text,
+                context: context.filter(|l| !l.is_empty()),
+                attachments,
+            }),
             SessionEvent::PermissionDecided { .. }
             | SessionEvent::UserMessage { .. }
             | SessionEvent::Mode { .. }
@@ -993,6 +1082,7 @@ impl ChatPanel {
                 PermissionState::Denied
             };
         }
+        self.steer_next(cx);
         cx.notify();
     }
 
@@ -1012,6 +1102,7 @@ impl ChatPanel {
     /// Stops the chat's tokio side: cancels a running turn, so the agent
     /// writes nothing more, aborts the task, and stops permission routing.
     fn detach(&mut self) {
+        self.save_queue();
         if self.running
             && let Some(canceller) = &self.canceller
             && let Err(err) = canceller.cancel()
@@ -1029,6 +1120,11 @@ impl ChatPanel {
         }
         self.commands = None;
         self.canceller = None;
+        self.steerer = None;
+        self.queue.clear();
+        self.steering_id = None;
+        self.steer_failed = false;
+        self.paused = false;
         self.updates_tx = None;
         self.stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
     }
@@ -1261,12 +1357,14 @@ impl ChatPanel {
         !self.attachments.is_empty() || !self.composer.read(cx).value().trim().is_empty()
     }
 
+    /// Sends the composer's message. While a turn runs it goes into that turn when the agent
+    /// takes steering, and otherwise waits in the queue for the turn to end.
     pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_string();
-        if !self.has_message(cx) || self.running {
+        if !self.has_message(cx) {
             return;
         }
-        let Some(commands) = self.commands.clone() else {
+        if self.commands.is_none() {
             self.items.push(ChatItem::Error {
                 text: if self.path.is_none() {
                     "Save the file first. Its chat starts once it has a place on disk.".into()
@@ -1276,11 +1374,13 @@ impl ChatPanel {
             });
             cx.notify();
             return;
-        };
-        let Some(agent) = self.agent.clone().filter(|_| self.has_usable_agent(cx)) else {
+        }
+        if self.agent.is_none() || !self.has_usable_agent(cx) {
             // The set-up message under the transcript already says what to do.
             return;
-        };
+        }
+        // The selection and attachments of this moment stay with the message, however long
+        // it waits.
         let chip = self.selection_chip().cloned();
         let context = chip.as_ref().and_then(|chip| match self.editor.as_ref()? {
             PanelEditor::Text(editor) => {
@@ -1307,8 +1407,6 @@ impl ChatPanel {
             }
             PanelEditor::Preview(_) => None,
         });
-        // Kept in the composer until the prompt is on its way.
-        let attachments = self.attachments.clone();
         // An extension tab always tells the agent how to change the file, selection or not.
         let context = match (context, self.editor.as_ref()) {
             (None, Some(PanelEditor::Extension(view))) => Some(extension_context(
@@ -1318,21 +1416,56 @@ impl ChatPanel {
             )),
             (context, _) => context,
         };
-        self.items.push(ChatItem::User {
-            text: text.clone(),
-            context: context
+        self.next_message_id += 1;
+        let message = QueuedMessage {
+            id: self.next_message_id,
+            text,
+            context_label: context
                 .as_ref()
                 .map(|c| c.label.clone())
                 .filter(|l| !l.is_empty()),
-            attachments: attachments.clone(),
+            context,
+            attachments: self.attachments.clone(),
+        };
+        // A steer still in flight after the turn ended answers first, so this message waits
+        // behind it instead of starting a turn ahead of the queue.
+        if self.running || self.steering_id.is_some() {
+            self.queue.push_back(message);
+            self.save_queue();
+            self.steer_next(cx);
+        } else if !self.dispatch(&message, cx) {
+            // The composer keeps the message.
+            return;
+        }
+        self.attachments.clear();
+        self.composer
+            .update(cx, |composer, cx| composer.clean(window, cx));
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// Sends `message` as a prompt, starting a turn. Returns whether it went out.
+    fn dispatch(&mut self, message: &QueuedMessage, cx: &mut Context<Self>) -> bool {
+        let Some(commands) = self.commands.clone() else {
+            return false;
+        };
+        let Some(agent) = self.agent.clone().filter(|_| self.has_usable_agent(cx)) else {
+            return false;
+        };
+        self.items.push(ChatItem::User {
+            text: message.text.clone(),
+            context: message.context_label.clone(),
+            attachments: message.attachments.clone(),
         });
+        // A Stop pressed earlier does not apply to this message.
         self.stop_flag
             .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.steer_failed = false;
         if commands
             .send(Command::Prompt {
-                text,
-                context,
-                attachments,
+                text: message.text.clone(),
+                context: message.context.clone(),
+                attachments: message.attachments.clone(),
                 agent,
             })
             .is_err()
@@ -1342,16 +1475,215 @@ impl ChatPanel {
                     .into(),
             });
             cx.notify();
-            return;
+            return false;
         }
         self.running = true;
         self.undo_turn = None;
         self.redo_turn = None;
-        self.attachments.clear();
-        self.composer
-            .update(cx, |composer, cx| composer.clean(window, cx));
-        self.scroll.scroll_to_bottom();
+        true
+    }
+
+    /// Sends the next queued message as its own turn, when no turn runs, no steer is in flight
+    /// and the queue is not paused after an error.
+    fn send_next_queued(&mut self, cx: &mut Context<Self>) {
+        if self.running || self.paused || self.steering_id.is_some() {
+            return;
+        }
+        let Some(message) = self.queue.front().cloned() else {
+            return;
+        };
+        if self.dispatch(&message, cx) {
+            self.queue.pop_front();
+            self.save_queue();
+            self.scroll.scroll_to_bottom();
+        }
         cx.notify();
+    }
+
+    /// Sends the front queued message into the running turn, when the agent takes steering.
+    /// Waits while another steer is in flight, after the agent refused one this turn, and while
+    /// a permission request is open.
+    fn steer_next(&mut self, cx: &mut Context<Self>) {
+        let (true, Some(steerer), Some(updates)) =
+            (self.running, self.steerer.clone(), self.updates_tx.clone())
+        else {
+            return;
+        };
+        if !steerer.supported()
+            || self.steering_id.is_some()
+            || self.steer_failed
+            || self.permission_pending()
+        {
+            return;
+        }
+        let Some(message) = self.queue.front().cloned() else {
+            return;
+        };
+        let Some(hub) = AgentHub::global(cx) else {
+            return;
+        };
+        self.steering_id = Some(message.id);
+        let generation = self.generation;
+        hub.runtime().spawn(async move {
+            let outcome = steerer
+                .steer(
+                    &message.text,
+                    message.context.as_ref(),
+                    &message.attachments,
+                )
+                .await;
+            let _ = updates.unbounded_send(Update::Steered {
+                id: message.id,
+                outcome,
+                generation,
+            });
+        });
+        cx.notify();
+    }
+
+    /// The agent answered a steered message.
+    fn steer_answered(
+        &mut self,
+        id: u64,
+        outcome: SteerOutcome,
+        generation: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.steering_id == Some(id) {
+            self.steering_id = None;
+        }
+        let Some(pos) = self.queue.iter().position(|m| m.id == id) else {
+            return;
+        };
+        let delivered = outcome == SteerOutcome::Delivered;
+        if delivered {
+            // The transcript row came with the turn's events, where the agent took it.
+            self.queue.remove(pos);
+        } else if generation != self.generation {
+            // Stop came first: the message goes back to the composer with the others.
+            if let Some(message) = self.queue.remove(pos) {
+                self.restore_to_composer(vec![message.draft()], window, cx);
+            }
+        } else {
+            // It keeps its place at the front, and the rest wait behind it until the turn ends.
+            if let SteerOutcome::Failed(reason) = &outcome {
+                log::warn!("the agent refused a steered message: {reason}");
+            }
+            self.steer_failed = true;
+        }
+        self.save_queue();
+        if self.running {
+            self.steer_next(cx);
+        } else {
+            self.send_next_queued(cx);
+        }
+        cx.notify();
+    }
+
+    fn permission_pending(&self) -> bool {
+        self.items.iter().any(|item| {
+            matches!(
+                item,
+                ChatItem::Permission {
+                    state: PermissionState::Pending(_),
+                    ..
+                }
+            )
+        })
+    }
+
+    /// The messages waiting for the turn to end.
+    pub fn queued(&self) -> &VecDeque<QueuedMessage> {
+        &self.queue
+    }
+
+    /// Whether the queue waits for Resume after an error.
+    pub fn queue_paused(&self) -> bool {
+        self.paused && !self.queue.is_empty()
+    }
+
+    /// Whether queued messages show that they wait for a permission answer.
+    pub fn queue_waits_for_permission(&self) -> bool {
+        self.permission_pending() && self.steerer.as_ref().is_some_and(Steerer::supported)
+    }
+
+    /// Whether a steer is in flight for queued message `id`.
+    pub fn is_being_steered(&self, id: u64) -> bool {
+        self.steering_id == Some(id)
+    }
+
+    /// Takes a queued message back into the composer to change it.
+    pub fn edit_queued(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.steering_id == Some(id) {
+            return;
+        }
+        if let Some(pos) = self.queue.iter().position(|m| m.id == id)
+            && let Some(message) = self.queue.remove(pos)
+        {
+            self.save_queue();
+            self.restore_to_composer(vec![message.draft()], window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Drops a queued message.
+    pub fn remove_queued(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.steering_id == Some(id) {
+            return;
+        }
+        self.queue.retain(|m| m.id != id);
+        self.save_queue();
+        cx.notify();
+    }
+
+    /// After an error: sends the next queued message.
+    pub fn resume_queue(&mut self, cx: &mut Context<Self>) {
+        self.paused = false;
+        self.send_next_queued(cx);
+        cx.notify();
+    }
+
+    /// Puts messages back in the composer after the text already there, separated by a blank
+    /// line, and their attachments with the ones already attached.
+    fn restore_to_composer(
+        &mut self,
+        drafts: Vec<QueuedDraft>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if drafts.is_empty() {
+            return;
+        }
+        let existing = self.composer.read(cx).value().trim_end().to_string();
+        let mut parts = Vec::new();
+        if !existing.is_empty() {
+            parts.push(existing);
+        }
+        for draft in drafts {
+            if !draft.text.is_empty() {
+                parts.push(draft.text);
+            }
+            for attachment in draft.attachments {
+                if !self.attachments.iter().any(|a| a.path == attachment.path) {
+                    self.attachments.push(attachment);
+                }
+            }
+        }
+        let text = parts.join("\n\n");
+        self.composer
+            .update(cx, |composer, cx| composer.set_value(text, window, cx));
+    }
+
+    /// Writes the queue to its file, so a restart brings it back. An empty queue deletes it.
+    fn save_queue(&self) {
+        let (Some(data), Some(path)) = (&self.data, &self.path) else {
+            return;
+        };
+        let drafts: Vec<QueuedDraft> = self.queue.iter().map(QueuedMessage::draft).collect();
+        if let Err(err) = ChatStore::new(data).save_queue(&canonical(path), &drafts) {
+            log::warn!("cannot save the queued messages: {err:#}");
+        }
     }
 
     /// Adds a one-line notice to the transcript, for example after a save moved the file.
@@ -1361,12 +1693,21 @@ impl ChatPanel {
         cx.notify();
     }
 
-    /// Stops the running turn.
-    pub fn stop(&mut self, cx: &mut Context<Self>) {
+    /// Stops the running turn. Messages that were not delivered go back to the composer and
+    /// nothing more is sent.
+    pub fn stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // While the agent is still starting there is no session to cancel;
         // the tokio side checks this flag before it sends the prompt.
         self.stop_flag
             .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.generation += 1;
+        // A message whose steer is in flight may have been delivered; its answer decides.
+        let (in_flight, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.queue)
+            .into_iter()
+            .partition(|m| self.steering_id == Some(m.id));
+        self.queue = in_flight.into();
+        self.save_queue();
+        self.restore_to_composer(rest.iter().map(QueuedMessage::draft).collect(), window, cx);
         if let Some(canceller) = &self.canceller
             && let Err(err) = canceller.cancel()
         {

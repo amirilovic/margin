@@ -24,7 +24,19 @@
 //! - `board`: calls the board tool `mermaid_to_board` with three connected steps, then waits
 //!   2 s before it answers, so a capture can see the edit while the turn runs.
 //!
+//! - `explode`: fails the turn with an error after 700 ms.
+//!
 //! The open document's path comes from the prompt's resource link.
+//!
+//! `MARGIN_FAKE_AGENT_STEERING` decides what the agent does with `_session/steering`. Unset, it
+//! does not advertise steering. The other values advertise `_meta.steering.supported`:
+//!
+//! - `on`: a message sent during a turn is `injected`. The running turn adds it to its reply and
+//!   to `recall`, makes the default edit when it contains `edit`, and ends 300 ms after the last
+//!   steered message. While idle the answer is `promptRequired`. A `slow` turn streams a first
+//!   chunk of text, and a `permission` turn waits up to 3 s after the answer for a steered message.
+//! - `refuse`: every steered message is answered `failed`.
+//! - `late`: a steered message ends the running turn, and is then answered `promptRequired`.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -43,7 +55,7 @@ use agent_client_protocol::v1::schema::{
     TextContent, ToolCall, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
     WriteTextFileRequest,
 };
-use agent_client_protocol::{Agent, Client, Stdio};
+use agent_client_protocol::{Agent, Client, JsonRpcRequest, JsonRpcResponse, Stdio};
 use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
 use serde::{Deserialize, Serialize};
@@ -63,6 +75,105 @@ struct LiveSession {
     mcp: Vec<McpServer>,
     model: String,
     cancelled: Arc<std::sync::atomic::AtomicBool>,
+    steer: Arc<SteerState>,
+}
+
+/// What a running turn shares with the `_session/steering` handler.
+#[derive(Debug, Default)]
+struct SteerState {
+    /// Whether a turn is running, and the messages steered into it that it has not taken yet.
+    /// One lock for both, so a message is either taken by the turn or answered `promptRequired`.
+    inner: Mutex<SteerInner>,
+    /// Set by a `late` steer to end the running turn.
+    end_now: std::sync::atomic::AtomicBool,
+}
+
+#[derive(Debug, Default)]
+struct SteerInner {
+    running: bool,
+    inbox: Vec<Vec<ContentBlock>>,
+}
+
+/// `MARGIN_FAKE_AGENT_STEERING`: `on`, `refuse`, `late`, or unset.
+fn steering_mode() -> Option<String> {
+    std::env::var("MARGIN_FAKE_AGENT_STEERING")
+        .ok()
+        .filter(|v| !v.is_empty())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonRpcRequest)]
+#[request(method = "_session/steering", response = SteeringResponse)]
+#[serde(rename_all = "camelCase")]
+struct SteeringRequest {
+    session_id: String,
+    prompt: Vec<ContentBlock>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonRpcResponse)]
+struct SteeringResponse {
+    outcome: String,
+}
+
+/// What a message's blocks hold.
+#[derive(Default)]
+struct Parsed {
+    /// The first text block.
+    prompt: String,
+    texts: Vec<String>,
+    document: Option<PathBuf>,
+    /// Every attachment, such as `[image image/png, 12 bytes]`, without the document's link.
+    attached: Vec<String>,
+}
+
+fn parse_blocks(blocks: &[ContentBlock]) -> Parsed {
+    let mut parsed = Parsed::default();
+    for block in blocks {
+        match block {
+            ContentBlock::Image(image) => {
+                use base64::Engine as _;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(&image.data)
+                    .map_or(0, |b| b.len());
+                parsed
+                    .attached
+                    .push(format!("[image {}, {bytes} bytes]", image.mime_type));
+            }
+            ContentBlock::Resource(resource) => {
+                let uri = match &resource.resource {
+                    EmbeddedResourceResource::TextResourceContents(t) => t.uri.clone(),
+                    EmbeddedResourceResource::BlobResourceContents(b) => b.uri.clone(),
+                    _ => String::new(),
+                };
+                let name = uri.rsplit('/').next().unwrap_or_default().to_string();
+                parsed
+                    .attached
+                    .push(format!("[embedded {}]", decode(&name)));
+            }
+            ContentBlock::Text(t) => {
+                if parsed.texts.is_empty() {
+                    parsed.prompt.push_str(&t.text);
+                }
+                parsed.texts.push(t.text.clone());
+            }
+            ContentBlock::ResourceLink(link) => {
+                parsed.attached.push(format!("[link {}]", link.name));
+                parsed.document = link
+                    .uri
+                    .strip_prefix("file://")
+                    .map(|p| PathBuf::from(decode(p)));
+            }
+            _ => {}
+        }
+    }
+    // The last link is the open document, not an attachment.
+    if let Some(n) = parsed
+        .attached
+        .iter()
+        .rposition(|a| a.starts_with("[link "))
+    {
+        parsed.attached.remove(n);
+    }
+    parsed
 }
 
 #[derive(Default)]
@@ -122,6 +233,7 @@ async fn main() -> agent_client_protocol::Result<()> {
     let load_state = state.clone();
     let prompt_state = state.clone();
     let cancel_state = state.clone();
+    let steer_state = state.clone();
     let config_state = state;
 
     Agent
@@ -129,8 +241,14 @@ async fn main() -> agent_client_protocol::Result<()> {
         .name("margin-fake-agent")
         .on_receive_request(
             async move |req: InitializeRequest, responder, _cx| {
+                let mut response = InitializeResponse::new(req.protocol_version);
+                if steering_mode().is_some()
+                    && let Value::Object(meta) = json!({ "steering": { "supported": true } })
+                {
+                    response = response.meta(meta);
+                }
                 responder.respond(
-                    InitializeResponse::new(req.protocol_version).agent_capabilities(
+                    response.agent_capabilities(
                         AgentCapabilities::new()
                             .load_session(true)
                             .prompt_capabilities(
@@ -156,6 +274,7 @@ async fn main() -> agent_client_protocol::Result<()> {
                     mcp: req.mcp_servers.clone(),
                     model: MODELS[0].0.to_string(),
                     cancelled: Default::default(),
+                    steer: Default::default(),
                 };
                 save(&id, &live.saved);
                 lock(&new_state.sessions).insert(id.clone(), live);
@@ -198,6 +317,7 @@ async fn main() -> agent_client_protocol::Result<()> {
                         mcp: req.mcp_servers.clone(),
                         model: MODELS[0].0.to_string(),
                         cancelled: Default::default(),
+                        steer: Default::default(),
                     },
                 );
                 responder
@@ -239,6 +359,29 @@ async fn main() -> agent_client_protocol::Result<()> {
             agent_client_protocol::on_receive_notification!(),
         )
         .on_receive_request(
+            async move |req: SteeringRequest, responder, cx| {
+                let Some(mode) = steering_mode() else {
+                    return responder
+                        .respond_with_error(agent_client_protocol::Error::method_not_found());
+                };
+                let Some(steer) = lock(&steer_state.sessions)
+                    .get(&req.session_id)
+                    .map(|live| live.steer.clone())
+                else {
+                    return responder.respond_with_error(
+                        agent_client_protocol::Error::invalid_params().data("unknown session"),
+                    );
+                };
+                cx.spawn(async move {
+                    let outcome = steer_outcome(&mode, &steer, req.prompt).await;
+                    responder.respond(SteeringResponse {
+                        outcome: outcome.into(),
+                    })
+                })
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
             async move |req: PromptRequest, responder, cx| {
                 let state = prompt_state.clone();
                 let task_cx = cx.clone();
@@ -255,6 +398,109 @@ async fn main() -> agent_client_protocol::Result<()> {
         )
         .connect_to(Stdio::new())
         .await
+}
+
+async fn steer_outcome(mode: &str, steer: &SteerState, prompt: Vec<ContentBlock>) -> &'static str {
+    match mode {
+        "refuse" => "failed",
+        "late" => {
+            let running = lock(&steer.inner).running;
+            if !running {
+                return "promptRequired";
+            }
+            steer
+                .end_now
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            // Answer after the turn ended, so the client sees the turn end first.
+            for _ in 0..200 {
+                if !lock(&steer.inner).running {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            "promptRequired"
+        }
+        _ => {
+            let mut inner = lock(&steer.inner);
+            if inner.running {
+                inner.inbox.push(prompt);
+                "injected"
+            } else {
+                "promptRequired"
+            }
+        }
+    }
+}
+
+/// Takes the messages steered into the turn so far.
+fn take_steered(steer: &SteerState) -> Vec<Vec<ContentBlock>> {
+    std::mem::take(&mut lock(&steer.inner).inbox)
+}
+
+/// The same as [`take_steered`], and when there is nothing, marks the turn as over in the same
+/// step, so a message either reaches this turn or is answered `promptRequired`.
+fn take_steered_or_finish(steer: &SteerState) -> Vec<Vec<ContentBlock>> {
+    let mut inner = lock(&steer.inner);
+    let taken = std::mem::take(&mut inner.inbox);
+    if taken.is_empty() {
+        inner.running = false;
+    }
+    taken
+}
+
+/// Waits for steered messages for up to `patience`, and again for 300 ms after each one, then
+/// handles them. Returns what they add to the reply.
+async fn wait_for_steered(
+    cx: &ConnectionTo<Client>,
+    session: &SessionId,
+    live: &LiveSession,
+    patience: Duration,
+    recalled: &mut Vec<String>,
+) -> anyhow::Result<String> {
+    let mut added = String::new();
+    let mut deadline = std::time::Instant::now() + patience;
+    while std::time::Instant::now() < deadline {
+        let cancelled = live.cancelled.load(std::sync::atomic::Ordering::SeqCst);
+        let ended = live.steer.end_now.load(std::sync::atomic::Ordering::SeqCst);
+        if cancelled || ended {
+            break;
+        }
+        let taken = take_steered(&live.steer);
+        if !taken.is_empty() {
+            added.push_str(&handle_steered(cx, session, live, taken, recalled).await?);
+            deadline = std::time::Instant::now() + Duration::from_millis(300);
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Ok(added)
+}
+
+/// What the turn does with messages steered into it.
+async fn handle_steered(
+    cx: &ConnectionTo<Client>,
+    session: &SessionId,
+    live: &LiveSession,
+    messages: Vec<Vec<ContentBlock>>,
+    recalled: &mut Vec<String>,
+) -> anyhow::Result<String> {
+    let mut added = String::new();
+    for blocks in messages {
+        let parsed = parse_blocks(&blocks);
+        let lower = parsed.prompt.to_lowercase();
+        recalled.push(parsed.prompt.clone());
+        if lower.contains("edit") {
+            default_edit(cx, session, live).await?;
+            added.push_str(" Edited.");
+        } else if lower.contains("echo") {
+            added.push_str(&format!(" You sent: {}", parsed.texts.join(" | ")));
+            if !parsed.attached.is_empty() {
+                added.push_str(&format!(" Attachments: {}", parsed.attached.join(" ")));
+            }
+        } else {
+            added.push_str(&format!(" Steered: {}", parsed.prompt));
+        }
+    }
+    Ok(added)
 }
 
 fn save(id: &str, saved: &SavedSession) {
@@ -276,49 +522,23 @@ async fn run_turn(
         .ok_or_else(|| anyhow::anyhow!("unknown session {id}"))?;
     live.cancelled
         .store(false, std::sync::atomic::Ordering::SeqCst);
-    let mut prompt = String::new();
-    let mut texts: Vec<String> = Vec::new();
-    let mut document: Option<PathBuf> = None;
-    // Every attachment, with the document's own link last; that one is dropped below.
-    let mut attached: Vec<String> = Vec::new();
-    for block in &req.prompt {
-        match block {
-            ContentBlock::Image(image) => {
-                use base64::Engine as _;
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(&image.data)
-                    .map_or(0, |b| b.len());
-                attached.push(format!("[image {}, {bytes} bytes]", image.mime_type));
-            }
-            ContentBlock::Resource(resource) => {
-                let uri = match &resource.resource {
-                    EmbeddedResourceResource::TextResourceContents(t) => t.uri.clone(),
-                    EmbeddedResourceResource::BlobResourceContents(b) => b.uri.clone(),
-                    _ => String::new(),
-                };
-                let name = uri.rsplit('/').next().unwrap_or_default().to_string();
-                attached.push(format!("[embedded {}]", decode(&name)));
-            }
-            ContentBlock::Text(t) => {
-                if texts.is_empty() {
-                    prompt.push_str(&t.text);
-                }
-                texts.push(t.text.clone());
-            }
-            ContentBlock::ResourceLink(link) => {
-                attached.push(format!("[link {}]", link.name));
-                document = link
-                    .uri
-                    .strip_prefix("file://")
-                    .map(|p| PathBuf::from(decode(p)));
-            }
-            _ => {}
-        }
+    let Parsed {
+        prompt,
+        texts,
+        document,
+        attached,
+    } = parse_blocks(&req.prompt);
+    {
+        let mut inner = lock(&live.steer.inner);
+        inner.running = true;
+        inner.inbox.clear();
     }
-    // The last link is the open document, not an attachment.
-    if let Some(n) = attached.iter().rposition(|a| a.starts_with("[link ")) {
-        attached.remove(n);
-    }
+    live.steer
+        .end_now
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let steering = steering_mode().is_some();
+    // Messages steered into this turn, for `recall`.
+    let mut recalled: Vec<String> = Vec::new();
     let lower = prompt.to_lowercase();
     let session = &req.session_id;
     say(
@@ -348,18 +568,49 @@ async fn run_turn(
         )
     } else if lower.contains("model") {
         format!("I am running as {}.", live.model)
+    } else if lower.contains("explode") {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        anyhow::bail!("the fake agent failed on purpose");
     } else if lower.contains("slow") {
-        for _ in 0..100 {
+        if steering {
+            say(
+                cx,
+                session,
+                SessionUpdate::AgentMessageChunk(text_chunk("Working on it. ")),
+            );
+        }
+        let mut steered = String::new();
+        let give_up = std::time::Instant::now() + Duration::from_secs(10);
+        'wait: while std::time::Instant::now() < give_up {
             if live.cancelled.load(std::sync::atomic::Ordering::SeqCst) {
                 stop = StopReason::Cancelled;
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            if live.steer.end_now.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            let taken = take_steered(&live.steer);
+            if !taken.is_empty() {
+                steered.push_str(&handle_steered(cx, session, &live, taken, &mut recalled).await?);
+                // Let the other messages sent right after it join, then end.
+                steered.push_str(
+                    &wait_for_steered(
+                        cx,
+                        session,
+                        &live,
+                        Duration::from_millis(300),
+                        &mut recalled,
+                    )
+                    .await?,
+                );
+                break 'wait;
+            }
+            tokio::time::sleep(Duration::from_millis(if steering { 20 } else { 100 })).await;
         }
         if stop == StopReason::Cancelled {
             "Stopped.".into()
         } else {
-            "Done waiting.".into()
+            format!("Done waiting.{steered}")
         }
     } else if lower.contains("permission") {
         let outcome = cx
@@ -378,10 +629,18 @@ async fn run_turn(
             ))
             .block_task()
             .await?;
-        match outcome.outcome {
+        let mut reply = match outcome.outcome {
             RequestPermissionOutcome::Selected(s) => format!("Permission answer: {}.", s.option_id),
             _ => "Permission answer: cancelled.".into(),
+        };
+        // Stay in the turn a moment, so a message waiting for the answer can still join it.
+        if steering {
+            reply.push_str(
+                &wait_for_steered(cx, session, &live, Duration::from_secs(3), &mut recalled)
+                    .await?,
+            );
         }
+        reply
     } else if lower.contains("fs-write") {
         let mut path = document.ok_or_else(|| anyhow::anyhow!("no document in the prompt"))?;
         // `alias`: write through /var instead of /private/var, the same file.
@@ -585,49 +844,19 @@ async fn run_turn(
             first_line.lines().next().unwrap_or("")
         )
     } else {
-        say(
-            cx,
-            session,
-            SessionUpdate::Plan(Plan::new(vec![
-                PlanEntry::new(
-                    "Read the document",
-                    PlanEntryPriority::High,
-                    PlanEntryStatus::Completed,
-                ),
-                PlanEntry::new(
-                    "Add a summary heading",
-                    PlanEntryPriority::High,
-                    PlanEntryStatus::InProgress,
-                ),
-            ])),
-        );
-        tool_call(
-            cx,
-            session,
-            "mcp-1",
-            "mcp__margin__insert_text",
-            ToolKind::Edit,
-        );
-        with_mcp(&live.mcp, async |client| {
-            client
-                .call_tool(CallToolRequestParams::new("read_document"))
-                .await?;
-            let mut args = serde_json::Map::new();
-            args.insert("line".into(), json!(2));
-            args.insert("text".into(), json!("\n## Summary\n\nA short summary.\n\n"));
-            let result = client
-                .call_tool(CallToolRequestParams::new("insert_text").with_arguments(args))
-                .await?;
-            if result.is_error == Some(true) {
-                anyhow::bail!("insert_text failed: {}", result_text(&result.content));
-            }
-            Ok(())
-        })
-        .await?;
-        tool_done(cx, session, "mcp-1");
+        default_edit(cx, session, &live).await?;
         "Added a summary heading.".into()
     };
 
+    // A message that arrived while the last step ran still joins the turn.
+    let mut reply = reply;
+    loop {
+        let taken = take_steered_or_finish(&live.steer);
+        if taken.is_empty() {
+            break;
+        }
+        reply.push_str(&handle_steered(cx, session, &live, taken, &mut recalled).await?);
+    }
     for word in reply.split_inclusive(' ') {
         say(
             cx,
@@ -637,11 +866,63 @@ async fn run_turn(
     }
     let mut saved = live.saved.clone();
     saved.turns.push((prompt, reply));
+    for text in recalled {
+        saved.turns.push((text, String::new()));
+    }
     save(&id, &saved);
     if let Some(l) = lock(&state.sessions).get_mut(&id) {
         l.saved = saved;
     }
     Ok(stop)
+}
+
+/// The default turn: a plan, then a `## Summary` heading through Margin's MCP tools.
+async fn default_edit(
+    cx: &ConnectionTo<Client>,
+    session: &SessionId,
+    live: &LiveSession,
+) -> anyhow::Result<()> {
+    say(
+        cx,
+        session,
+        SessionUpdate::Plan(Plan::new(vec![
+            PlanEntry::new(
+                "Read the document",
+                PlanEntryPriority::High,
+                PlanEntryStatus::Completed,
+            ),
+            PlanEntry::new(
+                "Add a summary heading",
+                PlanEntryPriority::High,
+                PlanEntryStatus::InProgress,
+            ),
+        ])),
+    );
+    tool_call(
+        cx,
+        session,
+        "mcp-1",
+        "mcp__margin__insert_text",
+        ToolKind::Edit,
+    );
+    with_mcp(&live.mcp, async |client| {
+        client
+            .call_tool(CallToolRequestParams::new("read_document"))
+            .await?;
+        let mut args = serde_json::Map::new();
+        args.insert("line".into(), json!(2));
+        args.insert("text".into(), json!("\n## Summary\n\nA short summary.\n\n"));
+        let result = client
+            .call_tool(CallToolRequestParams::new("insert_text").with_arguments(args))
+            .await?;
+        if result.is_error == Some(true) {
+            anyhow::bail!("insert_text failed: {}", result_text(&result.content));
+        }
+        Ok(())
+    })
+    .await?;
+    tool_done(cx, session, "mcp-1");
+    Ok(())
 }
 
 fn tool_call(

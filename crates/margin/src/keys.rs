@@ -39,3 +39,22 @@ pub fn binding<A: Action>(
 pub fn keystroke(cx: &App, keystrokes: &str) -> gpui::Keystroke {
     gpui::Keystroke::parse_with_os(keystrokes, cx.platform_info().os).unwrap_or_default()
 }
+
+/// A shortcut label as the system writes it. The labels in the interface are Mac glyphs
+/// (`⌘N`); on Windows the same shortcut is Ctrl+N. A label with no entry is shown as it is.
+pub fn hint(label: &'static str) -> &'static str {
+    if !cfg!(windows) {
+        return label;
+    }
+    match label {
+        "⌘N" => "Ctrl+N",
+        "⌘O" => "Ctrl+O",
+        "⌘," => "Ctrl+,",
+        "⌘Y" => "Ctrl+Y",
+        "⌘Z" => "Ctrl+Z",
+        "Zoom out (⌘−)" => "Zoom out (Ctrl+−)",
+        "Zoom in (⌘+)" => "Zoom in (Ctrl++)",
+        "Fit the diagram (⌘0)" => "Fit the diagram (Ctrl+0)",
+        other => other,
+    }
+}

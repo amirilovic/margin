@@ -68,6 +68,7 @@ A 4 px grid: 2, 4, 6, 8, 12, 16, 24, 32.
 |---|---|
 | Title bar and tab height | 38 |
 | Row height (lists, sheet rows) | 26 |
+| Start screen recent file rows | 51 (two lines, including the 1 px divider). Key hints inside a button have no outline. |
 | Control height | 26, small 22 |
 | Chat margin width | 400 (resizable, 320 to 560) |
 | Radius | 4 chips and cells, 6 controls, 8 cards and popovers, 12 dialogs |
@@ -81,7 +82,10 @@ A 4 px grid: 2, 4, 6, 8, 12, 16, 24, 32.
 - The composer shows one context chip: the person's current selection, in the `context` colour with the selection's label from the editor protocol (`Budget!F5:F14`, `Lines 14–18`, `Path · moon`). There is no chip for the file: the chat always refers to the file open in the tab.
 - The person's messages are right-aligned bubbles in `accent` with white text, radius 8 except the lower-right corner, which is square. A context chip inside a bubble is drawn in white so it stays visible on the accent.
 - Links in the agent's replies open by kind. A file opens in a tab, a folder opens in Finder, and any other URL opens with the system. Relative paths resolve against the file's folder, which is the agent's working directory, and a `:line` or `#L12` suffix is dropped. A code span that names an existing file or folder, such as `src/main.rs:12`, is drawn as a link too.
+- A message sent while the agent works goes into the running turn when the agent supports steering, and shows in the transcript where the agent received it. Otherwise it waits as a row above the composer (`fill` on `bg-panel`, radius 6, 12.5 px, with Edit and Remove) and runs as its own turn when the turn ends. Stop always shows during a turn, and Send sits before it when the composer has something to send.
+- Stop puts undelivered queue rows back in the composer. After an error the queue shows "Paused after the error." in `text-3` with Resume, and rows wait with "Sent after you answer" while a permission request is open.
 - A finished edit appears in the chat as one card: what was edited, its size, where it was saved, and History and Undo (⌘Z) buttons.
 - Margin draws nothing on top of the editor. The selection the chat refers to shows only as the chip in the composer; the editor keeps its own selection look.
 - Key hints are `mono` 11 px in `text-3` with a 1 px `border-strong` outline and a radius of 4.
 - Buttons: primary is `accent` fill with white text, secondary is `fill` with `text`, both 26 px high with 10 px side padding.
+- The start screen (`17-start-screen.png`) is a 720 px column, centred with a 32 px side margin, shown when no tab is open. The header has the logo, "Open a file" with one line under it, and the New file and Open file buttons. Below it come the filter, the type chips with a count each (All first), and a bordered `border` card of 51 px two-line rows (badge, name, folder, and the opened time on the right) with the first row highlighted in `selection`. The footer is 44 px with a line on top, the drop hint on the left and "Settings ⌘," on the right. With no recent files the card is a dashed 320 px drop area with four badges, a title and two lines of help, and the footer shows only Settings.

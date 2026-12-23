@@ -659,7 +659,12 @@ impl MarginWindow {
             .hover(move |s| s.bg(fill))
             .child(badge("↗", t.text_2, t))
             .child(div().flex_1().child("Open file…"))
-            .child(div().text_size(px(12.)).text_color(t.text_3).child("⌘O"))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(t.text_3)
+                    .child(crate::keys::hint("⌘O")),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {

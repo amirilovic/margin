@@ -108,6 +108,16 @@ pub enum ChangeVia {
 pub enum SessionEvent {
     /// A chunk of the person's message, as the agent echoes or replays it.
     UserMessage { text: String },
+    /// A message the person sent while the turn ran, and the running turn took. Margin adds it
+    /// itself, since agents do not echo a steered message.
+    UserSteered {
+        text: String,
+        /// The label of the context that went with it, for example `Lines 14–18`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<crate::chat_store::Attachment>,
+    },
     /// A chunk of the agent's reply.
     AgentMessage { text: String },
     /// A chunk of the agent's reasoning.
