@@ -14,10 +14,14 @@
 #   PUBLISH_HTTP        replaces curl (used by the tests). Called as
 #                       `$PUBLISH_HTTP <method> <url> <out> <body-file|-> <content-type|-> <accept|->`,
 #                       it writes the response body to <out> and prints the HTTP status.
+#   PUBLISH_RETRY_SLEEP seconds between the tries of the index rename (default 2; used by the tests).
 #
-# Rules are in scripts/ci/README.md. Everything is decided before anything is built or uploaded,
-# so a failed check writes nothing. New archives go up first and index.json last. An archive that
-# is already published is never replaced or deleted.
+# Rules are in scripts/ci/README.md. Every version check is decided before anything is built or
+# uploaded, so a failed check writes nothing. Each extension is then published on its own: build
+# it, upload its archives, and replace index.json with one that lists it. A cut run keeps what it
+# published, and the next run continues with the rest. An extension that fails to build is named,
+# the others still go out, and the run exits 1. An archive that is already published is never
+# replaced or deleted, and index.json never names an archive that is not uploaded.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
@@ -99,13 +103,29 @@ elif [ "$HTTP_STATUS" != 404 ]; then
   die "reading the release failed (HTTP $HTTP_STATUS)"
 fi
 
+# The published index is index.json. A run cut between deleting it and renaming index.json.new
+# leaves only index.json.new, and if that upload finished (state uploaded) it is the published
+# index and gets renamed first. Any other index.json.new is a leftover and gets deleted.
 index=$WORK/index.json
 echo '{"catalogVersion":1,"extensions":[]}' > "$index"
-old_index_id=""
+cur_index_id=""
+repair_id=""
+stale_new_id=""
 if [ $release_exists = 1 ]; then
-  old_index_id=$(jq -r '[.assets[] | select(.name == "index.json") | .id][0] // empty' "$release")
-  if [ -n "$old_index_id" ]; then
-    call "downloading index.json" GET "$API/releases/assets/$old_index_id" "$index" - - application/octet-stream
+  cur_index_id=$(jq -r '[.assets[] | select(.name == "index.json") | .id][0] // empty' "$release")
+  new_id=$(jq -r '[.assets[] | select(.name == "index.json.new") | .id][0] // empty' "$release")
+  new_state=$(jq -r '[.assets[] | select(.name == "index.json.new") | .state][0] // empty' "$release")
+  from=$cur_index_id
+  if [ -n "$cur_index_id" ]; then
+    stale_new_id=$new_id
+  elif [ -n "$new_id" ] && [ "$new_state" = uploaded ]; then
+    repair_id=$new_id
+    from=$new_id
+  else
+    stale_new_id=$new_id
+  fi
+  if [ -n "$from" ]; then
+    call "downloading the published index" GET "$API/releases/assets/$from" "$index" - - application/octet-stream
     jq -e '.extensions | type == "array"' "$index" >/dev/null || die "the published index.json is not a catalog"
   fi
 fi
@@ -145,6 +165,30 @@ while IFS= read -r path; do
   esac
 done < <(git ls-tree -r --name-only HEAD -- extensions | grep -E '^extensions/[^/]+/margin-extension\.json$' | LC_ALL=C sort)
 
+# --- Writes. Only rename_index and swap_index touch index.json.
+RETRY_SLEEP=${PUBLISH_RETRY_SLEEP:-2}
+rename_body=$WORK/rename.json
+echo '{"name":"index.json"}' > "$rename_body"
+rename_out=$WORK/rename.out
+
+# rename_index <asset id>: renames the asset to index.json, up to 3 tries.
+rename_index() {
+  local try=1
+  while ! http PATCH "$API/releases/assets/$1" "$rename_out" "$rename_body" application/json; do
+    [ $try -lt 3 ] || die "renaming index.json.new failed (HTTP $HTTP_STATUS)"
+    try=$((try + 1))
+    sleep "$RETRY_SLEEP"
+  done
+}
+
+# A cut between delete and rename leaves no index.json. Put it back before anything else, also when a check failed.
+if [ -n "$repair_id" ] && [ $dry = 0 ]; then
+  rename_index "$repair_id"
+  echo "restored index.json from index.json.new"
+  cur_index_id=$repair_id
+  repair_id=""
+fi
+
 if [ ${#failures[@]} -gt 0 ]; then
   for f in "${failures[@]}"; do echo "publish-extensions: $f" >&2; done
   exit 1
@@ -165,7 +209,7 @@ if [ $dry = 1 ]; then
   exit 0
 fi
 
-# --- Create the release.
+# --- Create the release, and clear what an earlier cut run left.
 if [ $release_exists = 0 ]; then
   body=$(tmp)
   jq -n --arg sha "$SHA" --arg notes "$NOTES" \
@@ -174,35 +218,67 @@ if [ $release_exists = 0 ]; then
 fi
 release_id=$(jq -r .id "$release")
 [ -n "$release_id" ] && [ "$release_id" != null ] || die "the release has no id"
+if [ -n "$stale_new_id" ]; then
+  call "deleting the stale index.json.new" DELETE "$API/releases/assets/$stale_new_id" "$(tmp)"
+fi
 
-# --- Package into a folder that starts with the published index.json.
-catalog=$WORK/catalog
-mkdir -p "$catalog"
-cp "$index" "$catalog/index.json"
+# swap_index <index file>: upload it as index.json.new, delete the current index.json, rename.
+# Nothing runs between the delete and the rename, so index.json is missing for two requests.
+swap_index() {
+  local reply new_id
+  jq -e . "$1" >/dev/null || die "the new index.json is not valid"
+  reply=$(tmp)
+  call "uploading index.json.new" POST "$UPLOADS/releases/$release_id/assets?name=index.json.new" "$reply" "$1" application/json
+  new_id=$(jq -r .id "$reply")
+  if [ -n "$cur_index_id" ]; then
+    call "deleting the old index.json" DELETE "$API/releases/assets/$cur_index_id" "$rename_out"
+  fi
+  rename_index "$new_id"
+  cur_index_id=$new_id
+}
+
+# --- Publish each extension: build, upload its archives, swap in an index that lists it.
+running=$WORK/running.json
+cp "$index" "$running"
+published_names=()
+failed_names=()
 for name in "${to_publish[@]}"; do
-  (
+  catalog=$WORK/catalog-$name
+  mkdir -p "$catalog"
+  echo '{"catalogVersion":1,"extensions":[]}' > "$catalog/index.json"
+  id=$(git show "HEAD:extensions/$name/margin-extension.json" | jq -r .id)
+  if ! (
     # shellcheck disable=SC1091
-    . scripts/ci/env.sh "ext-$name"
+    . scripts/ci/env.sh "ext-$name" || exit 1
     export CATALOG_DIR=$catalog
     # shellcheck disable=SC2086
     $BUILDSLOT "$PACKAGE" "$name"
-  )
-done
-
-# --- Upload the new archives, then fix up each entry.
-for name in "${to_publish[@]}"; do
-  id=$(git show "HEAD:extensions/$name/margin-extension.json" | jq -r .id)
+  ); then
+    echo "publish-extensions: $name failed to build" >&2
+    failed_names+=("$name")
+    continue
+  fi
+  entry=$(jq -c --arg id "$id" '[.extensions[] | select(.id == $id)][0] // empty' "$catalog/index.json")
+  if [ -z "$entry" ]; then
+    echo "publish-extensions: $name failed to build" >&2
+    failed_names+=("$name")
+    continue
+  fi
   source=$(fingerprint "$name")
-  entry=$(jq -c --arg id "$id" '[.extensions[] | select(.id == $id)][0]' "$catalog/index.json")
   while IFS= read -r platform; do
     archive=$(jq -r --arg p "$platform" '.platforms[$p].url' <<< "$entry")
-    existing=$(jq -r --arg n "$archive" '[.assets[] | select(.name == $n) | .id][0] // empty' "$release")
+    existing=$(jq -r --arg n "$archive" '[.assets[] | select(.name == $n and .state == "uploaded") | .id][0] // empty' "$release")
     if [ -n "$existing" ]; then
-      # An earlier run uploaded it and failed before index.json. Keep that file, never replace it.
+      # An earlier run uploaded it and was cut before its index. Keep that file, never replace it.
       echo "$archive is already uploaded; using it"
       file=$(tmp)
       call "downloading $archive" GET "$API/releases/assets/$existing" "$file" - - application/octet-stream
     else
+      # An upload that was cut off is not an archive. Remove it so the name is free.
+      unfinished=$(jq -r --arg n "$archive" '[.assets[] | select(.name == $n and .state != "uploaded") | .id][0] // empty' "$release")
+      if [ -n "$unfinished" ]; then
+        call "deleting the unfinished $archive" DELETE "$API/releases/assets/$unfinished" "$(tmp)"
+      fi
       file=$catalog/$archive
       [ -f "$file" ] || die "$archive was not built"
       reply=$(tmp)
@@ -216,24 +292,16 @@ for name in "${to_publish[@]}"; do
   done < <(jq -r '.platforms | keys[]' <<< "$entry")
   entry=$(jq -c --arg s "$source" '.source = $s' <<< "$entry")
   jq --argjson e "$entry" '.extensions = ([.extensions[] | select(.id != $e.id)] + [$e] | sort_by(.id))' \
-    "$catalog/index.json" > "$catalog/index.json.tmp"
-  mv "$catalog/index.json.tmp" "$catalog/index.json"
+    "$running" > "$running.tmp"
+  mv "$running.tmp" "$running"
+  swap_index "$running"
+  published_names+=("$name")
 done
 
-# --- index.json last: upload as index.json.new, delete the old one, rename.
-jq -e . "$catalog/index.json" >/dev/null || die "the new index.json is not valid"
-# A leftover from an earlier failed run would answer 422.
-stale=$(jq -r '[.assets[] | select(.name == "index.json.new") | .id][0] // empty' "$release")
-if [ -n "$stale" ]; then
-  call "deleting the stale index.json.new" DELETE "$API/releases/assets/$stale" "$(tmp)"
+if [ ${#published_names[@]} -gt 0 ]; then
+  echo "published: ${published_names[*]}"
 fi
-reply=$(tmp)
-call "uploading index.json.new" POST "$UPLOADS/releases/$release_id/assets?name=index.json.new" "$reply" "$catalog/index.json" application/json
-new_id=$(jq -r .id "$reply")
-if [ -n "$old_index_id" ]; then
-  call "deleting the old index.json" DELETE "$API/releases/assets/$old_index_id" "$(tmp)"
+if [ ${#failed_names[@]} -gt 0 ]; then
+  echo "publish-extensions: failed to build: ${failed_names[*]}" >&2
+  exit 1
 fi
-body=$(tmp)
-echo '{"name":"index.json"}' > "$body"
-call "renaming index.json.new" PATCH "$API/releases/assets/$new_id" "$(tmp)" "$body" application/json
-echo "published: ${to_publish[*]}"
