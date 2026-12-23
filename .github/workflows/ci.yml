@@ -114,9 +114,42 @@ jobs:
         with:
           key: windows-core
       - run: scripts/ci/windows-core.sh
+      # The binaries for the Windows checks on the Windows VM (scripts/windows). The
+      # capture build is the same job's build, so this uses no extra runner time.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: margin-windows-x64
+          path: |
+            target/debug/margin.exe
+            target/debug/margin.pdb
+          if-no-files-found: error
+          retention-days: 14
+
+  windows-extension:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.windows_extensions != '[]'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        name: ${{ fromJSON(needs.changes.outputs.windows_extensions) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: extensions/${{ matrix.name }}
+          key: windows-extension-${{ matrix.name }}
+      - run: scripts/ci/windows-extension.sh "${{ matrix.name }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: extension-${{ matrix.name }}-windows-x64
+          path: dist/catalog/${{ matrix.name }}-*-windows-x64.tar.gz
+          if-no-files-found: error
+          retention-days: 14
 
   ci:
-    needs: [changes, core, margin-editor, extension, windows-core]
+    needs: [changes, core, margin-editor, extension, windows-core, windows-extension]
     if: always()
     runs-on: [self-hosted, macOS, ARM64, margin]
     steps:

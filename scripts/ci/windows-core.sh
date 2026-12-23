@@ -13,4 +13,5 @@ SKIP=(--exclude component-spike --exclude surface --exclude webview-spike)
 
 cargo clippy --locked --workspace "${SKIP[@]}" --all-targets -- -D warnings
 cargo test --locked --workspace "${SKIP[@]}"
-cargo build --locked -p margin --bin margin
+# With capture: the build the Windows VM checks run (it adds the screenshot hook).
+cargo build --locked -p margin --bin margin --features capture
