@@ -260,6 +260,7 @@ fn edited_entry(chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> Option<
     })
 }
 
+mod ask;
 mod picker;
 mod scroll;
 mod steering;
@@ -583,6 +584,7 @@ fn save_long_chats(f: &Fixture, md: &Path, current: &str) {
         let chat = record.chat_mut(agent);
         for n in 0..60 {
             chat.items.push(TranscriptItem::User {
+                quote: None,
                 text: format!("{agent} question {n}"),
                 context: None,
                 attachments: Vec::new(),

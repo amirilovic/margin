@@ -24,6 +24,9 @@ pub enum TranscriptItem {
         /// `Lines 14–18`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context: Option<String>,
+        /// The part of an earlier message the question is about. Older transcripts have none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quote: Option<String>,
         /// Files and images the person attached. Older transcripts have none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<Attachment>,
@@ -168,19 +171,21 @@ impl AgentChat {
 
     /// Add the person's prompt and the label of the context sent with it.
     pub fn push_user_with_context(&mut self, text: &str, context: Option<&str>) {
-        self.push_user_with_attachments(text, context, &[]);
+        self.push_user_with_attachments(text, context, None, &[]);
     }
 
-    /// Add the person's prompt, its context label and its attachments.
+    /// Add the person's prompt, its context label, its quote and its attachments.
     pub fn push_user_with_attachments(
         &mut self,
         text: &str,
         context: Option<&str>,
+        quote: Option<&str>,
         attachments: &[Attachment],
     ) {
         self.items.push(TranscriptItem::User {
             text: text.into(),
             context: context.map(str::to_string),
+            quote: quote.map(str::to_string),
             attachments: attachments.to_vec(),
         });
     }
@@ -192,8 +197,14 @@ impl AgentChat {
             SessionEvent::UserSteered {
                 text,
                 context,
+                quote,
                 attachments,
-            } => self.push_user_with_attachments(text, context.as_deref(), attachments),
+            } => self.push_user_with_attachments(
+                text,
+                context.as_deref(),
+                quote.as_deref(),
+                attachments,
+            ),
             SessionEvent::AgentMessage { text } => {
                 if let Some(TranscriptItem::Agent { text: last }) = self.items.last_mut() {
                     last.push_str(text);
@@ -507,6 +518,9 @@ pub fn migrate_v1(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueuedDraft {
     pub text: String,
+    /// The quote the message was asking about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
 }
@@ -642,10 +656,12 @@ mod tests {
         let queue = vec![
             QueuedDraft {
                 text: "first".into(),
+                quote: Some("an earlier line".into()),
                 attachments: vec![Attachment::file(Path::new("/x/a.png"))],
             },
             QueuedDraft {
                 text: "second".into(),
+                quote: None,
                 attachments: Vec::new(),
             },
         ];
@@ -667,6 +683,7 @@ mod tests {
         rec.apply(&SessionEvent::UserSteered {
             text: "also this".into(),
             context: Some("Line 2".into()),
+            quote: None,
             attachments: Vec::new(),
         });
         rec.apply(&SessionEvent::AgentMessage { text: "Two".into() });
@@ -698,8 +715,26 @@ mod tests {
         TranscriptItem::User {
             text: text.into(),
             context: None,
+            quote: None,
             attachments: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_quote_is_kept_and_an_old_transcript_without_one_still_loads() {
+        let old: TranscriptItem =
+            serde_json::from_str(r#"{"type":"user","text":"hi","context":"Line 2"}"#).unwrap();
+        assert!(matches!(old, TranscriptItem::User { quote: None, .. }));
+        let mut chat = AgentChat::default();
+        chat.push_user_with_attachments("why?", None, Some("the quoted text"), &[]);
+        let json = serde_json::to_string(&chat.items[0]).unwrap();
+        assert!(json.contains("\"quote\":\"the quoted text\""));
+        let back: TranscriptItem = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, chat.items[0]);
+        let plain = serde_json::to_string(&user("hi")).unwrap();
+        assert!(!plain.contains("quote"));
+        let draft: QueuedDraft = serde_json::from_str(r#"{"text":"x"}"#).unwrap();
+        assert_eq!(draft.quote, None);
     }
 
     fn agent(text: &str) -> TranscriptItem {

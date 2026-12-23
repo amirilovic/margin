@@ -14,6 +14,7 @@ gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit"] }
 gpui_platform_macos = "=0.3.0"
 gpui-component = "1.1.0"
+gpui-base = "1.1.0"
 agent-client-protocol = "5.9.0"
 rmcp = "3.16.0"
 serde = { version = "1", features = ["derive"] }

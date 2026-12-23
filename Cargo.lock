@@ -4539,6 +4539,7 @@ dependencies = [
  "block2 0.6.2",
  "futures",
  "gpui",
+ "gpui-base",
  "gpui-component",
  "gpui_platform",
  "gpui_platform_macos",

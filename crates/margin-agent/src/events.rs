@@ -115,6 +115,9 @@ pub enum SessionEvent {
         /// The label of the context that went with it, for example `Lines 14–18`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context: Option<String>,
+        /// The part of an earlier message it asked about.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quote: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<crate::chat_store::Attachment>,
     },

@@ -6,13 +6,14 @@ use gpui::{
     Render, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, relative,
     svg,
 };
+use gpui_base::SelectableText;
 use gpui_component::input::Textarea;
 use gpui_component::text::TextView;
 use margin_agent::chat_store::Attachment;
 
 use super::history::{agent_tile, kbd, small_button};
 use super::tools::{group_end, working_dots};
-use super::{ChatItem, ChatPanel, ChatPanelEvent, PanelEditor, PermissionState, links};
+use super::{ChatItem, ChatPanel, ChatPanelEvent, PanelEditor, PermissionState, links, quote};
 use crate::agents::{AgentHub, badge_for};
 use crate::theme::{self, Tokens};
 use gpui::SharedString;
@@ -85,11 +86,10 @@ impl ChatPanel {
             ChatItem::User {
                 text,
                 context,
+                quote,
                 attachments,
-            } => div()
-                .flex()
-                .justify_end()
-                .child(
+            } => {
+                let row = div().flex().justify_end().child(
                     div()
                         .max_w(relative(0.9))
                         .px(px(11.))
@@ -113,14 +113,24 @@ impl ChatPanel {
                                 ),
                             )
                         })
+                        .when_some(quote.as_deref(), |this, quote| {
+                            this.child(quote::sent_quote(ix, quote))
+                        })
                         .when(!attachments.is_empty(), |this| {
                             this.child(sent_attachments(ix, attachments, t))
                         })
                         .when(!text.is_empty(), |this| {
-                            this.child(div().line_height(t.chat_line_height).child(text.clone()))
+                            this.child(
+                                div().line_height(t.chat_line_height).child(
+                                    SelectableText::new(("user-text", ix), text.clone())
+                                        .in_paint_order()
+                                        .selection_color(gpui::white().opacity(0.35)),
+                                ),
+                            )
                         }),
-                )
-                .into_any_element(),
+                );
+                self.message_row(ix, text, row, cx)
+            }
             ChatItem::Agent { text } => {
                 let base = self.link_base();
                 let text = links::link_code_spans(
@@ -130,22 +140,24 @@ impl ChatPanel {
                 )
                 .map_or_else(|| SharedString::from(text.clone()), SharedString::from);
                 let chat = cx.entity().downgrade();
-                div()
-                    .line_height(t.chat_line_height)
-                    .child(
-                        TextView::markdown(("agent-text", ix), text)
-                            .selectable(true)
-                            .on_link_click(move |href, event, window, cx| {
-                                // The view hands every button to the handler; only a left click opens.
-                                if let gpui::ClickEvent::Mouse(click) = event
-                                    && click.up.button != gpui::MouseButton::Left
-                                {
-                                    return;
-                                }
-                                open_link(&chat, href, base.as_deref(), window, cx)
-                            }),
-                    )
-                    .into_any_element()
+                let whole = match item {
+                    ChatItem::Agent { text } => text.clone(),
+                    _ => String::new(),
+                };
+                let row = div().line_height(t.chat_line_height).child(
+                    TextView::markdown(("agent-text", ix), text)
+                        .selectable(true)
+                        .on_link_click(move |href, event, window, cx| {
+                            // The view hands every button to the handler; only a left click opens.
+                            if let gpui::ClickEvent::Mouse(click) = event
+                                && click.up.button != gpui::MouseButton::Left
+                            {
+                                return;
+                            }
+                            open_link(&chat, href, base.as_deref(), window, cx)
+                        }),
+                );
+                self.message_row(ix, &whole, row, cx)
             }
             ChatItem::Thought { text, open } => {
                 let open = *open;
@@ -583,6 +595,7 @@ impl ChatPanel {
                     .on_click(cx.listener(|this, _, _, cx| this.dismiss_selection(cx))),
             )
         });
+        let quote = self.render_quote_chip(t, cx);
         let (glyph, color) = self
             .agent
             .as_deref()
@@ -772,17 +785,21 @@ impl ChatPanel {
                             .flex_col()
                             .gap(px(4.))
                             // The chat always refers to the tab's file, so only a selection gets a chip.
-                            .when(selection.is_some() || !chips.is_empty(), |this| {
-                                this.child(
-                                    div()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_wrap()
-                                        .gap(px(6.))
-                                        .when_some(selection, |this, chip| this.child(chip))
-                                        .children(chips),
-                                )
-                            })
+                            .when(
+                                selection.is_some() || quote.is_some() || !chips.is_empty(),
+                                |this| {
+                                    this.child(
+                                        div()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_wrap()
+                                            .gap(px(6.))
+                                            .when_some(selection, |this, chip| this.child(chip))
+                                            .children(quote)
+                                            .children(chips),
+                                    )
+                                },
+                            )
                             .child(
                                 div().child(
                                     // The same size as the messages: the input sets its own text
@@ -828,6 +845,7 @@ impl ChatPanel {
 impl Render for ChatPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::tokens(cx).clone();
+        self.drop_stale_selection_ask(window, cx);
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut ix = 0;
         while ix < self.items.len() {
@@ -898,14 +916,29 @@ impl Render for ChatPanel {
                                 wheel_up(this, event, window)
                             }),
                         )
+                        // The button shows once the mouse goes up with text selected.
+                        .on_mouse_up(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| {
+                                this.selection_released(e.position, window, cx)
+                            }),
+                        )
+                        .on_mouse_up_out(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| {
+                                this.selection_released(e.position, window, cx)
+                            }),
+                        )
                         .child(
                             div()
+                                .relative()
                                 .flex()
                                 .flex_col()
                                 .gap(px(12.))
                                 .px(px(16.))
                                 .py(px(14.))
-                                .children(rows),
+                                .children(rows)
+                                .children(self.render_selection_ask(&t, cx)),
                         ),
                 )
                 .when(!self.follow, |this| {

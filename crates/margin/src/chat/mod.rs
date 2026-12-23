@@ -10,6 +10,8 @@ mod history;
 mod links;
 mod picker;
 pub use picker::{PickerColumn, PickerRow};
+mod quote;
+pub use quote::SelectionAsk;
 mod tools;
 mod view;
 
@@ -105,6 +107,8 @@ pub enum ChatItem {
     User {
         text: String,
         context: Option<String>,
+        /// The part of an earlier message the question is about.
+        quote: Option<String>,
         attachments: Vec<Attachment>,
     },
     Agent {
@@ -178,6 +182,7 @@ impl QueuedMessage {
     fn draft(&self) -> QueuedDraft {
         QueuedDraft {
             text: self.text.clone(),
+            quote: self.context.as_ref().and_then(|c| c.quote.clone()),
             attachments: self.attachments.clone(),
         }
     }
@@ -262,6 +267,12 @@ pub struct ChatPanel {
     policy: Option<Arc<AppPolicy>>,
     composer: Entity<TextareaState>,
     selection: Option<SelectionChip>,
+    /// The quote of an earlier message in the composer, sent with the next message.
+    quote: Option<String>,
+    /// The "Ask about this" button, while text in a message is selected.
+    selection_ask: Option<SelectionAsk>,
+    /// The message row the mouse went down in, for the selection it starts.
+    pressed_row: Option<usize>,
     /// A selection whose chip the person removed.
     dismissed: Option<SelectionChip>,
     picker: Option<PickerState>,
@@ -391,6 +402,9 @@ impl ChatPanel {
             policy: None,
             composer,
             selection: None,
+            quote: None,
+            selection_ask: None,
+            pressed_row: None,
             dismissed: None,
             picker: None,
             history_open: false,
@@ -559,6 +573,9 @@ impl ChatPanel {
         let carried: Vec<QueuedDraft> = self.queue.drain(..).map(|m| m.draft()).collect();
         self.save_queue();
         self.detach();
+        self.quote = None;
+        self.selection_ask = None;
+        self.pressed_row = None;
         self.restore_to_composer(carried, window, cx);
         self.path = path.clone();
         self.running = false;
@@ -1078,10 +1095,12 @@ impl ChatPanel {
             SessionEvent::UserSteered {
                 text,
                 context,
+                quote,
                 attachments,
             } => self.items.push(ChatItem::User {
                 text,
                 context: context.filter(|l| !l.is_empty()),
+                quote,
                 attachments,
             }),
             SessionEvent::PermissionDecided { .. }
@@ -1497,8 +1516,8 @@ impl ChatPanel {
             // The set-up message under the transcript already says what to do.
             return;
         }
-        // The selection and attachments of this moment stay with the message, however long
-        // it waits.
+        // The selection, the quote and the attachments of this moment stay with the message,
+        // however long it waits.
         let chip = self.selection_chip().cloned();
         let context = chip.as_ref().and_then(|chip| match self.editor.as_ref()? {
             PanelEditor::Text(editor) => {
@@ -1534,6 +1553,10 @@ impl ChatPanel {
             )),
             (context, _) => context,
         };
+        let context = match self.quote.clone() {
+            Some(quote) => Some(PromptContext::with_quote(context, &quote)),
+            None => context,
+        };
         self.next_message_id += 1;
         let message = QueuedMessage {
             id: self.next_message_id,
@@ -1556,6 +1579,7 @@ impl ChatPanel {
             return;
         }
         self.attachments.clear();
+        self.quote = None;
         self.composer
             .update(cx, |composer, cx| composer.clean(window, cx));
         self.follow = true;
@@ -1574,6 +1598,7 @@ impl ChatPanel {
         self.items.push(ChatItem::User {
             text: message.text.clone(),
             context: message.context_label.clone(),
+            quote: message.context.as_ref().and_then(|c| c.quote.clone()),
             attachments: message.attachments.clone(),
         });
         // A Stop pressed earlier does not apply to this message.
@@ -1780,8 +1805,16 @@ impl ChatPanel {
             parts.push(existing);
         }
         for draft in drafts {
-            if !draft.text.is_empty() {
-                parts.push(draft.text);
+            let mut text = draft.text;
+            if let Some(quote) = draft.quote {
+                if self.quote.is_none() {
+                    self.quote = Some(quote);
+                } else {
+                    text = format!("{}\n{text}", quote::quoted_lines(&quote));
+                }
+            }
+            if !text.is_empty() {
+                parts.push(text);
             }
             for attachment in draft.attachments {
                 if !self.attachments.iter().any(|a| a.path == attachment.path) {
@@ -2103,6 +2136,7 @@ fn element_context(
         text: format!(
             "The person selected an element in the rendered page of {file_name}, CSS selector `{selector}`{source}"
         ),
+        quote: None,
     }
 }
 
@@ -2123,6 +2157,7 @@ fn extension_context(
         return PromptContext {
             label: String::new(),
             text,
+            quote: None,
         };
     };
     text.push_str(&format!(
@@ -2135,6 +2170,7 @@ fn extension_context(
     PromptContext {
         label: selection.label.clone(),
         text,
+        quote: None,
     }
 }
 
@@ -2205,10 +2241,12 @@ fn items_from_transcript(items: &[TranscriptItem], history: Option<&History>) ->
             TranscriptItem::User {
                 text,
                 context,
+                quote,
                 attachments,
             } => ChatItem::User {
                 text: text.clone(),
                 context: context.clone().filter(|l| !l.is_empty()),
+                quote: quote.clone(),
                 attachments: attachments.clone(),
             },
             TranscriptItem::Agent { text } => ChatItem::Agent { text: text.clone() },

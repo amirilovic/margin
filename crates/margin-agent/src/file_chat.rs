@@ -49,15 +49,38 @@ impl FileChatOptions {
 }
 
 /// Context the person attached to a prompt, such as their selection.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PromptContext {
     /// Short label shown in the chat, for example `Lines 14–18`.
     pub label: String,
     /// What the agent receives as an extra text block with the prompt.
     pub text: String,
+    /// The part of an earlier message the question is about. The transcript keeps it.
+    pub quote: Option<String>,
 }
 
 impl PromptContext {
+    /// `context` with a quote of an earlier message added. The label stays as it was, empty when
+    /// there was no context. The quote block comes first in the text.
+    pub fn with_quote(context: Option<PromptContext>, quote: &str) -> PromptContext {
+        let longest_run = quote.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+        let fence = "`".repeat((longest_run + 1).max(3));
+        let block = format!(
+            "The person is asking about this part of an earlier message in this chat:\n{fence}\n{quote}\n{fence}"
+        );
+        let context = context.unwrap_or_default();
+        let text = if context.text.is_empty() {
+            block
+        } else {
+            format!("{block}\n\n{}", context.text)
+        };
+        PromptContext {
+            label: context.label,
+            text,
+            quote: Some(quote.to_string()),
+        }
+    }
+
     /// The person's selection in a text document: `range` is a byte range
     /// into `text`. The label names the lines, the agent gets the lines and
     /// the selected text.
@@ -87,6 +110,7 @@ impl PromptContext {
                 range.end,
                 &text[range.clone()]
             ),
+            quote: None,
             label,
         })
     }
@@ -154,6 +178,7 @@ impl Canceller {
 pub struct SteeredMessage {
     text: String,
     context: Option<String>,
+    quote: Option<String>,
     attachments: Vec<Attachment>,
 }
 
@@ -203,6 +228,7 @@ impl Steerer {
         let message = SteeredMessage {
             text: text.to_string(),
             context: context.map(|c| c.label.clone()).filter(|l| !l.is_empty()),
+            quote: context.and_then(|c| c.quote.clone()),
             attachments: attachments.to_vec(),
         };
         async move {
@@ -488,12 +514,14 @@ impl FileChat {
         let SteeredMessage {
             text,
             context,
+            quote,
             attachments,
         } = message;
         self.emit(
             SessionEvent::UserSteered {
                 text,
                 context,
+                quote,
                 attachments,
             },
             on_event,
@@ -685,7 +713,12 @@ impl FileChat {
 
         self.record
             .chat_mut(self.conn.agent_id())
-            .push_user_with_attachments(text, context.map(|c| c.label.as_str()), attachments);
+            .push_user_with_attachments(
+                text,
+                context.map(|c| c.label.as_str()).filter(|l| !l.is_empty()),
+                context.and_then(|c| c.quote.as_deref()),
+                attachments,
+            );
         self.store.save(&self.record)?;
 
         let conn = self.conn.clone();
@@ -1100,6 +1133,28 @@ fn undo_in(
 mod tests {
     use super::*;
     use crate::document::MemoryDocument;
+
+    #[test]
+    fn a_quote_goes_first_in_the_context_text_and_keeps_the_label() {
+        let sel = PromptContext::selection("a.md", "one\ntwo\n", 0..3);
+        let ctx = PromptContext::with_quote(sel.clone(), "some words");
+        assert_eq!(ctx.label, "Line 1");
+        assert_eq!(ctx.quote.as_deref(), Some("some words"));
+        let quote_block = "The person is asking about this part of an earlier message in this chat:\n```\nsome words\n```";
+        assert_eq!(ctx.text, format!("{quote_block}\n\n{}", sel.unwrap().text));
+        let alone = PromptContext::with_quote(None, "some words");
+        assert_eq!(alone.label, "");
+        assert_eq!(alone.text, quote_block);
+    }
+
+    #[test]
+    fn a_quote_with_a_fence_gets_a_longer_fence() {
+        let ctx = PromptContext::with_quote(None, "see:\n```rust\nfn a() {}\n```");
+        assert!(ctx.text.contains("\n````\nsee:"), "{}", ctx.text);
+        assert!(ctx.text.ends_with("\n```\n````"), "{}", ctx.text);
+        let ticks = PromptContext::with_quote(None, "a `````` b");
+        assert!(ticks.text.contains("\n```````\na `````` b\n```````"));
+    }
 
     #[test]
     fn selection_labels_name_the_lines() {
