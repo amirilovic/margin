@@ -3687,8 +3687,10 @@ mod tests {
             .read_with(cx, |e, _| e.markdown_view().cloned())
             .unwrap();
         let text = |cx: &mut VisualTestContext| editor.read_with(cx, |e, cx| e.text(cx));
-        cx.run_until_parked();
-        // The guest read the text: the view has its blocks.
+        // The guest read the text: the view has its blocks. It answers on its own thread.
+        wait_until(cx, "the guest's blocks", |cx| {
+            markdown.read_with(cx, |md, _| md.doc().blocks.len()) == 2
+        });
         assert_eq!(markdown.read_with(cx, |md, _| md.doc().blocks.len()), 2);
 
         // Typing goes into the text at once, and undo takes it back.
@@ -3773,7 +3775,10 @@ mod tests {
         view.update_in(cx, |this, window, cx| {
             this.restart_outdated_tabs(window, cx)
         });
-        cx.run_until_parked();
+        wait_until(cx, "the new version's answer", |cx| {
+            version(cx).as_deref() == Some("1.1.0")
+                && markdown.read_with(cx, |md, _| md.caret_offset()) == end + 4
+        });
         assert_eq!(version(cx).as_deref(), Some("1.1.0"));
         assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), typed);
         assert_eq!(markdown.read_with(cx, |md, _| md.caret_offset()), end + 4);
@@ -4947,5 +4952,26 @@ mod tests {
             this.preview_at(0).unwrap().read(cx).pixel_size()
         });
         assert_eq!(size, Some((64, 48)));
+    }
+}
+#[cfg(test)]
+/// Runs the GPUI side until `done` holds. The Markdown guest answers on its own thread, so
+/// this waits in real time, for up to a minute.
+fn wait_until(
+    cx: &mut gpui::VisualTestContext,
+    what: &str,
+    mut done: impl FnMut(&mut gpui::VisualTestContext) -> bool,
+) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
