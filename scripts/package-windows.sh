@@ -27,6 +27,8 @@ die() {
   exit 1
 }
 command -v jq >/dev/null || die "needs jq"
+# jq.exe writes CRLF line ends, which would end up in file names and ids.
+jq() { command jq "$@" | tr -d '\r'; }
 case $PROFILE in debug | release) ;; *) die "PROFILE is debug or release" ;; esac
 BIN=$TARGET/$PROFILE/margin.exe
 [ -f "$BIN" ] || die "$BIN is not built (cargo build -p margin --bin margin)"

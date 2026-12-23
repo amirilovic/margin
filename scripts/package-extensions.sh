@@ -49,6 +49,10 @@ case $PLATFORM in
   *) die "this system has no extension platform" ;;
 esac
 command -v jq >/dev/null || die "needs jq"
+# jq.exe writes CRLF line ends, which would end up in file names and ids.
+if [ "$PLATFORM" = windows-x64 ]; then
+  jq() { command jq "$@" | tr -d '\r'; }
+fi
 
 case $PROFILE in
   debug) PROFILE_FLAG=""; PROFILE_DIR=debug ;;
