@@ -4665,12 +4665,14 @@ dependencies = [
  "anyhow",
  "base64",
  "futures",
+ "getrandom 0.3.4",
  "log",
  "rmcp",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "windows 0.61.3",
 ]
 
 [[package]]

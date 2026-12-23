@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 /// Environment variable that overrides the data folder, used by tests and the CLI.
 pub const DATA_DIR_ENV: &str = "MARGIN_DATA_DIR";
 
-/// Margin's data folder, by default `~/Library/Application Support/Margin`.
+/// Margin's data folder, by default `~/Library/Application Support/Margin` on macOS and `%APPDATA%\Margin` on Windows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataDir {
     root: PathBuf,
@@ -17,17 +17,12 @@ impl DataDir {
         Self { root: root.into() }
     }
 
-    /// `$MARGIN_DATA_DIR` when set, otherwise `~/Library/Application Support/Margin`.
+    /// `$MARGIN_DATA_DIR` when set, otherwise the system's default folder, see [`crate::platform::default_data_dir`].
     pub fn from_env() -> anyhow::Result<Self> {
         if let Some(dir) = std::env::var_os(DATA_DIR_ENV).filter(|v| !v.is_empty()) {
             return Ok(Self::new(dir));
         }
-        let home = std::env::var_os("HOME")
-            .filter(|v| !v.is_empty())
-            .ok_or_else(|| anyhow::anyhow!("HOME is not set"))?;
-        Ok(Self::new(
-            PathBuf::from(home).join("Library/Application Support/Margin"),
-        ))
+        Ok(Self::new(crate::platform::default_data_dir()?))
     }
 
     pub fn root(&self) -> &Path {

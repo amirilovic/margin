@@ -26,6 +26,8 @@ futures = "0.3"
 tempfile = "3"
 sha2 = "0.11"
 base64 = "0.23"
+# The version GPUI's Windows back end already pulls, so there is one copy.
+windows = "0.61"
 # The component runtime (crates/margin/src/component). One version for the core and the spike.
 wasmtime = { version = "52", default-features = false, features = ["runtime", "cranelift", "component-model", "std", "parallel-compilation"] }
 wasmtime-wasi = "52"

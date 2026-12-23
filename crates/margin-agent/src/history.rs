@@ -112,7 +112,7 @@ impl History {
         // have written since this one was opened.
         self.reload()?;
         let time_ms = now_ms();
-        let id = format!("{time_ms:012x}-{}", crate::mcp::random_hex(3)?);
+        let id = format!("{time_ms:012x}-{}", crate::platform::random_hex(3)?);
         write_atomic(&self.mark_path(&id), before)?;
         let entry = HistoryEntry {
             id,
