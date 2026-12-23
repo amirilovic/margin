@@ -37,6 +37,7 @@ use crate::watcher::FileWatcher;
 
 mod install;
 mod new_file;
+mod recovery;
 mod rename;
 mod start;
 mod untitled;
@@ -149,6 +150,8 @@ struct Tab {
     /// The folder of a draft the agent saved. It goes when the agent's turn ends, so the agent's
     /// shell never sits in a folder that is gone.
     leftover_draft: Option<PathBuf>,
+    /// The tab's recovery copy of unsaved changes, and the note that says it was recovered.
+    recovery: recovery::TabRecovery,
     _subscription: Option<Subscription>,
     _chat_subscription: Subscription,
 }
@@ -182,7 +185,8 @@ impl Tab {
         }
         match &self.editor {
             TabEditor::Text(editor) => editor.read(cx).is_dirty(),
-            TabEditor::Extension(view) => view.read(cx).is_dirty(),
+            // Recovered bytes make the tab dirty although the editor starts clean.
+            TabEditor::Extension(view) => view.read(cx).is_dirty() || self.recovery.ext_dirty,
             TabEditor::Preview(_) | TabEditor::Install(_) | TabEditor::Unsupported => false,
         }
     }
@@ -259,6 +263,10 @@ pub struct MarginWindow {
     restoring: bool,
     /// The person chose how to handle unsaved tabs before quitting.
     quit_confirmed: bool,
+    /// Which recovery copies may still land.
+    recovery_gate: recovery::Gate,
+    /// The bytes the next extension tab opens instead of its file's: recovered changes.
+    restore_bytes: Option<Vec<u8>>,
     /// The [`ExtensionHost::generation`] the tabs and the registry were last brought up to.
     extensions_seen: u64,
     /// The extension being installed for the "+" menu, by name, while it installs.
@@ -313,6 +321,8 @@ impl MarginWindow {
             support_dir,
             restoring: true,
             quit_confirmed: false,
+            recovery_gate: recovery::Gate::default(),
+            restore_bytes: None,
             extensions_seen: ExtensionHost::generation(cx),
             installing_for_new_file: None,
             recent: session.recent.clone(),
@@ -327,21 +337,10 @@ impl MarginWindow {
             _subscriptions: Vec::new(),
         };
 
-        // Missing files are skipped, so the saved active index is mapped to
-        // the tab its path ended up in.
-        let mut restored_active = None;
-        for (saved_ix, path) in session.tabs.iter().enumerate() {
-            if !path.exists() {
-                continue;
-            }
-            match this.open_path(path, window, cx) {
-                Ok(()) if session.active == Some(saved_ix) => restored_active = this.active,
-                Ok(()) => {}
-                Err(err) => log::warn!("not restoring {}: {err:#}", path.display()),
-            }
-        }
-        // Untitled tabs left over from a crash come back.
-        this.reopen_drafts(window, cx);
+        // The session's tabs come back with the changes Margin kept for them, and the untitled
+        // tabs in their places. A file that is gone is skipped, so the saved active index is
+        // mapped to the tab it ended up in.
+        let restored_active = this.restore_tabs(&session, window, cx);
         if let Some(active) = restored_active {
             this.activate(active, window, cx);
         }
@@ -428,7 +427,10 @@ impl MarginWindow {
         });
         this._subscriptions
             .push(cx.on_app_quit(|this: &mut Self, cx| {
-                this.write_recovery_copies(cx);
+                // A quit that did not ask (the Dock, logout) keeps what is unsaved.
+                if !this.quit_confirmed {
+                    this.flush_recovery(cx);
+                }
                 async {}
             }));
         let weak = cx.entity().downgrade();
@@ -727,9 +729,13 @@ impl MarginWindow {
                         TextEditorEvent::DirtyChanged(dirty) => {
                             if *dirty {
                                 this.note_draft_change(id, window, cx);
+                                this.schedule_recovery(id, cx);
+                            } else {
+                                this.recovery_after_clean(id, cx);
                             }
                             cx.notify();
                         }
+                        TextEditorEvent::Edited => this.schedule_recovery(id, cx),
                         TextEditorEvent::SelectionChanged => {
                             cx.notify();
                         }
@@ -746,7 +752,10 @@ impl MarginWindow {
                 (Some(ext), Some(file)) => {
                     known_bytes = std::fs::read(file).ok();
                     let file = file.clone();
-                    let view = cx.new(|cx| ExtensionView::new(ext, file, window, cx));
+                    let start_with = self.restore_bytes.take();
+                    let view = cx.new(|cx| {
+                        ExtensionView::with_start_bytes(ext, file, start_with, window, cx)
+                    });
                     let subscription = cx.subscribe_in(
                         &view,
                         window,
@@ -796,9 +805,12 @@ impl MarginWindow {
                         tab.disk_changed = false;
                         tab.disk_stamp = tab.path.as_deref().and_then(DiskStamp::of);
                         if matches!(tab.editor, TabEditor::Extension(_)) {
-                            tab.known_bytes =
-                                tab.path.as_deref().and_then(|p| std::fs::read(p).ok());
+                            let bytes = tab.path.as_deref().and_then(|p| std::fs::read(p).ok());
+                            tab.set_known(bytes);
+                            // The disk holds what the editor showed: nothing recovered is left.
+                            tab.recovery.ext_dirty = false;
                         }
+                        this.recovery_after_clean(id, cx);
                     }
                     cx.notify();
                 }
@@ -811,6 +823,8 @@ impl MarginWindow {
                     // Disk changes were left to the chat while the turn ran.
                     this.check_disk_stamps(&[id], window, cx);
                     this.restart_outdated_tabs(window, cx);
+                    // Copies were not written during the turn; any changes left get one now.
+                    this.schedule_recovery(id, cx);
                 }
                 ChatPanelEvent::OpenPath(path) => {
                     this.open_paths(vec![path.clone()], window, cx);
@@ -830,15 +844,17 @@ impl MarginWindow {
             key,
             missing: false,
             missing_check: None,
-            known_bytes,
+            known_bytes: None,
             pending_saves: VecDeque::new(),
             agent_saving: false,
             leftover_draft: None,
+            recovery: recovery::TabRecovery::default(),
             _subscription: subscription,
             _chat_subscription: chat_subscription,
         };
         self.tabs.push(tab);
         let ix = self.tabs.len() - 1;
+        self.tabs[ix].set_known(known_bytes);
         self.activate(ix, window, cx);
     }
 
@@ -926,6 +942,8 @@ impl MarginWindow {
         let Some(ix) = self.index_of(id) else { return };
         // A presenting tab gives the window back first.
         self.end_presenting(id, window, cx);
+        // Closing without saving leaves no copy behind.
+        self.clear_recovery(id);
         let tab = self.tabs.remove(ix);
         if let Some(path) = &tab.path {
             self.watcher.unwatch(path);
@@ -1116,6 +1134,7 @@ impl MarginWindow {
             }
             self.tabs[ix].disk_changed = false;
             self.tabs[ix].disk_stamp = DiskStamp::of(path);
+            self.recovery_after_clean(id, cx);
         }
         cx.notify();
         Ok(())
@@ -1172,6 +1191,7 @@ impl MarginWindow {
             });
         }
         self.tabs[ix].key = Some(margin_agent::policy::canonical(&path));
+        self.recovery_path_changed(id, cx);
         Some(path)
     }
 
@@ -1204,6 +1224,7 @@ impl MarginWindow {
         if dirty.is_empty() {
             self.save_session();
             self.discard_drafts(cx);
+            self.discard_recovery();
             self.quit_confirmed = true;
             cx.quit();
             return;
@@ -1241,41 +1262,13 @@ impl MarginWindow {
             this.update(cx, |this, cx| {
                 this.save_session();
                 this.discard_drafts(cx);
+                this.discard_recovery();
                 this.quit_confirmed = true;
                 cx.quit();
             })
             .ok();
         })
         .detach();
-    }
-
-    /// Copies unsaved tabs to `<support>/recovery` when the app quits
-    /// without asking, for example from the Dock or at logout.
-    fn write_recovery_copies(&self, cx: &App) {
-        if self.quit_confirmed {
-            return;
-        }
-        let dir = self.support_dir.join("recovery");
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        for (ix, tab) in self.tabs.iter().enumerate() {
-            // An untitled tab's draft keeps it, and it comes back on the next start.
-            if self.keep_draft_text(ix, cx) || !tab.has_changes(cx) {
-                continue;
-            }
-            let TabEditor::Text(editor) = &tab.editor else {
-                continue;
-            };
-            let target = dir.join(format!("{stamp}-{}", tab.name()));
-            let result = std::fs::create_dir_all(&dir)
-                .and_then(|()| std::fs::write(&target, editor.read(cx).text(cx)));
-            match result {
-                Ok(()) => log::warn!("unsaved {} kept at {}", tab.name(), target.display()),
-                Err(err) => log::error!("could not keep unsaved {}: {err}", tab.name()),
-            }
-        }
     }
 
     // Chat
@@ -1409,6 +1402,8 @@ impl MarginWindow {
         let Some(ix) = self.index_of(id) else { return };
         self.tabs[ix].disk_changed = false;
         self.tabs[ix].disk_stamp = self.tabs[ix].path.as_deref().and_then(DiskStamp::of);
+        // The saved file is what the tab shows now: no copy of anything else is wanted.
+        self.clear_recovery(id);
         if let (TabEditor::Text(editor), Some(path)) = (&self.tabs[ix].editor, &self.tabs[ix].path)
         {
             match std::fs::read_to_string(path) {
@@ -1421,7 +1416,7 @@ impl MarginWindow {
         {
             match std::fs::read(&path) {
                 Ok(bytes) => {
-                    self.tabs[ix].known_bytes = Some(bytes.clone());
+                    self.tabs[ix].set_known(Some(bytes.clone()));
                     view.read(cx).reload(bytes);
                 }
                 Err(err) => log::warn!("cannot reload {}: {err}", path.display()),
@@ -1448,10 +1443,10 @@ impl MarginWindow {
             // Our own save, or a touch that changed nothing.
             return;
         }
-        if view.read(cx).is_dirty() {
+        if view.read(cx).is_dirty() || self.tabs[ix].recovery.ext_dirty {
             self.tabs[ix].disk_changed = true;
         } else {
-            self.tabs[ix].known_bytes = Some(bytes.clone());
+            self.tabs[ix].set_known(Some(bytes.clone()));
             view.read(cx).reload(bytes);
             log::info!("reloaded {} after it changed on disk", path.display());
         }
@@ -1471,6 +1466,7 @@ impl MarginWindow {
                 self.restart_outdated_tabs(window, cx);
             }
             ExtensionViewEvent::StatusChanged => {
+                self.recovery_status_changed(id, cx);
                 // Saves waiting on an editor that stopped or restarted get no answer.
                 if let Some(ix) = self.index_of(id)
                     && let TabEditor::Extension(view) = &self.tabs[ix].editor
@@ -1485,11 +1481,14 @@ impl MarginWindow {
             ExtensionViewEvent::DirtyChanged(dirty) => {
                 if *dirty {
                     self.note_draft_change(id, window, cx);
+                    self.schedule_recovery(id, cx);
                 } else {
+                    self.recovery_after_clean(id, cx);
                     self.restart_outdated_tabs(window, cx);
                 }
                 cx.notify()
             }
+            ExtensionViewEvent::Edited => self.schedule_recovery(id, cx),
             ExtensionViewEvent::SelectionChanged => cx.notify(),
             ExtensionViewEvent::PresentChanged(on) => self.set_presenting(id, *on, window, cx),
             ExtensionViewEvent::OpenFiles(paths) => self.open_paths(paths.clone(), window, cx),
@@ -1681,7 +1680,7 @@ impl MarginWindow {
                 view.read(cx).save_answered(Ok(()));
                 let tab = &mut self.tabs[ix];
                 tab.disk_changed = false;
-                tab.known_bytes = Some(bytes.clone());
+                tab.set_known(Some(bytes.clone()));
                 tab.disk_stamp = DiskStamp::of(&target);
                 if target == path {
                     // A draft brought up to date is not a step in the file's history.
@@ -1695,6 +1694,8 @@ impl MarginWindow {
                 } else {
                     self.move_tab_file(id, target, window, cx);
                 }
+                // What the editor encoded is on disk now: no recovered bytes are left.
+                self.clear_recovery(id);
                 settle(waiter, Ok(true));
             }
             Err(err) => {
@@ -1759,9 +1760,10 @@ impl MarginWindow {
         if let Some(draft) = &mut tab.draft {
             draft.file = path.clone();
         }
-        match &tab.editor {
+        match tab.editor.clone() {
             TabEditor::Extension(view) => {
-                tab.known_bytes = std::fs::read(&path).ok();
+                let bytes = std::fs::read(&path).ok();
+                tab.set_known(bytes);
                 view.update(cx, |view, _| view.set_path(path.clone()));
             }
             TabEditor::Preview(preview) => {
@@ -1769,6 +1771,7 @@ impl MarginWindow {
             }
             _ => {}
         }
+        self.recovery_path_changed(id, cx);
         self.save_session();
         cx.notify();
     }
@@ -1777,6 +1780,7 @@ impl MarginWindow {
         if let Some(ix) = self.index_of(id) {
             self.tabs[ix].disk_changed = false;
         }
+        self.recovery_accepted_disk(id);
         cx.notify();
     }
 
@@ -1786,23 +1790,26 @@ impl MarginWindow {
         if self.restoring {
             return;
         }
-        // Untitled tabs come back from their drafts, not from the session.
-        let tabs: Vec<PathBuf> = self
-            .tabs
-            .iter()
-            .filter_map(|t| t.file_path().map(Path::to_path_buf))
-            .collect();
-        let active = self
-            .active
-            .and_then(|ix| self.tabs.get(ix))
-            .and_then(|tab| tab.file_path())
-            .and_then(|path| tabs.iter().position(|p| p == path));
+        // Untitled tabs come back from their drafts; the session keeps only their places.
+        let mut tabs: Vec<PathBuf> = Vec::new();
+        let mut untitled = Vec::new();
+        for (at, tab) in self.tabs.iter().enumerate() {
+            match (tab.file_path(), tab.draft_dir()) {
+                (Some(path), _) => tabs.push(path.to_path_buf()),
+                (None, Some(dir)) => untitled.push(crate::session::UntitledSlot {
+                    at,
+                    draft: file_name(dir),
+                }),
+                (None, None) => {}
+            }
+        }
         let session = Session {
             tabs,
-            active,
+            active: self.active.filter(|ix| *ix < self.tabs.len()),
             chat_width: Some(self.chat_width),
             recent: self.recent.clone(),
             markdown_source: self.markdown_source.clone(),
+            untitled,
         };
         if let Err(err) = session.save(&self.support_dir) {
             log::warn!("cannot save the session: {err:#}");
@@ -2426,6 +2433,7 @@ impl MarginWindow {
             .when(tab.missing, |this| {
                 this.child(self.render_missing_banner(tab, &t))
             })
+            .children(self.render_recovered_note(tab, &t, cx))
             .child(
                 div()
                     .flex_1()
@@ -2927,6 +2935,7 @@ mod tests {
     use crate::editors::TextDocument;
 
     mod install_card;
+    mod recovery;
     mod rename;
     mod settings_extensions;
     mod start_screen;
@@ -4614,6 +4623,7 @@ mod tests {
             chat_width: None,
             recent: Vec::new(),
             markdown_source: Vec::new(),
+            untitled: Vec::new(),
         }
         .save(&f.home)
         .unwrap();

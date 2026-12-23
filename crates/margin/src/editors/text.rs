@@ -26,6 +26,10 @@ pub enum TextEditorEvent {
     OpenPath(PathBuf),
     /// The element selected in a rendered HTML page changed.
     SelectionChanged,
+    /// The text changed, from any source: typing in the code editor, the rendered Markdown view
+    /// or the HTML page, an undo, or the agent. Not for [`TextEditor::mark_saved`] and
+    /// [`TextEditor::reload`], which leave the text as it was or replace it with the disk's.
+    Edited,
 }
 
 /// How a Markdown or HTML file shows: rendered (formatted blocks, the page), or its source in
@@ -42,6 +46,9 @@ pub struct TextEditor {
     state: Entity<EditorState>,
     /// The text as last loaded from or written to disk.
     saved: String,
+    /// Counts every time `saved` was replaced, so a cache of something computed from it knows
+    /// when to start over.
+    saved_rev: u64,
     dirty: bool,
     /// The rendered view of a Markdown file, over the same text.
     markdown: Option<Entity<MarkdownView>>,
@@ -115,6 +122,7 @@ impl TextEditor {
                     if matches!(event, InputEvent::Change) {
                         this.refresh_dirty(cx);
                         this.page_text_changed(cx);
+                        cx.emit(TextEditorEvent::Edited);
                     }
                 }),
             ];
@@ -187,6 +195,7 @@ impl TextEditor {
             kind,
             state,
             saved: text,
+            saved_rev: 0,
             dirty: false,
             markdown,
             markdown_stopped: None,
@@ -376,7 +385,26 @@ impl TextEditor {
     /// Records that the current text is now on disk.
     pub fn mark_saved(&mut self, text: String, cx: &mut Context<Self>) {
         self.saved = text;
+        self.saved_rev += 1;
         self.refresh_dirty(cx);
+    }
+
+    /// How many times the saved text was replaced. It changes whenever [`Self::saved_text`] does.
+    pub fn saved_rev(&self) -> u64 {
+        self.saved_rev
+    }
+
+    /// Puts `text`, changes that were not saved before Margin closed, in the editor. The saved
+    /// text stays what is on disk, so the tab is dirty, and the undo history starts at `text`.
+    pub fn restore_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.state
+            .update(cx, |state, cx| state.set_value(text, window, cx));
+        // Setting the value is silent; the rendered view reads the new text now.
+        if let Some(view) = &self.markdown {
+            view.update(cx, |view, cx| view.sync_from_state(cx));
+        }
+        self.refresh_dirty(cx);
+        self.page_text_changed(cx);
     }
 
     /// Replaces the whole text with what is on disk and clears the dirty flag.
@@ -392,6 +420,7 @@ impl TextEditor {
             state.set_scroll_offset(scroll, cx);
         });
         self.saved = text;
+        self.saved_rev += 1;
         // Setting the value is silent; the rendered view reads the new text now.
         if let Some(view) = &self.markdown {
             view.update(cx, |view, cx| view.sync_from_state(cx));

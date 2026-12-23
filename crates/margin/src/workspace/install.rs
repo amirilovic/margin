@@ -90,7 +90,8 @@ impl MarginWindow {
             let view = view.clone();
             view.update(cx, |view, cx| view.switch_editor(new, window, cx));
             let tab = &mut self.tabs[ix];
-            tab.known_bytes = tab.path.as_deref().and_then(|p| std::fs::read(p).ok());
+            let bytes = tab.path.as_deref().and_then(|p| std::fs::read(p).ok());
+            tab.set_known(bytes);
         }
     }
 

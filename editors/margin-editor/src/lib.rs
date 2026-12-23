@@ -79,6 +79,13 @@ pub trait Editor {
     /// the same document should encode to the same bytes.
     fn encode(&mut self) -> std::result::Result<Vec<u8>, String>;
 
+    /// Like [`Editor::encode`], but the slow part runs on another thread so frames and messages
+    /// carry on. Take a snapshot of the document here and return a job that encodes it. `None`
+    /// (the default) means the editor only has the synchronous [`Editor::encode`].
+    fn encode_job(&mut self) -> Option<std::result::Result<EncodeJob, String>> {
+        None
+    }
+
     /// The current selection. `view_rect` is in view points.
     fn selection(&mut self, ctx: &egui::Context) -> Option<Selection>;
 
@@ -108,8 +115,64 @@ pub trait Editor {
     fn ui(&mut self, ui: &mut egui::Ui);
 }
 
+/// A document snapshot's encoding, run on a worker thread.
+pub type EncodeJob = Box<dyn FnOnce() -> std::result::Result<Vec<u8>, String> + Send>;
+
+/// Wall-clock milliseconds since the Unix epoch, for the encode job's log lines.
+fn wall_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+/// Runs the calling thread below the frame thread, on efficiency cores when the Mac is busy.
+fn lower_priority() {
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: sets the QoS class of the calling thread only.
+        let code =
+            unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0) };
+        if code != 0 {
+            log::warn!("could not lower the encode thread's priority: {code}");
+        }
+    }
+}
+
+/// Runs `job` on its own thread and wakes the main loop with the result.
+pub(crate) fn spawn_encode(doc: String, id: u64, job: EncodeJob, wake: mpsc::Sender<Wake>) {
+    let failed = wake.clone();
+    let doc_in = doc.clone();
+    let spawned = std::thread::Builder::new()
+        .name("margin-encode".into())
+        .spawn(move || {
+            lower_priority();
+            log::info!("encode job start {}", wall_ms());
+            let result = job();
+            log::info!("encode job end {}", wall_ms());
+            let _ = wake.send(Wake::Encoded {
+                doc: doc_in,
+                id,
+                result,
+            });
+        });
+    if let Err(error) = spawned {
+        let _ = failed.send(Wake::Encoded {
+            doc,
+            id,
+            result: Err(format!("couldn't start the encoding thread: {error}")),
+        });
+    }
+}
+
 /// What wakes the main loop.
 pub(crate) enum Wake {
+    /// An [`EncodeJob`] finished.
+    Encoded {
+        doc: String,
+        id: u64,
+        result: std::result::Result<Vec<u8>, String>,
+    },
     Host(Received<HostMessage>),
     /// egui or the editor asked for a frame of this document after `delay`.
     Repaint {
@@ -247,6 +310,21 @@ impl Host {
                 }
             }
             Wake::Host(received) => self.handle(received, new_editor)?,
+            Wake::Encoded { doc, id, result } => match result {
+                Ok(bytes) => self.send_bytes(
+                    &EditorMessage::Encoded {
+                        doc,
+                        id,
+                        error: None,
+                    },
+                    &bytes,
+                )?,
+                Err(error) => self.send(&EditorMessage::Encoded {
+                    doc,
+                    id,
+                    error: Some(error),
+                })?,
+            },
         }
         Ok(false)
     }
@@ -390,4 +468,49 @@ pub(crate) fn mcp_error(request: &Value, message: &str) -> Option<Value> {
         "id": id,
         "error": {"code": -32603, "message": message},
     }))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod encode_tests {
+    use super::*;
+
+    #[test]
+    fn a_slow_encode_job_does_not_block_the_caller_and_answers_through_wake() {
+        let (tx, rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let started = Instant::now();
+        spawn_encode(
+            "doc-1".into(),
+            7,
+            Box::new(move || {
+                let _ = release_rx.recv();
+                Ok(b"bytes".to_vec())
+            }),
+            tx.clone(),
+        );
+        // The job is blocked, yet the caller is free and other wakes still arrive first.
+        assert!(started.elapsed() < Duration::from_secs(1));
+        tx.send(Wake::Closed).unwrap();
+        assert!(matches!(rx.recv().unwrap(), Wake::Closed));
+        assert!(rx.try_recv().is_err());
+        release_tx.send(()).unwrap();
+        match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+            Wake::Encoded { doc, id, result } => {
+                assert_eq!((doc.as_str(), id), ("doc-1", 7));
+                assert_eq!(result.unwrap(), b"bytes");
+            }
+            _ => panic!("expected the encoded bytes"),
+        }
+    }
+
+    #[test]
+    fn a_failed_encode_job_reports_its_error() {
+        let (tx, rx) = mpsc::channel();
+        spawn_encode("d".into(), 1, Box::new(|| Err("nope".into())), tx);
+        match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+            Wake::Encoded { result, .. } => assert_eq!(result.unwrap_err(), "nope"),
+            _ => panic!("expected the error"),
+        }
+    }
 }

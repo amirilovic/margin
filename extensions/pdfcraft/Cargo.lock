@@ -5234,6 +5234,7 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "futures",
+ "libc",
  "log",
  "margin-editor-protocol",
  "objc2-app-kit 0.3.2",

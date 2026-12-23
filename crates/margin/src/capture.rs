@@ -26,6 +26,15 @@
 //! - `scrollcpu:<label>,<n>,<dy>` scrolls the Markdown view `n` times by `dy` points at window
 //!   point 700, 450, drawing a frame after each and timing that draw (layout, paint, no GPU
 //!   wait). It appends `{label, n, p50_ms, p95_ms, max_ms}` to `MARGIN_MEM_OUT`.
+//! - `keylat:<label>,<n>[,<key>[,<every ms>[,<bound ms>]]]` types `n` keys into the active tab, one every
+//!   `every` ms (default 50), and times each from the key to the frame it shows in. A text tab
+//!   gets the letter `x` (in the rendered Markdown view when it shows), drawn at once, which
+//!   times layout and paint. An extension editor gets `key` (default `right`) and the step
+//!   waits for the next frame its process sends, up to 500 ms. It appends
+//!   `{label, n, p50_ms, p95_ms, max_ms, over}` to `MARGIN_MEM_OUT`. `over` lists each frame
+//!   slower than `bound` ms (default 30) as `[start, end]` in wall-clock ms since the Unix
+//!   epoch, to match against the editor's `encode job start/end` log lines. Recovery copies are on, as in
+//!   use, so it measures what they cost while typing.
 //! - `renamefield` opens the name field in the active tab, as Rename… in its menu does, and
 //!   `rename:<name>` renames the active tab's file to `<name>`.
 //! - `settings:<appearance|chat|extensions>` opens Settings at that section; `closesettings`
@@ -700,6 +709,122 @@ async fn run(
                 append_mem_line(&serde_json::json!({
                     "label": label, "n": count,
                     "p50_ms": pick(0.5), "p95_ms": pick(0.95), "max_ms": times.last(),
+                }))?;
+            }
+            "keylat" => {
+                let n: Vec<&str> = arg.split(',').map(str::trim).collect();
+                let label = n.first().copied().unwrap_or("keys").to_string();
+                let count: usize = n.get(1).and_then(|v| v.parse().ok()).context("count")?;
+                let key = n
+                    .get(2)
+                    .copied()
+                    .filter(|k| !k.is_empty())
+                    .unwrap_or("right");
+                let every: u64 = n.get(3).and_then(|v| v.parse().ok()).unwrap_or(50);
+                let bound: f64 = n.get(4).and_then(|v| v.parse().ok()).unwrap_or(30.);
+                let wall = || {
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs_f64() * 1000.)
+                        .unwrap_or(0.)
+                };
+                let mut over: Vec<[f64; 2]> = Vec::new();
+                let source: &'static str = Box::leak(key.to_string().into_boxed_str());
+                let keystroke =
+                    gpui::Keystroke::parse(source).map_err(|e| anyhow!("bad keystroke: {e}"))?;
+                let mut times = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let view = view.clone();
+                    let keystroke = keystroke.clone();
+                    let begin_wall = wall();
+                    let started = cx.update_window(window, move |_, window, cx| {
+                        let begin = std::time::Instant::now();
+                        let board = view
+                            .read_with(cx, |this, _| this.active_extension_view())
+                            .ok()
+                            .flatten();
+                        if let Some(board) = board {
+                            let frames = board.read(cx).frames();
+                            window.dispatch_event(
+                                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                                    keystroke: keystroke.clone(),
+                                    is_held: false,
+                                    prefer_character_input: false,
+                                }),
+                                cx,
+                            );
+                            window.dispatch_event(
+                                gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }),
+                                cx,
+                            );
+                            return (begin, Some((board, frames)));
+                        }
+                        let markdown = view
+                            .read_with(cx, |this, cx| {
+                                this.active_text_editor().and_then(|e| {
+                                    let e = e.read(cx);
+                                    (e.markdown_mode()
+                                        == Some(crate::editors::MarkdownMode::Rendered))
+                                    .then(|| e.markdown_view().cloned())
+                                    .flatten()
+                                })
+                            })
+                            .ok()
+                            .flatten();
+                        match markdown {
+                            Some(md) => {
+                                md.update(cx, |md, cx| md.type_for_capture("x", window, cx))
+                            }
+                            None => {
+                                let _ = view.update(cx, |this, cx| {
+                                    if let Some(editor) = this.active_text_editor() {
+                                        let state = editor.read(cx).state().clone();
+                                        state.update(cx, |state, cx| {
+                                            state.insert("x".to_string(), window, cx)
+                                        });
+                                    }
+                                });
+                            }
+                        }
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                        (begin, None)
+                    })?;
+                    let (begin, board) = started;
+                    if let Some((board, frames)) = board {
+                        // The editor draws in its own process: wait for its next frame.
+                        for _ in 0..500 {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(1))
+                                .await;
+                            let now = cx.update_window(window, {
+                                let board = board.clone();
+                                move |_, _, cx| board.read(cx).frames()
+                            })?;
+                            if now > frames {
+                                break;
+                            }
+                        }
+                    }
+                    let took = begin.elapsed().as_secs_f64() * 1000.;
+                    if took > bound {
+                        over.push([begin_wall.round(), wall().round()]);
+                    }
+                    times.push(took);
+                    cx.background_executor()
+                        .timer(Duration::from_millis(every))
+                        .await;
+                }
+                times.sort_by(|a, b| a.total_cmp(b));
+                let pick = |q: f64| {
+                    times
+                        .get(((times.len() as f64 * q) as usize).min(times.len().saturating_sub(1)))
+                        .copied()
+                };
+                append_mem_line(&serde_json::json!({
+                    "label": label, "n": count,
+                    "p50_ms": pick(0.5), "p95_ms": pick(0.95), "max_ms": times.last(),
+                    "over": over,
                 }))?;
             }
             "mdtype" | "mdcaret" | "mdselect" | "mdcode" | "mdkey" | "mdexpand" | "mdzoom"
@@ -1484,6 +1609,8 @@ fn state_json(this: &MarginWindow, cx: &App) -> serde_json::Value {
             "editor": this.tab_editor_kind(ix, cx),
             "historyBreaks": breaks,
             "dirty": this.tab_dirty(ix, cx),
+            "recoveredNote": this.tab_recovered_note(ix, cx),
+            "untitled": this.tab_untitled(ix),
             "chip": chat.selection_chip().map(|c| c.label.clone()),
             "items": chat.items().iter().map(|i| format!("{i:?}").chars().take(300).collect::<String>()).collect::<Vec<_>>(),
             "board": board,

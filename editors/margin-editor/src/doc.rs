@@ -55,6 +55,7 @@ pub(crate) struct Doc {
     frames: u64,
     started: Instant,
     files: MarginFiles,
+    wake: mpsc::Sender<Wake>,
     /// Files held over the view, given to egui as its hovered files on every pass.
     hovered: Vec<PathBuf>,
     /// Files let go over the view, given to egui as its dropped files on the next pass.
@@ -76,6 +77,7 @@ impl Doc {
     ) -> Self {
         let renderer = egui_wgpu::Renderer::new(&gpu.device, FORMAT, Default::default());
         let repaint_doc = id.clone();
+        let wake_tx = wake.clone();
         ctx.set_request_repaint_callback(move |info| {
             let _ = wake.send(Wake::Repaint {
                 doc: repaint_doc.clone(),
@@ -105,6 +107,7 @@ impl Doc {
             frames: 0,
             started: Instant::now(),
             files,
+            wake: wake_tx,
             hovered: Vec::new(),
             dropped: Vec::new(),
         };
@@ -270,6 +273,21 @@ impl Doc {
             }
             HostMessage::Encode { id, .. } => {
                 let doc = self.id.clone();
+                // A job runs on its own thread and answers through `Wake::Encoded`.
+                match self.editor.encode_job() {
+                    Some(Ok(job)) => {
+                        crate::spawn_encode(doc, id, job, self.wake.clone());
+                        return Ok(());
+                    }
+                    Some(Err(error)) => {
+                        return host.send(&EditorMessage::Encoded {
+                            doc,
+                            id,
+                            error: Some(error),
+                        });
+                    }
+                    None => {}
+                }
                 match self.editor.encode() {
                     Ok(bytes) => host.send_bytes(
                         &EditorMessage::Encoded {

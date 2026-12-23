@@ -259,6 +259,38 @@ impl Editor for FigcraftEditor {
         self.encode_figcraft().map(|(bytes, _)| bytes)
     }
 
+    /// The snapshot is Arc clones plus the versions list; the thumbnail and the encoding run on a
+    /// worker thread, so a large board does not stall frames.
+    fn encode_job(&mut self) -> Option<Result<margin_editor::EncodeJob, String>> {
+        if self.broken {
+            return Some(Err(format!(
+                "{} did not open, so it is not saved",
+                self.name
+            )));
+        }
+        let app = match self.app.try_borrow() {
+            Ok(app) => app,
+            Err(_) => return Some(Err("FigCraft is busy".to_string())),
+        };
+        let ds = match app.session.ds() {
+            Ok(ds) => ds,
+            Err(e) => return Some(Err(e.to_string())),
+        };
+        if let Some((doc, bytes)) = &self.encoded
+            && Arc::ptr_eq(doc, &ds.doc)
+        {
+            let bytes = bytes.clone();
+            return Some(Ok(Box::new(move || Ok(bytes))));
+        }
+        let snapshot = FileSnapshot::of(ds);
+        let name = self.name.clone();
+        Some(Ok(Box::new(move || {
+            snapshot
+                .encode()
+                .map_err(|e| format!("couldn't encode {name}: {e}"))
+        })))
+    }
+
     /// The first selected node, addressed by the id every FigCraft tool takes (`get_node`,
     /// `create_node` parents, `run_command` ids).
     fn selection(&mut self, ctx: &egui::Context) -> Option<Selection> {

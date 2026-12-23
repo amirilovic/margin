@@ -16,7 +16,7 @@ use fallback as sys;
 
 /// The volume and the file number of a file. They stay the same when the file is renamed or
 /// moved on its volume, and change when a program replaces the file with a new one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FileIdentity {
     volume: u64,
     file: u64,

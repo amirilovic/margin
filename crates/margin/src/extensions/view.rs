@@ -94,6 +94,11 @@ pub enum ExtensionViewEvent {
     /// Files dropped on the view that the editor does not take (`dropRefused`). The window opens
     /// them as it opens files dropped anywhere else.
     OpenFiles(Vec<PathBuf>),
+    /// The person did something that can change the document: a key, text, a pointer press, a
+    /// drag or release, a scroll or a drop. At most once per frame, and never for a pointer that
+    /// only moves. The editor's own `dirty` message can come later, or not at all for an edit it
+    /// does not count.
+    Edited,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -160,6 +165,13 @@ pub struct ExtensionView {
     ready: bool,
     /// The file's bytes, read at start and sent with `init`.
     initial: Option<Vec<u8>>,
+    /// Bytes the first start sends with `init` instead of reading the file: the document as it
+    /// was before Margin closed with unsaved changes. A restart reads the file again.
+    start_with: Option<Vec<u8>>,
+    /// A mouse button is down over the view, so moving the pointer drags something.
+    pointer_down: bool,
+    /// When [`ExtensionViewEvent::Edited`] was last emitted.
+    edited_at: Option<Instant>,
     /// Every surface the editor may still draw into or that is still shown, by id.
     surfaces: HashMap<u32, HostSurface>,
     current_pair: Option<[u32; 2]>,
@@ -201,6 +213,9 @@ pub struct ExtensionView {
     _task: Option<Task<()>>,
 }
 
+/// How often at most the view tells its tab that the person edited: once per frame at 60 Hz.
+const EDITED_EVERY: Duration = Duration::from_millis(16);
+
 /// How close two Esc presses must be for Margin to leave presentation mode itself.
 const ESCAPE_TWICE: Duration = Duration::from_millis(600);
 
@@ -210,6 +225,18 @@ impl ExtensionView {
     pub fn new(
         editor: Arc<FileEditor>,
         path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::with_start_bytes(editor, path, None, window, cx)
+    }
+
+    /// Like [`Self::new`], but the editor opens `start_with` instead of the file's bytes when
+    /// there are some. For a document that had unsaved changes when Margin closed.
+    pub fn with_start_bytes(
+        editor: Arc<FileEditor>,
+        path: PathBuf,
+        start_with: Option<Vec<u8>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -224,6 +251,9 @@ impl ExtensionView {
             status: Status::Starting,
             ready: false,
             initial: None,
+            start_with,
+            pointer_down: false,
+            edited_at: None,
             surfaces: HashMap::new(),
             current_pair: None,
             displayed: None,
@@ -293,7 +323,11 @@ impl ExtensionView {
         self.started_at = Instant::now();
         cx.emit(ExtensionViewEvent::StatusChanged);
 
-        match std::fs::read(&self.path) {
+        let read = match self.start_with.take() {
+            Some(bytes) => Ok(bytes),
+            None => std::fs::read(&self.path),
+        };
+        match read {
             Ok(bytes) => self.initial = Some(bytes),
             Err(err) => {
                 self.status = Status::Stopped(format!("Margin can't read the file: {err}"));
@@ -527,6 +561,32 @@ impl ExtensionView {
             on: false,
         });
         cx.emit(ExtensionViewEvent::PresentChanged(false));
+        cx.notify();
+    }
+
+    /// Tells the tab the person did something that can change the document, at most once per
+    /// frame.
+    fn edited(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        if self
+            .edited_at
+            .is_some_and(|at| now.duration_since(at) < EDITED_EVERY)
+        {
+            return;
+        }
+        self.edited_at = Some(now);
+        cx.emit(ExtensionViewEvent::Edited);
+    }
+
+    /// Stops the editor and shows `reason` with Restart, which opens the file from disk. For a
+    /// document that did not open from the bytes Margin kept for it.
+    pub fn stop_with(&mut self, reason: String, cx: &mut Context<Self>) {
+        self.close_doc(cx);
+        self.ready = false;
+        self.dirty = false;
+        self.status = Status::Stopped(reason);
+        cx.emit(ExtensionViewEvent::StatusChanged);
+        cx.emit(ExtensionViewEvent::DirtyChanged(false));
         cx.notify();
     }
 
@@ -1188,8 +1248,9 @@ impl Render for ExtensionView {
                 content
                     .on_drag_move(cx.listener(Self::drag_move))
                     // Taking the drop here stops it: the window does not open the files too.
-                    .on_drop(cx.listener(|this, paths: &ExternalPaths, window, _| {
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                         this.drop_files(paths.paths(), window.mouse_position());
+                        this.edited(cx);
                     }))
             })
             .on_hover(cx.listener(|this, hovered: &bool, _, _| {
@@ -1199,21 +1260,55 @@ impl Render for ExtensionView {
             }))
             .on_scroll(cx.listener(Self::scroll))
             .key_context(KEY_CONTEXT)
-            .on_action(cx.listener(|this, _: &ForwardTab, _, _| this.forward_tab(false)))
-            .on_action(cx.listener(|this, _: &ForwardShiftTab, _, _| this.forward_tab(true)))
+            .on_action(cx.listener(|this, _: &ForwardTab, _, cx| {
+                this.forward_tab(false);
+                this.edited(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ForwardShiftTab, _, cx| {
+                this.forward_tab(true);
+                this.edited(cx);
+            }))
             // Menu items arrive as actions; the editor gets the key it already handles for them.
-            .on_action(cx.listener(|this, _: &input::Undo, _, _| this.press("z", CMD)))
-            .on_action(cx.listener(|this, _: &input::Redo, _, _| this.press("z", CMD_SHIFT)))
-            .on_action(cx.listener(|this, _: &input::Cut, _, _| this.press("x", CMD)))
-            .on_action(cx.listener(|this, _: &input::Copy, _, _| this.press("c", CMD)))
-            .on_action(cx.listener(|this, _: &input::Paste, _, _| this.press("v", CMD)))
-            .on_action(cx.listener(|this, _: &input::Delete, _, _| this.press("delete", NONE)))
-            .on_action(cx.listener(|this, _: &input::SelectAll, _, _| this.press("a", CMD)))
-            .on_action(cx.listener(|this, _: &input::Search, _, _| this.press("f", CMD)))
-            .on_action(cx.listener(|this, _: &menus::FindNext, _, _| this.press("g", CMD)))
-            .on_action(
-                cx.listener(|this, _: &menus::FindPrevious, _, _| this.press("g", CMD_SHIFT)),
-            )
+            .on_action(cx.listener(|this, _: &input::Undo, _, cx| {
+                this.press("z", CMD);
+                this.edited(cx);
+            }))
+            .on_action(cx.listener(|this, _: &input::Redo, _, cx| {
+                this.press("z", CMD_SHIFT);
+                this.edited(cx);
+            }))
+            .on_action(cx.listener(|this, _: &input::Cut, _, cx| {
+                this.press("x", CMD);
+                this.edited(cx);
+            }))
+            .on_action(cx.listener(|this, _: &input::Copy, _, cx| {
+                this.press("c", CMD);
+                this.edited(cx);
+            }))
+            .on_action(cx.listener(|this, _: &input::Paste, _, cx| {
+                this.press("v", CMD);
+                this.edited(cx);
+            }))
+            .on_action(cx.listener(|this, _: &input::Delete, _, cx| {
+                this.press("delete", NONE);
+                this.edited(cx);
+            }))
+            .on_action(cx.listener(|this, _: &input::SelectAll, _, cx| {
+                this.press("a", CMD);
+                this.edited(cx);
+            }))
+            .on_action(cx.listener(|this, _: &input::Search, _, cx| {
+                this.press("f", CMD);
+                this.edited(cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::FindNext, _, cx| {
+                this.press("g", CMD);
+                this.edited(cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::FindPrevious, _, cx| {
+                this.press("g", CMD_SHIFT);
+                this.edited(cx);
+            }))
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up));
 
@@ -1258,6 +1353,7 @@ impl ExtensionView {
             return;
         };
         let (x, y) = self.local(event.position);
+        self.pointer_down = true;
         self.send_input(InputEvent::PointerDown {
             x,
             y,
@@ -1265,19 +1361,24 @@ impl ExtensionView {
             mods: mods(&event.modifiers),
             clicks: u32::try_from(event.click_count).unwrap_or(1),
         });
+        self.edited(cx);
     }
 
-    fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(button) = pointer_button(event.button) else {
             return;
         };
         let (x, y) = self.local(event.position);
+        let dragged = std::mem::take(&mut self.pointer_down);
         self.send_input(InputEvent::PointerUp {
             x,
             y,
             button,
             mods: mods(&event.modifiers),
         });
+        if dragged {
+            self.edited(cx);
+        }
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1291,9 +1392,13 @@ impl ExtensionView {
             y,
             mods: mods(&event.modifiers),
         });
+        // A pointer that only moves changes nothing; one that drags may.
+        if self.pointer_down {
+            self.edited(cx);
+        }
     }
 
-    fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let (dx, dy, unit) = match event.delta {
             ScrollDelta::Pixels(delta) => {
                 (f32::from(delta.x), f32::from(delta.y), WheelUnit::Pixel)
@@ -1312,6 +1417,7 @@ impl ExtensionView {
             phase,
             mods: mods(&event.modifiers),
         });
+        self.edited(cx);
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1339,6 +1445,7 @@ impl ExtensionView {
             mods: mods(&event.keystroke.modifiers),
             repeat: event.is_held,
         });
+        self.edited(cx);
     }
 
     /// Tab and Shift+Tab arrive as actions, because a binding matches them before any key
@@ -1444,9 +1551,10 @@ impl EntityInputHandler for ExtensionView {
             .map(|text| 0..text.encode_utf16().count())
     }
 
-    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = self.marked_text.take() {
             self.send_ime(None, Some(text));
+            self.edited(cx);
         }
     }
 
@@ -1461,10 +1569,11 @@ impl EntityInputHandler for ExtensionView {
         _: Option<Range<usize>>,
         text: &str,
         _: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
         self.marked_text = None;
         self.send_ime(None, Some(text.to_string()));
+        self.edited(cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -1473,10 +1582,11 @@ impl EntityInputHandler for ExtensionView {
         new_text: &str,
         _: Option<Range<usize>>,
         _: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
         self.marked_text = (!new_text.is_empty()).then(|| new_text.to_string());
         self.send_ime(Some(new_text.to_string()), None);
+        self.edited(cx);
     }
 
     fn bounds_for_range(
