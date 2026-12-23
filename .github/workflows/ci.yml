@@ -119,6 +119,8 @@ jobs:
       # The binaries for the Windows checks on the Windows VM (scripts/windows). The
       # capture build is the same job's build, so this uses no extra runner time.
       - uses: actions/upload-artifact@v4
+        # Also when tests failed, as long as margin.exe was built. The job stays red.
+        if: ${{ !cancelled() && hashFiles('target/debug/margin.exe') != '' }}
         with:
           name: margin-windows-x64
           path: |
