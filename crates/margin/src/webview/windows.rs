@@ -177,8 +177,8 @@ impl Inner {
                     &mut token,
                 )
                 .context("watching navigations")?;
-            // A new window is never made. The decision still sees it, so a link can open in
-            // the person's browser.
+            // A new window is never made, and the request is not passed on: `decide` refuses
+            // `Target::NewWindow` anyway, so there is no `NewWindow` navigation on this system.
             webview
                 .add_NewWindowRequested(
                     &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {

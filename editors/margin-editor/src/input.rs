@@ -24,12 +24,15 @@ impl Default for InputState {
     }
 }
 
+/// `cmd` is the command key of the host's system: Cmd on macOS, Ctrl on Windows. egui calls the
+/// same key `command`, and on Windows it is also `ctrl`, as egui-winit reports it.
 fn modifiers(mods: protocol::Modifiers) -> egui::Modifiers {
+    let windows = cfg!(windows);
     egui::Modifiers {
         alt: mods.alt,
-        ctrl: mods.ctrl,
+        ctrl: mods.ctrl || (windows && mods.cmd),
         shift: mods.shift,
-        mac_cmd: mods.cmd,
+        mac_cmd: mods.cmd && !windows,
         command: mods.cmd,
     }
 }
