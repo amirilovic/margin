@@ -359,6 +359,7 @@ impl MarginWindow {
     ) {
         if self.new_file_menu.is_some()
             || self.settings_dialog.is_some()
+            || self.pi_dialog.is_some()
             || self.recent_rows().is_empty()
         {
             return;

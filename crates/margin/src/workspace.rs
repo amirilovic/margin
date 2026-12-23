@@ -302,6 +302,9 @@ pub struct MarginWindow {
     menu_state: Option<crate::menus::MenuState>,
     /// Margin › Settings…, while it is open.
     settings_dialog: Option<Entity<SettingsDialog>>,
+    /// The Set up Pi dialog, above everything, Settings included.
+    pi_dialog: Option<Entity<crate::pi_dialog::PiDialog>>,
+    _pi_dialog_events: Option<Subscription>,
     /// The tab name being edited in place, while a rename is open.
     renaming: Option<rename::Renaming>,
     _settings_dialog_events: Option<Subscription>,
@@ -352,6 +355,8 @@ impl MarginWindow {
             chat_hidden: false,
             menu_state: None,
             settings_dialog: None,
+            pi_dialog: None,
+            _pi_dialog_events: None,
             renaming: None,
             _settings_dialog_events: None,
             _tasks: Vec::new(),
@@ -370,6 +375,7 @@ impl MarginWindow {
         if this.tabs.is_empty() {
             this.focus.focus(window, cx);
         }
+        this.offer_pi_setup(window, cx);
         this.save_session();
 
         let watch_task = cx.spawn_in(window, async move |this, cx| {
@@ -501,6 +507,76 @@ impl MarginWindow {
 
     pub fn settings_dialog(&self) -> Option<Entity<SettingsDialog>> {
         self.settings_dialog.clone()
+    }
+
+    /// Opens the Set up Pi dialog at the step Pi's setup is in. It does nothing when the dialog
+    /// is open or Margin has no Pi setup service.
+    pub fn open_pi_setup(
+        &mut self,
+        origin: crate::pi_dialog::Origin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pi_dialog.is_some() {
+            return;
+        }
+        let Some(setup) = crate::pi_setup::PiSetup::global(cx) else {
+            return;
+        };
+        let dialog = cx.new(|cx| crate::pi_dialog::PiDialog::new(setup, origin, window, cx));
+        self._pi_dialog_events = Some(cx.subscribe_in(
+            &dialog,
+            window,
+            |this, _, event: &crate::pi_dialog::PiDialogEvent, window, cx| match event {
+                crate::pi_dialog::PiDialogEvent::Close => this.close_pi_setup(window, cx),
+            },
+        ));
+        dialog.read(cx).focus_handle(cx).focus(window, cx);
+        self.pi_dialog = Some(dialog);
+        cx.notify();
+    }
+
+    /// Closes the Set up Pi dialog and puts focus back where it was opened.
+    pub fn close_pi_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.pi_dialog.take() else {
+            return;
+        };
+        self._pi_dialog_events = None;
+        let origin = dialog.read(cx).origin();
+        match (&self.settings_dialog, origin) {
+            (Some(settings), crate::pi_dialog::Origin::Settings) => {
+                settings.read(cx).focus_handle(cx).focus(window, cx)
+            }
+            _ => match self.active.and_then(|ix| self.tabs.get(ix)) {
+                Some(tab) => match tab.focus_handle(cx) {
+                    Some(focus) => focus.focus(window, cx),
+                    None => self.focus.focus(window, cx),
+                },
+                None => self.focus.focus(window, cx),
+            },
+        }
+        cx.notify();
+    }
+
+    pub fn pi_dialog(&self) -> Option<Entity<crate::pi_dialog::PiDialog>> {
+        self.pi_dialog.clone()
+    }
+
+    /// At launch with the start screen: offers Pi once, when no agent can be used.
+    fn offer_pi_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tabs.is_empty()
+            || self.pi_dialog.is_some()
+            || crate::pi_setup::PiSetup::global(cx).is_none()
+        {
+            return;
+        }
+        let s = crate::settings::get(cx);
+        let none_usable = AgentHub::global(cx).is_some_and(|hub| hub.default_agent(&s).is_none());
+        if !none_usable || s.pi_setup_offered {
+            return;
+        }
+        crate::settings::update(cx, |s| s.pi_setup_offered = true);
+        self.open_pi_setup(crate::pi_dialog::Origin::FirstLaunch, window, cx);
     }
 
     /// The active tab's text editor, when it has one. T3a and T3b reach the
@@ -2596,7 +2672,7 @@ impl Render for MarginWindow {
                 tab.file_path().is_some() && (tab.has_changes(cx) || tab.disk_changed)
             });
         let t = theme::tokens(cx).clone();
-        let settings_open = self.settings_dialog.is_some();
+        let settings_open = self.settings_dialog.is_some() || self.pi_dialog.is_some();
         // The start screen's list: its keys, and Find for its filter.
         let start_list = !has_tab && !settings_open && !self.recent_rows().is_empty();
         // Presentation mode shows only the presenting editor, filling the window.
@@ -2734,6 +2810,14 @@ impl Render for MarginWindow {
                     this.open_settings(Section::Chat, window, cx)
                 }),
             )
+            .on_action(cx.listener(|this, _: &menus::OpenPiSetup, window, cx| {
+                let origin = if this.settings_dialog.is_some() {
+                    crate::pi_dialog::Origin::Settings
+                } else {
+                    crate::pi_dialog::Origin::Chat
+                };
+                this.open_pi_setup(origin, window, cx)
+            }))
             .on_action(cx.listener(|this, action: &menus::OpenRecent, window, cx| {
                 this.open_paths(vec![action.path.clone()], window, cx)
             }))
@@ -2820,6 +2904,9 @@ impl Render for MarginWindow {
             .children(content)
             .when_some(self.settings_dialog.clone(), |this, dialog| {
                 this.child(gpui::deferred(dialog).with_priority(2))
+            })
+            .when_some(self.pi_dialog.clone(), |this, dialog| {
+                this.child(gpui::deferred(dialog).with_priority(3))
             })
     }
 }

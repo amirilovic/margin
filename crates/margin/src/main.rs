@@ -165,7 +165,10 @@ fn main() -> std::process::ExitCode {
         gpui_component::init(cx);
         margin::settings::init(&settings_dir, cx);
         match hub {
-            Ok(hub) => hub.install(cx),
+            Ok(hub) => {
+                margin::pi_setup::PiSetup::init(&support_dir, hub.shim(), cx);
+                hub.install(cx);
+            }
             Err(err) => log::error!("agents are off: {err:#}"),
         }
         theme::apply_for_window(cx.window_appearance(), cx);

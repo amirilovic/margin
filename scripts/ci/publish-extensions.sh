@@ -12,16 +12,20 @@
 #   BUILDSLOT           command prefix for the packager (default: "buildslot --" when buildslot is on PATH, else
 #                       empty; an empty value in the environment is kept, as the tests use it).
 #   WINDOWS_DIR         a folder (searched recursively) with the windows-x64 archives built from the same
-#                       commit, named <id>-<version>-windows-x64.tar.gz. When it is set, a new version
-#                       is published with macos-arm64 and windows-x64 or not at all, and a published
-#                       version that lacks windows-x64 gets that archive added. Unset: macos-arm64 only.
+#                       commit, named <id>-<version>-windows-x64.tar.gz. When it is set, a new version of a
+#                       surface extension is published with macos-arm64 and windows-x64 or not at all, and a
+#                       published version that lacks windows-x64 gets that archive added. Unset: macOS only.
 #   PUBLISH_HTTP        replaces curl (used by the tests). Called as
 #                       `$PUBLISH_HTTP <method> <url> <out> <body-file|-> <content-type|-> <accept|->`,
 #                       it writes the response body to <out> and prints the HTTP status.
+#   PUBLISH_RETRY_SLEEP seconds between the tries of the index rename (default 2; used by the tests).
 #
-# Rules are in scripts/ci/README.md. Everything is decided before anything is built or uploaded,
-# so a failed check writes nothing. New archives go up first and index.json last. An archive that
-# is already published is never replaced or deleted; only a platform it lacks is added.
+# Rules are in scripts/ci/README.md. Every version check is decided before anything is built or
+# uploaded, so a failed check writes nothing. Each extension is then published on its own: build
+# it, upload its archives, and replace index.json with one that lists it. A cut run keeps what it
+# published, and the next run continues with the rest. An extension that fails to build is named,
+# the others still go out, and the run exits 1. An archive that is already published is never
+# replaced or deleted (only a platform it lacks is added), and index.json never names an archive that is not uploaded.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
@@ -100,6 +104,11 @@ windows_archive() {
   find "$WINDOWS_DIR" -type f -name "$1-$2-windows-x64.tar.gz" 2>/dev/null | LC_ALL=C sort | head -n 1
 }
 
+# Whether an extension is a surface extension (no "type"): a program with a build per platform.
+is_surface() {
+  [ "$(git show "HEAD:extensions/$1/margin-extension.json" | jq -r '.type // "surface"')" = surface ]
+}
+
 # --- Read the release and the published index.
 release=$WORK/release.json
 release_exists=0
@@ -109,13 +118,29 @@ elif [ "$HTTP_STATUS" != 404 ]; then
   die "reading the release failed (HTTP $HTTP_STATUS)"
 fi
 
+# The published index is index.json. A run cut between deleting it and renaming index.json.new
+# leaves only index.json.new, and if that upload finished (state uploaded) it is the published
+# index and gets renamed first. Any other index.json.new is a leftover and gets deleted.
 index=$WORK/index.json
 echo '{"catalogVersion":1,"extensions":[]}' > "$index"
-old_index_id=""
+cur_index_id=""
+repair_id=""
+stale_new_id=""
 if [ $release_exists = 1 ]; then
-  old_index_id=$(jq -r '[.assets[] | select(.name == "index.json") | .id][0] // empty' "$release")
-  if [ -n "$old_index_id" ]; then
-    call "downloading index.json" GET "$API/releases/assets/$old_index_id" "$index" - - application/octet-stream
+  cur_index_id=$(jq -r '[.assets[] | select(.name == "index.json") | .id][0] // empty' "$release")
+  new_id=$(jq -r '[.assets[] | select(.name == "index.json.new") | .id][0] // empty' "$release")
+  new_state=$(jq -r '[.assets[] | select(.name == "index.json.new") | .state][0] // empty' "$release")
+  from=$cur_index_id
+  if [ -n "$cur_index_id" ]; then
+    stale_new_id=$new_id
+  elif [ -n "$new_id" ] && [ "$new_state" = uploaded ]; then
+    repair_id=$new_id
+    from=$new_id
+  else
+    stale_new_id=$new_id
+  fi
+  if [ -n "$from" ]; then
+    call "downloading the published index" GET "$API/releases/assets/$from" "$index" - - application/octet-stream
     jq -e '.extensions | type == "array"' "$index" >/dev/null || die "the published index.json is not a catalog"
   fi
 fi
@@ -138,31 +163,22 @@ while IFS= read -r path; do
   id=$(jq -r .id <<< "$manifest")
   version=$(jq -r .version <<< "$manifest")
   source=$(fingerprint "$name")
-  # Only a surface extension (no "type") is a program with a build per platform.
-  surface=$(jq -r 'if has("type") and .type != null then 0 else 1 end' <<< "$manifest")
-  need_windows=0
-  [ -z "${WINDOWS_DIR:-}" ] || [ "$surface" = 0 ] || need_windows=1
   published=$(jq -c --arg id "$id" '[.extensions[] | select(.id == $id)][0] // empty' "$index")
   if [ -z "$published" ]; then
     to_publish+=("$name")
-    [ $need_windows = 0 ] || [ -n "$(windows_archive "$id" "$version")" ] \
-      || failures+=("$id $version has no windows-x64 archive; a version is published with both platforms or not at all")
     continue
   fi
   pub_version=$(jq -r .version <<< "$published")
   pub_source=$(jq -r '.source // ""' <<< "$published")
   case $(jq -nr --arg a "$version" --arg b "$pub_version" "$compare") in
-    gt)
-      to_publish+=("$name")
-      [ $need_windows = 0 ] || [ -n "$(windows_archive "$id" "$version")" ] \
-        || failures+=("$id $version has no windows-x64 archive; a version is published with both platforms or not at all")
-      ;;
+    gt) to_publish+=("$name") ;;
     lt) failures+=("$id $version is below the published $pub_version; raise its version") ;;
     eq)
       if [ "$pub_source" != "$source" ]; then
         failures+=("$id $version changed since it was published; raise its version")
-      elif [ $need_windows = 1 ] && [ "$(jq -r '.platforms["windows-x64"].url // empty' <<< "$published")" = "" ]; then
-        # Same version, same source, and the archive of the second platform is missing: add it.
+      elif [ -n "${WINDOWS_DIR:-}" ] && is_surface "$name" \
+        && [ "$(jq -r '.platforms["windows-x64"].url // empty' <<< "$published")" = "" ]; then
+        # Same version, same source, and the second platform is missing: add it when its archive is here.
         if [ -n "$(windows_archive "$id" "$version")" ]; then
           to_add+=("$name")
         else
@@ -172,6 +188,30 @@ while IFS= read -r path; do
       ;;
   esac
 done < <(git ls-tree -r --name-only HEAD -- extensions | grep -E '^extensions/[^/]+/margin-extension\.json$' | LC_ALL=C sort)
+
+# --- Writes. Only rename_index and swap_index touch index.json.
+RETRY_SLEEP=${PUBLISH_RETRY_SLEEP:-2}
+rename_body=$WORK/rename.json
+echo '{"name":"index.json"}' > "$rename_body"
+rename_out=$WORK/rename.out
+
+# rename_index <asset id>: renames the asset to index.json, up to 3 tries.
+rename_index() {
+  local try=1
+  while ! http PATCH "$API/releases/assets/$1" "$rename_out" "$rename_body" application/json; do
+    [ $try -lt 3 ] || die "renaming index.json.new failed (HTTP $HTTP_STATUS)"
+    try=$((try + 1))
+    sleep "$RETRY_SLEEP"
+  done
+}
+
+# A cut between delete and rename leaves no index.json. Put it back before anything else, also when a check failed.
+if [ -n "$repair_id" ] && [ $dry = 0 ]; then
+  rename_index "$repair_id"
+  echo "restored index.json from index.json.new"
+  cur_index_id=$repair_id
+  repair_id=""
+fi
 
 if [ ${#failures[@]} -gt 0 ]; then
   for f in "${failures[@]}"; do echo "publish-extensions: $f" >&2; done
@@ -194,7 +234,7 @@ if [ $dry = 1 ]; then
   exit 0
 fi
 
-# --- Create the release.
+# --- Create the release, and clear what an earlier cut run left.
 if [ $release_exists = 0 ]; then
   body=$(tmp)
   jq -n --arg sha "$SHA" --arg notes "$NOTES" \
@@ -203,38 +243,46 @@ if [ $release_exists = 0 ]; then
 fi
 release_id=$(jq -r .id "$release")
 [ -n "$release_id" ] && [ "$release_id" != null ] || die "the release has no id"
+if [ -n "$stale_new_id" ]; then
+  call "deleting the stale index.json.new" DELETE "$API/releases/assets/$stale_new_id" "$(tmp)"
+fi
 
-# --- Package into a folder that starts with the published index.json.
-catalog=$WORK/catalog
-mkdir -p "$catalog"
-cp "$index" "$catalog/index.json"
-for name in ${to_publish[@]+"${to_publish[@]}"}; do
-  (
-    # shellcheck disable=SC1091
-    . scripts/ci/env.sh "ext-$name"
-    export CATALOG_DIR=$catalog
-    # shellcheck disable=SC2086
-    $BUILDSLOT "$PACKAGE" "$name"
-  )
-done
+# swap_index <index file>: upload it as index.json.new, delete the current index.json, rename.
+# Nothing runs between the delete and the rename, so index.json is missing for two requests.
+swap_index() {
+  local reply new_id
+  jq -e . "$1" >/dev/null || die "the new index.json is not valid"
+  reply=$(tmp)
+  call "uploading index.json.new" POST "$UPLOADS/releases/$release_id/assets?name=index.json.new" "$reply" "$1" application/json
+  new_id=$(jq -r .id "$reply")
+  if [ -n "$cur_index_id" ]; then
+    call "deleting the old index.json" DELETE "$API/releases/assets/$cur_index_id" "$rename_out"
+  fi
+  rename_index "$new_id"
+  cur_index_id=$new_id
+}
 
-# --- Upload the new archives, then fix up each entry.
-# upload_platforms <entry> <platform>...: uploads the archive of each platform (an archive that is
-# already in the release is kept, never replaced), fills in its sha256 and size, and leaves the
-# entry in ENTRY.
+# upload_platforms <entry> <platform>...: uploads the archive of each platform from $catalog (one
+# that is already in the release is kept, never replaced), fills in its sha256 and size, and leaves
+# the entry in ENTRY.
 ENTRY=""
 upload_platforms() {
-  local entry=$1 platform archive existing file reply sha size
+  local entry=$1 platform archive existing unfinished file reply sha size
   shift
   for platform in "$@"; do
     archive=$(jq -r --arg p "$platform" '.platforms[$p].url' <<< "$entry")
-    existing=$(jq -r --arg n "$archive" '[.assets[] | select(.name == $n) | .id][0] // empty' "$release")
+    existing=$(jq -r --arg n "$archive" '[.assets[] | select(.name == $n and .state == "uploaded") | .id][0] // empty' "$release")
     if [ -n "$existing" ]; then
-      # An earlier run uploaded it and failed before index.json. Keep that file, never replace it.
+      # An earlier run uploaded it and was cut before its index. Keep that file, never replace it.
       echo "$archive is already uploaded; using it"
       file=$(tmp)
       call "downloading $archive" GET "$API/releases/assets/$existing" "$file" - - application/octet-stream
     else
+      # An upload that was cut off is not an archive. Remove it so the name is free.
+      unfinished=$(jq -r --arg n "$archive" '[.assets[] | select(.name == $n and .state != "uploaded") | .id][0] // empty' "$release")
+      if [ -n "$unfinished" ]; then
+        call "deleting the unfinished $archive" DELETE "$API/releases/assets/$unfinished" "$(tmp)"
+      fi
       file=$catalog/$archive
       [ -f "$file" ] || die "$archive was not built"
       reply=$(tmp)
@@ -248,55 +296,91 @@ upload_platforms() {
   done
   ENTRY=$entry
 }
+
+# put_entry <entry>: puts the entry in the running index and swaps that in.
 put_entry() {
   jq --argjson e "$1" '.extensions = ([.extensions[] | select(.id != $e.id)] + [$e] | sort_by(.id))' \
-    "$catalog/index.json" > "$catalog/index.json.tmp"
-  mv "$catalog/index.json.tmp" "$catalog/index.json"
+    "$running" > "$running.tmp"
+  mv "$running.tmp" "$running"
+  swap_index "$running"
 }
 
+# with_windows <entry> <id>: the entry with a windows-x64 platform whose archive is copied into
+# $catalog; the sha256 and size are filled in by the upload.
+with_windows() {
+  local win
+  win=$(windows_archive "$2" "$(jq -r .version <<< "$1")")
+  cp "$win" "$catalog/$(basename "$win")"
+  jq -c --arg u "$(basename "$win")" '.platforms["windows-x64"] = {url: $u, sha256: "", size: 0}' <<< "$1"
+}
+
+# --- Publish each extension: build, upload its archives, swap in an index that lists it.
+running=$WORK/running.json
+cp "$index" "$running"
+published_names=()
+failed_names=()
 for name in ${to_publish[@]+"${to_publish[@]}"}; do
+  catalog=$WORK/catalog-$name
+  mkdir -p "$catalog"
+  echo '{"catalogVersion":1,"extensions":[]}' > "$catalog/index.json"
   id=$(git show "HEAD:extensions/$name/margin-extension.json" | jq -r .id)
-  source=$(fingerprint "$name")
-  entry=$(jq -c --arg id "$id" '[.extensions[] | select(.id == $id)][0]' "$catalog/index.json")
-  win=""
-  [ "$(git show "HEAD:extensions/$name/margin-extension.json" | jq -r '.type // "surface"')" != surface ] \
-    || win=$(windows_archive "$id" "$(jq -r .version <<< "$entry")")
-  if [ -n "$win" ]; then
-    cp "$win" "$catalog/$(basename "$win")"
-    entry=$(jq -c --arg u "$(basename "$win")" '.platforms["windows-x64"] = {url: $u, sha256: "", size: 0}' <<< "$entry")
+  version=$(git show "HEAD:extensions/$name/margin-extension.json" | jq -r .version)
+  # A version is published with both platforms or not at all.
+  windows=0
+  if [ -n "${WINDOWS_DIR:-}" ] && is_surface "$name"; then
+    windows=1
+    if [ -z "$(windows_archive "$id" "$version")" ]; then
+      echo "publish-extensions: $id $version has no windows-x64 archive; a version is published with both platforms or not at all" >&2
+      failed_names+=("$name")
+      continue
+    fi
   fi
+  if ! (
+    # shellcheck disable=SC1091
+    . scripts/ci/env.sh "ext-$name" || exit 1
+    export CATALOG_DIR=$catalog
+    # shellcheck disable=SC2086
+    $BUILDSLOT "$PACKAGE" "$name"
+  ); then
+    echo "publish-extensions: $name failed to build" >&2
+    failed_names+=("$name")
+    continue
+  fi
+  entry=$(jq -c --arg id "$id" '[.extensions[] | select(.id == $id)][0] // empty' "$catalog/index.json")
+  if [ -z "$entry" ]; then
+    echo "publish-extensions: $name failed to build" >&2
+    failed_names+=("$name")
+    continue
+  fi
+  [ $windows = 0 ] || entry=$(with_windows "$entry" "$id")
   platforms=()
   while IFS= read -r platform; do platforms+=("$platform"); done < <(jq -r '.platforms | keys[]' <<< "$entry")
   upload_platforms "$entry" "${platforms[@]}"
-  put_entry "$(jq -c --arg s "$source" '.source = $s' <<< "$ENTRY")"
+  put_entry "$(jq -c --arg s "$(fingerprint "$name")" '.source = $s' <<< "$ENTRY")"
+  published_names+=("$name")
 done
 
 # A published version that lacks windows-x64: only that archive goes up, and its entry keeps the
 # other platforms as they are.
+added_names=()
 for name in ${to_add[@]+"${to_add[@]}"}; do
+  catalog=$WORK/catalog-$name
+  mkdir -p "$catalog"
   id=$(git show "HEAD:extensions/$name/margin-extension.json" | jq -r .id)
-  entry=$(jq -c --arg id "$id" '[.extensions[] | select(.id == $id)][0]' "$catalog/index.json")
-  win=$(windows_archive "$id" "$(jq -r .version <<< "$entry")")
-  cp "$win" "$catalog/$(basename "$win")"
-  entry=$(jq -c --arg u "$(basename "$win")" '.platforms["windows-x64"] = {url: $u, sha256: "", size: 0}' <<< "$entry")
+  entry=$(jq -c --arg id "$id" '[.extensions[] | select(.id == $id)][0]' "$running")
+  entry=$(with_windows "$entry" "$id")
   upload_platforms "$entry" windows-x64
   put_entry "$ENTRY"
+  added_names+=("$name")
 done
 
-# --- index.json last: upload as index.json.new, delete the old one, rename.
-jq -e . "$catalog/index.json" >/dev/null || die "the new index.json is not valid"
-# A leftover from an earlier failed run would answer 422.
-stale=$(jq -r '[.assets[] | select(.name == "index.json.new") | .id][0] // empty' "$release")
-if [ -n "$stale" ]; then
-  call "deleting the stale index.json.new" DELETE "$API/releases/assets/$stale" "$(tmp)"
+if [ ${#published_names[@]} -gt 0 ]; then
+  echo "published: ${published_names[*]}"
 fi
-reply=$(tmp)
-call "uploading index.json.new" POST "$UPLOADS/releases/$release_id/assets?name=index.json.new" "$reply" "$catalog/index.json" application/json
-new_id=$(jq -r .id "$reply")
-if [ -n "$old_index_id" ]; then
-  call "deleting the old index.json" DELETE "$API/releases/assets/$old_index_id" "$(tmp)"
+if [ ${#added_names[@]} -gt 0 ]; then
+  echo "added windows-x64: ${added_names[*]}"
 fi
-body=$(tmp)
-echo '{"name":"index.json"}' > "$body"
-call "renaming index.json.new" PATCH "$API/releases/assets/$new_id" "$(tmp)" "$body" application/json
-echo "published: ${to_publish[*]-} ${to_add[*]+added windows-x64: ${to_add[*]}}"
+if [ ${#failed_names[@]} -gt 0 ]; then
+  echo "publish-extensions: failed to build: ${failed_names[*]}" >&2
+  exit 1
+fi

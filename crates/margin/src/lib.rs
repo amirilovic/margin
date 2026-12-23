@@ -21,6 +21,8 @@ pub mod languages;
 pub mod localtime;
 pub mod menus;
 pub mod panic_log;
+pub mod pi_dialog;
+pub mod pi_setup;
 pub mod preview;
 pub mod session;
 pub mod settings;

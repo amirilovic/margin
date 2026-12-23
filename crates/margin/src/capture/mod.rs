@@ -44,6 +44,12 @@
 //!   Remove and `extconfirm` answers the remove prompt. `throttle:<bytes per second>` slows
 //!   downloads so a shot can show one running, `catalog:<url>` reads the catalog from another
 //!   URL, and `opens:<ext>=<editor id>` chooses an editor in "Opens with".
+//! - Set up Pi dialog: `pi:open` opens it (over Settings when Settings is open), `pi:close`
+//!   closes it, `pi:key` presses "Use an API key", `pi:provider=<openai|anthropic|custom>` and
+//!   `pi:format=<openai|anthropic>` pick the tabs, `pi:fill=<endpoint>|<model>|<key>` fills the
+//!   fields, and `pi:state=<notinstalled|installing,<done>,<total>|failed,<reason>|installed|
+//!   signingin[,<url>]|notaccepted,<message>|ready>` puts the setup service in that state without
+//!   running anything.
 //! - `set:<key>=<value>` changes a setting as the dialog does: `theme`, `chat_side`,
 //!   `text_size`, `accent`, `default_agent` or `default_model`.
 //! - `addagent:<name>|<command>|<args>|<env>` opens Add agent, fills it and presses Check and
@@ -388,6 +394,13 @@ async fn run(
                             this.open_settings(section, window, cx)
                         }
                     })
+                })??;
+            }
+            "pi" => {
+                let arg = arg.to_string();
+                let view = view.clone();
+                cx.update_window(window, move |_, window, cx| {
+                    pi_step(&arg, &view, window, cx)
                 })??;
             }
             "set" => {
@@ -1575,6 +1588,95 @@ async fn paste_page(
         let mix =
             |c: usize| (f32::from(above[c]) * a + f32::from(below[c]) * (1. - a)).round() as u8;
         image.put_pixel(ix, iy, image::Rgba([mix(0), mix(1), mix(2), 255]));
+    }
+    Ok(())
+}
+
+/// One `pi:` step ([the module docs](self) list them).
+fn pi_step(
+    arg: &str,
+    view: &WeakEntity<MarginWindow>,
+    window: &mut gpui::Window,
+    cx: &mut App,
+) -> Result<()> {
+    use crate::pi_dialog::{Origin, Provider};
+    use crate::pi_setup::{KeyFormat, PiSetup, PiState};
+    let (verb, value) = arg.split_once('=').unwrap_or((arg, ""));
+    let dialog = view
+        .read_with(cx, |this, _| this.pi_dialog())
+        .ok()
+        .flatten();
+    match verb {
+        "open" => view.update(cx, |this, cx| {
+            let origin = if this.settings_dialog().is_some() {
+                Origin::Settings
+            } else {
+                Origin::Chat
+            };
+            this.open_pi_setup(origin, window, cx)
+        })?,
+        "close" => view.update(cx, |this, cx| this.close_pi_setup(window, cx))?,
+        "state" => {
+            let setup = PiSetup::global(cx).context("Pi setup is off")?;
+            let mut parts = value.splitn(3, ',');
+            let kind = parts.next().unwrap_or_default();
+            let first = parts.next().unwrap_or_default().to_string();
+            let second = parts.next().unwrap_or_default().to_string();
+            let number = |text: &str| text.parse::<u64>().context("bad number");
+            let state = match kind {
+                "notinstalled" => PiState::NotInstalled,
+                "installing" => PiState::Installing {
+                    done: number(&first)?,
+                    total: number(&second)?,
+                },
+                "failed" => PiState::InstallFailed {
+                    reason: format!("{first}{}", if second.is_empty() { "" } else { "," })
+                        + &second,
+                },
+                "installed" => PiState::Installed,
+                "signingin" => PiState::SigningIn {
+                    url: Some(first).filter(|url| !url.is_empty()),
+                },
+                "notaccepted" => PiState::KeyNotAccepted {
+                    message: format!("{first}{}", if second.is_empty() { "" } else { "," })
+                        + &second,
+                },
+                "ready" => PiState::Ready,
+                other => return Err(anyhow!("unknown Pi state {other}")),
+            };
+            setup.update(cx, |setup, cx| setup.force_state(state, cx));
+        }
+        _ => {
+            let dialog = dialog.context("the Set up Pi dialog is not open")?;
+            match verb {
+                "key" => dialog.update(cx, |d, cx| d.choose_key(window, cx)),
+                "provider" => {
+                    let provider = match value {
+                        "anthropic" => Provider::Anthropic,
+                        "custom" => Provider::Custom,
+                        "openai" => Provider::OpenAi,
+                        other => return Err(anyhow!("unknown Pi provider {other}")),
+                    };
+                    dialog.update(cx, |d, cx| d.set_provider(provider, cx));
+                }
+                "format" => {
+                    let format = match value {
+                        "anthropic" => KeyFormat::Anthropic,
+                        "openai" => KeyFormat::OpenAi,
+                        other => return Err(anyhow!("unknown Pi key format {other}")),
+                    };
+                    dialog.update(cx, |d, cx| d.set_format(format, cx));
+                }
+                "fill" => {
+                    let mut parts = value.splitn(3, '|');
+                    let endpoint = parts.next().unwrap_or_default();
+                    let model = parts.next().unwrap_or_default();
+                    let key = parts.next().unwrap_or_default();
+                    dialog.update(cx, |d, cx| d.fill(endpoint, model, key, window, cx));
+                }
+                other => return Err(anyhow!("unknown Pi step {other}")),
+            }
+        }
     }
     Ok(())
 }

@@ -175,6 +175,11 @@ impl AgentHub {
         FileChatOptions::new(self.data.clone(), self.shim.clone())
     }
 
+    /// The shim command of the running `margin` binary.
+    pub fn shim(&self) -> ShimCommand {
+        self.shim.clone()
+    }
+
     pub fn agents_config(&self) -> PathBuf {
         self.data.agents_config()
     }

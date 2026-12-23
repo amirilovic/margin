@@ -267,6 +267,7 @@ fn edited_entry(chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> Option<
 }
 
 mod ask;
+mod pi_setup;
 mod picker;
 mod scroll;
 mod steering;
@@ -2043,8 +2044,11 @@ fn a_chat_without_an_agent_points_to_settings_and_starts_once_one_is_added(
     let chat = chat(&view, cx);
     assert!(chat.read_with(cx, |c, cx| c.needs_agent_setup(cx)));
 
-    // The button opens Settings at Chat.
-    click(cx, "set-up-agent".into());
+    // Text typed before the agent arrives stays in the composer.
+    cx.update(|window, cx| chat.update(cx, |c, cx| c.set_draft("half a thought", window, cx)));
+
+    // "Use another agent…" opens Settings at Chat.
+    click(cx, "use-another-agent".into());
     let dialog = settings_dialog(&view, cx).expect("Settings opened");
     assert_eq!(dialog.read_with(cx, |d, _| d.section()), Section::Chat);
 
@@ -2075,9 +2079,85 @@ fn a_chat_without_an_agent_points_to_settings_and_starts_once_one_is_added(
         Some("added-fake")
     );
     assert!(!chat.read_with(cx, |c, cx| c.needs_agent_setup(cx)));
+    assert_eq!(
+        chat.read_with(cx, |c, cx| c.composer.read(cx).value().to_string()),
+        "half a thought"
+    );
+    cx.update(|window, cx| chat.update(cx, |c, cx| c.set_draft("", window, cx)));
     send(&chat, "hello", cx);
     wait_idle(&chat, cx);
     assert!(!agent_text(&chat, cx).is_empty());
+}
+
+#[gpui::test]
+fn a_chat_without_an_agent_switches_to_pi_when_pi_is_connected(cx: &mut TestAppContext) {
+    use crate::pi_setup::{KeyChoice, PiSetup, PiState, Secret};
+    use gpui::AppContext as _;
+    use std::os::unix::fs::PermissionsExt;
+    // Every built-in agent hidden, so only Pi can make the chat usable.
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    Settings {
+        hidden_agents: margin_agent::registry::builtin_agents()
+            .into_iter()
+            .map(|a| a.id)
+            .collect(),
+        ..Settings::default()
+    }
+    .save(&home)
+    .unwrap();
+    // Pi unpacked, but not connected: no launcher.
+    let pi = margin_agent::pi::PiHome::new(&home);
+    std::fs::create_dir_all(pi.runtime_dir()).unwrap();
+    std::fs::write(pi.pi_binary(), "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(pi.pi_binary(), std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let (_, cli) = agent_bins();
+    let shim = ShimCommand::new(cli.clone(), vec!["mcp-shim".into()]);
+    cx.executor().allow_parking();
+    let setup = cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::settings::init(&home, cx);
+        theme::apply(theme::Appearance::Light, cx);
+        workspace::bind_keys(cx);
+        let hub = AgentHub::new(&home, shim.clone()).unwrap();
+        assert_eq!(hub.default_agent(&crate::settings::get(cx)), None);
+        hub.install(cx);
+        cx.new(|_| PiSetup::accepting_keys(&home, shim))
+    });
+    assert_eq!(
+        setup.read_with(cx, |s, _| s.state().clone()),
+        PiState::Installed
+    );
+    let md = dir.path().join("notes.md");
+    std::fs::write(&md, NOTES).unwrap();
+    let (view, cx) = open_window(cx, &home, vec![md]);
+    let chat = chat(&view, cx);
+    assert!(chat.read_with(cx, |c, cx| c.needs_agent_setup(cx)));
+    cx.update(|window, cx| chat.update(cx, |c, cx| c.set_draft("half a thought", window, cx)));
+
+    setup.update(cx, |s, cx| {
+        s.connect_key(
+            KeyChoice::OpenAi {
+                key: Secret::new("sk-test-key"),
+            },
+            cx,
+        )
+    });
+    wait_for(cx, "Pi to be connected", |cx| {
+        setup.read_with(cx, |s, _| *s.state() == PiState::Ready)
+    });
+    assert_eq!(
+        chat.read_with(cx, |c, _| c.agent().map(str::to_string))
+            .as_deref(),
+        Some("pi")
+    );
+    assert!(!chat.read_with(cx, |c, cx| c.needs_agent_setup(cx)));
+    assert_eq!(
+        chat.read_with(cx, |c, cx| c.composer.read(cx).value().to_string()),
+        "half a thought"
+    );
 }
 
 #[gpui::test]

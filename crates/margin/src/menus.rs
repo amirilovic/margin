@@ -27,6 +27,7 @@ actions!(
         About,
         OpenSettings,
         OpenAgentSettings,
+        OpenPiSetup,
         HideMargin,
         HideOthers,
         ShowAll,
