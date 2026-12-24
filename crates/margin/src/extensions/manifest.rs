@@ -53,6 +53,18 @@ impl ExtensionType {
     }
 }
 
+/// How the core's text editor lays out the source of a text format (`textStyle` in the
+/// manifest): prose in a centred column, or code with line numbers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextStyle {
+    /// Soft wrap, no line numbers, no indent guides, the reading text size.
+    Prose,
+    /// Line numbers, no soft wrap, indent guides, the code text size.
+    #[default]
+    Code,
+}
+
 /// The WebAssembly module of a component extension.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ComponentSpec {
@@ -127,6 +139,8 @@ pub struct FileEditor {
     pub folder: PathBuf,
     /// The editor opens UTF-8 text and the core keeps the bytes (`text` in the manifest).
     pub text: bool,
+    /// How the core shows the source of the text the editor opens (`textStyle`).
+    pub text_style: TextStyle,
     /// Whether the manifest says this editor is the default for its types.
     pub default: bool,
     pub component: Option<ComponentSpec>,
@@ -273,6 +287,9 @@ struct ManifestEditor {
     executable: std::collections::HashMap<String, String>,
     #[serde(default)]
     text: bool,
+    /// `"prose"` or `"code"` (the default): how the source of a text editor's files shows.
+    #[serde(default)]
+    text_style: TextStyle,
     #[serde(default)]
     default: bool,
     /// The file types the editor creates, for the "+" menu.
@@ -551,6 +568,7 @@ pub fn load_extension(folder: &Path) -> Result<Vec<FileEditor>> {
             kind,
             folder: folder.to_path_buf(),
             text: editor.text,
+            text_style: editor.text_style,
             default: editor.default,
             component: component.clone(),
             web: web.clone(),
@@ -817,7 +835,7 @@ mod tests {
         // A media kind that is not image, video or audio is left out.
         assert_eq!(types[1].media, None);
         assert!(types[1].magic.is_empty());
-        let registry = crate::editors::EditorRegistry::builtin()
+        let registry = crate::editors::EditorRegistry::empty()
             .with_extensions(&[(0, std::sync::Arc::new(editors[0].clone()))]);
         assert_eq!(
             registry

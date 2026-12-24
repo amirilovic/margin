@@ -190,7 +190,7 @@ async fn run(
                     "selectall" => Box::new(gpui_component::input::SelectAll),
                     "end" => Box::new(gpui_component::input::MoveToEnd),
                     "hidechat" => Box::new(crate::menus::ToggleChat),
-                    "source" => Box::new(crate::workspace::ToggleMarkdownSource),
+                    "source" => Box::new(crate::workspace::ToggleSource),
                     other => return Err(anyhow!("unknown action {other}")),
                 };
                 cx.update_window(window, move |_, window, cx| {
@@ -359,11 +359,11 @@ async fn run(
                         .flatten()
                     {
                         let mode = if rendered {
-                            crate::editors::MarkdownMode::Rendered
+                            crate::editors::ViewMode::Rendered
                         } else {
-                            crate::editors::MarkdownMode::Source
+                            crate::editors::ViewMode::Source
                         };
-                        editor.update(cx, |editor, cx| editor.set_markdown_mode(mode, window, cx));
+                        editor.update(cx, |editor, cx| editor.set_view_mode(mode, window, cx));
                     }
                 })?;
             }
@@ -785,10 +785,9 @@ async fn run(
                             .read_with(cx, |this, cx| {
                                 this.active_text_editor().and_then(|e| {
                                     let e = e.read(cx);
-                                    (e.markdown_mode()
-                                        == Some(crate::editors::MarkdownMode::Rendered))
-                                    .then(|| e.markdown_view().cloned())
-                                    .flatten()
+                                    (e.view_mode() == Some(crate::editors::ViewMode::Rendered))
+                                        .then(|| e.markdown_view().cloned())
+                                        .flatten()
                                 })
                             })
                             .ok()

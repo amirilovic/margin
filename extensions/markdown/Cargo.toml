@@ -1,7 +1,7 @@
 [package]
 name = "markdown-guest"
 description = "The Markdown extension: block parser, in-place editing rules, tables and paste, behind the margin:ext blocks interface"
-version = "1.0.2"
+version = "1.0.3"
 edition = "2024"
 publish = false
 

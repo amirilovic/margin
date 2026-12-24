@@ -98,7 +98,7 @@ Result: `path`, `name`, `action` (`opened`, `already_open`, `would_open`, `would
 
 ### `margin list`
 
-Every tab, in tab order. Each has `path` (null for an untitled tab), `name`, `dirty`, `active` (the tab the person looks at, exactly one), `editor` (the editor id), `agent` (the id, or null) and `agent_state` (`idle`, `connecting`, `running` or `needs_approval`).
+Every tab, in tab order. Each has `path` (null for an untitled tab), `name`, `dirty`, `active` (the tab the person looks at, exactly one), `editor` (the id of the editor the registry picked: `markdown.editor`, `html.editor`, `code.editor`, `plain`, `media.viewer`, `none`, or an extension editor's id), `agent` (the id, or null) and `agent_state` (`idle`, `connecting`, `running` or `needs_approval`).
 
 ### `margin read <file> [--lines FIRST:LAST]`
 

@@ -81,7 +81,7 @@ fn active_name(view: &Entity<MarginWindow>, cx: &mut VisualTestContext) -> Optio
 
 #[gpui::test]
 fn open_adds_a_tab_behind_the_one_in_front(cx: &mut TestAppContext) {
-    init(cx);
+    init_with_markdown(cx);
     let f = Fixture::new();
     let a = f.file("a.md", b"alpha\n");
     let b = f.file("b.md", b"beta\n");
@@ -91,7 +91,7 @@ fn open_adds_a_tab_behind_the_one_in_front(cx: &mut TestAppContext) {
     let result = ok(call(&tx, cx, open_request(&b, json!({}))));
     assert_eq!(result["action"], "opened");
     assert_eq!(result["focused"], false);
-    assert_eq!(result["editor"], "markdown");
+    assert_eq!(result["editor"], "markdown.editor");
     assert_eq!(tab_names(&view, cx), ["a.md", "b.md"]);
     assert_eq!(active_name(&view, cx).as_deref(), Some("a.md"));
 
@@ -177,7 +177,7 @@ fn open_reports_a_missing_file_without_a_prompt_or_tab(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn list_shows_every_tab_with_exactly_one_active(cx: &mut TestAppContext) {
-    init(cx);
+    init_with_markdown(cx);
     let f = Fixture::new();
     let a = f.file("a.md", b"alpha\n");
     let b = f.file("b.md", b"beta\n");
@@ -209,11 +209,47 @@ fn list_shows_every_tab_with_exactly_one_active(cx: &mut TestAppContext) {
     assert_eq!(tabs.iter().filter(|t| t["active"] == true).count(), 1);
     assert_eq!(tabs[1]["active"], true);
     assert_eq!(tabs[0]["agent_state"], "idle");
-    assert_eq!(tabs[0]["editor"], "markdown");
+    assert_eq!(tabs[0]["editor"], "markdown.editor");
 
     // `fields` keeps the named fields of the result.
     let result = call(&tx, cx, json!({"v":1,"command":"list","fields":["tabs"]}));
     assert!(ok(result)["tabs"].is_array());
+}
+
+#[gpui::test]
+fn list_reports_the_registrys_editor_id_of_every_kind_of_tab(cx: &mut TestAppContext) {
+    init(cx);
+    cx.executor().allow_parking();
+    cx.update(|cx| crate::extensions::init_fixtures(&crate::extensions::BUNDLED_FIXTURES, cx));
+    let f = Fixture::new();
+    let files = vec![
+        f.file("a.md", b"alpha\n"),
+        f.file("a.html", b"<p>a</p>"),
+        f.file("a.rs", b"fn main() {}\n"),
+        f.file("a.txt", b"plain\n"),
+        f.file("a.png", b"\x89PNG\r\n\x1a\n\0\0"),
+        f.file("a.bin", b"\0\x01\x02"),
+    ];
+    let (view, cx, _paths) = open(cx, &f.home, files);
+    let tx = attach(&view, cx);
+    let result = ok(call(&tx, cx, json!({"v":1,"command":"list"})));
+    let editors: Vec<&str> = result["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["editor"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        editors,
+        [
+            "markdown.editor",
+            "html.editor",
+            "code.editor",
+            "plain",
+            "media.viewer",
+            "none"
+        ]
+    );
 }
 
 #[gpui::test]
