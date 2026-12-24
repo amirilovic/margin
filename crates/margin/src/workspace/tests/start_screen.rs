@@ -51,6 +51,8 @@ fn highlight(view: &Entity<MarginWindow>, cx: &mut VisualTestContext) -> Option<
 /// [`init`], with the extensions whose types the start screen's chips come from.
 fn init_typed(cx: &mut TestAppContext) {
     init(cx);
+    // The Markdown fixture's guest answers on a thread of its own.
+    cx.executor().allow_parking();
     cx.update(|cx| {
         crate::extensions::init_fixtures(
             &[

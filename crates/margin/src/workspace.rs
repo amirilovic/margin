@@ -4426,6 +4426,8 @@ mod tests {
     #[gpui::test]
     fn new_file_menu_moves_with_arrows_and_filters_as_you_type(cx: &mut TestAppContext) {
         init(cx);
+        // The Markdown fixture's guest answers on a thread of its own.
+        cx.executor().allow_parking();
         cx.update(|cx| crate::extensions::init_fixtures(&["markdown", "code"], cx));
         let f = Fixture::new();
         let (view, cx, _tx) = open(cx, &f.home, vec![]);
@@ -5001,6 +5003,8 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         init(cx);
+        // The Markdown fixture's guest answers on a thread of its own.
+        cx.executor().allow_parking();
         cx.update(|cx| {
             crate::extensions::init_fixtures(
                 &["markdown", "html", "code", "media", "gridcraft", "pdfcraft"],
@@ -5046,6 +5050,8 @@ mod tests {
     #[gpui::test]
     fn the_filter_matches_name_or_folder_and_a_chip_narrows_it(cx: &mut TestAppContext) {
         init(cx);
+        // The Markdown fixture's guest answers on a thread of its own.
+        cx.executor().allow_parking();
         cx.update(|cx| {
             crate::extensions::init_fixtures(
                 &["markdown", "html", "code", "media", "gridcraft", "pdfcraft"],
