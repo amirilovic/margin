@@ -25,7 +25,7 @@ use crate::client::{AgentConnection, AgentPool, RouteToken, SessionRoute, SteerO
 use crate::data_dir::{DataDir, write_atomic};
 use crate::document::{TextBuffer, lock};
 use crate::draft::{DraftSaver, DraftTools};
-use crate::events::{ChangeVia, ModelSelector, SessionEvent};
+use crate::events::{AgentCommand, ChangeVia, ModelSelector, SessionEvent, command_in};
 use crate::history::{Author, EntryKind, History, HistoryEntry, one_line};
 use crate::mcp::{McpEndpoint, ShimCommand, ToolActivity};
 use crate::policy::canonical;
@@ -336,6 +336,8 @@ pub struct FileChat {
     store: ChatStore,
     record: ChatRecord,
     models: Option<ModelSelector>,
+    /// The commands the agent reported last.
+    commands: Vec<AgentCommand>,
     /// Messages a [`Steerer`] delivered, not yet in the transcript.
     steered: mpsc::UnboundedReceiver<SteeredMessage>,
     steerer: Steerer,
@@ -452,6 +454,7 @@ impl FileChat {
 
         let mut start = SessionStart::New;
         let mut session = None;
+        let mut replayed_commands = None;
         if let Some(saved) = saved_session {
             if conn.supports_load() {
                 // Replayed history goes to a separate channel: the saved
@@ -468,8 +471,12 @@ impl FileChat {
                 match conn.load_session(&saved, &cwd, mcp.clone()).await {
                     Ok(resp) => {
                         let mut replayed = 0;
-                        while replay_rx.try_recv().is_ok() {
+                        while let Ok(event) = replay_rx.try_recv() {
                             replayed += 1;
+                            // The agent sends its commands during the replay; the panel needs them.
+                            if let SessionEvent::Commands { .. } = event {
+                                replayed_commands = Some(event);
+                            }
                         }
                         start = SessionStart::Loaded { replayed };
                         session = Some((
@@ -513,6 +520,11 @@ impl FileChat {
                 events: events_tx.clone(),
             },
         );
+
+        // Delivered through the events, so the panel and `commands()` get it as for a new session.
+        if let Some(event) = replayed_commands {
+            let _ = events_tx.send(event);
+        }
 
         record.agent = Some(conn.agent_id().to_string());
         let chat = record.chat_mut(conn.agent_id());
@@ -563,6 +575,7 @@ impl FileChat {
             store,
             record,
             models,
+            commands: Vec::new(),
             steered,
             steerer,
             relocated,
@@ -603,6 +616,11 @@ impl FileChat {
     /// The models the agent offers, when it offers a choice.
     pub fn models(&self) -> Option<&ModelSelector> {
         self.models.as_ref()
+    }
+
+    /// The commands and skills the agent reported last. Empty until it reports any.
+    pub fn commands(&self) -> &[AgentCommand] {
+        &self.commands
     }
 
     pub fn canceller(&self) -> Canceller {
@@ -760,7 +778,11 @@ impl FileChat {
 
     /// Waits for the next session update outside a prompt. Cancel-safe.
     pub async fn next_unprompted(&mut self) -> Option<SessionEvent> {
-        self.events.recv().await
+        let event = self.events.recv().await;
+        if let Some(SessionEvent::Commands { commands }) = &event {
+            self.commands = commands.clone();
+        }
+        event
     }
 
     /// Runs a turn the agent started on its own, which began with `first`. The turn ends after
@@ -847,6 +869,20 @@ impl FileChat {
         // The agent saved the untitled draft during this turn: the chat moved with it.
         let mut relocated = false;
 
+        // The agent's list can still be queued when nothing has polled the events yet, as in a
+        // one-shot run. Take what is there, so the check below sees it.
+        while let Ok(event) = self.events.try_recv() {
+            self.apply(&event);
+            on_event(&event);
+        }
+        // A command goes out as one text block. Context, quote and attachments do not travel
+        // with it, and the transcript shows none of them.
+        let is_command = command_in(text, &self.commands).is_some();
+        let (context, attachments) = if is_command {
+            (None, &[][..])
+        } else {
+            (context, attachments)
+        };
         self.record.chat_mut(self.conn.agent_id()).push_user_from(
             text,
             context.map(|c| c.label.as_str()).filter(|l| !l.is_empty()),
@@ -863,14 +899,18 @@ impl FileChat {
         let document = self.path.clone();
         let attachments = attachments.to_vec();
         let mut prompt = tokio::spawn(async move {
-            conn.prompt_with_attachments(
-                &session_id,
-                &prompt_text,
-                context_text.as_deref(),
-                &attachments,
-                Some(&document),
-            )
-            .await
+            if is_command {
+                conn.prompt_command(&session_id, &prompt_text).await
+            } else {
+                conn.prompt_with_attachments(
+                    &session_id,
+                    &prompt_text,
+                    context_text.as_deref(),
+                    &attachments,
+                    Some(&document),
+                )
+                .await
+            }
         });
         let response = loop {
             tokio::select! {
@@ -1111,6 +1151,9 @@ impl FileChat {
     fn apply(&mut self, event: &SessionEvent) {
         if let SessionEvent::Models { models: Some(m) } = event {
             self.models = Some(m.clone());
+        }
+        if let SessionEvent::Commands { commands } = event {
+            self.commands = commands.clone();
         }
         self.record.chat_mut(self.conn.agent_id()).apply(event);
     }

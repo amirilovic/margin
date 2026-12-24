@@ -76,6 +76,15 @@ impl Fixture {
     }
 
     fn with_env(extra: &[(&str, &str)]) -> Self {
+        Self::with_agent_env(extra, &[], &[])
+    }
+
+    /// [`Fixture::with_env`], plus variables only `fake` gets and variables only `fake2` gets.
+    fn with_agent_env(
+        extra: &[(&str, &str)],
+        only_fake: &[(&str, &str)],
+        only_fake2: &[(&str, &str)],
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -84,6 +93,13 @@ impl Fixture {
         let mut env = serde_json::json!({ "MARGIN_FAKE_AGENT_STATE": state });
         for (key, value) in extra {
             env[*key] = (*value).into();
+        }
+        let mut env2 = env.clone();
+        for (key, value) in only_fake {
+            env[*key] = (*value).into();
+        }
+        for (key, value) in only_fake2 {
+            env2[*key] = (*value).into();
         }
         let agents = serde_json::json!([
             {
@@ -96,7 +112,7 @@ impl Fixture {
                 "id": "fake2",
                 "name": "Second fake",
                 "command": fake,
-                "env": env,
+                "env": env2,
             },
         ]);
         std::fs::write(
@@ -269,6 +285,7 @@ fn edited_entry(chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> Option<
 }
 
 mod ask;
+mod commands;
 mod control;
 // Pi setup is Unix only: its tests use shell-script stand-ins for Pi.
 #[cfg(unix)]
