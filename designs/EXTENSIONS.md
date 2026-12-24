@@ -46,7 +46,12 @@ Every extension has `margin-extension.json` at the root of its folder. Two field
       "selector": ["*.md", "*.markdown"],
       "default": true,
       "text": true,
-      "create": [{ "label": "Markdown", "extension": "md", "init": "empty" }]
+      "create": [{ "label": "Markdown", "extension": "md", "init": "empty", "order": 10 }]
+    }],
+    "fileTypes": [{
+      "selector": ["*.md", "*.markdown"],
+      "badge": { "letter": "M", "color": "#6e7781" },
+      "category": { "label": "Markdown", "order": 10 }
     }]
   },
   "component": {
@@ -69,16 +74,48 @@ Every extension has `margin-extension.json` at the root of its folder. Two field
 - `web` (web type) names the entry page, for example `{ "entry": "index.html" }`.
 - `permissions` lists capabilities beyond the type's defaults (see each type). Margin shows them on the extension's row before install.
 - `contributes.languages` declares a language contribution (see "Language contributions").
+- `contributes.fileTypes` says how the core labels a file type (see "File types").
 - `contributes.keybindings` binds keys to action ids inside the extension's own key context (see "Focus and shortcuts" under each type).
 - `executable` exists for surface extensions only. A component or web extension that names one is refused, so there are no dylib or native code extensions outside the surface type's own process.
 
+### File types
+
+The core shows a file type in four places: the badge on a tab, the chips and drop area of the start screen, the "+" menu and Settings › Extensions. It holds no list of types for these. Each extension declares its own in `contributes.fileTypes`, and the "+" menu entries come from `create`.
+
+```json
+"fileTypes": [
+  { "selector": ["*.rs"], "badge": { "letter": "R", "color": "#b7410e" },
+    "category": { "label": "Code", "order": 30, "inSentence": "code" } },
+  { "selector": ["*.yaml", "*.yml"], "category": { "label": "Code", "order": 30, "inSentence": "code" } }
+]
+```
+
+- `selector` has the syntax of a file editor's selector: `*.ext` for a file extension, any other string for an exact file name. Extensions match without regard to case. An entry may name types that no editor of the extension opens. Those are display only: they give a badge and a chip, and never decide which editor opens a file.
+- `badge` is one or two characters and a `#rrggbb` colour. A letter of any other length, or a colour that is not `#rrggbb`, logs a warning and drops the badge. A type without a badge gets the neutral one, "F" on `#6e7781`.
+- `category` is the start screen chip. `label` is what the chip says, `order` places it among the chips (lower first, ties by label), and `inSentence` is how the drop area's sentence names the category when the label does not fit there, such as "code" for "Code". A type without a category is under the "Other" chip, which is always last.
+- The drop area's sentence ("Markdown, code, HTML, images, video and audio open right away.") lists the categories of the types that the extensions with `bundled: true` open, in chip order. Its four sample badges are the badges of the first type of each of the first four categories.
+- When more than one declaration covers a type, a loaded extension wins over a catalog entry that is not installed, and that wins over the core. Among loaded extensions the one loaded later wins, as for editors. The core declares only plain text (`txt` and `text` with a "T" badge, `txt`, `text` and `log` under the "Text" chip at order 20).
+- Margin builds this table once and builds it again when an extension is installed, updated or removed, or when the catalog changes. A badge is one hash map read.
+
+The chips the bundled extensions declare, by `order`: Markdown 10, Text 20 (the core), Code 30, HTML 40, Documents 50, Spreadsheets 60, Presentations 70, PDF 80, Images 90, Video and audio 100, Boards 110. "Other" has no number and sorts last.
+
+A `create` entry has two more optional fields.
+
+- `group` puts the entry in a submenu of the "+" menu with that label, for example "Code file". The submenu is one row of the main list, where its first entry would be.
+- `order` is a number, 1000 when missing. Entries sort by `order`, then by the order the extensions loaded in. The core's own "Plain text" entry has order 20. An entry with no `order` comes after every entry that has one, behind a separator.
+
+The bundled extensions use 10 for Markdown, 40 to 46 for the code languages and 50 for the web page. A `template` is a file in the extension's folder, so the HTML extension ships `templates/page.html` for a new web page.
+
+An older Margin ignores these fields, so adding them to a manifest changes nothing there.
+
 ### Catalog entry
 
-The catalog keeps the shape from `PROTOCOL.md`. Three additions.
+The catalog keeps the shape from `PROTOCOL.md`. Four additions.
 
 - `type` and `marginApi`, copied from the manifest, so Margin can decide before download whether it can run the extension.
 - Component and web archives are the same on every platform, so they sit under the platform key `any`. A surface extension keeps `macos-arm64`.
 - `bundled: true` on the entries of the four default extensions, so Settings can mark them as included and the packaging script knows to copy their latest version into `Margin.app`.
+- `fileTypes`, copied from the manifest, and `group` and `order` on each `create` entry. Margin uses them for the badge and chip of a file whose extension is not installed, and for the "More" submenu. An older entry without them still works: its types get the neutral badge and the "Other" chip.
 
 ```json
 {

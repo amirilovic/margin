@@ -22,6 +22,7 @@ use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
 use super::manifest::{self, ANY_PLATFORM, ExtensionType, MANIFEST, PLATFORM};
+use crate::file_types::FileTypeDecl;
 
 /// The folder installed extensions live in, inside Margin's support folder.
 pub const INSTALL_DIR: &str = "extensions";
@@ -61,6 +62,10 @@ pub struct CatalogEntry {
     /// The file types it creates, for the "+" menu's "More".
     #[serde(default)]
     pub create: Vec<CatalogCreate>,
+    /// The badge and chip of its file types, from the manifest's `contributes.fileTypes`. An
+    /// older catalog has none, and its types get the neutral badge.
+    #[serde(default)]
+    pub file_types: Vec<FileTypeDecl>,
     /// By platform key, for example `macos-arm64`.
     #[serde(default)]
     pub platforms: HashMap<String, Archive>,
@@ -70,6 +75,12 @@ pub struct CatalogEntry {
 pub struct CatalogCreate {
     pub label: String,
     pub extension: String,
+    /// The submenu the entry sits in. A catalog extension's entries all sit under "More".
+    #[serde(default)]
+    pub group: Option<String>,
+    /// The manifest's `order` for the entry, when it gives one.
+    #[serde(default)]
+    pub order: Option<i32>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -925,7 +936,9 @@ mod tests {
             entry.create,
             vec![CatalogCreate {
                 label: "Spreadsheet".into(),
-                extension: "xlsx".into()
+                extension: "xlsx".into(),
+                group: None,
+                order: None,
             }]
         );
         assert!(

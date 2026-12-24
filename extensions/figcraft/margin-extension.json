@@ -1,7 +1,7 @@
 {
   "id": "figcraft",
   "name": "FigCraft",
-  "version": "0.21.2",
+  "version": "0.21.3",
   "description": "Boards and design files: sticky notes, shapes, connectors and frames. Opens FigJam and Figma files too.",
   "marginApi": 1,
   "contributes": {
@@ -9,16 +9,50 @@
       {
         "id": "board",
         "label": "FigCraft",
-        "selector": ["*.figcraft", "*.jam", "*.fig"],
-        "writes": ["*.figcraft"],
+        "selector": [
+          "*.figcraft",
+          "*.jam",
+          "*.fig"
+        ],
+        "writes": [
+          "*.figcraft"
+        ],
         "create": [
-          { "label": "Board", "extension": "figcraft", "template": "templates/board.figcraft" },
-          { "label": "Design file", "extension": "figcraft", "template": "templates/design.figcraft" }
+          {
+            "label": "Board",
+            "extension": "figcraft",
+            "template": "templates/board.figcraft"
+          },
+          {
+            "label": "Design file",
+            "extension": "figcraft",
+            "template": "templates/design.figcraft"
+          }
         ],
         "default": true,
         "binary": true,
         "tools": "tools.json",
-        "executable": { "macos-arm64": "bin/figcraft-margin", "windows-x64": "bin/figcraft-margin.exe" }
+        "executable": {
+          "macos-arm64": "bin/figcraft-margin",
+          "windows-x64": "bin/figcraft-margin.exe"
+        }
+      }
+    ],
+    "fileTypes": [
+      {
+        "selector": [
+          "*.figcraft",
+          "*.fig",
+          "*.jam"
+        ],
+        "badge": {
+          "letter": "F",
+          "color": "#7b5cd6"
+        },
+        "category": {
+          "label": "Boards",
+          "order": 110
+        }
       }
     ]
   }

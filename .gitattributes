@@ -1,0 +1,3 @@
+# New HTML files start from this template, byte for byte as the core used to write them.
+extensions/html/templates/** text eol=lf
+crates/margin/fixtures/extensions/html/templates/** text eol=lf

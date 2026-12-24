@@ -14,74 +14,16 @@ use gpui::{
 use gpui_component::input::{self, Input, InputEvent, InputState};
 
 use super::{MarginWindow, file_name};
+use crate::extensions::ExtensionHost;
+use crate::file_types::FileTypes;
 use crate::icons;
 use crate::session::RecentFile;
 use crate::settings_view::Section;
 use crate::theme::Tokens;
 
-/// The type chips, in the order they show. Only those with a file in the list appear.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum FileGroup {
-    Markdown,
-    Text,
-    Code,
-    Html,
-    Documents,
-    Spreadsheets,
-    Presentations,
-    Pdf,
-    Images,
-    Media,
-    Boards,
-    Other,
-}
-
-impl FileGroup {
-    pub fn of(path: &Path) -> Self {
-        let extension = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase)
-            .unwrap_or_default();
-        match extension.as_str() {
-            "md" | "markdown" => Self::Markdown,
-            "txt" | "text" | "log" => Self::Text,
-            "html" | "htm" => Self::Html,
-            "rs" | "toml" | "json" | "jsonc" | "js" | "mjs" | "cjs" | "jsx" | "ts" | "mts"
-            | "cts" | "tsx" | "py" | "pyi" | "sh" | "bash" | "zsh" | "css" | "yaml" | "yml"
-            | "c" | "h" | "cpp" | "hpp" | "go" | "java" | "rb" | "swift" | "kt" | "sql" | "xml" => {
-                Self::Code
-            }
-            "docx" | "doc" | "odt" | "rtf" | "pages" => Self::Documents,
-            "xlsx" | "xls" | "csv" | "ods" | "numbers" => Self::Spreadsheets,
-            "pptx" | "ppt" | "odp" | "key" => Self::Presentations,
-            "pdf" => Self::Pdf,
-            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "ico" | "heic"
-            | "heif" | "svg" => Self::Images,
-            "mp4" | "mov" | "m4v" | "webm" | "mkv" | "avi" | "mp3" | "m4a" | "aac" | "wav"
-            | "aif" | "aiff" | "aifc" | "flac" | "caf" | "ogg" | "opus" => Self::Media,
-            "figcraft" | "fig" | "jam" => Self::Boards,
-            _ => Self::Other,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Markdown => "Markdown",
-            Self::Text => "Text",
-            Self::Code => "Code",
-            Self::Html => "HTML",
-            Self::Documents => "Documents",
-            Self::Spreadsheets => "Spreadsheets",
-            Self::Presentations => "Presentations",
-            Self::Pdf => "PDF",
-            Self::Images => "Images",
-            Self::Media => "Video and audio",
-            Self::Boards => "Boards",
-            Self::Other => "Other",
-        }
-    }
-}
+/// The type chips come from the categories the extensions' manifests declare, in `order`
+/// (`crate::file_types`). Only those with a file in the list appear.
+pub use crate::file_types::FileGroup;
 
 /// One recent file as the list shows it.
 #[derive(Clone, Debug, PartialEq)]
@@ -95,7 +37,11 @@ pub struct RecentRow {
 }
 
 /// The recent files that are still on disk, newest first.
-pub fn present_rows(recent: &[RecentFile], exists: impl Fn(&Path) -> bool) -> Vec<RecentRow> {
+pub fn present_rows(
+    recent: &[RecentFile],
+    exists: impl Fn(&Path) -> bool,
+    types: &FileTypes,
+) -> Vec<RecentRow> {
     recent
         .iter()
         .filter(|r| exists(&r.path))
@@ -103,7 +49,7 @@ pub fn present_rows(recent: &[RecentFile], exists: impl Fn(&Path) -> bool) -> Ve
             name: file_name(&r.path),
             folder: r.path.parent().map(home_relative).unwrap_or_default(),
             opened: r.opened,
-            group: FileGroup::of(&r.path),
+            group: types.group(&r.path),
             path: r.path.clone(),
         })
         .collect()
@@ -111,7 +57,7 @@ pub fn present_rows(recent: &[RecentFile], exists: impl Fn(&Path) -> bool) -> Ve
 
 /// The chips for `rows`: one per type present, in [`FileGroup`] order.
 pub fn groups(rows: &[RecentRow]) -> Vec<FileGroup> {
-    let mut groups: Vec<FileGroup> = rows.iter().map(|r| r.group).collect();
+    let mut groups: Vec<FileGroup> = rows.iter().map(|r| r.group.clone()).collect();
     groups.sort();
     groups.dedup();
     groups
@@ -121,16 +67,19 @@ pub fn groups(rows: &[RecentRow]) -> Vec<FileGroup> {
 pub fn group_counts(rows: &[RecentRow]) -> Vec<(FileGroup, usize)> {
     groups(rows)
         .into_iter()
-        .map(|g| (g, rows.iter().filter(|r| r.group == g).count()))
+        .map(|g| {
+            let count = rows.iter().filter(|r| r.group == g).count();
+            (g, count)
+        })
         .collect()
 }
 
 /// The rows whose name or folder contains `query`, ignoring case, of type `group` when one is
 /// chosen.
-pub fn filter_rows(rows: &[RecentRow], query: &str, group: Option<FileGroup>) -> Vec<RecentRow> {
+pub fn filter_rows(rows: &[RecentRow], query: &str, group: Option<&FileGroup>) -> Vec<RecentRow> {
     let query = query.trim().to_lowercase();
     rows.iter()
-        .filter(|r| group.is_none_or(|g| r.group == g))
+        .filter(|r| group.is_none_or(|g| r.group == *g))
         .filter(|r| {
             query.is_empty()
                 || r.name.to_lowercase().contains(&query)
@@ -263,22 +212,23 @@ impl StartScreen {
 
 impl MarginWindow {
     /// The recent files that are still on disk, newest first.
-    pub fn recent_rows(&self) -> Vec<RecentRow> {
-        present_rows(&self.recent, Path::exists)
+    pub fn recent_rows(&self, cx: &gpui::App) -> Vec<RecentRow> {
+        present_rows(&self.recent, Path::exists, &ExtensionHost::file_types(cx))
     }
 
     /// The rows the start screen lists now, after the filter and the chip.
     pub fn start_rows(&self, cx: &gpui::App) -> Vec<RecentRow> {
-        let rows = self.recent_rows();
+        let rows = self.recent_rows(cx);
         let group = self.start_group(&rows);
         let query = self.start.filter.read(cx).value();
-        filter_rows(&rows, &query, group)
+        filter_rows(&rows, &query, group.as_ref())
     }
 
     /// The chip that is on, when files of its type are still listed.
     fn start_group(&self, rows: &[RecentRow]) -> Option<FileGroup> {
         self.start
             .group
+            .clone()
             .filter(|g| rows.iter().any(|r| r.group == *g))
     }
 
@@ -360,7 +310,7 @@ impl MarginWindow {
         if self.new_file_menu.is_some()
             || self.settings_dialog.is_some()
             || self.pi_dialog.is_some()
-            || self.recent_rows().is_empty()
+            || self.recent_rows(cx).is_empty()
         {
             return;
         }
@@ -391,11 +341,11 @@ impl MarginWindow {
     }
 
     pub(super) fn render_start(&mut self, t: &Tokens, cx: &mut Context<Self>) -> AnyElement {
-        let rows = self.recent_rows();
+        let rows = self.recent_rows(cx);
         let empty = rows.is_empty();
         let header = self.render_start_header(t, cx);
         let body = if empty {
-            empty_drop_area(t)
+            empty_drop_area(t, cx)
         } else {
             self.render_recent(&rows, t, cx)
         };
@@ -588,10 +538,10 @@ impl MarginWindow {
     ) -> AnyElement {
         let group = self.start_group(rows);
         let query = self.start.filter.read(cx).value();
-        let shown = filter_rows(rows, &query, group);
+        let shown = filter_rows(rows, &query, group.as_ref());
         let highlight = self.start.highlight.min(shown.len().saturating_sub(1));
         let chip = |id: SharedString,
-                    label: &'static str,
+                    label: SharedString,
                     count: usize,
                     on: bool,
                     value: Option<FileGroup>| {
@@ -627,11 +577,13 @@ impl MarginWindow {
                         .text_color(t.text_2)
                         .child(count.to_string()),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| this.set_start_group(value, cx)))
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.set_start_group(value.clone(), cx)),
+                )
         };
         let mut chips = vec![chip(
             "chip-All".into(),
-            "All",
+            "All".into(),
             rows.len(),
             group.is_none(),
             None,
@@ -639,9 +591,9 @@ impl MarginWindow {
         for (g, count) in group_counts(rows) {
             chips.push(chip(
                 format!("chip-{}", g.label()).into(),
-                g.label(),
+                g.label.clone(),
                 count,
-                group == Some(g),
+                group.as_ref() == Some(&g),
                 Some(g),
             ));
         }
@@ -747,7 +699,7 @@ impl MarginWindow {
         t: &Tokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let b = icons::badge_for(&row.path);
+        let b = icons::badge_for(&row.path, cx);
         let path = row.path.clone();
         let fill = t.fill;
         div()
@@ -850,7 +802,7 @@ fn start_button(
 }
 
 /// A file's badge as the start screen draws it: 26 px with a 13 px letter.
-fn file_badge(letter: &'static str, color: gpui::Hsla) -> impl IntoElement {
+fn file_badge(letter: SharedString, color: gpui::Hsla) -> impl IntoElement {
     div()
         .size(px(26.))
         .flex_none()
@@ -905,9 +857,10 @@ fn logo(t: &Tokens) -> impl IntoElement {
 }
 
 /// The drop area shown when there are no recent files. The whole window takes the drop.
-fn empty_drop_area(t: &Tokens) -> AnyElement {
-    let badges = ["a.md", "a.rs", "a.html", "a.png"].map(|name| {
-        let b = icons::badge_for(Path::new(name));
+fn empty_drop_area(t: &Tokens, cx: &gpui::App) -> AnyElement {
+    let drop_area = ExtensionHost::file_types(cx).drop_area();
+    let badges = drop_area.badges.iter().map(|badge| {
+        let b = icons::FileBadge::from(badge);
         file_badge(b.letter, b.color)
     });
     div()
@@ -949,7 +902,9 @@ fn empty_drop_area(t: &Tokens) -> AnyElement {
                         .text_size(px(12.))
                         .line_height(px(18.))
                         .text_center()
-                        .child("Markdown, code, HTML, images, video and audio open right away.")
+                        .when(!drop_area.types.is_empty(), |this| {
+                            this.child(format!("{} open right away.", drop_area.types))
+                        })
                         .child(div().child(
                             "Add extensions in Settings for Word, Excel, PowerPoint and PDF files.",
                         )),
@@ -964,6 +919,22 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    /// The table of the default extensions and the spreadsheet and PDF ones, from the fixtures.
+    fn table() -> FileTypes {
+        let editors: Vec<std::sync::Arc<_>> = crate::extensions::fixture_editors(&[
+            "markdown",
+            "html",
+            "code",
+            "media",
+            "gridcraft",
+            "pdfcraft",
+        ])
+        .into_iter()
+        .map(std::sync::Arc::new)
+        .collect();
+        FileTypes::build(&editors, &[])
+    }
 
     fn at(year: i64, month: u32, day: u32, hour: u32, minute: u32) -> LocalTime {
         LocalTime {
@@ -1003,18 +974,18 @@ mod tests {
                 opened: None,
             })
             .collect();
-        let rows = present_rows(&recent, |_| true);
+        let rows = present_rows(&recent, |_| true, &table());
         assert_eq!(
             group_counts(&rows),
             [
-                (FileGroup::Markdown, 3),
-                (FileGroup::Code, 1),
-                (FileGroup::Pdf, 1)
+                (FileGroup::new("Markdown", 10), 3),
+                (FileGroup::new("Code", 30), 1),
+                (FileGroup::new("PDF", 80), 1)
             ]
         );
         // Filtering narrows the list but not the counts of the rows it was taken from.
         assert_eq!(filter_rows(&rows, "a", None).len(), 1);
-        assert_eq!(group_counts(&rows)[0], (FileGroup::Markdown, 3));
+        assert_eq!(group_counts(&rows)[0], (FileGroup::new("Markdown", 10), 3));
         assert!(group_counts(&[]).is_empty());
     }
 
@@ -1033,14 +1004,14 @@ mod tests {
             opened: None,
         })
         .collect();
-        let rows = present_rows(&recent, |p| !p.ends_with("gone.md"));
+        let rows = present_rows(&recent, |p| !p.ends_with("gone.md"), &table());
         assert_eq!(rows.len(), 4);
         assert_eq!(
             groups(&rows),
             [
-                FileGroup::Markdown,
-                FileGroup::Code,
-                FileGroup::Spreadsheets
+                FileGroup::new("Markdown", 10),
+                FileGroup::new("Code", 30),
+                FileGroup::new("Spreadsheets", 60)
             ]
         );
         let names = |rows: Vec<RecentRow>| rows.into_iter().map(|r| r.name).collect::<Vec<_>>();
@@ -1049,7 +1020,11 @@ mod tests {
             ["budget.xlsx", "plan.md"]
         );
         assert_eq!(
-            names(filter_rows(&rows, "plan", Some(FileGroup::Markdown))),
+            names(filter_rows(
+                &rows,
+                "plan",
+                Some(&FileGroup::new("Markdown", 10))
+            )),
             ["plan.md"]
         );
         assert!(filter_rows(&rows, "zzz", None).is_empty());

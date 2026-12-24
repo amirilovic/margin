@@ -99,6 +99,59 @@ fn the_manifest_loads_and_every_file_it_names_is_there() {
     }
 }
 
+/// The core's tests read a copy of each manifest in `fixtures/extensions`. The copy has the
+/// same `fileTypes` and `create` entries as the real one, so a test of the badges, the chips
+/// and the "+" menu is a test of what the extension ships.
+#[test]
+fn the_fixtures_declare_the_same_file_types_and_create_entries() {
+    let Some(real) = manifest_json() else {
+        eprintln!("MARGIN_EXTENSION_DIR is not set; nothing to check");
+        return;
+    };
+    let id = real["id"].as_str().unwrap();
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures/extensions")
+        .join(id)
+        .join("margin-extension.json");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("{id} has no fixture at {}: {e}", path.display()));
+    let fixture: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        real["contributes"]["fileTypes"], fixture["contributes"]["fileTypes"],
+        "{id}: fileTypes differ from the fixture's"
+    );
+    let creates = |manifest: &serde_json::Value| -> Vec<serde_json::Value> {
+        manifest["contributes"]["fileEditors"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|editor| {
+                serde_json::json!({
+                    "id": editor["id"],
+                    "create": editor.get("create").cloned().unwrap_or(serde_json::json!([])),
+                })
+            })
+            .collect()
+    };
+    assert_eq!(
+        creates(&real),
+        creates(&fixture),
+        "{id}: create entries differ from the fixture's"
+    );
+    // The entries say where they go and what they look like, so the menu and the chips need
+    // nothing from the core.
+    for file_type in real["contributes"]["fileTypes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        assert!(
+            file_type["category"]["label"].is_string(),
+            "{id}: a fileTypes entry has no category"
+        );
+    }
+}
+
 /// The Media extension claims exactly the types the core's elements decode, so a file that
 /// opens in the preview is one the extension's row lists, and the reverse.
 #[test]

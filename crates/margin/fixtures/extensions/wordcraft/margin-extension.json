@@ -1,0 +1,73 @@
+{
+  "id": "wordcraft",
+  "name": "WordCraft",
+  "version": "0.21.3",
+  "marginApi": 1,
+  "contributes": {
+    "fileEditors": [
+      {
+        "id": "document",
+        "label": "WordCraft",
+        "selector": [
+          "*.docx",
+          "*.docm",
+          "*.dotx",
+          "*.dotm",
+          "*.doc",
+          "*.dot",
+          "*.odt",
+          "*.rtf"
+        ],
+        "writes": [
+          "*.docx",
+          "*.docm",
+          "*.dotx",
+          "*.dotm",
+          "*.odt",
+          "*.rtf"
+        ],
+        "create": [
+          {
+            "label": "Document",
+            "extension": "docx",
+            "template": "templates/document.docx"
+          }
+        ],
+        "default": true,
+        "binary": true,
+        "executable": {
+          "macos-arm64": "bin/wordcraft-margin",
+          "windows-x64": "bin/wordcraft-margin.exe"
+        }
+      }
+    ],
+    "fileTypes": [
+      {
+        "selector": [
+          "*.docx",
+          "*.doc"
+        ],
+        "badge": {
+          "letter": "W",
+          "color": "#2b63c6"
+        },
+        "category": {
+          "label": "Documents",
+          "order": 50
+        }
+      },
+      {
+        "selector": [
+          "*.odt",
+          "*.rtf",
+          "*.pages"
+        ],
+        "category": {
+          "label": "Documents",
+          "order": 50
+        }
+      }
+    ]
+  },
+  "description": "A fixture: the manifest without its program."
+}

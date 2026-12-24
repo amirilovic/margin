@@ -183,6 +183,19 @@ What each extension takes:
 - `template` names a file in the extension's folder. A new file is a copy of it.
 - `"init": "empty"` instead makes a new file with no bytes. The editor then gets zero bytes in `init` and must open them as a new, empty document of the type. The first save writes the real format.
 - An entry needs one of the two. One with neither, or with a template that is missing, is skipped with a warning.
+- `group` (optional) is the label of a submenu the entry sits in, for example "Code file". `order` (optional, a number, 1000 when missing) places the entry: entries sort by `order`, then by load order, and one without `order` comes after the others. An older Margin ignores both.
+
+`contributes.fileTypes` (Margin's addition, optional, at the extension level) says how the core labels the types an extension opens, and others it only names:
+
+```json
+"fileTypes": [
+  { "selector": ["*.xlsx", "*.xls", "*.csv"],
+    "badge": { "letter": "X", "color": "#1d7f45" },
+    "category": { "label": "Spreadsheets", "order": 60 } }
+]
+```
+
+`selector` has the syntax of a file editor's. `badge` is the tab's and start screen's coloured letter (one or two characters, `#rrggbb`), and `category` is the start screen chip (`label`, `order`, and `inSentence` for the drop area's sentence). A badge that is not valid is dropped with a warning. A type without a badge has the neutral one ("F", `#6e7781`), and a type without a category is under "Other". An entry may name a type the extension does not open. It is display only and never routes a file. `designs/EXTENSIONS.md`, "File types", has the precedence when extensions disagree. An older Margin ignores the field.
 
 Choosing an entry shows the macOS Save panel with `Untitled.<extension>`, writes the new file there and opens it in a new tab with its own chat. A name typed without the extension gets it. Cancel creates nothing. A tab is always a file on disk, so auto-save and history work from the first agent turn.
 
@@ -211,6 +224,7 @@ Margin installs extensions from a catalog: one `index.json`. When `catalog_url` 
 }
 ```
 
+- `fileTypes` is the manifest's list, copied as it is, and each `create` entry also carries `group` and `order` when the manifest has them. Margin draws the badge and chip of a file of a type that is not installed from it. An entry without `fileTypes`, from an older catalog, gets the neutral badge.
 - `selector` is every selector of the extension's file editors, and `create` their `create` entries without the template. Margin shows them before the extension is installed: the install card for a file it opens, and "More" in the "+" menu.
 - `id` and `version` become folder names, so they may hold only letters, digits, `.`, `-`, `_` and `+`, and must not start with a dot. An entry with another id or version is skipped.
 - `platforms` has one archive per platform key, the same keys as the manifest's `executable`. An extension with no archive for this Mac is left out. `url` is absolute or relative to the catalog's URL. `size` is the archive's size in bytes, shown on the install card.
