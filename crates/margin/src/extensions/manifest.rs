@@ -156,6 +156,23 @@ pub struct FileEditor {
     pub file_types: Vec<FileTypeDecl>,
     /// A default extension, which ships in the app (`bundled` in the manifest).
     pub bundled: bool,
+    /// The formats the editor exports to (`exports` in the manifest), in manifest order. Only a
+    /// surface extension has any so far.
+    pub exports: Vec<ExportFormat>,
+}
+
+/// One format a file editor exports to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportFormat {
+    /// Lowercase letters, digits and `-`, unique in the editor. The protocol, the chat tool and
+    /// the CLI's `--format` use it.
+    pub id: String,
+    /// What the menu and listings show, for example "PDF".
+    pub label: String,
+    /// The file extension of the result, without the dot.
+    pub extension: String,
+    /// The media type of the result, for example `application/pdf`.
+    pub media_type: String,
 }
 
 /// The `order` of a create entry that gives none: after every entry that does.
@@ -295,6 +312,19 @@ struct ManifestEditor {
     /// The file types the editor creates, for the "+" menu.
     #[serde(default)]
     create: Vec<ManifestCreate>,
+    /// The formats the editor exports to. Read as a raw value, so one bad entry (or a field that
+    /// is not a list) does not fail the whole manifest.
+    #[serde(default)]
+    exports: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ManifestExport {
+    id: String,
+    label: String,
+    extension: String,
+    media_type: String,
 }
 
 #[derive(Deserialize)]
@@ -557,6 +587,19 @@ pub fn load_extension(folder: &Path) -> Result<Vec<FileEditor>> {
                 order: entry.order.unwrap_or(DEFAULT_CREATE_ORDER),
             });
         }
+        let editor_name = format!("{}.{}", manifest.id, editor.id);
+        let export_entries = match editor.exports {
+            Value::Array(entries) => entries,
+            Value::Null => Vec::new(),
+            _ => {
+                log::warn!("{editor_name}: exports is not a list; ignored");
+                Vec::new()
+            }
+        };
+        let (exports, export_warnings) = parse_exports(&editor_name, kind, export_entries);
+        for warning in export_warnings {
+            log::warn!("{warning}");
+        }
         editors.push(FileEditor {
             id: format!("{}.{}", manifest.id, editor.id),
             extension: manifest.id.clone(),
@@ -578,9 +621,76 @@ pub fn load_extension(folder: &Path) -> Result<Vec<FileEditor>> {
             create,
             file_types: file_types.clone(),
             bundled: manifest.bundled,
+            exports,
         });
     }
     Ok(editors)
+}
+
+/// The valid entries of an editor's `exports`, in order, and a warning for everything skipped.
+/// A component or web editor's exports are all ignored.
+fn parse_exports(
+    editor: &str,
+    kind: ExtensionType,
+    entries: Vec<Value>,
+) -> (Vec<ExportFormat>, Vec<String>) {
+    let mut formats: Vec<ExportFormat> = Vec::new();
+    let mut warnings = Vec::new();
+    if entries.is_empty() {
+        return (formats, warnings);
+    }
+    if kind != ExtensionType::Surface {
+        warnings.push(format!(
+            "{editor}: exports need a surface extension for now; ignored"
+        ));
+        return (formats, warnings);
+    }
+    for (index, entry) in entries.into_iter().enumerate() {
+        let name = entry
+            .get("id")
+            .and_then(Value::as_str)
+            .map_or_else(|| format!("#{}", index + 1), str::to_string);
+        let parsed: ManifestExport = match serde_json::from_value(entry) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                warnings.push(format!("{editor}: export {name} skipped: {error}"));
+                continue;
+            }
+        };
+        let valid_id = !parsed.id.is_empty()
+            && parsed
+                .id
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        let extension = parsed
+            .extension
+            .trim_start_matches('.')
+            .to_ascii_lowercase();
+        let problem = if !valid_id {
+            Some("its id may only have lowercase letters, digits and -")
+        } else if formats.iter().any(|f| f.id == parsed.id) {
+            Some("its id is already used")
+        } else if parsed.label.trim().is_empty() {
+            Some("it has no label")
+        } else if extension.is_empty() || extension.contains(['/', '\\', '.']) {
+            Some("its extension is empty or not a plain extension")
+        } else if parsed.media_type.trim().is_empty() {
+            Some("it has no media type")
+        } else {
+            None
+        };
+        if let Some(problem) = problem {
+            warnings.push(format!("{editor}: export {name} skipped, {problem}"));
+            continue;
+        }
+        formats.push(ExportFormat {
+            id: parsed.id,
+            label: parsed.label,
+            extension,
+            media_type: parsed.media_type,
+        });
+    }
+    (formats, warnings)
 }
 
 fn read_tools(path: &Path) -> Result<Vec<Value>> {
@@ -656,6 +766,89 @@ mod tests {
             editor.save_path(&dir.path().join("retro.jam")),
             Some(dir.path().join("retro 2.figcraft"))
         );
+    }
+
+    fn export_entries(json: &str) -> Vec<Value> {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn exports_that_are_not_a_list_do_not_fail_the_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let ext = dir.path().join("e");
+        std::fs::create_dir_all(ext.join("bin")).unwrap();
+        std::fs::write(ext.join("bin/x"), b"").unwrap();
+        std::fs::write(
+            ext.join("margin-extension.json"),
+            format!(
+                r#"{{"id":"x","name":"X","version":"1.0.0","type":"surface","marginApi":1,"contributes":{{"fileEditors":[{{"id":"e",
+                "label":"E","selector":["*.x"],"exports":{{"id":"a"}},"executable":{{"{PLATFORM}":"bin/x"}}}}]}}}}"#
+            ),
+        )
+        .unwrap();
+        assert!(load_extension(&ext).unwrap()[0].exports.is_empty());
+    }
+
+    #[test]
+    fn exports_keep_the_valid_entries_in_order_and_warn_about_the_bad_one() {
+        let entries = export_entries(
+            r#"[{"id":"pdf","label":"PDF","extension":"pdf","mediaType":"application/pdf"},
+            {"id":"Bad Id","label":"Bad","extension":"x","mediaType":"x/y"},
+            {"id":"png","label":"PNG","extension":".PNG","mediaType":"image/png"},
+            {"id":"pdf","label":"Again","extension":"pdf","mediaType":"application/pdf"},
+            {"id":"nomedia","label":"No media","extension":"x"}]"#,
+        );
+        let (formats, warnings) = parse_exports("x.e", ExtensionType::Surface, entries);
+        let ids: Vec<_> = formats.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(ids, vec!["pdf", "png"]);
+        assert_eq!(formats[1].extension, "png");
+        assert_eq!(formats[1].media_type, "image/png");
+        assert_eq!(warnings.len(), 3);
+        assert!(warnings[0].contains("Bad Id"), "{warnings:?}");
+        assert!(warnings[1].contains("already used"), "{warnings:?}");
+        assert!(warnings[2].contains("nomedia"), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_loaded_editor_has_its_exports_and_none_without_the_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let ext = dir.path().join("x");
+        std::fs::create_dir_all(ext.join("bin")).unwrap();
+        std::fs::write(ext.join("bin/x"), b"").unwrap();
+        let write = |exports: &str| {
+            std::fs::write(
+                ext.join(MANIFEST),
+                format!(
+                    r#"{{"id":"x","marginApi":1,"contributes":{{"fileEditors":[{{"id":"e",
+                    "label":"E","selector":["*.x"],{exports}"executable":{{"{PLATFORM}":"bin/x"}}}}]}}}}"#
+                ),
+            )
+            .unwrap();
+        };
+        write(
+            r#""exports":[{"id":"a","label":"A","extension":"a","mediaType":"a/a"},
+            {"id":"BAD","label":"B","extension":"b","mediaType":"b/b"},
+            {"id":"c","label":"C","extension":"c","mediaType":"c/c"}],"#,
+        );
+        let editors = load_extension(&ext).unwrap();
+        let ids: Vec<_> = editors[0].exports.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "c"]);
+        write("");
+        assert!(load_extension(&ext).unwrap()[0].exports.is_empty());
+    }
+
+    #[test]
+    fn exports_of_a_component_or_web_editor_are_ignored_with_a_warning() {
+        let entries =
+            r#"[{"id":"pdf","label":"PDF","extension":"pdf","mediaType":"application/pdf"}]"#;
+        for kind in [ExtensionType::Component, ExtensionType::Web] {
+            let (formats, warnings) = parse_exports("x.e", kind, export_entries(entries));
+            assert!(formats.is_empty());
+            assert_eq!(
+                warnings,
+                vec!["x.e: exports need a surface extension for now; ignored"]
+            );
+        }
     }
 
     #[test]

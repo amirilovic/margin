@@ -26,6 +26,7 @@ mod clipboard;
 mod doc;
 mod files;
 mod gpu;
+mod hash;
 mod input;
 pub mod tools_json;
 
@@ -35,8 +36,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 pub use files::{FileFilter, MarginFiles, PickKind, PickRequest, Picked};
+pub use hash::script_hash;
 pub use margin_editor_protocol::protocol::{
-    CAP_FILES, CAP_FILES_DROP, DocRect, EDITOR_ARG, FileInfo, Rect, Selection, ThemeMode,
+    CAP_EXPORT, CAP_FILES, CAP_FILES_DROP, DocRect, EDITOR_ARG, FileInfo, Rect, Selection,
+    ThemeMode,
 };
 use margin_editor_protocol::{
     protocol::{API, EditorMessage, HostMessage},
@@ -83,6 +86,20 @@ pub trait Editor {
         None
     }
 
+    /// Export the document as it is in memory, unsaved changes included, to the manifest's
+    /// format `format`. Change nothing: not the dirty flag, not the undo stack, and do not save.
+    /// The default fails, for an editor whose manifest lists no formats.
+    fn export(&mut self, format: &str) -> std::result::Result<Exported, String> {
+        Err(format!("this editor cannot export to {format}"))
+    }
+
+    /// Like [`Editor::export`], but the slow part runs on another thread, as
+    /// [`Editor::encode_job`] does. `None` (the default) means the editor only has the
+    /// synchronous [`Editor::export`].
+    fn export_job(&mut self, _format: &str) -> Option<std::result::Result<ExportJob, String>> {
+        None
+    }
+
     /// The current selection. `view_rect` is in view points.
     fn selection(&mut self, ctx: &egui::Context) -> Option<Selection>;
 
@@ -114,6 +131,20 @@ pub trait Editor {
 
 /// A document snapshot's encoding, run on a worker thread.
 pub type EncodeJob = Box<dyn FnOnce() -> std::result::Result<Vec<u8>, String> + Send>;
+
+/// What an export produced.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Exported {
+    pub bytes: Vec<u8>,
+    /// One short sentence per thing that could not be exported faithfully, for the person.
+    pub warnings: Vec<String>,
+    /// CSP hashes of the export's own inline scripts, from [`script_hash`], for an HTML export
+    /// whose viewer must run. Margin lets exactly these run.
+    pub script_hashes: Vec<String>,
+}
+
+/// A document snapshot's export, run on a worker thread.
+pub type ExportJob = Box<dyn FnOnce() -> std::result::Result<Exported, String> + Send>;
 
 /// Wall-clock milliseconds since the Unix epoch, for the encode job's log lines.
 fn wall_ms() -> u128 {
@@ -162,8 +193,38 @@ pub(crate) fn spawn_encode(doc: String, id: u64, job: EncodeJob, wake: mpsc::Sen
     }
 }
 
+/// Runs `job` on its own thread and wakes the main loop with the result.
+pub(crate) fn spawn_export(doc: String, id: u64, job: ExportJob, wake: mpsc::Sender<Wake>) {
+    let failed = wake.clone();
+    let doc_in = doc.clone();
+    let spawned = std::thread::Builder::new()
+        .name("margin-export".into())
+        .spawn(move || {
+            lower_priority();
+            let result = job();
+            let _ = wake.send(Wake::Exported {
+                doc: doc_in,
+                id,
+                result,
+            });
+        });
+    if let Err(error) = spawned {
+        let _ = failed.send(Wake::Exported {
+            doc,
+            id,
+            result: Err(format!("couldn't start the export thread: {error}")),
+        });
+    }
+}
+
 /// What wakes the main loop.
 pub(crate) enum Wake {
+    /// An [`ExportJob`] finished.
+    Exported {
+        doc: String,
+        id: u64,
+        result: std::result::Result<Exported, String>,
+    },
     /// An [`EncodeJob`] finished.
     Encoded {
         doc: String,
@@ -235,6 +296,11 @@ pub fn run(options: Options, mut new_editor: impl NewEditor) -> Result<()> {
         docs: HashMap::new(),
         capabilities: options.capabilities,
     };
+    // Margin sends `export` only for formats the manifest lists, so every editor can say it
+    // understands the message. An editor without exports answers with the trait's default error.
+    if !host.capabilities.iter().any(|c| c == CAP_EXPORT) {
+        host.capabilities.push(CAP_EXPORT.into());
+    }
 
     loop {
         let wake = match host.next_deadline() {
@@ -313,6 +379,7 @@ impl Host {
                 }
             }
             Wake::Host(received) => self.handle(received, new_editor)?,
+            Wake::Exported { doc, id, result } => self.send_exported(doc, id, result)?,
             Wake::Encoded { doc, id, result } => match result {
                 Ok(bytes) => self.send_bytes(
                     &EditorMessage::Encoded {
@@ -330,6 +397,34 @@ impl Host {
             },
         }
         Ok(false)
+    }
+
+    /// Answers `export` `id`.
+    pub(crate) fn send_exported(
+        &mut self,
+        doc: String,
+        id: u64,
+        result: std::result::Result<Exported, String>,
+    ) -> Result<()> {
+        match result {
+            Ok(exported) => self.send_bytes(
+                &EditorMessage::Exported {
+                    doc,
+                    id,
+                    error: None,
+                    warnings: exported.warnings,
+                    script_hashes: exported.script_hashes,
+                },
+                &exported.bytes,
+            ),
+            Err(error) => self.send(&EditorMessage::Exported {
+                doc,
+                id,
+                error: Some(error),
+                warnings: Vec::new(),
+                script_hashes: Vec::new(),
+            }),
+        }
     }
 
     fn handle(
@@ -443,6 +538,13 @@ impl Host {
                 id,
                 error: Some(error),
             }),
+            HostMessage::Export { id, .. } => self.send(&EditorMessage::Exported {
+                doc: doc.into(),
+                id,
+                error: Some(error),
+                warnings: Vec::new(),
+                script_hashes: Vec::new(),
+            }),
             HostMessage::Mcp { message, .. } => match mcp_error(&message, &error) {
                 Some(reply) => self.send(&EditorMessage::Mcp {
                     doc: doc.into(),
@@ -486,6 +588,37 @@ pub(crate) fn mcp_error(request: &Value, message: &str) -> Option<Value> {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod encode_tests {
     use super::*;
+
+    #[test]
+    fn an_export_job_answers_through_wake_with_its_warnings() {
+        let (tx, rx) = mpsc::channel();
+        spawn_export(
+            "doc-1".into(),
+            4,
+            Box::new(|| {
+                Ok(Exported {
+                    bytes: b"<html>".to_vec(),
+                    warnings: vec!["No font.".into()],
+                    script_hashes: vec![script_hash("x")],
+                })
+            }),
+            tx.clone(),
+        );
+        spawn_export("doc-1".into(), 5, Box::new(|| Err("nope".into())), tx);
+        let mut got = Vec::new();
+        for _ in 0..2 {
+            match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Wake::Exported { id, result, .. } => got.push((id, result)),
+                _ => panic!("expected an export"),
+            }
+        }
+        got.sort_by_key(|(id, _)| *id);
+        let exported = got[0].1.clone().unwrap();
+        assert_eq!(exported.bytes, b"<html>");
+        assert_eq!(exported.warnings, vec!["No font."]);
+        assert_eq!(exported.script_hashes.len(), 1);
+        assert_eq!(got[1].1.clone().unwrap_err(), "nope");
+    }
 
     #[test]
     fn a_slow_encode_job_does_not_block_the_caller_and_answers_through_wake() {
