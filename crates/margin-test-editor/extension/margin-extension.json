@@ -1,0 +1,25 @@
+{
+  "id": "xtest",
+  "name": "Test editor",
+  "version": "0.1.0",
+  "description": "A test extension: opens .xtest text files and exports them as text or as a web page.",
+  "marginApi": 1,
+  "contributes": {
+    "fileEditors": [
+      {
+        "id": "text",
+        "label": "Test text",
+        "selector": ["*.xtest"],
+        "tools": "tools.json",
+        "executable": {
+          "macos-arm64": "bin/margin-test-editor",
+          "windows-x64": "bin/margin-test-editor.exe"
+        },
+        "exports": [
+          { "id": "text", "label": "Plain text", "extension": "txt", "mediaType": "text/plain" },
+          { "id": "page", "label": "Web page", "extension": "html", "mediaType": "text/html" }
+        ]
+      }
+    ]
+  }
+}

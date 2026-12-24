@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use futures::channel::mpsc::UnboundedSender;
-use margin_editor_protocol::protocol::{API, EDITOR_ARG, EditorMessage, HostMessage};
+use margin_editor_protocol::protocol::{API, CAP_EXPORT, EDITOR_ARG, EditorMessage, HostMessage};
 use margin_editor_protocol::transport::{read_message, write_message_with_bytes};
 use serde_json::Value;
 
@@ -54,9 +54,38 @@ pub enum DocEvent {
     Exited(String),
 }
 
+enum RequestError {
+    Timeout,
+    Stopped,
+}
+
+/// Why `ExtensionProcess::export` produced nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExportError {
+    /// The editor did not declare the `export` capability. Nothing was sent.
+    NotDeclared,
+    /// The process is not running or stopped before it answered.
+    NotRunning,
+    /// No answer in time.
+    Timeout,
+    /// The editor answered with this error.
+    Failed(String),
+}
+
+/// What an editor answered to `export`: the bytes of the format and what it has to say about them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Produced {
+    pub bytes: Vec<u8>,
+    /// Sentences for the person, one per thing that could not be exported faithfully.
+    pub warnings: Vec<String>,
+    /// CSP hashes (`sha256-<base64>`) of the inline scripts of an HTML export.
+    pub script_hashes: Vec<String>,
+}
+
 /// A reply to a request the agent core made.
 enum Reply {
     Bytes(Result<Vec<u8>, String>),
+    Exported(Result<Produced, String>),
     Mcp(Value),
 }
 
@@ -328,8 +357,20 @@ impl ExtensionProcess {
         timeout: Duration,
         build: impl FnOnce(u64) -> (HostMessage, Option<Vec<u8>>),
     ) -> Result<Reply> {
+        self.request_typed(timeout, build)
+            .map_err(|error| match error {
+                RequestError::Timeout => anyhow!("the editor did not answer within {timeout:?}"),
+                RequestError::Stopped => anyhow!("the editor process stopped"),
+            })
+    }
+
+    fn request_typed(
+        &self,
+        timeout: Duration,
+        build: impl FnOnce(u64) -> (HostMessage, Option<Vec<u8>>),
+    ) -> Result<Reply, RequestError> {
         if !self.is_alive() {
-            bail!("the editor process is not running");
+            return Err(RequestError::Stopped);
         }
         let id = self.next_id();
         let (tx, rx) = mpsc::channel();
@@ -340,10 +381,8 @@ impl ExtensionProcess {
         lock(&self.shared.pending).remove(&id);
         match reply {
             Ok(reply) => Ok(reply),
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                bail!("the editor did not answer within {timeout:?}")
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => bail!("the editor process stopped"),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(RequestError::Timeout),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(RequestError::Stopped),
         }
     }
 
@@ -352,7 +391,39 @@ impl ExtensionProcess {
         let doc = doc.to_string();
         match self.request(timeout, |id| (HostMessage::Encode { doc, id }, None))? {
             Reply::Bytes(result) => result.map_err(anyhow::Error::msg),
-            Reply::Mcp(_) => bail!("the editor answered encode with MCP"),
+            Reply::Exported(_) | Reply::Mcp(_) => bail!("the editor answered encode with MCP"),
+        }
+    }
+
+    /// The document exported to the manifest's format `format`, as it is in memory. Refused when
+    /// the editor did not declare the `export` capability, and then nothing is sent. Call this
+    /// off the GPUI thread.
+    pub fn export(
+        &self,
+        doc: &str,
+        format: &str,
+        timeout: Duration,
+    ) -> Result<Produced, ExportError> {
+        if !self.is_alive() {
+            return Err(ExportError::NotRunning);
+        }
+        if !self.has_capability(CAP_EXPORT) {
+            return Err(ExportError::NotDeclared);
+        }
+        let (doc, format) = (doc.to_string(), format.to_string());
+        let reply = self
+            .request_typed(timeout, |id| {
+                (HostMessage::Export { doc, id, format }, None)
+            })
+            .map_err(|error| match error {
+                RequestError::Timeout => ExportError::Timeout,
+                RequestError::Stopped => ExportError::NotRunning,
+            })?;
+        match reply {
+            Reply::Exported(result) => result.map_err(ExportError::Failed),
+            Reply::Bytes(_) | Reply::Mcp(_) => Err(ExportError::Failed(
+                "the editor answered export with another kind of reply".into(),
+            )),
         }
     }
 
@@ -364,7 +435,7 @@ impl ExtensionProcess {
             (HostMessage::RequestSave { doc, id: Some(id) }, None)
         })? {
             Reply::Bytes(result) => result.map_err(anyhow::Error::msg),
-            Reply::Mcp(_) => bail!("the editor answered requestSave with MCP"),
+            Reply::Exported(_) | Reply::Mcp(_) => bail!("the editor answered requestSave with MCP"),
         }
     }
 
@@ -376,7 +447,9 @@ impl ExtensionProcess {
             (HostMessage::Mcp { doc, message }, None)
         })? {
             Reply::Mcp(reply) => Ok(reply),
-            Reply::Bytes(_) => Err(anyhow!("the editor answered MCP with bytes")),
+            Reply::Bytes(_) | Reply::Exported(_) => {
+                Err(anyhow!("the editor answered MCP with bytes"))
+            }
         }
     }
 }
@@ -416,6 +489,25 @@ fn route(shared: &Shared, message: EditorMessage, bytes: Option<Vec<u8>>) {
                     None => Ok(bytes.unwrap_or_default()),
                 };
                 let _ = tx.send(Reply::Bytes(result));
+            }
+        }
+        EditorMessage::Exported {
+            id,
+            error,
+            warnings,
+            script_hashes,
+            ..
+        } => {
+            if let Some(tx) = waiting(id) {
+                let result = match error {
+                    Some(error) => Err(error),
+                    None => Ok(Produced {
+                        bytes: bytes.unwrap_or_default(),
+                        warnings,
+                        script_hashes,
+                    }),
+                };
+                let _ = tx.send(Reply::Exported(result));
             }
         }
         EditorMessage::Mcp { message, .. } => {

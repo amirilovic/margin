@@ -13,6 +13,7 @@ pub mod chrome;
 pub mod component;
 pub mod control;
 pub mod editors;
+pub mod export;
 pub mod extensions;
 pub mod file_identity;
 pub mod file_types;
