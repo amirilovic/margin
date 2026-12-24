@@ -429,6 +429,32 @@ fn fingerprint(item: &ChatItem) -> u64 {
     h.finish()
 }
 
+impl ChatPanel {
+    /// The row of the permission request `id` and whether it still waits for an answer.
+    pub fn permission_row(&self, id: &str) -> Option<(usize, RequestInfo, bool)> {
+        self.items
+            .iter()
+            .enumerate()
+            .find_map(|(ix, item)| match item {
+                ChatItem::Permission {
+                    id: row,
+                    title,
+                    kind,
+                    state,
+                } if row == id => Some((
+                    ix,
+                    RequestInfo {
+                        id: row.clone(),
+                        title: title.clone(),
+                        kind: kind.clone(),
+                    },
+                    matches!(state, PermissionState::Pending(_)),
+                )),
+                _ => None,
+            })
+    }
+}
+
 fn permission_status(state: &PermissionState) -> &'static str {
     match state {
         PermissionState::Pending(_) => "pending",

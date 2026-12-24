@@ -6,7 +6,7 @@ The code lives in `crates/margin-control` (no GPUI dependency) and, on the app s
 
 ## Running the CLI
 
-`margin` runs the CLI when its first argument is a command name: `open`, `list`, `read`, `send`, `wait`, `stop`, `chat`, `new`, `save`, `close`, `revert`, `schema` or `help`. Any other first argument keeps the old behaviour, so `margin notes.md other.md` opens both files as tabs. To open a file that is named like a command, write `margin open list` or `margin ./list`.
+`margin` runs the CLI when its first argument is a command name: `open`, `list`, `read`, `send`, `wait`, `stop`, `chat`, `approve`, `deny`, `new`, `save`, `close`, `revert`, `schema` or `help`. Any other first argument keeps the old behaviour, so `margin notes.md other.md` opens both files as tabs. To open a file that is named like a command, write `margin open list` or `margin ./list`.
 
 Output is JSON when `--json` is given or stdout is not a terminal, and short text otherwise. In JSON mode stdout is exactly one JSON document, also for errors, so `margin list | jq .` and `margin read missing.md | jq .error.code` work.
 
@@ -151,6 +151,19 @@ Returns the last N rows of the chat, 20 when `--last` is not given. Each row has
 A file with a tab is read from the tab (`"source":"tab"`). A file without a tab is read from the saved chat on disk (`"source":"disk"`) and nothing opens. `--agent` reads that agent's chat, from disk when it is not the one that shows.
 
 With `--follow` the command keeps running and writes one JSON object per line: each row that is added or changes, as `{"type":"item","index":...}` with the fields above (a streamed reply comes again as it grows), and `{"type":"state","state":...,"turns":N}` when the agent's state changes. With `--last`, the last rows come first. The file must have a tab (`not_open`). The command ends when the connection closes or after `--timeout` seconds, with exit 0 and no final line.
+
+### `margin approve <file> <request> [--dry-run]` and `margin deny <file> <request> [--dry-run]`
+
+Answers the permission request `<request>` (`r<n>`, from `wait` or `chat`) of the file's agent. The window runs the same code as a click on Allow or Deny (`ChatPanel::answer_permission`), so the row shows Allowed or Denied, the turn continues, and a following `margin wait` ends `done`. The file must have a tab (`not_open`). An id that no row has, or a request that was answered already, is `unknown_request` (exit 3) and nothing changes. With `--dry-run` the request stays pending and the reply says what would happen.
+
+Result: `path`, `dry_run`, `decision` (`allowed` or `denied`), `request` (`id`, `title`, `kind`) and `message`.
+
+These two commands are for outside agents only. An agent that runs inside Margin may not answer a request, its own or any other, and gets `inside_agent` (exit 4) with the request still pending. Two checks decide, and either one refuses:
+
+- The server walks the parent chain of the connection's peer pid, up to pid 1 and at most 64 steps (`proc_pidinfo` with `PROC_PIDTBSDINFO` on macOS, `/proc/<pid>/stat` on Linux). Margin's own pid among the ancestors means inside. A peer pid that cannot be read, or a chain that cannot be read, counts as inside.
+- Margin sets `MARGIN_AGENT=1` in the environment of every agent process it starts. The CLI sends `client.inside_agent` when it sees it, and the server refuses.
+
+The check is best effort. A process that daemonizes, so that init adopts it, and clears its environment can pass both checks. The checks stop an agent that does not try to escape. They do not stop one that does.
 
 ### `margin new <file> [--dry-run]`
 

@@ -60,6 +60,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/margin"
 cp "$ICON" "$APP/Contents/Resources/Margin.icns"
 cp "$ROOT/crates/margin/HELP.md" "$APP/Contents/Resources/Margin Help.md"
+cp "$ROOT/crates/margin-control/SKILL.md" "$APP/Contents/Resources/SKILL.md"
 # The licences: Margin's own, the third-party notices and the full texts they point to.
 for file in LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.md; do
   [ -f "$ROOT/$file" ] || die "$ROOT/$file is missing"

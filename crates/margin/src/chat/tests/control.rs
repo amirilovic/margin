@@ -861,3 +861,218 @@ fn agent_switches_the_chat_like_the_picker(cx: &mut TestAppContext) {
         Some("fake2")
     );
 }
+
+/// Sends "permission please" and waits until the chat has a pending request. Returns its id.
+fn pending_request(
+    tx: &UnboundedSender<ControlRequest>,
+    notes: &Path,
+    cx: &mut VisualTestContext,
+) -> String {
+    ok(request(
+        tx,
+        cx,
+        "send",
+        json!({"file": path_str(notes), "text": "permission please"}),
+        json!({}),
+    )
+    .0);
+    let (reply, waiter) = request(
+        tx,
+        cx,
+        "wait",
+        json!({"file": path_str(notes), "timeout": 30}),
+        json!({}),
+    );
+    ok(reply);
+    let (reply, _) = join(spawn_waiter(waiter.unwrap()), cx);
+    let result = ok(reply);
+    assert_eq!(result["state"], "needs_approval");
+    result["request"]["id"].as_str().unwrap().to_string()
+}
+
+fn permission_state(chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> Option<&'static str> {
+    chat.read_with(cx, |chat, _| {
+        chat.items().iter().rev().find_map(|item| match item {
+            ChatItem::Permission { state, .. } => Some(match state {
+                crate::chat::PermissionState::Pending(_) => "pending",
+                crate::chat::PermissionState::Allowed => "allowed",
+                crate::chat::PermissionState::Denied => "denied",
+                crate::chat::PermissionState::Cancelled => "cancelled",
+            }),
+            _ => None,
+        })
+    })
+}
+
+#[gpui::test]
+fn approve_and_deny_answer_the_request_like_a_click_and_the_turn_continues(
+    cx: &mut TestAppContext,
+) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let notes = f.file("notes.md", NOTES);
+    let (view, cx) = open_window(cx, &f.home, vec![notes.clone()]);
+    let tx = attach(&view, cx);
+    let chat = chat(&view, cx);
+
+    for (command, state, answer) in [
+        ("approve", "allowed", "Permission answer: allow."),
+        ("deny", "denied", "Permission answer: reject."),
+    ] {
+        let id = pending_request(&tx, &notes, cx);
+        let result = ok(request(
+            &tx,
+            cx,
+            command,
+            json!({"file": path_str(&notes), "request": id}),
+            json!({}),
+        )
+        .0);
+        assert_eq!(result["decision"], state);
+        assert_eq!(result["dry_run"], false);
+        assert_eq!(result["request"]["id"], id);
+        assert_eq!(permission_state(&chat, cx), Some(state));
+        // The turn continues, and a following wait ends `done`.
+        let (reply, waiter) = request(
+            &tx,
+            cx,
+            "wait",
+            json!({"file": path_str(&notes), "timeout": 30}),
+            json!({}),
+        );
+        ok(reply);
+        let (reply, _) = join(spawn_waiter(waiter.unwrap()), cx);
+        let waited = ok(reply);
+        assert!(
+            matches!(waited["state"].as_str(), Some("done" | "idle")),
+            "{waited}"
+        );
+        wait_idle(&chat, cx);
+        assert!(agent_text(&chat, cx).contains(answer));
+    }
+}
+
+#[gpui::test]
+fn an_unknown_or_answered_request_is_unknown_request_and_changes_nothing(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let notes = f.file("notes.md", NOTES);
+    let (view, cx) = open_window(cx, &f.home, vec![notes.clone()]);
+    let tx = attach(&view, cx);
+    let chat = chat(&view, cx);
+    let id = pending_request(&tx, &notes, cx);
+
+    let unknown = request(
+        &tx,
+        cx,
+        "approve",
+        json!({"file": path_str(&notes), "request": "r999999"}),
+        json!({}),
+    )
+    .0;
+    match &unknown {
+        Reply::Err(err) => assert_eq!(err.exit_code(), 3),
+        Reply::Ok(value) => panic!("{value}"),
+    }
+    assert_eq!(err_code(unknown), "unknown_request");
+    assert_eq!(permission_state(&chat, cx), Some("pending"));
+
+    ok(request(
+        &tx,
+        cx,
+        "approve",
+        json!({"file": path_str(&notes), "request": id}),
+        json!({}),
+    )
+    .0);
+    wait_idle(&chat, cx);
+    let again = request(
+        &tx,
+        cx,
+        "deny",
+        json!({"file": path_str(&notes), "request": id}),
+        json!({}),
+    )
+    .0;
+    assert_eq!(err_code(again), "unknown_request");
+    assert_eq!(permission_state(&chat, cx), Some("allowed"));
+    let closed = request(
+        &tx,
+        cx,
+        "approve",
+        json!({"file": path_str(&f.home.join("nope.md")), "request": id}),
+        json!({}),
+    )
+    .0;
+    assert_eq!(err_code(closed), "not_open");
+}
+
+#[gpui::test]
+fn a_dry_run_approve_or_deny_leaves_the_request_pending(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let notes = f.file("notes.md", NOTES);
+    let (view, cx) = open_window(cx, &f.home, vec![notes.clone()]);
+    let tx = attach(&view, cx);
+    let chat = chat(&view, cx);
+    let id = pending_request(&tx, &notes, cx);
+
+    for (command, decision, word) in [("approve", "allowed", "allow"), ("deny", "denied", "deny")] {
+        let result = ok(request(
+            &tx,
+            cx,
+            command,
+            json!({"file": path_str(&notes), "request": id}),
+            json!({"dry_run": true}),
+        )
+        .0);
+        assert_eq!(result["dry_run"], true);
+        assert_eq!(result["decision"], decision);
+        assert!(
+            result["message"].as_str().unwrap().contains(word),
+            "{result}"
+        );
+        assert_eq!(permission_state(&chat, cx), Some("pending"));
+    }
+    chat.read_with(cx, |chat, _| {
+        assert_eq!(chat.turn_snapshot().state, "needs_approval");
+    });
+}
+
+#[gpui::test]
+fn wait_after_approve_or_deny_ends_done_while_the_turn_still_runs(cx: &mut TestAppContext) {
+    // With steering on, the fake agent's permission turn stays open for up to 3 s after the
+    // answer, so the turn is still running when `wait` starts.
+    let f = Fixture::with_steering("on");
+    init(cx, &f.home);
+    let notes = f.file("notes.md", NOTES);
+    let (view, cx) = open_window(cx, &f.home, vec![notes.clone()]);
+    let tx = attach(&view, cx);
+    let chat = chat(&view, cx);
+
+    for command in ["approve", "deny"] {
+        let id = pending_request(&tx, &notes, cx);
+        ok(request(
+            &tx,
+            cx,
+            command,
+            json!({"file": path_str(&notes), "request": id}),
+            json!({}),
+        )
+        .0);
+        let (reply, waiter) = request(
+            &tx,
+            cx,
+            "wait",
+            json!({"file": path_str(&notes), "timeout": 30}),
+            json!({}),
+        );
+        let started = ok(reply);
+        assert_ne!(started["state"], "idle", "the turn ended before wait began");
+        let (reply, _) = join(spawn_waiter(waiter.unwrap()), cx);
+        let result = ok(reply);
+        assert_eq!(result["state"], "done", "{command}: {result}");
+        assert_eq!(margin_control::commands::chat::exit_code_for(&result), 0);
+        wait_idle(&chat, cx);
+    }
+}
