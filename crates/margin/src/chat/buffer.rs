@@ -41,7 +41,7 @@ pub enum BufferOp {
     Selection(std_mpsc::Sender<Option<Selection>>),
     /// The agent core wrote this text to disk.
     Saved(String),
-    /// A PNG of the rendered page (the HTML editor).
+    /// A PNG of the rendered page (a web editor).
     RenderPage(std_mpsc::Sender<anyhow::Result<Vec<u8>>>),
 }
 

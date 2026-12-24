@@ -2269,7 +2269,7 @@ fn an_untitled_tab_has_a_chat_that_follows_it_on_the_first_save(cx: &mut TestApp
 }
 
 /// Opens a new untitled Markdown tab and returns its draft folder.
-fn new_markdown_draft(view: &Entity<MarginWindow>, cx: &mut VisualTestContext) -> PathBuf {
+fn new_default_draft(view: &Entity<MarginWindow>, cx: &mut VisualTestContext) -> PathBuf {
     let markdown = cx.update(|_, cx| {
         workspace::new_file_types(cx)
             .into_iter()
@@ -2337,7 +2337,7 @@ fn the_agent_saves_an_untitled_draft_and_its_session_goes_on(cx: &mut TestAppCon
     let target = folder.join("Weekly notes.md");
     let session = {
         let (view, cx) = open_window(cx, &f.home, vec![]);
-        let draft_dir = new_markdown_draft(&view, cx);
+        let draft_dir = new_default_draft(&view, cx);
         let draft = canonical(&draft_dir.join("Untitled.md"));
         let chat = chat(&view, cx);
         send(&chat, "echo before the save", cx);
@@ -2459,7 +2459,7 @@ fn a_turn_that_saves_and_then_edits_keeps_its_edits_history_and_queue(cx: &mut T
     let folder = f.dir.path().join("Notes");
     let target = folder.join("Summary.md");
     let (view, cx) = open_window(cx, &f.home, vec![]);
-    let draft_dir = new_markdown_draft(&view, cx);
+    let draft_dir = new_default_draft(&view, cx);
     let chat = chat(&view, cx);
     type_into_editor(&view, NOTES, cx);
 
@@ -2523,7 +2523,7 @@ fn a_target_that_exists_leaves_the_draft_as_it_was(cx: &mut TestAppContext) {
     init(cx, &f.home);
     let taken = f.file("taken.md", "Somebody else's notes\n");
     let (view, cx) = open_window(cx, &f.home, vec![]);
-    let draft_dir = new_markdown_draft(&view, cx);
+    let draft_dir = new_default_draft(&view, cx);
     let chat = chat(&view, cx);
     type_into_editor(&view, NOTES, cx);
     let before = tree(f.dir.path());

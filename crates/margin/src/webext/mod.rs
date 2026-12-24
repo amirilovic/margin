@@ -1,4 +1,4 @@
-//! Web extensions: an extension's HTML page in the system web view, over text the core keeps
+//! Web extensions: an extension's page in the system web view, over text the core keeps
 //! (`designs/EXTENSIONS.md`, "Web type").
 //!
 //! - [`scheme`]: what the `margin-ext` and `margin-user` URL schemes serve.

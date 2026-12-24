@@ -1,4 +1,4 @@
-//! A Mermaid diagram in a large dialog with zoom and pan (Plan T17, item 6).
+//! A figure in a large dialog with zoom and pan (Plan T17, item 6).
 //!
 //! While the person zooms or pans, the dialog shows the diagram's cached raster scaled. Once
 //! they pause, it draws the visible part of the SVG again at the size shown, so text is sharp

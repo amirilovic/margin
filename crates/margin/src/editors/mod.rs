@@ -4,7 +4,7 @@
 //! manifests of the extensions Margin found: every editor, whatever its type, registers the same
 //! way. A file nothing claims opens as plain text, or in no editor.
 
-pub mod markdown;
+pub mod blocks;
 mod media;
 mod text;
 

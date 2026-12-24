@@ -1,6 +1,6 @@
-//! Mermaid diagrams in Markdown code blocks (Plan T17).
+//! Figures in fenced code blocks: a fence naming a figure module of the extension (Plan T17).
 //!
-//! The Markdown extension's diagram module parses the diagram, lays it out and writes SVG
+//! The extension's figure module parses the diagram, lays it out and writes SVG
 //! ([`crate::component::figure`]). GPUI's SVG renderer, the resvg that later draws that SVG,
 //! measures every label for it, so the boxes fit the text as drawn. Rendering and rasterizing
 //! run off the main thread; [`Cache`] keeps each result by source and
@@ -30,11 +30,6 @@ pub const RASTER_STEP: f32 = 32.;
 /// What the rasters of one view may hold, in bytes. Rasters drawn in the last two frames stay
 /// even when they are over this.
 pub const RASTER_CAP: usize = 32 * 1024 * 1024;
-
-/// Whether a fence's language names a Mermaid diagram, in any case.
-pub fn is_mermaid(lang: &str) -> bool {
-    lang.eq_ignore_ascii_case("mermaid")
-}
 
 /// The diagram types the diagram module draws, by their first keyword.
 const SUPPORTED: &[&str] = &[
@@ -389,16 +384,16 @@ pub fn render(figure: &Figure, source: &str, theme: &DiagramTheme, svg: &SvgRend
             .replace("letter-spacing:normal;", "")
             .replace("word-spacing:normal;", ""),
         Err(FigureError::TooSlow) => {
-            log::warn!("markdown: a diagram took longer than {DEADLINE:?} to draw");
+            log::warn!("blocks: a diagram took longer than {DEADLINE:?} to draw");
             return Outcome::TooSlow;
         }
         Err(FigureError::Source(message)) => return Outcome::Error(error_line(&message)),
         Err(FigureError::Failed(why)) => {
-            log::error!("markdown: the diagram module failed: {why}");
+            log::error!("blocks: the diagram module failed: {why}");
             return Outcome::Error("The diagram renderer is not available.".into());
         }
     };
-    log::info!("markdown: a diagram drawn in {:?}", started.elapsed());
+    log::info!("blocks: a diagram drawn in {:?}", started.elapsed());
     svg_of(&markup)
 }
 
@@ -513,6 +508,8 @@ pub enum Slot<V> {
 /// A cache key: the diagram's source and the theme's key.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Key {
+    /// The fence language, which picks the figure module.
+    pub lang: String,
     pub source: String,
     pub theme: u64,
 }
@@ -756,7 +753,7 @@ pub fn release_freed_memory_soon() {
 }
 
 /// Gives freed memory back to the system. macOS keeps what `free` released inside the process
-/// (the Mermaid module's compile and every render leave hundreds of megabytes of it), and that
+/// (the figure module's compile and every render leave hundreds of megabytes of it), and that
 /// counts as the app's footprint until the allocator is asked to return it.
 pub fn release_freed_memory() {
     #[cfg(target_os = "macos")]
@@ -780,6 +777,7 @@ mod tests {
 
     fn key(source: &str, theme: u64) -> Key {
         Key {
+            lang: "mermaid".into(),
             source: source.into(),
             theme,
         }
@@ -943,8 +941,6 @@ mod tests {
         assert_eq!(diagram_type("  \n"), None);
         assert_eq!(is_supported("journey\n title Day"), Some(false));
         assert_eq!(is_supported("flowchart TD\nA-->B"), Some(true));
-        assert!(is_mermaid("Mermaid"));
-        assert!(!is_mermaid("mermaidjs"));
     }
 
     #[test]

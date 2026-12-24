@@ -61,7 +61,7 @@ actions!(
     [
         OpenFile,
         NewFile,
-        NewMarkdownFile,
+        NewDefaultFile,
         Save,
         SaveAs,
         CloseTab,
@@ -82,8 +82,8 @@ actions!(
 );
 
 pub fn bind_keys(cx: &mut App) {
-    // The rendered Markdown view's own keys.
-    crate::editors::markdown::bind_keys(cx);
+    // The blocks view's own keys.
+    crate::editors::blocks::bind_keys(cx);
     cx.bind_keys([
         crate::keys::binding(cx, "secondary-o", OpenFile, None),
         crate::keys::binding(cx, "secondary-.", crate::chat::StopTurn, Some("ChatPanel")),
@@ -785,9 +785,8 @@ impl MarginWindow {
         self.registry.resolve(path, head)
     }
 
-    /// ⌘N's quick path: a new file of the menu's first type, which is Markdown while the
-    /// Markdown extension is loaded.
-    fn new_markdown_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// ⌘N's quick path: a new file of the first entry of the new file menu.
+    fn new_default_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(first) = new_file_types(cx).into_iter().next() else {
             return;
         };
@@ -2215,9 +2214,9 @@ impl MarginWindow {
                 this.chat_hidden = !this.chat_hidden;
                 cx.notify();
             }));
-        let markdown_switch = self
+        let view_switch = self
             .active_view_mode(cx)
-            .map(|mode| self.render_markdown_switch(mode, &t, cx));
+            .map(|mode| self.render_view_switch(mode, &t, cx));
         bar.child(lights)
             .child(
                 div()
@@ -2256,7 +2255,7 @@ impl MarginWindow {
                     .items_center()
                     .gap(px(6.))
                     .children(self.render_zoom_indicator(&t, cx))
-                    .children(markdown_switch)
+                    .children(view_switch)
                     .child(history_button)
                     .child(chat_button),
             )
@@ -2264,13 +2263,8 @@ impl MarginWindow {
             .into_any_element()
     }
 
-    /// The Rendered and Source buttons for a Markdown or HTML tab, left of the history clock.
-    fn render_markdown_switch(
-        &self,
-        mode: ViewMode,
-        t: &Tokens,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// The Rendered and Source buttons for a tab with a rendered mode, left of the history clock.
+    fn render_view_switch(&self, mode: ViewMode, t: &Tokens, cx: &mut Context<Self>) -> AnyElement {
         let source_tip = self.active_source_label(cx).unwrap_or_default();
         let fill_strong = t.fill_strong;
         let fill = t.fill;
@@ -2312,7 +2306,7 @@ impl MarginWindow {
             .flex()
             .gap(px(2.))
             .child(button(
-                "markdown-rendered",
+                "view-rendered",
                 rendered,
                 gpui::svg()
                     .path(crate::assets::RENDERED)
@@ -2323,7 +2317,7 @@ impl MarginWindow {
                 ViewMode::Rendered,
             ))
             .child(button(
-                "markdown-source",
+                "view-source",
                 !rendered,
                 gpui::svg()
                     .path(crate::assets::SOURCE)
@@ -2703,7 +2697,7 @@ impl Render for MarginWindow {
         crate::zoom::sync_window(window, self.presenting.is_some(), cx);
         let zoom = crate::zoom::Zoom::percent(cx);
         let has_tab = self.active.is_some_and(|ix| ix < self.tabs.len());
-        let is_markdown = self.active_view_mode(cx).is_some();
+        let has_view_mode = self.active_view_mode(cx).is_some();
         let can_revert = self
             .active
             .and_then(|ix| self.tabs.get(ix))
@@ -2795,9 +2789,11 @@ impl Render for MarginWindow {
                         },
                     ))
             })
-            .on_action(cx.listener(|this, _: &NewMarkdownFile, window, cx| {
-                this.new_markdown_file(window, cx)
-            }))
+            .on_action(
+                cx.listener(|this, _: &NewDefaultFile, window, cx| {
+                    this.new_default_file(window, cx)
+                }),
+            )
             // Only with a tab open, so the menu items are disabled without one.
             .when(has_tab && !settings_open, |this| {
                 this.on_action(
@@ -2828,7 +2824,7 @@ impl Render for MarginWindow {
                     },
                 ))
             })
-            .when(is_markdown, |this| {
+            .when(has_view_mode, |this| {
                 this.on_action(
                     cx.listener(|this, _: &ToggleSource, window, cx| {
                         this.toggle_source(window, cx)
@@ -3181,7 +3177,7 @@ mod tests {
 
     /// [`init`], with the Markdown fixture loaded: the "+" menu lists Markdown only when the
     /// Markdown extension does.
-    fn init_with_markdown(cx: &mut TestAppContext) {
+    fn init_with_text_editors(cx: &mut TestAppContext) {
         init(cx);
         // The guest answers on a thread of its own.
         cx.executor().allow_parking();
@@ -3460,7 +3456,7 @@ mod tests {
             assert!(!editor.is_rendered());
         });
         let page_view = editor
-            .read_with(cx, |e, _| e.html().cloned())
+            .read_with(cx, |e, _| e.page().cloned())
             .expect("the bundled html extension is the page");
         let text = |cx: &mut VisualTestContext| editor.read_with(cx, |e, cx| e.text(cx));
         let send = |json: String, cx: &mut VisualTestContext| {
@@ -3919,7 +3915,7 @@ mod tests {
             Some(ViewMode::Rendered)
         );
         let markdown = editor
-            .read_with(cx, |e, _| e.markdown_view().cloned())
+            .read_with(cx, |e, _| e.blocks_view().cloned())
             .unwrap();
         let text = |cx: &mut VisualTestContext| editor.read_with(cx, |e, cx| e.text(cx));
         // The guest read the text: the view has its blocks. It answers on its own thread.
@@ -3994,7 +3990,7 @@ mod tests {
             .read_with(cx, |this, _| this.active_text_editor())
             .unwrap();
         let markdown = editor
-            .read_with(cx, |e, _| e.markdown_view().cloned())
+            .read_with(cx, |e, _| e.blocks_view().cloned())
             .unwrap();
         cx.run_until_parked();
         let version = |cx: &mut VisualTestContext| {
@@ -4035,7 +4031,7 @@ mod tests {
             .read_with(cx, |this, _| this.active_text_editor())
             .unwrap();
         assert_eq!(editor.read_with(cx, |e, _| e.view_mode()), None);
-        assert!(editor.read_with(cx, |e, _| e.markdown_view().is_none()));
+        assert!(editor.read_with(cx, |e, _| e.blocks_view().is_none()));
         assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "# Notes\n");
     }
 
@@ -4560,9 +4556,9 @@ mod tests {
             .unwrap();
         editor.read_with(cx, |e, _| {
             assert_eq!(e.kind(), TextKind::Code("html"));
-            assert!(e.html().is_some());
+            assert!(e.page().is_some());
         });
-        let page_view = editor.read_with(cx, |e, _| e.html().cloned()).unwrap();
+        let page_view = editor.read_with(cx, |e, _| e.page().cloned()).unwrap();
         page_view.read_with(cx, |h, _| assert_eq!(h.path(), None));
 
         // An edit from the page changes the source.
@@ -4587,7 +4583,7 @@ mod tests {
         let editor = view
             .read_with(cx, |this, _| this.active_text_editor())
             .unwrap();
-        let after = editor.read_with(cx, |e, _| e.html().cloned()).unwrap();
+        let after = editor.read_with(cx, |e, _| e.page().cloned()).unwrap();
         assert_eq!(after.entity_id(), page_view.entity_id());
         after.read_with(cx, |h, _| assert_eq!(h.path(), Some(target.as_path())));
         // The Source mode moving to `source_view` needs a native web view, which the test
@@ -4607,12 +4603,12 @@ mod tests {
         let editor = view
             .read_with(cx, |this, _| this.active_text_editor())
             .unwrap();
-        editor.read_with(cx, |e, _| assert!(e.html().is_some()));
+        editor.read_with(cx, |e, _| assert!(e.page().is_some()));
     }
 
     #[gpui::test]
     fn a_new_text_file_opens_untitled_and_asks_where_on_the_first_save(cx: &mut TestAppContext) {
-        init_with_markdown(cx);
+        init_with_text_editors(cx);
         let f = Fixture::new();
         let (view, cx, _tx) = open(cx, &f.home, vec![]);
         cx.simulate_keystrokes("secondary-n");

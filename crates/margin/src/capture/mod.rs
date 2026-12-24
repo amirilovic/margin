@@ -14,21 +14,21 @@
 //! - `undo` undoes the active chat's last agent turn, like the Edited card.
 //! - `shot:<png>` renders the window offscreen to a PNG.
 //! - `changed` waits until the active text editor's text changes (at most 3 minutes).
-//! - `mdtype:<text>` types into the rendered Markdown view as the keyboard does (`\n` is
+//! - `mdtype:<text>` types into the rendered blocks view as the keyboard does (`\n` is
 //!   Return); `mdcaret:<offset>` and `mdselect:<anchor>..<head>` place its caret by source
-//!   byte offset. `action:source` toggles Markdown source. `mdcode:<block>` (or `mdcode:d<k>` for
+//!   byte offset. `action:source` toggles the source. `mdcode:<block>` (or `mdcode:d<k>` for
 //!   the kth diagram) presses a diagram's Code button; `mdkey:escape` presses Esc in the view. `mdexpand:<block>` presses
 //!   Expand; `mdzoom:<percent>` and `mdpan:<dx>,<dy>` zoom and pan the expanded diagram.
 //! - `mem:<label>` appends one JSON line to the file in `MARGIN_MEM_OUT`: the label, the
-//!   process's phys_footprint and RSS in bytes, and the active Markdown view's diagram cache
+//!   process's phys_footprint and RSS in bytes, and the active blocks view's diagram cache
 //!   bytes and entries. It also saves `footprint` and `vmmap --summary` output for the process
 //!   to `<MARGIN_MEM_OUT>.d/<label>.footprint.txt` and `.vmmap.txt`.
-//! - `scrollcpu:<label>,<n>,<dy>` scrolls the Markdown view `n` times by `dy` points at window
+//! - `scrollcpu:<label>,<n>,<dy>` scrolls the blocks view `n` times by `dy` points at window
 //!   point 700, 450, drawing a frame after each and timing that draw (layout, paint, no GPU
 //!   wait). It appends `{label, n, p50_ms, p95_ms, max_ms}` to `MARGIN_MEM_OUT`.
 //! - `keylat:<label>,<n>[,<key>[,<every ms>[,<bound ms>]]]` types `n` keys into the active tab, one every
 //!   `every` ms (default 50), and times each from the key to the frame it shows in. A text tab
-//!   gets the letter `x` (in the rendered Markdown view when it shows), drawn at once, which
+//!   gets the letter `x` (in the rendered blocks view when it shows), drawn at once, which
 //!   times layout and paint. An extension editor gets `key` (default `right`) and the step
 //!   waits for the next frame its process sends, up to 500 ms. It appends
 //!   `{label, n, p50_ms, p95_ms, max_ms, over}` to `MARGIN_MEM_OUT`. `over` lists each frame
@@ -99,7 +99,7 @@
 //!   and `drag` also take window points when the active tab has no extension editor.
 //! - `quit` quits.
 //!
-//! HTML editor steps act on the active tab's rendered page:
+//! Page editor steps act on the active tab's rendered page:
 //!
 //! - `web:<json>` runs the inspector command `json` in the user's frame, for example
 //!   `web:{"click":"h2"}`, `web:{"click":"p.lede","double":true}`, `web:{"type":"New text"}` or
@@ -129,8 +129,7 @@ use anyhow::{Context as _, Result, anyhow};
 use gpui::{AnyWindowHandle, App, AppContext, AsyncApp, WeakEntity};
 
 use crate::workspace::{
-    ActivateTab1, ActivateTab2, ActivateTab3, CloseTab, MarginWindow, NewFile, NewMarkdownFile,
-    Save,
+    ActivateTab1, ActivateTab2, ActivateTab3, CloseTab, MarginWindow, NewDefaultFile, NewFile, Save,
 };
 
 pub fn start(steps: String, view: WeakEntity<MarginWindow>, window: AnyWindowHandle, cx: &mut App) {
@@ -178,7 +177,7 @@ async fn run(
                 let action: Box<dyn gpui::Action> = match arg {
                     "save" => Box::new(Save),
                     "close" => Box::new(CloseTab),
-                    "new" => Box::new(NewMarkdownFile),
+                    "new" => Box::new(NewDefaultFile),
                     "newfile" => Box::new(NewFile),
                     "tab1" => Box::new(ActivateTab1),
                     "tab2" => Box::new(ActivateTab2),
@@ -323,7 +322,7 @@ async fn run(
                 })?;
             }
             "web" | "webjs" | "webframejs" => {
-                let html = active_html(view, window, cx)?.context("no rendered page")?;
+                let html = active_page(view, window, cx)?.context("no rendered page")?;
                 match verb {
                     "web" => cx.update(|cx| {
                         html.read(cx).eval_frame(&format!(
@@ -337,7 +336,7 @@ async fn run(
             "webwait" => {
                 let started = std::time::Instant::now();
                 while started.elapsed() < Duration::from_secs(10) {
-                    let html = active_html(view, window, cx)?.context("no rendered page")?;
+                    let html = active_page(view, window, cx)?.context("no rendered page")?;
                     if !cx.update(|cx| html.read(cx).is_loading()) {
                         break;
                     }
@@ -682,7 +681,7 @@ async fn run(
                 let stats = cx.update_window(window, move |_, _, cx| {
                     view.read_with(cx, |this, cx| {
                         this.active_text_editor()
-                            .and_then(|e| e.read(cx).markdown_view().cloned())
+                            .and_then(|e| e.read(cx).blocks_view().cloned())
                             .map(|md| md.read(cx).diagram_cache_stats())
                     })
                     .ok()
@@ -786,7 +785,7 @@ async fn run(
                                 this.active_text_editor().and_then(|e| {
                                     let e = e.read(cx);
                                     (e.view_mode() == Some(crate::editors::ViewMode::Rendered))
-                                        .then(|| e.markdown_view().cloned())
+                                        .then(|| e.blocks_view().cloned())
                                         .flatten()
                                 })
                             })
@@ -857,7 +856,7 @@ async fn run(
                     let markdown = view
                         .read_with(cx, |this, cx| {
                             this.active_text_editor()
-                                .and_then(|e| e.read(cx).markdown_view().cloned())
+                                .and_then(|e| e.read(cx).blocks_view().cloned())
                         })
                         .ok()
                         .flatten();
@@ -889,7 +888,7 @@ async fn run(
                         "mdkey" => {
                             if arg == "escape" {
                                 window.dispatch_action(
-                                    Box::new(crate::editors::markdown::view::Escape),
+                                    Box::new(crate::editors::blocks::view::Escape),
                                     cx,
                                 );
                             }
@@ -1527,8 +1526,8 @@ fn state_json(this: &MarginWindow, cx: &App) -> serde_json::Value {
     })
 }
 
-/// The active tab's rendered HTML page, while it shows.
-fn active_html(
+/// The active tab's rendered page, while it shows.
+fn active_page(
     view: &WeakEntity<MarginWindow>,
     window: AnyWindowHandle,
     cx: &mut AsyncApp,
@@ -1542,7 +1541,7 @@ fn active_html(
         let editor = editor.read(cx);
         editor
             .is_rendered()
-            .then(|| editor.html().cloned())
+            .then(|| editor.page().cloned())
             .flatten()
     })
 }
@@ -1555,7 +1554,7 @@ async fn paste_page(
     window: AnyWindowHandle,
     cx: &mut AsyncApp,
 ) -> Result<()> {
-    let Some(html) = active_html(view, window, cx)? else {
+    let Some(html) = active_page(view, window, cx)? else {
         return Ok(());
     };
     let (bounds, shot) =
