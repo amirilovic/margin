@@ -41,7 +41,7 @@ pub enum EditorKind {
     Text(TextKind),
     /// An extension editor, by its index in [`crate::extensions::ExtensionHost::editors`].
     Extension(usize),
-    /// The media preview, an extension whose world is `margin:ext/media-view`. The kind is the
+    /// The media view, an extension whose world is `margin:ext/media-view`. The kind is the
     /// one its manifest gives the type.
     Preview(MediaKind),
     /// No loaded editor handles this file, but the catalog has an extension that does. The
@@ -77,6 +77,7 @@ impl EditorSpec {
 /// when they were built in. A saved `opens_with` choice names either one. This is migration
 /// data: no editor registers under an old id any more.
 const EDITOR_ID_GROUPS: [&[&str]; 4] = [
+    // core-names: allow migration data: editor ids saved by older versions
     &["markdown", "markdown.editor"],
     &["html", "html.editor"],
     &["preview", "media.viewer"],
@@ -89,6 +90,7 @@ const EDITOR_ID_GROUPS: [&[&str]; 4] = [
         "javascript",
         "typescript",
         "tsx",
+        // core-names: end
         "python",
         "shell",
     ],
@@ -151,7 +153,7 @@ impl Entry {
     }
 }
 
-/// Whether a component editor is the media preview.
+/// Whether a component editor is the media view.
 fn is_media_view(editor: &FileEditor) -> bool {
     editor
         .component
@@ -261,7 +263,7 @@ impl EditorRegistry {
                 ExtensionType::Component if editor.text && editor.component.is_none() => {
                     self.entries.push(text_entry(None))
                 }
-                // The media preview is the last resort for its types: an editor of any other
+                // The media view is the last resort for its types: an editor of any other
                 // extension that opens the same type comes before it, whatever loaded first.
                 ExtensionType::Component if is_media_view(editor) => self.entries.insert(
                     0,
@@ -863,7 +865,7 @@ mod tests {
         assert!(magic_matches(&[], b""));
     }
 
-    /// The first bytes of a file of each type the media preview shows, so its check passes.
+    /// The first bytes of a file of each type the media view shows, so its check passes.
     fn media_head(ext: &str) -> Vec<u8> {
         match ext {
             "png" => b"\x89PNG\r\n\x1a\n....".to_vec(),
@@ -914,7 +916,7 @@ mod tests {
             EditorKind::Install => "install".to_string(),
             EditorKind::Unsupported => "none".to_string(),
         };
-        // Markdown, the HTML page and the media preview had these ids before they moved into
+        // Markdown, the HTML page and the media view had these ids before they moved into
         // their extensions.
         let id = match spec.id.as_ref() {
             "media.viewer" => "preview",

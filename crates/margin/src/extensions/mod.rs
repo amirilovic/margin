@@ -387,7 +387,7 @@ impl ExtensionHost {
         cx.try_global::<Self>()?.slots.get(index)?.clone()
     }
 
-    /// The loaded component editor that lays out the controls of the media preview: the one
+    /// The loaded component editor that lays out the controls of the media view: the one
     /// whose world is `media-view`.
     pub fn media_editor(cx: &App) -> Option<Arc<FileEditor>> {
         let host = cx.try_global::<Self>()?;

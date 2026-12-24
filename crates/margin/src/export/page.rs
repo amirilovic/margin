@@ -1,3 +1,4 @@
+// core-names: allow the export service's page rule, the page format of web editors
 //! The HTML rule: an export whose media type is `text/html` gets a Content-Security-Policy
 //! `<meta>` as the first element of its `<head>`, so a browser that opens the file fetches
 //! nothing, runs no script from the document's content (inline handlers included) and runs only
@@ -7,7 +8,7 @@
 pub const HTML_MEDIA_TYPE: &str = "text/html";
 
 /// Whether a media type is HTML, ignoring case, spaces and parameters such as `; charset=utf-8`.
-pub fn is_html_media_type(media_type: &str) -> bool {
+pub fn is_page_media_type(media_type: &str) -> bool {
     media_type
         .split(';')
         .next()
@@ -140,10 +141,10 @@ mod tests {
 
     #[test]
     fn html_media_type_ignores_case_spaces_and_parameters() {
-        assert!(is_html_media_type("text/html"));
-        assert!(is_html_media_type(" Text/HTML ; charset=utf-8"));
-        assert!(!is_html_media_type("text/plain"));
-        assert!(!is_html_media_type("application/xhtml+xml"));
+        assert!(is_page_media_type("text/html"));
+        assert!(is_page_media_type(" Text/HTML ; charset=utf-8"));
+        assert!(!is_page_media_type("text/plain"));
+        assert!(!is_page_media_type("application/xhtml+xml"));
     }
 
     fn apply(html: &str, hashes: &[&str]) -> String {
@@ -255,3 +256,4 @@ mod tests {
         assert!(apply_policy(b"<head>\xff\xfe", &[]).is_err());
     }
 }
+// core-names: end

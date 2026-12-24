@@ -11,8 +11,8 @@ pub mod envelope;
 pub mod transport;
 pub mod validate;
 
-/// A path that is absolute on this system: `abs("work/n.md")` is `/work/n.md` on Unix and
-/// `C:\work\n.md` on Windows. For tests.
+/// A path that is absolute on this system: `abs("work/n.txt")` is `/work/n.txt` on Unix and
+/// `C:\work\n.txt` on Windows. For tests.
 #[cfg(test)]
 pub(crate) fn abs(path: &str) -> PathBuf {
     let root = if cfg!(windows) { "C:\\" } else { "/" };

@@ -39,7 +39,9 @@ use crate::theme::Tokens;
 pub(super) const RECOVERY_TABS: &str = "recovery/tabs";
 
 const COPY: &str = "copy";
+// core-names: allow the core's own data file names
 const META: &str = "meta.json";
+// core-names: end
 const META_VERSION: u32 = 1;
 
 /// A copy is written this long after the last change.

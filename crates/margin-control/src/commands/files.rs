@@ -185,7 +185,7 @@ pub struct OpenOutput {
     pub dry_run: bool,
     /// The tab is in front now.
     pub focused: bool,
-    /// The editor that shows the file, for example `markdown`. Null for a dry run of a new tab.
+    /// The editor that shows the file, for example `wordcraft.document`. Null for a dry run of a new tab.
     pub editor: Option<String>,
     /// What happened or would happen.
     pub message: String,
@@ -206,7 +206,7 @@ pub struct TabInfo {
     pub dirty: bool,
     /// The tab the person is looking at. Exactly one tab is active.
     pub active: bool,
-    /// The editor id, for example `markdown`.
+    /// The editor id, for example `wordcraft.document`.
     pub editor: String,
     /// The id of the chat's agent, or null.
     pub agent: Option<String>,

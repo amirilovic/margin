@@ -5,6 +5,9 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
 . scripts/ci/env.sh core
 
+# No format-specific parts in the core: runs first because it takes under a second.
+scripts/ci/core-names.sh
+
 ci_run cargo fmt --check
 ci_run cargo clippy --locked --workspace --all-targets -- -D warnings
 # One wasmtime in the binary. `cargo tree` fails with "ambiguous" if tree-sitter's wasmtime-c-api-impl and the

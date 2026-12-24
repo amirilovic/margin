@@ -351,7 +351,9 @@ pub fn agent_tile(glyph: &'static str, color: gpui::Hsla, size: f32) -> impl Int
         .items_center()
         .justify_center()
         .text_color(gpui::white());
+    // core-names: allow the app's own icon files
     if glyph.ends_with(".svg") {
+        // core-names: end
         tile.child(
             gpui::svg()
                 .path(glyph)

@@ -307,10 +307,14 @@ fn tab_action(ix: usize) -> Box<dyn Action> {
 pub fn help_path() -> PathBuf {
     let in_bundle = std::env::current_exe()
         .ok()
+        // core-names: allow the help document's own file name
         .and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/Margin Help.md")));
+    // core-names: end
     in_bundle
         .filter(|p| p.is_file())
+        // core-names: allow the help document's own file name
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("HELP.md"))
+    // core-names: end
 }
 
 /// The title of each menu and of each item in it, for tests and captures. Separators are "-",

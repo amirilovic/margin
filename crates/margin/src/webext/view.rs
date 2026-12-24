@@ -33,7 +33,9 @@ pub const KEY_CONTEXT: &str = "PageView";
 
 /// The bridge as the page sees it: `margin.post(message)` and `margin.receive`. It is the only
 /// script Margin adds to the page, and it runs in the main frame only.
+// core-names: allow the web view's own page and bridge files
 const BRIDGE_JS: &str = include_str!("bridge.js");
+// core-names: end
 
 /// How long the page has to say it is ready before the tab calls it stopped.
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -332,7 +334,9 @@ impl WebExtView {
                 .as_ref()
                 .and_then(|p| p.file_name())
                 .map(|n| n.to_string_lossy().into_owned())
+                // core-names: allow the web view's own page and bridge files
                 .unwrap_or_else(|| "untitled.html".to_string());
+            // core-names: end
             doc.folder = self
                 .path
                 .as_ref()

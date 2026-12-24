@@ -37,17 +37,19 @@ paths_case "two extensions, sorted" '{"core":false,"editor":false,"extensions":[
 paths_case "extension vendor crate" '{"core":false,"editor":false,"extensions":["pdfcraft"]}' extensions/pdfcraft/vendor/x/src/lib.rs
 # A web extension is one folder like the others: its own change runs its own checks only.
 paths_case "html only" '{"core":false,"editor":false,"extensions":["html"]}' extensions/html/page.js
-paths_case "html page and script together" '{"core":false,"editor":false,"extensions":["html"]}' extensions/html/model.js extensions/html/margin-extension.json
+paths_case "html page and script together" '{"core":true,"editor":false,"extensions":["html"]}' extensions/html/model.js extensions/html/margin-extension.json
 paths_case "html with figcraft" '{"core":false,"editor":false,"extensions":["figcraft","html"]}' extensions/html/inspector.js extensions/figcraft/tools.json
 paths_case "code only" '{"core":false,"editor":false,"extensions":["code"]}' extensions/code/grammars.lock
 paths_case "code queries" '{"core":false,"editor":false,"extensions":["code"]}' extensions/code/queries/rust/highlights.scm
-paths_case "code with html" '{"core":false,"editor":false,"extensions":["code","html"]}' extensions/code/margin-extension.json extensions/html/build.sh
+paths_case "code with html" '{"core":true,"editor":false,"extensions":["code","html"]}' extensions/code/margin-extension.json extensions/html/build.sh
+paths_case "S4 a manifest affects the core" '{"core":true,"editor":false,"extensions":["figcraft"]}' extensions/figcraft/margin-extension.json
 paths_case "media only" '{"core":false,"editor":false,"extensions":["media"]}' extensions/media/src/lib.rs
-paths_case "media manifest" '{"core":false,"editor":false,"extensions":["media"]}' extensions/media/margin-extension.json
+# A manifest also feeds scripts/ci/core-names.sh, so it affects the core.
+paths_case "media manifest" '{"core":true,"editor":false,"extensions":["media"]}' extensions/media/margin-extension.json
 paths_case "media with code" '{"core":false,"editor":false,"extensions":["code","media"]}' extensions/media/Cargo.lock extensions/code/build.sh
 paths_case "html only" '{"core":false,"editor":false,"extensions":["html"]}' extensions/html/page.js extensions/html/queries/css/highlights.scm
 # The Markdown extension is one folder like the others: its own change runs its own checks only.
-paths_case "markdown only" '{"core":false,"editor":false,"extensions":["markdown"]}' extensions/markdown/src/session.rs extensions/markdown/margin-extension.json
+paths_case "markdown only" '{"core":true,"editor":false,"extensions":["markdown"]}' extensions/markdown/src/session.rs extensions/markdown/margin-extension.json
 paths_case "markdown with media" '{"core":false,"editor":false,"extensions":["markdown","media"]}' extensions/markdown/Cargo.lock extensions/media/src/lib.rs
 # The block model is shared by path: the core and the Markdown extension both build it.
 paths_case "margin-blocks" '{"core":true,"editor":false,"extensions":["markdown"]}' crates/margin-blocks/src/lib.rs
@@ -130,10 +132,10 @@ echo c > "$TMP/designs/b.md" && "${G[@]}" add -A && "${G[@]}" commit -qm side
 SIDE=$("${G[@]}" rev-parse HEAD)
 check "S7 not an ancestor" "$EVERY_TMP" "$(git_affected --before "$SIDE" --after "$AFTER")"
 
-# Deleted extension: dropped from the list, and its deletion selects nothing else.
+# Deleted extension: dropped from the list. Its manifest goes too, so the core is affected.
 "${G[@]}" checkout -q -b del "$BASE"
 "${G[@]}" rm -rq extensions/wordcraft && "${G[@]}" commit -qm del
-check "deleted extension dropped" "$NONE" "$(git_affected --base "$BASE" --head "$("${G[@]}" rev-parse HEAD)")"
+check "deleted extension dropped" '{"core":true,"editor":false,"extensions":[]}' "$(git_affected --base "$BASE" --head "$("${G[@]}" rev-parse HEAD)")"
 # A rename counts both sides.
 "${G[@]}" checkout -q -b ren "$BASE"
 "${G[@]}" mv crates/margin/a.rs designs/moved.rs && "${G[@]}" commit -qm ren
@@ -155,7 +157,7 @@ win_case() { # name expected path...
 }
 win_case "S9 core change runs the Windows core job" '{"core":true,"extensions":[]}' crates/margin/src/main.rs
 win_case "S9 a surface extension runs its Windows job" '{"core":false,"extensions":["figcraft"]}' extensions/figcraft/app/src/main.rs
-win_case "S9 a component extension has no Windows job" '{"core":false,"extensions":[]}' extensions/code/margin-extension.json
+win_case "S9 a component extension has no Windows job" '{"core":true,"extensions":[]}' extensions/code/margin-extension.json
 win_case "S9 a web extension has no Windows job" '{"core":false,"extensions":[]}' extensions/html/page.js
 win_case "S9 the editor library runs every surface extension" '{"core":false,"extensions":["deckcraft","figcraft","gridcraft","pdfcraft","wordcraft"]}' editors/margin-editor/src/lib.rs
 win_case "S9 docs change runs nothing" '{"core":false,"extensions":[]}' designs/PLAN.md

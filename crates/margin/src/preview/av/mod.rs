@@ -1,4 +1,4 @@
-//! The audio and video player and the picture decoder behind the media preview.
+//! The audio and video player and the picture decoder behind the media view.
 //!
 //! `macos.rs` wraps `AVPlayer` and ImageIO. `windows.rs` wraps Media Foundation and WIC. Both
 //! give the same names: a [`Player`] that reports its status and time and hands out video frames,

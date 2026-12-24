@@ -14,7 +14,9 @@ pub fn catalog_next_to_app(exe: &Path) -> Option<PathBuf> {
     folder
         .file_name()?
         .eq_ignore_ascii_case("Margin")
+        // core-names: allow the core's own data file names
         .then(|| folder.parent().map(|d| d.join("catalog/index.json")))?
+    // core-names: end
 }
 
 /// `System32\curl.exe`, which Windows 10 and 11 ship.

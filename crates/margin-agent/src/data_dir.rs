@@ -41,7 +41,9 @@ impl DataDir {
 
     /// `agents.json`, extra agents added by the person.
     pub fn agents_config(&self) -> PathBuf {
+        // core-names: allow the core's own data file names
         self.root.join("agents.json")
+        // core-names: end
     }
 }
 

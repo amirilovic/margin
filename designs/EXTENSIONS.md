@@ -14,6 +14,8 @@ Margin has three types of extension. Every editor built into the core today beco
 
 The core owns tabs, chat, agent, history, the layout system, the UI components, the text editing component, the media elements and the web view. An extension never gets a private way into the core. When a move needs something the core lacks, the core gets a general capability, and this document lists it (see "General capabilities the moves add").
 
+No format-specific parts in the core. `scripts/ci/core-names.sh` enforces it in CI: core code outside tests, fixtures and marked migration data may not name a bundled extension, its editor ids or its file types.
+
 ### Decisions from the issue and where this document respects them
 
 | Decision | Where |

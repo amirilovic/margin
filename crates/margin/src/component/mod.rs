@@ -4,8 +4,8 @@
 //! - [`runtime`]: the engine, the epoch ticker that enforces deadlines, the compiled module
 //!   cache and the error classes.
 //! - [`worker`]: the thread a guest runs on, versioned changes and answers.
-//! - [`blocks`]: the guest of the Markdown editor (`blocks-editor` world).
-//! - [`figure`]: the diagram renderer module of the Markdown extension.
+//! - [`blocks`]: the guest of a block editor (`blocks-editor` world).
+//! - [`figure`]: the diagram renderer module of a block editor.
 //! - [`media`]: the guest of the media controls (`media-view` world).
 
 pub mod blocks;

@@ -1,6 +1,8 @@
 //! A log of every panic, so a crash report can be read after the process has aborted.
 //!
+// core-names: allow the C ABI
 //! Margin's `extern "C"` callbacks cannot unwind, so a panic inside one aborts the process and
+// core-names: end
 //! leaves only a stack without the message. The hook installed here appends the message, the
 //! location, the thread and a backtrace to `<support>/logs/panic.log` before the abort.
 

@@ -13,7 +13,7 @@ use gpui::{
     size,
 };
 
-use super::MediaPreview;
+use super::MediaView;
 use crate::theme::Tokens;
 
 /// Space around a fitted image, in points.
@@ -160,8 +160,11 @@ impl Zoom {
 fn source_format(path: &Path) -> Option<(ImageFormat, bool)> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     Some(match ext.as_str() {
+        // core-names: allow the media view's image formats
         "png" => (ImageFormat::Png, false),
+        // core-names: end
         // JPEG goes through ImageIO so its orientation tag is applied.
+        // core-names: allow the media view's image formats
         "jpg" | "jpeg" => (ImageFormat::Tiff, true),
         "gif" => (ImageFormat::Gif, false),
         "webp" => (ImageFormat::Webp, false),
@@ -169,8 +172,11 @@ fn source_format(path: &Path) -> Option<(ImageFormat, bool)> {
         "tif" | "tiff" => (ImageFormat::Tiff, false),
         "ico" => (ImageFormat::Ico, false),
         "svg" => (ImageFormat::Svg, false),
+        // core-names: end
         // GPUI can't read HEIC; ImageIO decodes it once.
+        // core-names: allow the media view's image formats
         "heic" | "heif" => (ImageFormat::Tiff, true),
+        // core-names: end
         _ => return None,
     })
 }
@@ -194,7 +200,9 @@ fn image_size(path: &Path, image: &RenderImage) -> (u32, u32) {
     let size = image.size(0);
     let is_svg = path
         .extension()
+        // core-names: allow the media view's image formats
         .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+    // core-names: end
     let density = if is_svg {
         gpui::SMOOTH_SVG_SCALE_FACTOR
     } else {
@@ -232,7 +240,7 @@ pub struct ImagePreview {
 }
 
 impl ImagePreview {
-    pub fn new(path: PathBuf, cx: &mut Context<MediaPreview>) -> Self {
+    pub fn new(path: PathBuf, cx: &mut Context<MediaView>) -> Self {
         let mut this = Self {
             path,
             image: None,
@@ -248,7 +256,7 @@ impl ImagePreview {
     }
 
     /// Reads the file again, keeping the zoom when the size did not change.
-    pub fn load(&mut self, cx: &mut Context<MediaPreview>) {
+    pub fn load(&mut self, cx: &mut Context<MediaView>) {
         let path = self.path.clone();
         let svg = cx.svg_renderer();
         let decoded = cx.background_spawn(async move { decode(&path, svg) });
@@ -367,7 +375,7 @@ impl ImagePreview {
     pub fn render_stage(
         &self,
         t: &Tokens,
-        cx: &mut Context<MediaPreview>,
+        cx: &mut Context<MediaView>,
     ) -> impl IntoElement + use<> {
         let entity = cx.entity();
         let (x, y, w, h) = self.zoom.layout();

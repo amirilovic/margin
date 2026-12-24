@@ -314,6 +314,7 @@ pub struct AgentBadge {
 
 pub fn badge_for(agent: &str) -> AgentBadge {
     let (glyph, color) = match agent {
+        // core-names: allow the app's own icon files
         "claude-code" => ("icons/agents/claude-code.svg", 0xd97757),
         "codex" => ("icons/agents/codex.svg", 0x1c1c1e),
         "opencode" => ("icons/agents/opencode.svg", 0x3a3a3c),
@@ -322,6 +323,7 @@ pub fn badge_for(agent: &str) -> AgentBadge {
         "copilot" => ("icons/agents/copilot.svg", 0x24292f),
         "hermes" => ("icons/agents/hermes.svg", 0x3d2a5c),
         "openclaw" => ("icons/agents/openclaw.svg", 0xe5484d),
+        // core-names: end
         "pi" => ("π", 0x1c1c1e),
         _ => ("A", 0x6e7781),
     };

@@ -1248,7 +1248,9 @@ impl Render for ExtensionView {
                 this.edited(cx);
             }))
             .on_action(cx.listener(|this, _: &input::Copy, _, cx| {
+                // core-names: allow the C key
                 this.press("c", CMD);
+                // core-names: end
                 this.edited(cx);
             }))
             .on_action(cx.listener(|this, _: &input::Paste, _, cx| {

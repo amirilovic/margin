@@ -81,7 +81,9 @@ impl History {
     /// absolute so the same file always maps to the same history.
     pub fn open(data: &DataDir, path: &Path) -> anyhow::Result<Self> {
         let dir = data.history_dir().join(path_key(path));
+        // core-names: allow the core's own data file names
         let index_path = dir.join("index.json");
+        // core-names: end
         let index = match std::fs::read(&index_path) {
             Ok(bytes) => serde_json::from_slice(&bytes)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Index {
@@ -264,7 +266,9 @@ impl History {
     }
 
     fn reload(&mut self) -> anyhow::Result<()> {
+        // core-names: allow the core's own data file names
         match std::fs::read(self.dir.join("index.json")) {
+            // core-names: end
             Ok(bytes) => self.index = serde_json::from_slice(&bytes)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
@@ -278,7 +282,9 @@ impl History {
 
     fn save(&self) -> anyhow::Result<()> {
         write_atomic(
+            // core-names: allow the core's own data file names
             &self.dir.join("index.json"),
+            // core-names: end
             &serde_json::to_vec_pretty(&self.index)?,
         )?;
         Ok(())

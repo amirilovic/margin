@@ -70,6 +70,12 @@ classify() {
   local p=$1 name
   case $p in
     *.md | designs/*) ;;
+    # A manifest also decides which words the core may not use (scripts/ci/core-names.sh).
+    extensions/*/margin-extension.json)
+      core=1
+      name=${p#extensions/}
+      changed_ext+="${name%%/*}"$'\n'
+      ;;
     extensions/*/*)
       name=${p#extensions/}
       changed_ext+="${name%%/*}"$'\n'

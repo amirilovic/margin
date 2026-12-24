@@ -23,7 +23,9 @@ pub const EXT_CSP: &str = "default-src margin-ext:; script-src margin-ext:; \
 /// The user's document, as the user scheme serves it.
 #[derive(Clone, Debug, Default)]
 pub struct Document {
+    // core-names: allow the MIME table of the web view file server
     /// The file's name, for example `index.html`: the one path served from the text.
+    // core-names: end
     pub name: String,
     /// The file's folder. `None` for an untitled file, which has no neighbours.
     pub folder: Option<PathBuf>,
@@ -113,6 +115,7 @@ pub fn mime_for(path: &Path) -> &'static str {
         .map(str::to_ascii_lowercase)
         .as_deref()
     {
+        // core-names: allow the MIME table of the web view file server
         Some("html" | "htm") => "text/html; charset=utf-8",
         Some("js" | "mjs") => "text/javascript; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",
@@ -122,18 +125,23 @@ pub fn mime_for(path: &Path) -> &'static str {
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("gif") => "image/gif",
         Some("webp") => "image/webp",
+        // core-names: end
         Some("avif") => "image/avif",
+        // core-names: allow the MIME table of the web view file server
         Some("ico") => "image/x-icon",
+        // core-names: end
         Some("woff") => "font/woff",
         Some("woff2") => "font/woff2",
         Some("ttf") => "font/ttf",
         Some("otf") => "font/otf",
         Some("wasm") => "application/wasm",
+        // core-names: allow the MIME table of the web view file server
         Some("mp4" | "m4v") => "video/mp4",
         Some("webm") => "video/webm",
         Some("mp3") => "audio/mpeg",
         Some("wav") => "audio/wav",
         Some("txt" | "md") => "text/plain; charset=utf-8",
+        // core-names: end
         _ => "application/octet-stream",
     }
 }
@@ -194,7 +202,9 @@ pub fn user_response(
     let mut response = if parts.len() == 1 && parts[0] == doc.name {
         respond(
             StatusCode::OK,
+            // core-names: allow the MIME table of the web view file server
             "text/html; charset=utf-8",
+            // core-names: end
             doc.text.into_bytes(),
         )
     } else {

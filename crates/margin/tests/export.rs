@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use futures::channel::mpsc::UnboundedReceiver;
 use margin::export::surface::SurfaceProducer;
-use margin::export::{ErrorKind, export, html};
+use margin::export::{ErrorKind, export, page};
 use margin::extensions::agent::DocLink;
 use margin::extensions::manifest::{FileEditor, load_extension};
 use margin::extensions::process::{DocEvent, ExportError, ExtensionProcess};
@@ -237,7 +237,7 @@ fn a_page_export_has_the_policy_first_in_the_head_and_the_editors_bytes_after_it
     )
     .unwrap();
     let written = std::fs::read_to_string(&target).unwrap();
-    let meta = html::policy_meta(&[viewer_hash()]).unwrap();
+    let meta = page::policy_meta(&[viewer_hash()]).unwrap();
     let editors = format!(
         "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Test export</title>\
          <script>{VIEWER_SCRIPT}</script></head>\n<body>{text}</body></html>\n"
