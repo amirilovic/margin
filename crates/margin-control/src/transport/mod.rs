@@ -138,6 +138,8 @@ mod tests {
         value.to_string()
     }
 
+    // Unix paths (`/tmp`, `/work`) are not absolute on Windows, where the control client is off.
+    #[cfg(unix)]
     #[test]
     fn a_good_request_is_prepared() {
         let prepared = prepare(&line(json!({

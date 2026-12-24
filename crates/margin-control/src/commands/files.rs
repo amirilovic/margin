@@ -305,6 +305,8 @@ mod tests {
         }
     }
 
+    // Unix paths (`/tmp`, `/work`) are not absolute on Windows, where the control client is off.
+    #[cfg(unix)]
     #[test]
     fn open_resolves_against_cwd_and_checks_the_path() {
         let ctx = ParseContext {

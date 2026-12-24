@@ -4,7 +4,7 @@
 #
 #   scripts/ci/windows-core.sh product        the product margin.exe: release, no capture feature
 #   scripts/ci/windows-core.sh check-product  its imports and subsystem (windows-binary-check.sh)
-#   scripts/ci/windows-core.sh build          the capture margin.exe and the fake agent
+#   scripts/ci/windows-core.sh build          the capture margin.exe (release) and the fake agent, in dist/capture
 #   scripts/ci/windows-core.sh check          clippy, then every test (a failure does not stop the rest)
 #
 # The workflow builds and uploads the product exe first, then the capture build, then runs
@@ -30,8 +30,14 @@ case ${1:-} in
   build)
     # With capture: the build the Windows VM checks run (it adds the screenshot hook). The agent
     # tests start the fake agent and margin-agent-cli, so they are built here too.
-    cargo build --locked -p margin --bin margin --features capture
+    # A release build, so the speeds on the VM are the product's (an unoptimized build compiles
+    # the Mermaid and HTML modules many times slower). It overwrites the product exe, which the
+    # workflow has uploaded and checked by now, so the artifact is staged in dist/capture.
+    cargo build --locked --release -p margin --bin margin --features capture
     cargo build --locked -p margin-agent-cli
+    rm -rf dist/capture
+    mkdir -p dist/capture
+    cp target/release/margin.exe target/release/margin.pdb target/debug/margin-fake-agent.exe dist/capture/
     ;;
   check)
     status=0

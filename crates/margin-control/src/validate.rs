@@ -107,6 +107,8 @@ mod tests {
         result.err().map(|e| e.code)
     }
 
+    // Unix paths (`/tmp`, `/work`) are not absolute on Windows, where the control client is off.
+    #[cfg(unix)]
     #[test]
     fn refuses_control_characters_and_escapes() {
         let cwd = Path::new("/tmp");
@@ -142,6 +144,8 @@ mod tests {
         assert_eq!(code(resolve_path("/", Some(cwd))), Some(ErrorCode::BadPath));
     }
 
+    // Unix paths (`/tmp`, `/work`) are not absolute on Windows, where the control client is off.
+    #[cfg(unix)]
     #[test]
     fn a_percent_without_two_hex_digits_is_fine() {
         assert!(!has_percent_escape("100%"));
@@ -157,6 +161,8 @@ mod tests {
         assert_eq!(code(resolve_path(&raw, None)), Some(ErrorCode::BadPath));
     }
 
+    // Unix paths (`/tmp`, `/work`) are not absolute on Windows, where the control client is off.
+    #[cfg(unix)]
     #[test]
     fn relative_paths_need_an_absolute_cwd() {
         assert_eq!(

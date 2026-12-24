@@ -653,6 +653,8 @@ mod tests {
         assert!(help_of("open").contains("--focus"));
     }
 
+    // Unix paths (`/tmp`, `/work`) are not absolute on Windows, where the control client is off.
+    #[cfg(unix)]
     #[test]
     fn relative_paths_become_absolute() {
         let mut input = json!({"file": "n.md"});

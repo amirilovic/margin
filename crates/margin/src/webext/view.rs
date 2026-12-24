@@ -36,7 +36,7 @@ pub const KEY_CONTEXT: &str = "HtmlRendered";
 const BRIDGE_JS: &str = include_str!("bridge.js");
 
 /// How long the page has to say it is ready before the tab calls it stopped.
-const READY_TIMEOUT: Duration = Duration::from_secs(5);
+const READY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The host the pages of all web extensions are served from: the extension's id.
 fn host_of(editor: &FileEditor) -> String {
@@ -492,7 +492,8 @@ impl WebExtView {
                 }
             }
             WebEvent::Crashed => self.stop("the web content process ended", cx),
-            WebEvent::Committed | WebEvent::Loaded => {}
+            WebEvent::Committed => log::info!("the page of {} started loading", self.editor.id),
+            WebEvent::Loaded => log::info!("the page of {} finished loading", self.editor.id),
         }
     }
 

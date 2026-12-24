@@ -114,6 +114,15 @@ pub(super) struct Inner {
     checking: Rc<Cell<bool>>,
     /// The size and place last given to the control, to skip repeating it.
     placed: Rc<Cell<Option<Placed>>>,
+    scripts: Rc<RefCell<Scripts>>,
+}
+
+/// WebView2 registers a script for new documents in the background. A page that loads before it
+/// is registered never gets the bridge, so it never says it is ready: a load waits for it.
+#[derive(Default)]
+struct Scripts {
+    registered: bool,
+    queued: Option<String>,
 }
 
 impl Inner {
@@ -143,6 +152,8 @@ impl Inner {
             )
             .build_as_child(&*window)
             .map_err(|err| anyhow!("creating the web view: {err}"))?;
+        let wry = Rc::new(wry);
+        let scripts: Rc<RefCell<Scripts>> = Rc::default();
         let webview = wry.webview();
         let controller = wry.controller();
         let frames: Rc<RefCell<Frames>> = Rc::default();
@@ -295,17 +306,31 @@ impl Inner {
                  {}\n}})();",
                 config.page_script
             );
+            let registered = scripts.clone();
+            let loader = wry.clone();
             webview.AddScriptToExecuteOnDocumentCreated(
                 &HSTRING::from(page_script),
                 &webview2_com::AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(
-                    Box::new(|_, _| Ok(())),
+                    Box::new(move |_, _| {
+                        let queued = {
+                            let mut state = registered.borrow_mut();
+                            state.registered = true;
+                            state.queued.take()
+                        };
+                        if let Some(url) = queued
+                            && let Err(err) = loader.load_url(&address(&url))
+                        {
+                            log::warn!("loading {url}: {err}");
+                        }
+                        Ok(())
+                    }),
                 ),
             )?;
         }
         install_inspector(&webview, &config, events, frames.clone())?;
         let focus = cx.focus_handle();
         Ok(Self {
-            wry: Rc::new(wry),
+            wry,
             webview,
             controller,
             focus,
@@ -313,6 +338,7 @@ impl Inner {
             painted: Rc::default(),
             checking: Rc::default(),
             placed: Rc::default(),
+            scripts,
         })
     }
 
@@ -361,6 +387,13 @@ impl Inner {
     pub(super) fn reserve_action<A: Action>(&self) {}
 
     pub(super) fn load_url(&self, url: &str) {
+        {
+            let mut scripts = self.scripts.borrow_mut();
+            if !scripts.registered {
+                scripts.queued = Some(url.to_string());
+                return;
+            }
+        }
         if let Err(err) = self.wry.load_url(&address(url)) {
             log::warn!("loading {url}: {err}");
         }
