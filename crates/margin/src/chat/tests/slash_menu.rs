@@ -44,6 +44,11 @@ fn fresh(f: &Fixture, cx: &mut TestAppContext) -> (Entity<ChatPanel>, VisualTest
     (chat, cx.clone())
 }
 
+/// Empties the composer, which is the same on every platform, unlike a select-all key.
+fn clear(chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| chat.update(cx, |chat, cx| chat.set_draft("", window, cx)));
+}
+
 fn names(chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> Vec<String> {
     chat.read_with(cx, |chat, _| chat.slash_names())
 }
@@ -136,7 +141,7 @@ fn enter_and_tab_put_the_command_in_the_composer_and_send_nothing(cx: &mut TestA
         assert!(caret_at_end(&chat, cx));
         assert!(!open(&chat, cx));
         assert_eq!(user_rows(&chat, cx), before, "{key} sent nothing");
-        cx.simulate_keystrokes("cmd-a backspace");
+        clear(&chat, cx);
         assert_eq!(text(&chat, cx), "");
     }
 }
@@ -296,6 +301,8 @@ fn an_agent_without_commands_leaves_no_empty_list(cx: &mut TestAppContext) {
     wait_idle(&chat, cx);
 }
 
+// The failing agent is a shell command, which Windows does not have.
+#[cfg(unix)]
 #[gpui::test]
 fn a_connect_that_fails_closes_the_loading_row(cx: &mut TestAppContext) {
     let f = fixture();
@@ -349,7 +356,7 @@ fn a_slash_that_does_not_start_the_message_opens_nothing(cx: &mut TestAppContext
     let (chat, mut cx) = started(&f, cx);
     let cx = &mut cx;
     for typed in ["see /", "a/", "space-then"] {
-        cx.simulate_keystrokes("cmd-a backspace");
+        clear(&chat, cx);
         if typed == "space-then" {
             cx.simulate_keystrokes("space /");
         } else {
@@ -357,7 +364,8 @@ fn a_slash_that_does_not_start_the_message_opens_nothing(cx: &mut TestAppContext
         }
         assert!(!open(&chat, cx), "{typed}");
     }
-    cx.simulate_keystrokes("cmd-a backspace /");
+    clear(&chat, cx);
+    cx.simulate_keystrokes("/");
     assert!(open(&chat, cx));
     // A name followed by a space closes it.
     cx.simulate_keystrokes("r e v i e w space");
