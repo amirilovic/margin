@@ -304,6 +304,8 @@ fn board_editor(f: &Fixture, template: &[u8]) -> crate::extensions::manifest::Fi
             label: "Board".into(),
             extension: "board".into(),
             template: Some(template),
+            group: None,
+            order: 0,
         }],
         ..Default::default()
     }
@@ -449,8 +451,15 @@ fn new_creates_the_file_with_the_menus_bytes_in_a_background_tab(cx: &mut TestAp
 
     let page = f.dir.path().join("page.html");
     ok(call(&tx, cx, file_request("new", &page, false)));
-    let bytes = std::fs::read_to_string(&page).unwrap();
-    assert!(bytes.starts_with("<!doctype html>"), "{bytes}");
+    // Whatever the New file menu gives a web page, loaded or not, is what the file holds.
+    let menu = cx.update(|_, cx| {
+        crate::workspace::new_file::new_file_types(cx)
+            .into_iter()
+            .find(|k| k.extension == "html" && k.install.is_none())
+            .map(|k| k.initial_bytes().unwrap())
+            .unwrap_or_default()
+    });
+    assert_eq!(std::fs::read(&page).unwrap(), menu);
 
     let board = f.dir.path().join("plan.board");
     ok(call(&tx, cx, file_request("new", &board, false)));
