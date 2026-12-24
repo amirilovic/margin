@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Gates for one extension: scripts/ci/extension.sh <name>
+# With CI_SKIP_CONTRACT=1 the final extension_contract run is skipped; core.sh runs it itself.
 set -euo pipefail
 NAME=${1:?usage: extension.sh <name>}
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -54,7 +55,7 @@ PROFILE=debug CATALOG_DIR=$CATALOG_DIR ci_run scripts/package-extensions.sh "$NA
 # after the other, so the folder is not shared by two builds at once).
 case $TYPE in
   component | web)
-    (
+    [ "${CI_SKIP_CONTRACT:-}" = 1 ] || (
       . scripts/ci/env.sh core
       MARGIN_EXTENSION_DIR="$ROOT/extensions/$NAME" ci_run cargo test --locked -p margin --test extension_contract
     )
