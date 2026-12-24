@@ -862,12 +862,29 @@ async fn run_turn(
                 "total 8\n-rw-r--r--  1 me  staff  24 notes.md",
             ),
         ];
+        // A cancelled turn stops where it is and says nothing more, as a real agent does. Its
+        // late updates would otherwise reach a chat that reopened the same session.
+        let cancelled = || live.cancelled.load(std::sync::atomic::Ordering::SeqCst);
+        let mut finished = true;
         for (id, title, kind, input, output) in calls {
+            if cancelled() {
+                finished = false;
+                break;
+            }
             tool_call_with(cx, session, id, title, kind, input);
             tokio::time::sleep(Duration::from_millis(300)).await;
+            if cancelled() {
+                finished = false;
+                break;
+            }
             tool_result(cx, session, id, ToolCallStatus::Completed, output);
         }
-        "Read, edited and listed the folder.".into()
+        if finished {
+            "Read, edited and listed the folder.".into()
+        } else {
+            stop = StopReason::Cancelled;
+            String::new()
+        }
     } else if lower.contains("board") {
         tool_call(
             cx,

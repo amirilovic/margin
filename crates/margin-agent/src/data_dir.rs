@@ -90,19 +90,65 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "file".into());
-    let tmp = dir.join(format!(".{name}.margin-{}.tmp", std::process::id()));
-    std::fs::write(&tmp, bytes)?;
+    // Each call has its own temporary file. Two writers of one file in this process (a chat
+    // still saving as its window closes and the chat that reopens it) would otherwise share
+    // one, and the second rename would fail with "No such file or directory".
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let tmp = dir.join(format!(
+        ".{name}.margin-{}-{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::write(&tmp, bytes).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })?;
     if let Ok(meta) = std::fs::metadata(path) {
         // Keep the original file's permissions.
         let _ = std::fs::set_permissions(&tmp, meta.permissions());
     }
-    std::fs::rename(&tmp, path)
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writers_of_one_file_in_one_process_do_not_share_a_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chat.json");
+        let failures: Vec<String> = std::thread::scope(|scope| {
+            let writers: Vec<_> = (0..8)
+                .map(|writer| {
+                    let path = path.clone();
+                    scope.spawn(move || {
+                        (0..200)
+                            .filter_map(|n| {
+                                write_atomic(&path, format!("{writer} {n}").as_bytes())
+                                    .err()
+                                    .map(|e| e.to_string())
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            writers
+                .into_iter()
+                .flat_map(|w| w.join().unwrap())
+                .collect()
+        });
+        assert!(failures.is_empty(), "{failures:?}");
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(left.len(), 1, "{left:?}");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            (0..8).any(|w| (0..200).any(|n| text == format!("{w} {n}"))),
+            "{text}"
+        );
+    }
 
     #[test]
     fn path_key_is_stable_and_safe() {

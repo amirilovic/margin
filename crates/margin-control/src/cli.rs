@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 use clap::{ArgMatches, Args, CommandFactory, Parser, Subcommand, error::ErrorKind};
 use serde_json::Value;
 
+use crate::commands::chat::{
+    ChatInput, DEFAULT_TIMEOUT, SendInput, StopInput, WaitInput, exit_code_for,
+};
 use crate::commands::files::{ListInput, OpenInput, ReadInput};
 use crate::commands::schema::{self, SchemaInput};
 use crate::commands::{self, from_input};
@@ -69,6 +72,38 @@ enum Cmd {
         #[command(flatten)]
         common: Common,
     },
+    /// Send a message to the agent of a file
+    Send {
+        #[command(flatten)]
+        input: SendInput,
+        #[command(flatten)]
+        dry: DryRun,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Wait until the agent's turn is done, failed, stopped or needs approval
+    Wait {
+        #[command(flatten)]
+        input: WaitInput,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Stop the agent's running turn
+    Stop {
+        #[command(flatten)]
+        input: StopInput,
+        #[command(flatten)]
+        dry: DryRun,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Read the chat of a file, or follow it
+    Chat {
+        #[command(flatten)]
+        input: ChatInput,
+        #[command(flatten)]
+        common: Common,
+    },
     /// Print the input, output and errors of a command as JSON
     Schema {
         #[command(flatten)]
@@ -91,6 +126,10 @@ struct Common {
     /// Keep only these top-level fields of the result, separated by commas
     #[arg(long, value_name = "a,b", value_delimiter = ',')]
     fields: Option<Vec<String>>,
+    /// Who the chat shows as the sender of a message. `MARGIN_SENDER` and then the parent
+    /// process's name are used when it is not given
+    #[arg(long, value_name = "NAME")]
+    sender: Option<String>,
 }
 
 /// The option of commands that change something.
@@ -102,7 +141,7 @@ struct DryRun {
 }
 
 /// Option ids that may appear next to `--input`: they are not part of the input object.
-const WITH_INPUT: [&str; 4] = ["json", "input", "fields", "dry_run"];
+const WITH_INPUT: [&str; 5] = ["json", "input", "fields", "dry_run", "sender"];
 
 /// A parsed command line.
 struct Parsed {
@@ -110,6 +149,7 @@ struct Parsed {
     input: Value,
     dry_run: bool,
     fields: Option<Vec<String>>,
+    sender: Option<String>,
 }
 
 /// Runs the command line `args` (the arguments after `margin`) and returns the exit code.
@@ -118,9 +158,9 @@ pub fn run(args: Vec<OsString>) -> u8 {
     let json = args.iter().any(|a| a == "--json") || !stdout_is_terminal;
     match execute(&args) {
         Ok(Outcome::Printed) => 0,
-        Ok(Outcome::Done(command, result)) => {
+        Ok(Outcome::Done(command, result, code)) => {
             print_result(command, &result, json);
-            0
+            code
         }
         Err(err) => {
             print_error(&err, json);
@@ -132,7 +172,8 @@ pub fn run(args: Vec<OsString>) -> u8 {
 enum Outcome {
     /// Output already written (help text).
     Printed,
-    Done(&'static str, Value),
+    /// The command, its result and the exit code the result calls for.
+    Done(&'static str, Value, u8),
 }
 
 fn execute(args: &[OsString]) -> Result<Outcome, ControlError> {
@@ -151,10 +192,25 @@ fn execute(args: &[OsString]) -> Result<Outcome, ControlError> {
     if parsed.command == "schema" {
         let input: SchemaInput = from_input(parsed.input)?;
         let result = schema::describe(input.command.as_deref())?;
-        return Ok(Outcome::Done("schema", result));
+        return Ok(Outcome::Done("schema", result, 0));
     }
-    let result = send(&parsed)?;
-    Ok(Outcome::Done(parsed.command, result))
+    // `chat --follow` writes each event as one line while the command runs.
+    let follow = parsed.command == "chat" && parsed.input["follow"] == true;
+    let mut on_event = |event: Value| {
+        if follow {
+            let mut out = std::io::stdout().lock();
+            let _ = writeln!(out, "{event}");
+            let _ = out.flush();
+        }
+    };
+    let result = send(&parsed, &mut on_event)?;
+    if follow {
+        return Ok(Outcome::Printed);
+    }
+    // Only a command that waited for the turn ends with the turn's exit code.
+    let waited = parsed.command == "wait" || parsed.input["wait"] == true;
+    let code = if waited { exit_code_for(&result) } else { 0 };
+    Ok(Outcome::Done(parsed.command, result, code))
 }
 
 enum ParseFailure {
@@ -187,24 +243,56 @@ fn parse(argv: &[OsString]) -> Result<Parsed, ParseFailure> {
             input: to_value(&input)?,
             dry_run: dry.dry_run,
             fields: common.fields,
+            sender: common.sender,
         },
         Cmd::List { input, common } => Parsed {
             command: "list",
             input: to_value(&input)?,
             dry_run: false,
             fields: common.fields,
+            sender: common.sender,
         },
         Cmd::Read { input, common } => Parsed {
             command: "read",
             input: to_value(&input)?,
             dry_run: false,
             fields: common.fields,
+            sender: common.sender,
+        },
+        Cmd::Send { input, dry, common } => Parsed {
+            command: "send",
+            input: to_value(&input)?,
+            dry_run: dry.dry_run,
+            fields: common.fields,
+            sender: common.sender,
+        },
+        Cmd::Wait { input, common } => Parsed {
+            command: "wait",
+            input: to_value(&input)?,
+            dry_run: false,
+            fields: common.fields,
+            sender: common.sender,
+        },
+        Cmd::Stop { input, dry, common } => Parsed {
+            command: "stop",
+            input: to_value(&input)?,
+            dry_run: dry.dry_run,
+            fields: common.fields,
+            sender: common.sender,
+        },
+        Cmd::Chat { input, common } => Parsed {
+            command: "chat",
+            input: to_value(&input)?,
+            dry_run: false,
+            fields: common.fields,
+            sender: common.sender,
         },
         Cmd::Schema { input, common } => Parsed {
             command: "schema",
             input: to_value(&input)?,
             dry_run: false,
             fields: common.fields,
+            sender: common.sender,
         },
     })
 }
@@ -295,6 +383,7 @@ fn from_json_input(name: &str, sub: &ArgMatches) -> Result<Parsed, ControlError>
             .ok()
             .flatten()
             .map(|v| v.cloned().collect()),
+        sender: sub.try_get_one::<String>("sender").ok().flatten().cloned(),
     })
 }
 
@@ -312,7 +401,7 @@ mod erased {
 }
 
 /// Builds the request, checks it here, and sends it to Margin, starting Margin when needed.
-fn send(parsed: &Parsed) -> Result<Value, ControlError> {
+fn send(parsed: &Parsed, on_event: &mut dyn FnMut(Value)) -> Result<Value, ControlError> {
     let cwd = std::env::current_dir()
         .map_err(|e| ControlError::bad_input(format!("Cannot read the current folder: {e}")))?;
     let mut input = parsed.input.clone();
@@ -323,14 +412,65 @@ fn send(parsed: &Parsed) -> Result<Value, ControlError> {
     request.fields = parsed.fields.clone();
     request.cwd = Some(cwd.to_string_lossy().into_owned());
     request.client = Client {
-        sender: std::env::var("MARGIN_SENDER")
-            .ok()
-            .filter(|s| !s.is_empty()),
+        sender: sender_name(parsed),
         inside_agent: std::env::var("MARGIN_AGENT").is_ok_and(|v| v == "1"),
     };
     // The same checks the app makes. A bad request never starts Margin.
     transport::prepare_request(request.clone())?;
-    exchange(&request)
+    exchange(&request, reply_timeout(parsed), on_event)
+}
+
+/// How long to wait for each line of the answer. A command that waits for the turn gets its own
+/// `--timeout` plus a margin, so the server's `timeout` error arrives before this one. `chat
+/// --follow` without `--timeout` waits for as long as the connection stays open.
+fn reply_timeout(parsed: &Parsed) -> Option<Duration> {
+    let seconds = parsed.input.get("timeout").and_then(Value::as_u64);
+    let margin = Duration::from_secs(30);
+    match parsed.command {
+        "wait" => Some(Duration::from_secs(seconds.unwrap_or(DEFAULT_TIMEOUT)) + margin),
+        "send" if parsed.input["wait"] == true => {
+            Some(Duration::from_secs(seconds.unwrap_or(DEFAULT_TIMEOUT)) + margin)
+        }
+        "chat" if parsed.input["follow"] == true => {
+            seconds.map(|s| Duration::from_secs(s) + margin)
+        }
+        _ => Some(REPLY_TIMEOUT),
+    }
+}
+
+/// The name a message shows as its sender: `--sender`, then `MARGIN_SENDER`, then for `send` the
+/// name of the parent process. `None` lets Margin use `CLI`.
+fn sender_name(parsed: &Parsed) -> Option<String> {
+    let given = parsed
+        .sender
+        .clone()
+        .or_else(|| std::env::var("MARGIN_SENDER").ok())
+        .filter(|s| !s.is_empty());
+    if given.is_some() || parsed.command != "send" {
+        return given;
+    }
+    parent_name().filter(|name| validate::check_name(name).is_ok())
+}
+
+/// The executable name of the parent process, for example `claude`.
+#[cfg(unix)]
+fn parent_name() -> Option<String> {
+    // SAFETY: getppid has no preconditions.
+    let ppid = unsafe { libc::getppid() };
+    let out = std::process::Command::new("ps")
+        .args(["-o", "comm=", "-p", &ppid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let comm = String::from_utf8(out.stdout).ok()?;
+    let name = Path::new(comm.trim()).file_name()?.to_str()?.to_string();
+    Some(name.trim_start_matches('-').to_string()).filter(|n| !n.is_empty())
+}
+
+#[cfg(not(unix))]
+fn parent_name() -> Option<String> {
+    None
 }
 
 /// Makes the path fields of `input` absolute against `cwd`. A path that fails the text rules stays
@@ -339,33 +479,51 @@ fn absolutize(command: &str, input: &mut Value, cwd: &Path) {
     let Some(def) = commands::find(command) else {
         return;
     };
-    for field in def.path_fields {
-        let Some(Value::String(raw)) = input.get_mut(*field) else {
-            continue;
-        };
+    let absolute = |raw: &mut String| {
         if validate::check_path_text(raw).is_err() || Path::new(raw.as_str()).is_absolute() {
-            continue;
+            return;
         }
         *raw = cwd.join(raw.as_str()).to_string_lossy().into_owned();
+    };
+    for field in def.path_fields {
+        match input.get_mut(*field) {
+            Some(Value::String(raw)) => absolute(raw),
+            Some(Value::Array(items)) => {
+                for item in items {
+                    if let Value::String(raw) = item {
+                        absolute(raw);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 }
 
 #[cfg(unix)]
-fn exchange(request: &Request) -> Result<Value, ControlError> {
+fn exchange(
+    request: &Request,
+    timeout: Option<Duration>,
+    on_event: &mut dyn FnMut(Value),
+) -> Result<Value, ControlError> {
     let dir = crate::support_dir();
     let stream = match transport::connect(&dir) {
         Some(stream) => stream,
         None => start_and_connect(&dir)?,
     };
-    match transport::request(stream, request, Some(REPLY_TIMEOUT), &mut |_| {})? {
+    match transport::request(stream, request, timeout, on_event)? {
         Reply::Ok(result) => Ok(result),
         Reply::Err(err) => Err(err),
     }
 }
 
 #[cfg(not(unix))]
-fn exchange(request: &Request) -> Result<Value, ControlError> {
-    let _ = (request, REPLY_TIMEOUT, START_TIMEOUT);
+fn exchange(
+    request: &Request,
+    timeout: Option<Duration>,
+    on_event: &mut dyn FnMut(Value),
+) -> Result<Value, ControlError> {
+    let _ = (request, timeout, on_event, START_TIMEOUT);
     Err(ControlError::new(
         ErrorCode::UnsupportedPlatform,
         "The control connection needs a Unix socket.",
@@ -505,7 +663,58 @@ fn print_result(command: &str, result: &Value, json: bool) {
                 Ok(())
             }
         }
-        "open" => writeln!(out, "{}", result["message"].as_str().unwrap_or("Done.")),
+        "open" | "stop" => writeln!(out, "{}", result["message"].as_str().unwrap_or("Done.")),
+        "send" | "wait" => {
+            if let Some(message) = result["message"].as_str() {
+                let _ = writeln!(out, "{message}");
+            }
+            let state = result["state"].as_str().unwrap_or_default();
+            if matches!(
+                state,
+                "done" | "failed" | "stopped" | "needs_approval" | "idle"
+            ) {
+                let _ = writeln!(out, "State: {state}");
+            }
+            if let Some(request) = result["request"].as_object() {
+                let _ = writeln!(
+                    out,
+                    "Request {} ({}): {}",
+                    request
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                    request
+                        .get("kind")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                    request
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                );
+            }
+            match result["text"].as_str().filter(|t| !t.is_empty()) {
+                Some(text) => writeln!(out, "\n{text}"),
+                None => Ok(()),
+            }
+        }
+        "chat" => {
+            for item in result["items"].as_array().cloned().unwrap_or_default() {
+                let who = match item["sender"].as_str() {
+                    Some(sender) => format!("user from {sender}"),
+                    None => item["kind"].as_str().unwrap_or_default().to_string(),
+                };
+                let _ = writeln!(out, "[{who}] {}", item["text"].as_str().unwrap_or_default());
+            }
+            if result["truncated"] == true {
+                eprintln!(
+                    "margin: last {} of {} items",
+                    result["items"].as_array().map_or(0, Vec::len),
+                    result["total_items"]
+                );
+            }
+            Ok(())
+        }
         _ => writeln!(
             out,
             "{}",
@@ -605,6 +814,63 @@ mod tests {
     }
 
     #[test]
+    fn send_options_become_the_input_object() {
+        let parsed = parse_ok(&[
+            "send",
+            "n.md",
+            "Shorten the intro",
+            "--attach",
+            "a.png",
+            "--attach",
+            "b.png",
+            "--agent",
+            "claude",
+            "--wait",
+            "--timeout",
+            "5",
+            "--sender",
+            "me",
+        ]);
+        assert_eq!(parsed.command, "send");
+        assert_eq!(
+            parsed.input,
+            json!({
+                "file": "n.md", "text": "Shorten the intro", "prompt_file": null,
+                "attach": ["a.png", "b.png"], "agent": "claude", "model": null,
+                "wait": true, "timeout": 5
+            })
+        );
+        assert_eq!(parsed.sender.as_deref(), Some("me"));
+        // The message may come from a prompt file alone.
+        let file = parse_ok(&["send", "n.md", "--prompt-file", "brief.md", "--dry-run"]);
+        assert_eq!(file.input["text"], "");
+        assert!(file.dry_run);
+        let follow = parse_ok(&["chat", "n.md", "--last", "10", "--follow"]);
+        assert_eq!(follow.input["last"], 10);
+        assert_eq!(follow.input["follow"], true);
+    }
+
+    #[test]
+    fn a_waiting_command_gets_a_longer_read_timeout() {
+        let wait = parse_ok(&["wait", "n.md", "--timeout", "100"]);
+        assert_eq!(reply_timeout(&wait), Some(Duration::from_secs(130)));
+        let plain = parse_ok(&["send", "n.md", "x"]);
+        assert_eq!(reply_timeout(&plain), Some(REPLY_TIMEOUT));
+        let follow = parse_ok(&["chat", "n.md", "--follow"]);
+        assert_eq!(reply_timeout(&follow), None);
+    }
+
+    #[test]
+    fn relative_attachments_become_absolute() {
+        let mut input = json!({"file": "n.md", "attach": ["a.png", "/abs/b.png", "%2e%2e/c"]});
+        absolutize("send", &mut input, Path::new("/work"));
+        assert_eq!(
+            input["attach"],
+            json!(["/work/a.png", "/abs/b.png", "%2e%2e/c"])
+        );
+    }
+
+    #[test]
     fn input_replaces_the_options() {
         let parsed = parse_ok(&[
             "open",
@@ -676,14 +942,22 @@ mod tests {
             input: json!({"file": "a\nb.md"}),
             dry_run: false,
             fields: None,
+            sender: None,
         };
-        assert_eq!(send(&parsed).unwrap_err().code, ErrorCode::BadPath);
+        assert_eq!(
+            send(&parsed, &mut |_| {}).unwrap_err().code,
+            ErrorCode::BadPath
+        );
         let escaped = Parsed {
             command: "read",
             input: json!({"file": "%2e%2e/x.md"}),
             dry_run: false,
             fields: None,
+            sender: None,
         };
-        assert_eq!(send(&escaped).unwrap_err().code, ErrorCode::BadPath);
+        assert_eq!(
+            send(&escaped, &mut |_| {}).unwrap_err().code,
+            ErrorCode::BadPath
+        );
     }
 }

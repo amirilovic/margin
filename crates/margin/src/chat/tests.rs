@@ -263,6 +263,7 @@ fn edited_entry(chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> Option<
 }
 
 mod ask;
+mod control;
 mod pi_setup;
 mod picker;
 mod scroll;
@@ -591,6 +592,7 @@ fn save_long_chats(f: &Fixture, md: &Path, current: &str) {
                 text: format!("{agent} question {n}"),
                 context: None,
                 attachments: Vec::new(),
+                sender: None,
             });
             chat.items.push(TranscriptItem::Agent {
                 text: format!("{agent} answer {n}\n\nwith a second paragraph"),

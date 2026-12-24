@@ -51,9 +51,13 @@ impl MarginWindow {
         cx: &mut Context<Self>,
     ) {
         let ControlRequest {
-            prepared, reply, ..
+            prepared,
+            reply,
+            wait,
+            ..
         } = request;
         let dry_run = prepared.dry_run;
+        let sender = prepared.client.sender.clone();
         match prepared.call {
             Call::Open { path, focus } => {
                 let result = self.control_open(&path, focus, dry_run, window, cx);
@@ -61,6 +65,10 @@ impl MarginWindow {
             }
             Call::List => answer(&reply, Ok(self.control_list(cx))),
             Call::Read { path, lines } => self.control_read(path, lines, reply, cx),
+            Call::Send(call) => self.control_send(call, dry_run, sender, reply, wait, window, cx),
+            Call::Wait { path, timeout } => self.control_wait(path, timeout, reply, wait, cx),
+            Call::Stop { path } => self.control_stop(path, dry_run, reply, window, cx),
+            Call::Chat(call) => self.control_chat(call, reply, wait, cx),
         }
     }
 
@@ -147,7 +155,7 @@ impl MarginWindow {
     }
 
     /// Opens `path` in a new tab. With `activate` false the tab in front stays in front.
-    fn open_file_tab(
+    pub(super) fn open_file_tab(
         &mut self,
         path: &Path,
         activate: bool,

@@ -402,6 +402,46 @@ fn queued_messages_come_back_in_the_composer_after_a_restart(cx: &mut TestAppCon
     assert_eq!(times_agent_saw("first held", &chat, cx), 0);
 }
 
+/// Closing a window cancels its running turn. The agent stops there and says nothing more, so
+/// nothing of that turn lands in the chat that reopens the same session while it connects.
+#[gpui::test]
+fn a_turn_cancelled_by_a_closed_window_stays_out_of_the_reopened_chat(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    {
+        let (view, cx) = open_window(cx, &f.home, vec![md.clone()]);
+        let chat = chat(&view, cx);
+        send(&chat, "tools please", cx);
+        // The turn is under way: its first tool call is in the chat, two more are to come.
+        wait_for(cx, "the first tool call", |cx| {
+            chat.read_with(cx, |chat, _| {
+                chat.items()
+                    .iter()
+                    .any(|i| matches!(i, ChatItem::Tool { .. }))
+            })
+        });
+        cx.update(|window, _| window.remove_window());
+    }
+    let (view, cx) = open_window(cx, &f.home, vec![]);
+    let chat = chat(&view, cx);
+    times_agent_saw("tools please", &chat, cx);
+    let settled = super::rows(&chat, cx);
+    // The cancelled turn would have ended 900 ms after it began.
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+    while std::time::Instant::now() < until {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(super::rows(&chat, cx), settled);
+    assert_eq!(
+        agent_replies(&chat, cx).len(),
+        1,
+        "{:?}",
+        super::rows(&chat, cx)
+    );
+}
+
 fn select(
     view: &Entity<crate::workspace::MarginWindow>,
     range: std::ops::Range<usize>,

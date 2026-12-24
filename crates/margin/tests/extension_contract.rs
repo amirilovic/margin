@@ -496,7 +496,7 @@ mod markdown {
     use margin::editors::markdown::{BlocksEnv, MarkdownView, doc::Kind};
 
     /// How long a test waits for the guest or a diagram. Long, because a slow CI machine
-    /// compiles the guest for several tests at once.
+    /// runs many tests at once. The modules are compiled before the first test starts.
     const LIMIT: Duration = Duration::from_secs(120);
 
     fn is_markdown() -> bool {
@@ -531,6 +531,25 @@ mod markdown {
         let editors = editors().unwrap();
         let mut env =
             BlocksEnv::from_editor(&editors[0]).expect("a component editor with a module");
+        // Compile each module once, before any test starts a guest, and leave the compiled copy
+        // in the cache. Without this the first tests all miss the cache together and compile the
+        // guest at the same time, and the compile of the 22 MB renderer starves the tests that
+        // are already waiting. Every test then reads the cache, so what `LIMIT` times is the
+        // guest and not the compiler. The first caller compiles on its own test thread and the others
+        // wait here, outside any `LIMIT` loop.
+        static WARM: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+        WARM.get_or_init(|| {
+            let editor = &editors[0];
+            let spec = editor.component.as_ref().expect("a component editor");
+            let modules = std::iter::once(&spec.module)
+                .chain(spec.modules.iter().map(|(_, m)| &m.module))
+                .map(|module| editor.folder.join(module));
+            for module in modules {
+                env.runtime
+                    .load(&env.env.id, &env.env.version, &module)
+                    .expect("the module compiles");
+            }
+        });
         // One renderer for the whole run: compiling the 22 MB module takes a while in a debug
         // build, and each test would do it again.
         static FIGURE: std::sync::OnceLock<

@@ -287,7 +287,7 @@ impl ChatPanel {
 
     /// Shows `agent`'s chat of this file. A running turn keeps its agent. Returns whether the
     /// chat switched.
-    fn switch_agent(&mut self, agent: String, cx: &mut Context<Self>) -> bool {
+    pub(super) fn switch_agent(&mut self, agent: String, cx: &mut Context<Self>) -> bool {
         if self.agent.as_deref() == Some(agent.as_str()) || self.running {
             return false;
         }
@@ -307,7 +307,7 @@ impl ChatPanel {
         true
     }
 
-    fn choose_model(&mut self, model: String) {
+    pub(super) fn choose_model(&mut self, model: String) {
         let Some(models) = &mut self.models else {
             return;
         };
