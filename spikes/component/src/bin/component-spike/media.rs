@@ -14,7 +14,7 @@ use gpui::{
     AnyView, AnyWindowHandle, App, AppContext as _, Entity, Modifiers, PlatformInput, ScrollDelta,
     ScrollEvent, TouchPhase, Window, point, px,
 };
-use margin::editors::{MediaKind, media_kind};
+use margin::editors::{EditorKind, EditorRegistry, MediaKind};
 use margin::preview::MediaPreview;
 use margin::preview::bar::MediaBar;
 use serde_json::{Value, json};
@@ -44,15 +44,26 @@ pub fn build(args: &Args, window: &mut Window, cx: &mut App) -> Result<(AnyView,
     let mut head = vec![0u8; 4096];
     let n = std::fs::File::open(&path)?.read(&mut head)?;
     head.truncate(n);
-    let kind = media_kind(&path, &head).context("not a media file")?;
+    // The media extension's manifest says which types are media and what their bytes look like.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/media");
+    let editors = margin::extensions::manifest::load_extension(&root)?;
+    let registered: Vec<_> = editors
+        .iter()
+        .cloned()
+        .map(|e| (0, std::sync::Arc::new(e)))
+        .collect();
+    let kind = match EditorRegistry::builtin()
+        .with_extensions(&registered)
+        .resolve_claimed(&path, Some(&head))
+        .map(|spec| spec.kind)
+    {
+        Some(EditorKind::Preview(kind)) => kind,
+        _ => anyhow::bail!("not a media file"),
+    };
     let preview = cx.new(|cx| MediaPreview::new(path.clone(), kind, cx));
     if args.shipped {
         // The shipped path: the loaded extension, the worker, the core's bar.
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/media");
-        margin::extensions::ExtensionHost::init_with(
-            margin::extensions::manifest::load_extension(&root)?,
-            cx,
-        );
+        margin::extensions::ExtensionHost::init_with(editors, cx);
         margin::preview::bar::attach(&preview, cx);
         let bar = preview
             .read(cx)

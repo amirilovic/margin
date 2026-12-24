@@ -44,17 +44,7 @@
     "fileTypes": [
       {
         "selector": [
-          "*.png",
-          "*.jpg",
-          "*.jpeg",
-          "*.gif",
-          "*.webp",
-          "*.bmp",
-          "*.tif",
-          "*.tiff",
-          "*.ico",
-          "*.heic",
-          "*.heif"
+          "*.png"
         ],
         "badge": {
           "letter": "I",
@@ -64,7 +54,172 @@
           "label": "Images",
           "order": 90,
           "inSentence": "images"
-        }
+        },
+        "media": "image",
+        "magic": [
+          [
+            {
+              "offset": 0,
+              "hex": "89504e470d0a1a0a"
+            }
+          ]
+        ]
+      },
+      {
+        "selector": [
+          "*.jpg",
+          "*.jpeg"
+        ],
+        "badge": {
+          "letter": "I",
+          "color": "#8a5cd0"
+        },
+        "category": {
+          "label": "Images",
+          "order": 90,
+          "inSentence": "images"
+        },
+        "media": "image",
+        "magic": [
+          [
+            {
+              "offset": 0,
+              "hex": "ffd8ff"
+            }
+          ]
+        ]
+      },
+      {
+        "selector": [
+          "*.gif"
+        ],
+        "badge": {
+          "letter": "I",
+          "color": "#8a5cd0"
+        },
+        "category": {
+          "label": "Images",
+          "order": 90,
+          "inSentence": "images"
+        },
+        "media": "image",
+        "magic": [
+          [
+            {
+              "offset": 0,
+              "hex": "474946383761"
+            }
+          ],
+          [
+            {
+              "offset": 0,
+              "hex": "474946383961"
+            }
+          ]
+        ]
+      },
+      {
+        "selector": [
+          "*.webp"
+        ],
+        "badge": {
+          "letter": "I",
+          "color": "#8a5cd0"
+        },
+        "category": {
+          "label": "Images",
+          "order": 90,
+          "inSentence": "images"
+        },
+        "media": "image",
+        "magic": [
+          [
+            {
+              "offset": 0,
+              "hex": "52494646"
+            },
+            {
+              "offset": 8,
+              "hex": "57454250"
+            }
+          ]
+        ]
+      },
+      {
+        "selector": [
+          "*.bmp"
+        ],
+        "badge": {
+          "letter": "I",
+          "color": "#8a5cd0"
+        },
+        "category": {
+          "label": "Images",
+          "order": 90,
+          "inSentence": "images"
+        },
+        "media": "image",
+        "magic": [
+          [
+            {
+              "offset": 0,
+              "hex": "424d"
+            }
+          ]
+        ]
+      },
+      {
+        "selector": [
+          "*.tif",
+          "*.tiff"
+        ],
+        "badge": {
+          "letter": "I",
+          "color": "#8a5cd0"
+        },
+        "category": {
+          "label": "Images",
+          "order": 90,
+          "inSentence": "images"
+        },
+        "media": "image",
+        "magic": [
+          [
+            {
+              "offset": 0,
+              "hex": "49492a00"
+            }
+          ],
+          [
+            {
+              "offset": 0,
+              "hex": "4d4d002a"
+            }
+          ]
+        ]
+      },
+      {
+        "selector": [
+          "*.ico"
+        ],
+        "badge": {
+          "letter": "I",
+          "color": "#8a5cd0"
+        },
+        "category": {
+          "label": "Images",
+          "order": 90,
+          "inSentence": "images"
+        },
+        "media": "image",
+        "magic": [
+          [
+            {
+              "offset": 0,
+              "hex": "00000100"
+            }
+          ]
+        ]
       },
       {
         "selector": [
@@ -78,13 +233,119 @@
           "label": "Images",
           "order": 90,
           "inSentence": "images"
-        }
+        },
+        "media": "image",
+        "magic": [
+          [
+            {
+              "xmlRoot": "svg"
+            }
+          ]
+        ]
+      },
+      {
+        "selector": [
+          "*.heic",
+          "*.heif"
+        ],
+        "badge": {
+          "letter": "I",
+          "color": "#8a5cd0"
+        },
+        "category": {
+          "label": "Images",
+          "order": 90,
+          "inSentence": "images"
+        },
+        "media": "image",
+        "magic": [
+          [
+            {
+              "offset": 4,
+              "hex": "66747970"
+            }
+          ]
+        ]
       },
       {
         "selector": [
           "*.mp4",
-          "*.mov",
-          "*.m4v",
+          "*.m4v"
+        ],
+        "badge": {
+          "letter": "V",
+          "color": "#c4532a"
+        },
+        "category": {
+          "label": "Video and audio",
+          "order": 100,
+          "inSentence": "video and audio"
+        },
+        "media": "video",
+        "magic": [
+          [
+            {
+              "offset": 4,
+              "hex": "66747970"
+            }
+          ]
+        ]
+      },
+      {
+        "selector": [
+          "*.mov"
+        ],
+        "badge": {
+          "letter": "V",
+          "color": "#c4532a"
+        },
+        "category": {
+          "label": "Video and audio",
+          "order": 100,
+          "inSentence": "video and audio"
+        },
+        "media": "video",
+        "magic": [
+          [
+            {
+              "offset": 4,
+              "hex": "66747970"
+            }
+          ],
+          [
+            {
+              "offset": 4,
+              "hex": "6d6f6f76"
+            }
+          ],
+          [
+            {
+              "offset": 4,
+              "hex": "6d646174"
+            }
+          ],
+          [
+            {
+              "offset": 4,
+              "hex": "77696465"
+            }
+          ],
+          [
+            {
+              "offset": 4,
+              "hex": "66726565"
+            }
+          ],
+          [
+            {
+              "offset": 4,
+              "hex": "736b6970"
+            }
+          ]
+        ]
+      },
+      {
+        "selector": [
           "*.webm",
           "*.mkv",
           "*.avi"
@@ -97,19 +358,230 @@
           "label": "Video and audio",
           "order": 100,
           "inSentence": "video and audio"
-        }
+        },
+        "noEditorDetail": "macOS can't play this file in Margin."
       },
       {
         "selector": [
-          "*.mp3",
-          "*.m4a",
-          "*.aac",
-          "*.wav",
+          "*.m4a"
+        ],
+        "badge": {
+          "letter": "A",
+          "color": "#d4467d"
+        },
+        "category": {
+          "label": "Video and audio",
+          "order": 100,
+          "inSentence": "video and audio"
+        },
+        "media": "audio",
+        "magic": [
+          [
+            {
+              "offset": 4,
+              "hex": "66747970"
+            }
+          ]
+        ]
+      },
+      {
+        "selector": [
+          "*.mp3"
+        ],
+        "badge": {
+          "letter": "A",
+          "color": "#d4467d"
+        },
+        "category": {
+          "label": "Video and audio",
+          "order": 100,
+          "inSentence": "video and audio"
+        },
+        "media": "audio",
+        "magic": [
+          [
+            {
+              "offset": 0,
+              "hex": "494433"
+            }
+          ],
+          [
+            {
+              "offset": 0,
+              "hex": "ff"
+            },
+            {
+              "offset": 1,
+              "hex": "e2",
+              "mask": "e6"
+            }
+          ],
+          [
+            {
+              "offset": 0,
+              "hex": "ff"
+            },
+            {
+              "offset": 1,
+              "hex": "e4",
+              "mask": "e6"
+            }
+          ],
+          [
+            {
+              "offset": 0,
+              "hex": "ff"
+            },
+            {
+              "offset": 1,
+              "hex": "e6",
+              "mask": "e6"
+            }
+          ]
+        ]
+      },
+      {
+        "selector": [
+          "*.aac"
+        ],
+        "badge": {
+          "letter": "A",
+          "color": "#d4467d"
+        },
+        "category": {
+          "label": "Video and audio",
+          "order": 100,
+          "inSentence": "video and audio"
+        },
+        "media": "audio",
+        "magic": [
+          [
+            {
+              "offset": 0,
+              "hex": "ff"
+            },
+            {
+              "offset": 1,
+              "hex": "f0",
+              "mask": "f6"
+            }
+          ]
+        ]
+      },
+      {
+        "selector": [
+          "*.wav"
+        ],
+        "badge": {
+          "letter": "A",
+          "color": "#d4467d"
+        },
+        "category": {
+          "label": "Video and audio",
+          "order": 100,
+          "inSentence": "video and audio"
+        },
+        "media": "audio",
+        "magic": [
+          [
+            {
+              "offset": 0,
+              "hex": "52494646"
+            },
+            {
+              "offset": 8,
+              "hex": "57415645"
+            }
+          ]
+        ]
+      },
+      {
+        "selector": [
           "*.aif",
           "*.aiff",
-          "*.aifc",
-          "*.flac",
-          "*.caf",
+          "*.aifc"
+        ],
+        "badge": {
+          "letter": "A",
+          "color": "#d4467d"
+        },
+        "category": {
+          "label": "Video and audio",
+          "order": 100,
+          "inSentence": "video and audio"
+        },
+        "media": "audio",
+        "magic": [
+          [
+            {
+              "offset": 0,
+              "hex": "464f524d"
+            },
+            {
+              "offset": 8,
+              "hex": "41494646"
+            }
+          ],
+          [
+            {
+              "offset": 0,
+              "hex": "464f524d"
+            },
+            {
+              "offset": 8,
+              "hex": "41494643"
+            }
+          ]
+        ]
+      },
+      {
+        "selector": [
+          "*.flac"
+        ],
+        "badge": {
+          "letter": "A",
+          "color": "#d4467d"
+        },
+        "category": {
+          "label": "Video and audio",
+          "order": 100,
+          "inSentence": "video and audio"
+        },
+        "media": "audio",
+        "magic": [
+          [
+            {
+              "offset": 0,
+              "hex": "664c6143"
+            }
+          ]
+        ]
+      },
+      {
+        "selector": [
+          "*.caf"
+        ],
+        "badge": {
+          "letter": "A",
+          "color": "#d4467d"
+        },
+        "category": {
+          "label": "Video and audio",
+          "order": 100,
+          "inSentence": "video and audio"
+        },
+        "media": "audio",
+        "magic": [
+          [
+            {
+              "offset": 0,
+              "hex": "63616666"
+            }
+          ]
+        ]
+      },
+      {
+        "selector": [
           "*.ogg",
           "*.opus"
         ],
@@ -121,7 +593,21 @@
           "label": "Video and audio",
           "order": 100,
           "inSentence": "video and audio"
-        }
+        },
+        "noEditorDetail": "macOS can't play this file in Margin."
+      },
+      {
+        "selector": [
+          "*.ogv",
+          "*.oga",
+          "*.wmv",
+          "*.wma",
+          "*.flv",
+          "*.mpg",
+          "*.mpeg",
+          "*.3gp"
+        ],
+        "noEditorDetail": "macOS can't play this file in Margin."
       }
     ]
   },

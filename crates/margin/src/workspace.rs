@@ -22,7 +22,6 @@ use crate::agents::AgentHub;
 use crate::chat::{ChatPanel, ChatPanelEvent, PanelEditor};
 use crate::editors::{
     EditorKind, EditorRegistry, EditorSpec, MarkdownMode, TextEditor, TextEditorEvent, TextKind,
-    is_unplayable_media, media_kind,
 };
 use crate::extensions::view::Status;
 use crate::extensions::{ExtensionHost, ExtensionView, ExtensionViewEvent};
@@ -762,34 +761,20 @@ impl MarginWindow {
         Ok((spec, text))
     }
 
-    /// The registry's editor for `path`. When no editor claims the type, the media preview comes
-    /// next for an image, video or audio file, then a catalog extension that opens the file, then
-    /// the plain text and no-editor fallbacks.
+    /// The registry's editor for `path`, the media preview included. When no editor claims the
+    /// type, a catalog extension that opens the file comes next, then the plain text and
+    /// no-editor fallbacks.
     fn resolve(&self, path: &Path, head: Option<&[u8]>, cx: &App) -> EditorSpec {
         // The person's "Opens with" choice for the type, from Settings › Extensions.
         let prefer = path
             .extension()
             .and_then(|e| e.to_str())
             .and_then(|ext| crate::settings::get(cx).opens_with(ext).map(str::to_string));
-        if prefer.as_deref() == Some("preview")
-            && let Some(kind) = head.and_then(|head| media_kind(path, head))
-        {
-            return EditorSpec {
-                id: "preview".into(),
-                kind: EditorKind::Preview(kind),
-            };
-        }
         if let Some(spec) = self
             .registry
             .resolve_preferred(path, head, prefer.as_deref())
         {
             return spec;
-        }
-        if let Some(kind) = head.and_then(|head| media_kind(path, head)) {
-            return EditorSpec {
-                id: "preview".into(),
-                kind: EditorKind::Preview(kind),
-            };
         }
         if let Some(entry) = ExtensionHost::catalog_entry_for(path, cx) {
             return EditorSpec {
@@ -3206,6 +3191,13 @@ mod tests {
         cx.update(|cx| crate::extensions::init_fixtures(&["markdown"], cx));
     }
 
+    /// [`init`], with the Media fixture loaded: the preview opens the types its manifest
+    /// declares and only while it is loaded.
+    fn init_with_media(cx: &mut TestAppContext) {
+        init(cx);
+        cx.update(|cx| crate::extensions::init_fixtures(&["media"], cx));
+    }
+
     #[gpui::test]
     fn tab_and_shift_tab_reach_an_extension_editor_and_focus_stays(cx: &mut TestAppContext) {
         use margin_editor_protocol::protocol::{InputEvent, Modifiers};
@@ -5286,7 +5278,7 @@ mod tests {
 
     #[gpui::test]
     fn images_video_and_audio_open_in_the_preview(cx: &mut TestAppContext) {
-        init(cx);
+        init_with_media(cx);
         let f = Fixture::new();
         let png = f.file("shot.png", &png_bytes(40, 30, 128));
         let svg = f.file(
@@ -5326,13 +5318,17 @@ mod tests {
             let svg = this.preview_at(1).unwrap();
             assert_eq!(svg.read(cx).pixel_size(), Some((20, 10)));
             // The media file macOS can't play keeps the no-editor card, with the button.
-            assert!(is_unplayable_media(&webm));
+            let detail = crate::extensions::ExtensionHost::file_types(cx).no_editor_detail(&webm);
+            assert_eq!(
+                detail.as_deref(),
+                Some("macOS can't play this file in Margin.")
+            );
         });
     }
 
     #[gpui::test]
     fn the_image_preview_zooms_and_pans(cx: &mut TestAppContext) {
-        init(cx);
+        init_with_media(cx);
         let f = Fixture::new();
         let png = f.file("big.png", &png_bytes(4000, 3000, 255));
         let (view, cx, _tx) = open(cx, &f.home, vec![png]);
@@ -5366,7 +5362,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         use crate::extensions::catalog;
-        init(cx);
+        init_with_media(cx);
         let f = Fixture::new();
         let catalog = catalog::packed_with_selector_for_tests(
             f.dir.path(),
@@ -5377,7 +5373,7 @@ mod tests {
         );
         let installs = f.home.join("extensions");
         cx.update(|cx| {
-            ExtensionHost::init_with(Vec::new(), cx);
+            ExtensionHost::init_with(crate::extensions::fixture_editors(&["media"]), cx);
             ExtensionHost::set_catalog_for_tests(catalog, installs.clone(), cx);
         });
         let png = f.file("shot.png", &png_bytes(8, 8, 255));
@@ -5395,7 +5391,7 @@ mod tests {
 
     #[gpui::test]
     fn the_preview_reloads_when_the_file_changes(cx: &mut TestAppContext) {
-        init(cx);
+        init_with_media(cx);
         let f = Fixture::new();
         let png = f.file("shot.png", &png_bytes(40, 30, 255));
         let (view, cx, _tx) = open(cx, &f.home, vec![png.clone()]);

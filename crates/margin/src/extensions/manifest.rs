@@ -794,4 +794,73 @@ mod tests {
         assert_eq!(types[2].badge, None);
         assert_eq!(types[2].category, None);
     }
+
+    #[test]
+    fn an_older_media_manifest_loads_and_its_types_are_not_shown_in_the_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let ext = dir.path().join("media");
+        std::fs::create_dir_all(&ext).unwrap();
+        std::fs::write(ext.join("media.wasm"), b"").unwrap();
+        std::fs::write(
+            ext.join(MANIFEST),
+            r##"{"id":"media","type":"component","marginApi":2,"bundled":true,
+            "component":{"module":"media.wasm","world":"margin:ext/media-view@0.1.0"},
+            "contributes":{"fileEditors":[{"id":"viewer","label":"Media preview","selector":["*.png"]}],
+              "fileTypes":[{"selector":["*.png"],"badge":{"letter":"I","color":"#8a5cd0"}},
+                {"selector":["*.jpg"],"media":"sound","magic":[[{"hex":"zz"}]]}]}}"##,
+        )
+        .unwrap();
+        let editors = load_extension(&ext).unwrap();
+        let types = &editors[0].file_types;
+        assert_eq!(types[0].media, None);
+        assert!(types[0].magic.is_empty());
+        // A media kind that is not image, video or audio is left out.
+        assert_eq!(types[1].media, None);
+        assert!(types[1].magic.is_empty());
+        let registry = crate::editors::EditorRegistry::builtin()
+            .with_extensions(&[(0, std::sync::Arc::new(editors[0].clone()))]);
+        assert_eq!(
+            registry
+                .resolve(Path::new("a.png"), Some(b"\x89PNG\r\n\x1a\n"))
+                .kind,
+            crate::editors::EditorKind::Unsupported
+        );
+    }
+
+    #[test]
+    fn media_and_magic_load_from_a_file_type() {
+        use crate::editors::{MagicTest, MediaKind};
+        let dir = tempfile::tempdir().unwrap();
+        let ext = dir.path().join("kinds");
+        std::fs::create_dir_all(&ext).unwrap();
+        std::fs::write(ext.join("index.html"), b"<html></html>").unwrap();
+        std::fs::write(
+            ext.join(MANIFEST),
+            r##"{"id":"kinds","type":"web","marginApi":2,"web":{"entry":"index.html"},
+            "contributes":{"fileEditors":[{"id":"e","label":"E","selector":["*.kind"],"text":true}],
+              "fileTypes":[
+                {"selector":["*.kind"],"media":"audio",
+                 "magic":[[{"offset":1,"hex":"f0","mask":"f6"}],[{"xmlRoot":"svg"}],[{"hex":"abc"}]]},
+                {"selector":["*.bad"],"media":"video","magic":[[{"hex":"1"}]]},
+                {"selector":["*.old"],"noEditorDetail":"No."}]}}"##,
+        )
+        .unwrap();
+        let editors = load_extension(&ext).unwrap();
+        let types = &editors[0].file_types;
+        assert_eq!(types[0].media, Some(MediaKind::Audio));
+        assert_eq!(
+            types[0].magic,
+            vec![
+                vec![MagicTest::Bytes {
+                    offset: 1,
+                    bytes: vec![0xf0],
+                    mask: Some(vec![0xf6])
+                }],
+                vec![MagicTest::XmlRoot("svg".into())],
+            ]
+        );
+        // A rule with no valid alternative must not let every file through.
+        assert_eq!(types[1].media, None);
+        assert_eq!(types[2].no_editor_detail.as_deref(), Some("No."));
+    }
 }

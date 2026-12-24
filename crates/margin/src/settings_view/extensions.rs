@@ -20,7 +20,7 @@ use super::{
     SettingsDialog, SettingsDialogEvent, dropdown_button, error_box, hint, primary_button,
     secondary_button,
 };
-use crate::editors::{EditorKind, EditorRegistry, PREVIEW_EXTENSIONS, TextKind};
+use crate::editors::{EditorKind, EditorRegistry, TextKind};
 use crate::extensions::catalog::human_size;
 use crate::extensions::{ExtensionHost, InstallStatus};
 use crate::icons;
@@ -263,14 +263,21 @@ pub fn opens_with_rows(cx: &App) -> Vec<OpensWithRow> {
                     .unwrap_or_else(|| editor.label.clone()),
                 None => continue,
             },
+            // The media preview is an extension editor like the others, with its manifest's name.
+            EditorKind::Preview(_) => {
+                match host_editors.iter().find(|(_, e)| e.id == id.as_ref()) {
+                    Some((_, editor)) => names
+                        .get(&editor.extension)
+                        .cloned()
+                        .unwrap_or_else(|| editor.label.clone()),
+                    None => continue,
+                }
+            }
             _ => continue,
         };
         for ext in exts {
             add(&ext, &id, label.clone());
         }
-    }
-    for ext in PREVIEW_EXTENSIONS {
-        add(ext, "preview", "Media preview".to_string());
     }
     let saved = settings::get(cx);
     by_type
@@ -279,8 +286,8 @@ pub fn opens_with_rows(cx: &App) -> Vec<OpensWithRow> {
         .map(|(ext, choices)| {
             let path = format!("file.{ext}");
             let default = registry
-                .resolve_claimed(Path::new(&path), None)
-                .map_or_else(|| "preview".to_string(), |s| s.id.to_string());
+                .default_editor_id(Path::new(&path))
+                .map_or_else(String::new, |id| id.to_string());
             let current = saved
                 .opens_with(&ext)
                 .and_then(|chosen| {
@@ -1035,7 +1042,14 @@ mod tests {
                 "tsx", "py", "pyi", "css", "sh", "bash", "zsh"
             ])
         );
-        assert_eq!(types("media"), PREVIEW_EXTENSIONS.to_vec());
+        assert_eq!(
+            types("media"),
+            strs(&[
+                "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "ico", "svg", "heic",
+                "heif", "mp4", "m4v", "mov", "m4a", "mp3", "aac", "wav", "aif", "aiff", "aifc",
+                "flac", "caf"
+            ])
+        );
         assert_eq!(types("plain"), strs(&["txt"]));
         // One row each, and Plain text is the only row the core still makes.
         let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
@@ -1093,5 +1107,30 @@ mod tests {
         assert_eq!(types("gridcraft"), strs(&["xlsx", "csv"]));
         assert_eq!(types("pdfcraft"), strs(&["pdf"]));
         assert_eq!(types("wordcraft")[0], "docx");
+    }
+
+    #[gpui::test]
+    fn the_media_preview_is_a_choice_under_its_manifest_name(cx: &mut gpui::TestAppContext) {
+        let mut editors = crate::extensions::fixture_editors(&["media"]);
+        editors.push(crate::extensions::manifest::FileEditor {
+            id: "photocraft.editor".into(),
+            extension: "photocraft".into(),
+            label: "Photos".into(),
+            extensions: vec!["png".into()],
+            ..Default::default()
+        });
+        cx.update(|cx| ExtensionHost::init_with(editors, cx));
+        let rows = cx.update(|cx| opens_with_rows(cx));
+        // The preview opens 24 types, and only png has a second editor here.
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row.ext, "png");
+        let choice = |editor: &str| row.choices.iter().find(|c| c.editor == editor);
+        assert_eq!(
+            choice("media.viewer").map(|c| c.label.as_str()),
+            Some("Media preview")
+        );
+        assert!(choice("photocraft.editor").is_some());
+        assert_eq!(row.current, "photocraft.editor");
     }
 }
