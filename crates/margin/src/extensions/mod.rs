@@ -17,7 +17,7 @@ pub mod process;
 pub mod surface;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests;
+pub(crate) mod tests;
 pub mod view;
 
 use std::collections::{HashMap, HashSet};
