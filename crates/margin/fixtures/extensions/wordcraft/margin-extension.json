@@ -36,7 +36,8 @@
         "default": true,
         "binary": true,
         "executable": {
-          "macos-arm64": "bin/wordcraft-margin"
+          "macos-arm64": "bin/wordcraft-margin",
+          "windows-x64": "bin/wordcraft-margin.exe"
         }
       }
     ],

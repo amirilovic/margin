@@ -26,7 +26,8 @@
         "default": true,
         "binary": true,
         "executable": {
-          "macos-arm64": "bin/gridcraft-margin"
+          "macos-arm64": "bin/gridcraft-margin",
+          "windows-x64": "bin/gridcraft-margin.exe"
         }
       }
     ],
