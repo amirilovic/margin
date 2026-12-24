@@ -156,8 +156,8 @@ impl Zoom {
 fn set_default(percent: u32) {
     #[cfg(target_os = "macos")]
     gpui_platform_macos::set_default_zoom(percent as f32 / 100.0);
-    #[cfg(not(target_os = "macos"))]
-    let _ = percent;
+    #[cfg(windows)]
+    gpui_platform_windows::set_default_zoom(percent as f32 / 100.0);
 }
 
 /// Applies the app's level to `window`, or 100% when `actual` is set (a presentation fills the
@@ -180,8 +180,39 @@ pub fn sync_window(window: &Window, actual: bool, cx: &App) {
             unsafe { gpui_platform_macos::set_window_zoom(appkit.ns_view, zoom) };
         }
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = (window, zoom);
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(handle) = HasWindowHandle::window_handle(window)
+            && let RawWindowHandle::Win32(win32) = handle.as_raw()
+        {
+            // SAFETY: the handle is the live HWND of a GPUI window, and rendering runs on the
+            // thread that owns it.
+            unsafe { gpui_platform_windows::set_window_zoom(win32.hwnd.get(), zoom) };
+        }
+    }
+}
+
+/// The zoom the platform layer applies to `window`, 1 when it applies none.
+#[cfg(windows)]
+pub fn window_zoom(window: &Window) -> f32 {
+    window.scale_factor() / dpi_scale(window)
+}
+
+#[cfg(windows)]
+fn dpi_scale(window: &Window) -> f32 {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::{Foundation::HWND, UI::HiDpi::GetDpiForWindow};
+    if let Ok(handle) = HasWindowHandle::window_handle(window)
+        && let RawWindowHandle::Win32(win32) = handle.as_raw()
+    {
+        // SAFETY: the handle is a live window.
+        let dpi = unsafe { GetDpiForWindow(HWND(win32.hwnd.get() as *mut _)) };
+        if dpi > 0 {
+            return dpi as f32 / 96.0;
+        }
+    }
+    1.0
 }
 
 #[cfg(test)]

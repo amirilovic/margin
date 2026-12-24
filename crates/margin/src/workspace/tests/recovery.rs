@@ -147,7 +147,7 @@ fn an_untitled_text_tab_comes_back_untitled_dirty_and_asks_before_closing(cx: &m
     assert_eq!(untitled(&view, vcx), [true]);
     assert_eq!(active_text(&view, vcx), "# Draft\n");
     assert!(active_dirty(&view, vcx));
-    vcx.simulate_keystrokes("cmd-w");
+    vcx.simulate_keystrokes("secondary-w");
     assert!(vcx.has_pending_prompt());
     vcx.simulate_prompt_answer("Cancel");
     vcx.run_until_parked();
@@ -284,7 +284,7 @@ fn a_file_deleted_after_the_kill_opens_with_the_text_and_save_asks(cx: &mut Test
     assert_eq!(active_text(&view, vcx), shown);
     assert!(view.read_with(vcx, |this, _| this.tabs[0].missing));
     assert!(active_dirty(&view, vcx));
-    vcx.simulate_keystrokes("cmd-s");
+    vcx.simulate_keystrokes("secondary-s");
     assert!(
         vcx.has_pending_prompt(),
         "Save asks before it creates the file again"
@@ -357,7 +357,7 @@ fn saving_reverting_and_dont_save_delete_the_copy(cx: &mut TestAppContext) {
     assert_eq!(entry_dirs(&f.home).len(), 3);
     // Save the first.
     view.update_in(vcx, |this, window, cx| this.activate(0, window, cx));
-    vcx.simulate_keystrokes("cmd-s");
+    vcx.simulate_keystrokes("secondary-s");
     vcx.run_until_parked();
     assert_eq!(entry_dirs(&f.home).len(), 2);
     // Revert the second, with the confirmation.
@@ -374,7 +374,7 @@ fn saving_reverting_and_dont_save_delete_the_copy(cx: &mut TestAppContext) {
     assert_eq!(entry_dirs(&f.home).len(), 1);
     // Close the third with Don't save.
     view.update_in(vcx, |this, window, cx| this.activate(2, window, cx));
-    vcx.simulate_keystrokes("cmd-w");
+    vcx.simulate_keystrokes("secondary-w");
     vcx.simulate_prompt_answer("Don't save");
     vcx.run_until_parked();
     assert!(entry_dirs(&f.home).is_empty());
@@ -394,7 +394,7 @@ fn undoing_back_to_the_saved_text_deletes_the_copy(cx: &mut TestAppContext) {
     type_text(&view, "more ", vcx);
     settle(vcx);
     assert_eq!(entry_dirs(&f.home).len(), 1);
-    vcx.simulate_keystrokes("cmd-z");
+    vcx.simulate_keystrokes("secondary-z");
     vcx.run_until_parked();
     assert!(!active_dirty(&view, vcx));
     assert!(entry_dirs(&f.home).is_empty());
@@ -444,7 +444,7 @@ fn with_nothing_unsaved_a_normal_quit_leaves_the_folder_empty(cx: &mut TestAppCo
     let (view, vcx, _tx) = open(cx, &f.home, vec![notes]);
     type_text(&view, "x", vcx);
     settle(vcx);
-    vcx.simulate_keystrokes("cmd-z");
+    vcx.simulate_keystrokes("secondary-z");
     vcx.run_until_parked();
     view.update_in(vcx, |this, window, cx| this.quit(window, cx));
     vcx.run_until_parked();

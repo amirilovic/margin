@@ -941,7 +941,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let data = DataDir::new(tmp.path());
         let store = ChatStore::new(&data);
-        let (from, to) = (Path::new("/x/draft.md"), Path::new("/x/notes.md"));
+        // Paths in a real folder, whose canonical form is its own (on Windows `/x` is not).
+        let base = crate::policy::canonical(tmp.path());
+        let (from, to) = (base.join("draft.md"), base.join("notes.md"));
+        let (from, to) = (from.as_path(), to.as_path());
         let mut rec = ChatRecord::new(from);
         rec.agent = Some("fake2".into());
         rec.chat_mut("fake").push_user("one");

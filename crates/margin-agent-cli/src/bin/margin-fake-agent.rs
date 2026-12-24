@@ -208,7 +208,7 @@ fn parse_blocks(blocks: &[ContentBlock]) -> Parsed {
                 parsed.document = link
                     .uri
                     .strip_prefix("file://")
-                    .map(|p| PathBuf::from(decode(p)));
+                    .map(|p| path_from_uri_path(&decode(p)));
             }
             _ => {}
         }
@@ -222,6 +222,17 @@ fn parse_blocks(blocks: &[ContentBlock]) -> Parsed {
         parsed.attached.remove(n);
     }
     parsed
+}
+
+/// The path a `file://` URI's path part names. On Windows `/C:/Users/me` is `C:\Users\me`.
+fn path_from_uri_path(path: &str) -> PathBuf {
+    let bytes = path.as_bytes();
+    let drive = cfg!(windows)
+        && bytes.len() >= 3
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b':';
+    PathBuf::from(if drive { &path[1..] } else { path })
 }
 
 #[derive(Default)]

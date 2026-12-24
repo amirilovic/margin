@@ -21,8 +21,7 @@
 //! This crate is outside Margin's root workspace. Each extension builds it against its own egui,
 //! through its own `Cargo.lock` and `[patch]` section.
 
-#![cfg(target_os = "macos")]
-
+mod channel;
 mod clipboard;
 mod doc;
 mod files;
@@ -31,23 +30,21 @@ mod input;
 pub mod tools_json;
 
 use std::collections::HashMap;
-use std::os::fd::FromRawFd as _;
-use std::os::unix::net::UnixStream;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Result, bail};
 pub use files::{FileFilter, MarginFiles, PickKind, PickRequest, Picked};
 pub use margin_editor_protocol::protocol::{
     CAP_FILES, CAP_FILES_DROP, DocRect, EDITOR_ARG, FileInfo, Rect, Selection, ThemeMode,
 };
 use margin_editor_protocol::{
-    mach::{RENDEZVOUS_ENV, SurfaceInbox},
-    protocol::{API, CONTROL_FD, EditorMessage, HostMessage},
+    protocol::{API, EditorMessage, HostMessage},
     transport::{Received, read_message, write_message_with_bytes},
 };
 use serde_json::Value;
 
+use channel::{Inbox, Writer};
 use doc::Doc;
 use gpu::Gpu;
 
@@ -201,15 +198,11 @@ impl<F: FnMut(&egui::Context, MarginFiles) -> Box<dyn Editor>> NewEditor for F {
 /// each document Margin opens, with that document's egui context and file service.
 pub fn run(options: Options, mut new_editor: impl NewEditor) -> Result<()> {
     let start = Instant::now();
-    // SAFETY: Margin passes the control socket as fd 3, and nothing else in this process owns it.
-    let stream = unsafe { UnixStream::from_raw_fd(CONTROL_FD) };
-    let service = std::env::var(RENDEZVOUS_ENV)
-        .with_context(|| format!("{RENDEZVOUS_ENV} is not set; Margin starts this editor"))?;
-    let inbox = SurfaceInbox::check_in(&service).context("Mach rendezvous")?;
+    let (mut reader, writer) = channel::open_control()?;
+    let inbox = Inbox::check_in()?;
     log::debug!("checked in after {:?}", start.elapsed());
 
     let (wake_tx, wake_rx) = mpsc::channel::<Wake>();
-    let mut reader = stream.try_clone()?;
     let reader_tx = wake_tx.clone();
     std::thread::Builder::new()
         .name("control-reader".into())
@@ -236,7 +229,7 @@ pub fn run(options: Options, mut new_editor: impl NewEditor) -> Result<()> {
     let mut host = Host {
         gpu,
         inbox,
-        writer: stream,
+        writer,
         start,
         wake: wake_tx,
         docs: HashMap::new(),
@@ -278,8 +271,8 @@ pub fn run(options: Options, mut new_editor: impl NewEditor) -> Result<()> {
 
 pub(crate) struct Host {
     gpu: Gpu,
-    inbox: SurfaceInbox,
-    writer: UnixStream,
+    inbox: Inbox,
+    writer: Writer,
     start: Instant,
     wake: mpsc::Sender<Wake>,
     docs: HashMap<String, Doc>,
@@ -293,6 +286,16 @@ impl Host {
 
     pub(crate) fn send_bytes(&mut self, message: &EditorMessage, bytes: &[u8]) -> Result<()> {
         write_message_with_bytes(&mut self.writer, message, Some(bytes))
+    }
+
+    #[cfg(windows)]
+    fn inbox_insert(&mut self, ids: [u32; 2], handles: [u64; 2], width: u32, height: u32) {
+        self.inbox.insert(ids, handles, width, height);
+    }
+
+    #[cfg(not(windows))]
+    fn inbox_insert(&mut self, _: [u32; 2], _: [u64; 2], _: u32, _: u32) {
+        log::warn!("a surfaces message arrived on a system that sends surfaces another way");
     }
 
     /// The earliest time a document wants to draw or report its selection.
@@ -394,6 +397,15 @@ impl Host {
             HostMessage::Close { doc } => {
                 self.docs.remove(&doc);
             }
+            // The Windows surface channel: the pair is kept until the `init` or `resize` that
+            // names it. macOS sends surfaces over Mach ports and never this message.
+            HostMessage::Surfaces {
+                ids,
+                handles,
+                width,
+                height,
+                ..
+            } => self.inbox_insert(ids, handles, width, height),
             other => self.handle_doc_message(other, bytes)?,
         }
         Ok(())

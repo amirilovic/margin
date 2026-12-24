@@ -8,7 +8,12 @@
 #   --paths                        one path per line on stdin (used by the tests)
 #
 # Output, one JSON object on stdout: {"core":bool,"editor":bool,"extensions":["figcraft",...]}.
-# When GITHUB_OUTPUT is set, also writes core=, editor=, extensions= and any= lines to it.
+# When GITHUB_OUTPUT is set, also writes core=, editor=, extensions= and any= lines to it, and
+# windows_extensions=, the surface extensions among the extensions (the only ones with a Windows
+# build, so the only ones the Windows job runs). The Windows core job runs when core is true.
+#
+# With --windows, stdout is {"core":bool,"extensions":[...]} for the Windows jobs: core as above
+# and only the surface extensions.
 #
 # Rules are in scripts/ci/README.md. The first matching rule wins for each path, and the results
 # of all paths are combined.
@@ -18,11 +23,12 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
 usage() {
-  echo "usage: affected.sh --base <sha> --head <sha> | --before <sha> --after <sha> | --paths" >&2
+  echo "usage: affected.sh [--windows] --base <sha> --head <sha> | --before <sha> --after <sha> | --paths" >&2
   exit 2
 }
 
 mode=""
+windows=0
 base="" head="" before="" after=""
 while [ $# -gt 0 ]; do
   case $1 in
@@ -31,6 +37,7 @@ while [ $# -gt 0 ]; do
     --before) before=${2-}; shift 2 ;;
     --after) after=${2:?}; shift 2 ;;
     --paths) mode=paths; shift ;;
+    --windows) windows=1; shift ;;
     *) usage ;;
   esac
 done
@@ -113,10 +120,28 @@ else
 fi
 
 exts=$(printf '%s\n' "$selected" | jq -Rnc '[inputs | select(length > 0)]')
+
+# A surface extension has no "type" in its manifest (designs/EXTENSIONS.md).
+is_surface() {
+  if [ "$mode" = paths ]; then
+    jq -e 'has("type") | not' "extensions/$1/margin-extension.json" > /dev/null 2>&1
+  else
+    git show "$head_ref:extensions/$1/margin-extension.json" 2> /dev/null | jq -e 'has("type") | not' > /dev/null 2>&1
+  fi
+}
+surface_names=""
+while IFS= read -r name; do
+  [ -n "$name" ] && is_surface "$name" && surface_names+="$name"$'\n'
+done <<< "$selected"
+win_exts=$(printf '%s' "$surface_names" | jq -Rnc '[inputs | select(length > 0)]')
 tf() { [ "$1" = 1 ] && echo true || echo false; }
 json=$(jq -nc --argjson core "$(tf $core)" --argjson editor "$(tf $editor)" --argjson ext "$exts" \
   '{core: $core, editor: $editor, extensions: $ext}')
-echo "$json"
+if [ $windows = 1 ]; then
+  jq -nc --argjson core "$(tf $core)" --argjson ext "$win_exts" '{core: $core, extensions: $ext}'
+else
+  echo "$json"
+fi
 
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
   any=$(jq -r '.core or .editor or (.extensions | length > 0)' <<< "$json")
@@ -124,6 +149,7 @@ if [ -n "${GITHUB_OUTPUT:-}" ]; then
     echo "core=$(jq -r .core <<< "$json")"
     echo "editor=$(jq -r .editor <<< "$json")"
     echo "extensions=$exts"
+    echo "windows_extensions=$win_exts"
     echo "any=$any"
   } >> "$GITHUB_OUTPUT"
 fi

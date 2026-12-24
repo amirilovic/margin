@@ -2792,8 +2792,6 @@ dependencies = [
 [[package]]
 name = "gpui"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "92c8921628e3982138048a3f759d156040a440ca299c99977a8472e4c311035c"
 dependencies = [
  "accesskit 0.24.1",
  "anyhow",
@@ -3319,8 +3317,6 @@ dependencies = [
 [[package]]
 name = "gpui_platform_windows"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95287a8a84146797f782a341fabb59650cb433cb24c5b02711406c3a5b30b700"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_windows",
@@ -3357,8 +3353,6 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_d3d11"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "45d177a9bb51b2ce8ec40209b89bee463d9571e4cb6844546ee8455512e07447"
 dependencies = [
  "anyhow",
  "etagere 0.2.15",
@@ -4558,6 +4552,7 @@ dependencies = [
  "gpui-component",
  "gpui_platform",
  "gpui_platform_macos",
+ "gpui_platform_windows",
  "image",
  "libc",
  "log",
@@ -4588,6 +4583,10 @@ dependencies = [
  "unicode-segmentation",
  "wasmtime",
  "wasmtime-wasi",
+ "webview2-com",
+ "windows 0.61.3",
+ "windows 0.62.2",
+ "windows-core 0.61.2",
  "wry",
 ]
 
@@ -4599,12 +4598,14 @@ dependencies = [
  "anyhow",
  "base64",
  "futures",
+ "getrandom 0.3.4",
  "log",
  "rmcp",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "windows 0.61.3",
 ]
 
 [[package]]
@@ -4653,6 +4654,7 @@ dependencies = [
  "objc2-io-surface",
  "serde",
  "serde_json",
+ "windows 0.61.3",
 ]
 
 [[package]]

@@ -199,7 +199,7 @@ mod tests {
     #[test]
     fn a_request_built_from_the_schema_parses_for_every_command() {
         let ctx = ParseContext {
-            cwd: Some(PathBuf::from("/work")),
+            cwd: Some(crate::abs("work")),
         };
         for def in all() {
             let input = minimal(&def.input_schema());

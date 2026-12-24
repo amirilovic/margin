@@ -70,9 +70,9 @@ fn path_target(raw: &str, base: Option<&Path>) -> LinkTarget {
 
 fn expand_home(s: &str) -> PathBuf {
     if let Some(rest) = s.strip_prefix("~/")
-        && let Some(home) = std::env::var_os("HOME")
+        && let Some(home) = margin_agent::platform::home_dir()
     {
-        return PathBuf::from(home).join(rest);
+        return home.join(rest);
     }
     PathBuf::from(s)
 }

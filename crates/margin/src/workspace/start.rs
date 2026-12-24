@@ -142,7 +142,7 @@ pub fn filter_rows(rows: &[RecentRow], query: &str, group: Option<FileGroup>) ->
 
 /// `~` and `~/…` for the home folder and what is in it.
 fn home_relative(path: &Path) -> String {
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
+    if let Some(home) = margin_agent::platform::home_dir()
         && let Ok(rest) = path.strip_prefix(&home)
     {
         if rest.as_os_str().is_empty() {
@@ -165,24 +165,15 @@ pub struct LocalTime {
 }
 
 impl LocalTime {
-    /// `secs` since the Unix epoch in the Mac's time zone.
+    /// `secs` since the Unix epoch in the system's time zone.
     pub fn from_unix(secs: u64) -> Option<Self> {
-        let time = libc::time_t::try_from(secs).ok()?;
-        // SAFETY: localtime_r only writes the `tm` it is given, which is a plain C struct that
-        // zeroed memory initialises.
-        let tm = unsafe {
-            let mut tm: libc::tm = std::mem::zeroed();
-            if libc::localtime_r(&time, &mut tm).is_null() {
-                return None;
-            }
-            tm
-        };
+        let [year, month, day, hour, minute] = crate::localtime::local_parts(secs)?;
         Some(Self {
-            year: i64::from(tm.tm_year) + 1900,
-            month: u32::try_from(tm.tm_mon + 1).ok()?,
-            day: u32::try_from(tm.tm_mday).ok()?,
-            hour: u32::try_from(tm.tm_hour).ok()?,
-            minute: u32::try_from(tm.tm_min).ok()?,
+            year,
+            month: u32::try_from(month).ok()?,
+            day: u32::try_from(day).ok()?,
+            hour: u32::try_from(hour).ok()?,
+            minute: u32::try_from(minute).ok()?,
         })
     }
 
@@ -441,28 +432,36 @@ impl MarginWindow {
 
     /// The logo, the title and the two buttons.
     fn render_start_header(&mut self, t: &Tokens, cx: &mut Context<Self>) -> AnyElement {
-        let new_file = start_button("new-file", "New file", "⌘N", t.fill, t.text, t.text_2, t)
-            .hover({
-                let hover = t.fill_strong;
-                move |s| s.bg(hover)
-            })
-            .child(
-                gpui::svg()
-                    .path(crate::assets::CHEVRON_DOWN)
-                    .size(px(10.))
-                    .flex_none()
-                    .text_color(t.text_2),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    this.press_new_file(event, window, cx)
-                }),
-            );
+        let new_file = start_button(
+            "new-file",
+            "New file",
+            crate::keys::hint("⌘N"),
+            t.fill,
+            t.text,
+            t.text_2,
+            t,
+        )
+        .hover({
+            let hover = t.fill_strong;
+            move |s| s.bg(hover)
+        })
+        .child(
+            gpui::svg()
+                .path(crate::assets::CHEVRON_DOWN)
+                .size(px(10.))
+                .flex_none()
+                .text_color(t.text_2),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                this.press_new_file(event, window, cx)
+            }),
+        );
         let open_file = start_button(
             "open-file",
             "Open file",
-            "⌘O",
+            crate::keys::hint("⌘O"),
             t.accent,
             gpui::white(),
             gpui::white().opacity(0.8),
@@ -569,7 +568,11 @@ impl MarginWindow {
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover))
                     .child("Settings")
-                    .child(div().font_family(t.mono_font.clone()).child("⌘,"))
+                    .child(
+                        div()
+                            .font_family(t.mono_font.clone())
+                            .child(crate::keys::hint("⌘,")),
+                    )
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_settings(Section::Appearance, window, cx)
                     })),

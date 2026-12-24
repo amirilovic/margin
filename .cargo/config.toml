@@ -1,0 +1,7 @@
+# Windows binaries link the C runtime statically, so they need no Visual C++ redistributable
+# (vcruntime140.dll, msvcp140.dll). The cc and cmake crates read this setting and compile C and
+# C++ dependencies with /MT to match. The extensions are separate workspaces below this folder
+# and pick the file up too. scripts/ci/windows-binary-check.sh fails a build that still imports
+# a runtime DLL.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

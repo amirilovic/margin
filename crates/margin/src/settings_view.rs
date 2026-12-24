@@ -1280,7 +1280,8 @@ impl SettingsDialog {
     ) -> Option<AnyElement> {
         let pi_ready =
             AgentHub::global(cx).is_some_and(|hub| hub.installed().any(|a| a.spec.id == "pi"));
-        if pi_ready {
+        // Without the setup service (Windows) there is nothing for the button to start.
+        if pi_ready || crate::pi_setup::PiSetup::global(cx).is_none() {
             return None;
         }
         let badge = badge_for("pi");

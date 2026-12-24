@@ -315,6 +315,12 @@ pub fn render_svg(
     theme: &DiagramTheme,
     measure: Option<SvgRenderer>,
 ) -> Result<String, FigureError> {
+    // The renderer reads the system's fonts the first time it measures text. The render's clock
+    // runs while the module waits on a measurement, so a slow first read (every font file on a
+    // Windows machine) would count against the deadline and the diagram would never draw.
+    if let Some(svg) = measure.as_ref() {
+        warm_fonts(svg);
+    }
     let memo: Mutex<HashMap<MeasureKey, Option<f64>>> = Mutex::default();
     let measure: Measure = Arc::new(move |text, family, size, weight, style| {
         let svg = measure.as_ref()?;
@@ -351,6 +357,17 @@ pub fn render_svg(
     figure.render(source, &theme.json(), measure, DEADLINE)
 }
 
+/// Measures one short line, so the renderer has loaded its fonts when the caller's clock starts.
+fn warm_fonts(svg: &SvgRenderer) {
+    let font = SvgTextFont {
+        family: "sans-serif",
+        size: 12.,
+        weight: "400",
+        style: "normal",
+    };
+    let _ = svg.measure_text_width("Ag", &font);
+}
+
 /// A measured line: text, font family, size in 64ths of a pixel, weight and style.
 type MeasureKey = (String, String, u32, String, String);
 
@@ -365,18 +382,23 @@ pub fn render(figure: &Figure, source: &str, theme: &DiagramTheme, svg: &SvgRend
         }
         Some(true) => {}
     }
+    let started = std::time::Instant::now();
     let markup = match render_svg(figure, source, theme, Some(svg.clone())) {
         // usvg reads no `normal` spacing and warns about it once per text.
         Ok(markup) => markup
             .replace("letter-spacing:normal;", "")
             .replace("word-spacing:normal;", ""),
-        Err(FigureError::TooSlow) => return Outcome::TooSlow,
+        Err(FigureError::TooSlow) => {
+            log::warn!("markdown: a diagram took longer than {DEADLINE:?} to draw");
+            return Outcome::TooSlow;
+        }
         Err(FigureError::Source(message)) => return Outcome::Error(error_line(&message)),
         Err(FigureError::Failed(why)) => {
             log::error!("markdown: the diagram module failed: {why}");
             return Outcome::Error("The diagram renderer is not available.".into());
         }
     };
+    log::info!("markdown: a diagram drawn in {:?}", started.elapsed());
     svg_of(&markup)
 }
 

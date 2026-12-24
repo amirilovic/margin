@@ -16,7 +16,8 @@
         "binary": true,
         "tools": "tools.json",
         "executable": {
-          "macos-arm64": "bin/pdfcraft-margin"
+          "macos-arm64": "bin/pdfcraft-margin",
+          "windows-x64": "bin/pdfcraft-margin.exe"
         }
       }
     ]

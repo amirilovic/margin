@@ -11,10 +11,10 @@ use futures::channel::mpsc::UnboundedReceiver;
 use futures::channel::oneshot;
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, ExternalPaths, FocusHandle,
-    Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement, PathPromptOptions, Pixels, Point, PromptLevel,
-    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
-    TextRun, Window, actions, div, linear_color_stop, linear_gradient, prelude::FluentBuilder, px,
+    Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ParentElement, PathPromptOptions, Pixels, Point, PromptLevel, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, TextRun,
+    Window, actions, div, linear_color_stop, linear_gradient, prelude::FluentBuilder, px,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 
@@ -85,28 +85,33 @@ pub fn bind_keys(cx: &mut App) {
     // The rendered Markdown view's own keys.
     crate::editors::markdown::bind_keys(cx);
     cx.bind_keys([
-        KeyBinding::new("cmd-o", OpenFile, None),
-        KeyBinding::new("cmd-.", crate::chat::StopTurn, Some("ChatPanel")),
-        KeyBinding::new("escape", crate::chat::StopTurn, Some("ChatPanel")),
-        KeyBinding::new("cmd-n", NewFile, None),
-        KeyBinding::new("cmd-s", Save, None),
-        KeyBinding::new("cmd-shift-s", SaveAs, None),
-        KeyBinding::new("cmd-w", CloseTab, None),
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-1", ActivateTab1, None),
-        KeyBinding::new("cmd-2", ActivateTab2, None),
-        KeyBinding::new("cmd-3", ActivateTab3, None),
-        KeyBinding::new("cmd-4", ActivateTab4, None),
-        KeyBinding::new("cmd-5", ActivateTab5, None),
-        KeyBinding::new("cmd-6", ActivateTab6, None),
-        KeyBinding::new("cmd-7", ActivateTab7, None),
-        KeyBinding::new("cmd-8", ActivateTab8, None),
-        KeyBinding::new("cmd-9", ActivateTab9, None),
-        KeyBinding::new("cmd-y", ToggleHistory, None),
-        KeyBinding::new("alt-cmd-u", ToggleMarkdownSource, None),
+        crate::keys::binding(cx, "secondary-o", OpenFile, None),
+        crate::keys::binding(cx, "secondary-.", crate::chat::StopTurn, Some("ChatPanel")),
+        crate::keys::binding(cx, "escape", crate::chat::StopTurn, Some("ChatPanel")),
+        crate::keys::binding(cx, "secondary-n", NewFile, None),
+        crate::keys::binding(cx, "secondary-s", Save, None),
+        crate::keys::binding(cx, "secondary-shift-s", SaveAs, None),
+        crate::keys::binding(cx, "secondary-w", CloseTab, None),
+        crate::keys::binding(cx, "secondary-q", Quit, None),
+        crate::keys::binding(cx, "secondary-1", ActivateTab1, None),
+        crate::keys::binding(cx, "secondary-2", ActivateTab2, None),
+        crate::keys::binding(cx, "secondary-3", ActivateTab3, None),
+        crate::keys::binding(cx, "secondary-4", ActivateTab4, None),
+        crate::keys::binding(cx, "secondary-5", ActivateTab5, None),
+        crate::keys::binding(cx, "secondary-6", ActivateTab6, None),
+        crate::keys::binding(cx, "secondary-7", ActivateTab7, None),
+        crate::keys::binding(cx, "secondary-8", ActivateTab8, None),
+        crate::keys::binding(cx, "secondary-9", ActivateTab9, None),
+        crate::keys::binding(cx, "secondary-y", ToggleHistory, None),
+        crate::keys::binding(cx, "alt-secondary-u", ToggleMarkdownSource, None),
         // Find on the start screen focuses the recent files' filter. Editors bind ⌘F in their
         // own contexts, which come first.
-        KeyBinding::new("cmd-f", gpui_component::input::Search, Some("Margin")),
+        crate::keys::binding(
+            cx,
+            "secondary-f",
+            gpui_component::input::Search,
+            Some("Margin"),
+        ),
     ]);
     cx.bind_keys(crate::extensions::view::key_bindings());
     cx.bind_keys(crate::preview::key_bindings());
@@ -271,6 +276,8 @@ pub struct MarginWindow {
     /// Where the press that last closed the "+" menu from outside it was, so the same press on
     /// the "+" button does not open it again.
     new_file_closed_at: Option<Point<Pixels>>,
+    /// The window frame's system-specific parts: the app menu button on Windows.
+    chrome: crate::chrome::Chrome,
     watcher: FileWatcher,
     support_dir: PathBuf,
     /// Set while restoring, so the half-built session is not written.
@@ -360,6 +367,7 @@ impl MarginWindow {
             new_file_menu: None,
             new_file_focus: cx.focus_handle(),
             new_file_closed_at: None,
+            chrome: crate::chrome::Chrome::new(cx),
             watcher,
             support_dir,
             restoring: true,
@@ -1214,7 +1222,7 @@ impl MarginWindow {
             .path
             .as_ref()
             .and_then(|p| p.parent().map(Path::to_path_buf))
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Documents")))
+            .or_else(|| margin_agent::platform::home_dir().map(|h| h.join("Documents")))
             .unwrap_or_else(|| PathBuf::from("/"));
         let rx = cx.prompt_for_new_path(&directory, Some(&name));
         cx.spawn_in(window, async move |this, cx| {
@@ -2053,6 +2061,7 @@ impl MarginWindow {
         let state = self.menu_state(window, cx);
         if self.menu_state.as_ref() != Some(&state) {
             cx.set_menus(crate::menus::app_menus(&state));
+            self.chrome.sync_menus(&state, cx);
             self.menu_state = Some(state);
         }
     }
@@ -2096,12 +2105,12 @@ impl MarginWindow {
             .bg(t.bg_titlebar)
             .border_b_1()
             .border_color(t.border);
-        // Room for the traffic lights, which also moves the window. AppKit draws them at the
-        // same size at any zoom, so the room is 84 points, not 84 pixels.
+        // Room for the traffic lights (macOS) or the menu button (Windows).
         let zoom = crate::zoom::Zoom::percent(cx) as f32 / 100.0;
-        let lights_width = px(84. / zoom);
-        let lights =
-            self.window_drag_area(div().id("lights").w(lights_width).h_full().flex_none(), cx);
+        let lights_width = self.chrome.leading_width(zoom);
+        let lights = self
+            .window_drag_area(div().id("lights").w(lights_width).h_full().flex_none(), cx)
+            .children(self.chrome.leading());
         if !has_tabs {
             let title = self.window_drag_area(
                 div()
@@ -2131,6 +2140,7 @@ impl MarginWindow {
                         .justify_end()
                         .children(self.render_zoom_indicator(&t, cx)),
                 )
+                .children(self.chrome.trailing(window, &t))
                 .into_any_element();
         }
         let tabs: Vec<AnyElement> = (0..self.tabs.len())
@@ -2205,10 +2215,8 @@ impl MarginWindow {
                     "Show Chat"
                 })
                 .key_binding(
-                    gpui_component::kbd::Kbd::new(
-                        gpui::Keystroke::parse("alt-cmd-b").unwrap_or_default(),
-                    )
-                    .into(),
+                    gpui_component::kbd::Kbd::new(crate::keys::keystroke(cx, "alt-secondary-b"))
+                        .into(),
                 )
                 .build(window, cx)
             })
@@ -2262,6 +2270,7 @@ impl MarginWindow {
                     .child(history_button)
                     .child(chat_button),
             )
+            .children(self.chrome.trailing(window, &t))
             .into_any_element()
     }
 
@@ -2297,9 +2306,10 @@ impl MarginWindow {
                 .tooltip(move |window, cx| {
                     gpui_component::tooltip::Tooltip::new(tip)
                         .key_binding(
-                            gpui_component::kbd::Kbd::new(
-                                gpui::Keystroke::parse("alt-cmd-u").unwrap_or_default(),
-                            )
+                            gpui_component::kbd::Kbd::new(crate::keys::keystroke(
+                                cx,
+                                "alt-secondary-u",
+                            ))
                             .into(),
                         )
                         .build(window, cx)
@@ -2372,7 +2382,8 @@ impl MarginWindow {
         element: gpui::Stateful<Div>,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
-        element
+        self.chrome
+            .drag_area(element)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, _| {
@@ -2899,6 +2910,17 @@ impl Render for MarginWindow {
             .when(zoom != 100, |this| {
                 this.on_action(|_: &menus::ActualSize, _, cx| crate::zoom::Zoom::set(100, cx))
             })
+            .on_action(cx.listener(|this, _: &menus::OpenAppMenu, window, cx| {
+                this.chrome.toggle_menu(window, cx)
+            }))
+            .on_modifiers_changed(cx.listener(
+                |this, event: &gpui::ModifiersChangedEvent, window, cx| {
+                    this.chrome.modifiers_changed(event, window, cx)
+                },
+            ))
+            .capture_key_down(
+                cx.listener(|this, _: &gpui::KeyDownEvent, _, _| this.chrome.other_input()),
+            )
             .on_action(cx.listener(|_, _: &menus::Minimize, window, _| window.minimize_window()))
             .on_action(cx.listener(|_, _: &menus::Zoom, window, _| window.zoom_window()))
             .on_action(
@@ -3034,7 +3056,7 @@ impl DiskStamp {
         Some(Self {
             modified: meta.modified().ok()?,
             len: meta.len(),
-            identity: file_identity::of(&meta),
+            identity: file_identity::identity_of_path(path),
         })
     }
 }
@@ -3297,19 +3319,21 @@ mod tests {
     fn margin_shortcuts_are_never_forwarded_to_an_extension_editor(cx: &mut TestAppContext) {
         init(cx);
         cx.update(|cx| {
+            let os = cx.platform_info().os;
             let owns = |key: &'static str| {
-                crate::extensions::view::margin_owns(&gpui::Keystroke::parse(key).unwrap(), cx)
+                let keystroke = gpui::Keystroke::parse_with_os(key, os).unwrap();
+                crate::extensions::view::margin_owns(&keystroke, cx)
             };
             for key in [
-                "cmd-s",
-                "cmd-shift-s",
-                "cmd-n",
-                "cmd-o",
-                "cmd-w",
-                "cmd-q",
-                "cmd-y",
-                "cmd-1",
-                "cmd-9",
+                "secondary-s",
+                "secondary-shift-s",
+                "secondary-n",
+                "secondary-o",
+                "secondary-w",
+                "secondary-q",
+                "secondary-y",
+                "secondary-1",
+                "secondary-9",
             ] {
                 assert!(owns(key), "{key} is Margin's");
             }
@@ -3319,9 +3343,9 @@ mod tests {
                 "a",
                 "backspace",
                 "left",
-                "cmd-a",
-                "cmd-z",
-                "cmd-c",
+                "secondary-a",
+                "secondary-z",
+                "secondary-c",
                 "shift-1",
                 "q",
             ] {
@@ -3550,7 +3574,7 @@ mod tests {
 
         // b.md is active. Edit it and press ⌘W.
         type_text(&view, "x", cx);
-        cx.simulate_keystrokes("cmd-w");
+        cx.simulate_keystrokes("secondary-w");
         let (message, detail) = cx.pending_prompt().expect("a save prompt");
         assert_eq!(message, "Do you want to save the changes you made to b.md?");
         assert_eq!(detail, "Your changes will be lost if you don't save them.");
@@ -3559,14 +3583,14 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(tab_names(&view, cx), ["a.md", "b.md"]);
 
-        cx.simulate_keystrokes("cmd-w");
+        cx.simulate_keystrokes("secondary-w");
         cx.simulate_prompt_answer("Save");
         cx.run_until_parked();
         assert_eq!(tab_names(&view, cx), ["a.md"]);
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "xb\n");
 
         type_text(&view, "y", cx);
-        cx.simulate_keystrokes("cmd-w");
+        cx.simulate_keystrokes("secondary-w");
         cx.simulate_prompt_answer("Don't save");
         cx.run_until_parked();
         assert!(tab_names(&view, cx).is_empty());
@@ -3579,7 +3603,7 @@ mod tests {
         let f = Fixture::new();
         let a = f.file("a.md", b"a\n");
         let (view, cx, _tx) = open(cx, &f.home, vec![a]);
-        cx.simulate_keystrokes("cmd-w");
+        cx.simulate_keystrokes("secondary-w");
         assert!(!cx.has_pending_prompt());
         assert!(tab_names(&view, cx).is_empty());
     }
@@ -3649,16 +3673,16 @@ mod tests {
 
         // Showing a tab checks that tab.
         std::fs::write(&a, "one, again and longer\n").unwrap();
-        cx.simulate_keystrokes("cmd-1");
+        cx.simulate_keystrokes("secondary-1");
         assert_eq!(text_of(0, &view, cx), "one, again and longer\n");
 
         // A dirty tab gets the banner instead.
         type_text(&view, "mine ", cx);
         std::fs::write(&b, "two, theirs and much longer\n").unwrap();
-        cx.simulate_keystrokes("cmd-2");
+        cx.simulate_keystrokes("secondary-2");
         view.read_with(cx, |this, _| assert!(!this.tabs[1].disk_changed));
         std::fs::write(&a, "x\n").unwrap();
-        cx.simulate_keystrokes("cmd-1");
+        cx.simulate_keystrokes("secondary-1");
         view.read_with(cx, |this, _| assert!(this.tabs[0].disk_changed));
     }
 
@@ -3694,9 +3718,9 @@ mod tests {
             // The active tab follows the move.
             view.read_with(cx, |this, _| assert_eq!(this.active, Some(0)));
 
-            cx.simulate_keystrokes("cmd-2");
+            cx.simulate_keystrokes("secondary-2");
             view.read_with(cx, |this, _| assert_eq!(this.active, Some(1)));
-            cx.simulate_keystrokes("cmd-9");
+            cx.simulate_keystrokes("secondary-9");
             view.read_with(cx, |this, _| assert_eq!(this.active, Some(2)));
         }
         let session = Session::load(&home);
@@ -3852,6 +3876,7 @@ mod tests {
     }
 
     /// The same keys, whatever order the modifiers are written in.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     fn same_keys(a: &str, b: &str) -> bool {
         let norm = |s: &str| {
             let mut parts: Vec<String> = s.split('-').map(str::to_string).collect();
@@ -3896,8 +3921,10 @@ mod tests {
             .read_with(cx, |e, _| e.markdown_view().cloned())
             .unwrap();
         let text = |cx: &mut VisualTestContext| editor.read_with(cx, |e, cx| e.text(cx));
-        cx.run_until_parked();
-        // The guest read the text: the view has its blocks.
+        // The guest read the text: the view has its blocks. It answers on its own thread.
+        wait_until(cx, "the guest's blocks", |cx| {
+            markdown.read_with(cx, |md, _| md.doc().blocks.len()) == 2
+        });
         assert_eq!(markdown.read_with(cx, |md, _| md.doc().blocks.len()), 2);
 
         // Typing goes into the text at once, and undo takes it back.
@@ -3982,7 +4009,10 @@ mod tests {
         view.update_in(cx, |this, window, cx| {
             this.restart_outdated_tabs(window, cx)
         });
-        cx.run_until_parked();
+        wait_until(cx, "the new version's answer", |cx| {
+            version(cx).as_deref() == Some("1.1.0")
+                && markdown.read_with(cx, |md, _| md.caret_offset()) == end + 4
+        });
         assert_eq!(version(cx).as_deref(), Some("1.1.0"));
         assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), typed);
         assert_eq!(markdown.read_with(cx, |md, _| md.caret_offset()), end + 4);
@@ -4088,6 +4118,7 @@ mod tests {
         assert!(items("Help").contains("Margin Help"));
 
         // The shortcuts the menus show are the keymap's.
+        #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
         let keys = |action: &dyn gpui::Action, cx: &mut TestAppContext| -> Vec<String> {
             cx.update(|cx| {
                 cx.key_bindings()
@@ -4103,6 +4134,8 @@ mod tests {
                     .collect()
             })
         };
+        // The key names are macOS's. The Windows menu shows the same keymap with Ctrl.
+        #[cfg(target_os = "macos")]
         for (action, key) in [
             (Box::new(NewFile) as Box<dyn gpui::Action>, "cmd-n"),
             (Box::new(OpenFile), "cmd-o"),
@@ -4165,20 +4198,25 @@ mod tests {
                 .next()
                 .map(|b| b.keystrokes()[0].unparse(gpui::OperatingSystem::Mac))
         });
-        assert_eq!(first.as_deref(), Some("cmd-+"));
+        let expected = if cfg!(target_os = "macos") {
+            "cmd-+"
+        } else {
+            "ctrl-+"
+        };
+        assert_eq!(first.as_deref(), Some(expected));
 
         assert!(
             !available(&ActualSize, cx),
             "Actual Size is disabled at 100%"
         );
         // ⌘= and ⌘+ (⇧⌘=) both step up: 110, then 125, then 150.
-        cx.simulate_keystrokes("cmd-=");
+        cx.simulate_keystrokes("secondary-=");
         assert_eq!(percent(cx), 110);
-        cx.simulate_keystrokes("cmd-shift-=");
+        cx.simulate_keystrokes("secondary-shift-=");
         assert_eq!(percent(cx), 125);
-        cx.simulate_keystrokes("cmd-=");
+        cx.simulate_keystrokes("secondary-=");
         assert_eq!(percent(cx), 150);
-        cx.simulate_keystrokes("cmd--");
+        cx.simulate_keystrokes("secondary--");
         assert_eq!(percent(cx), 125);
         assert!(showing(cx), "the level shows after a change");
         assert!(available(&ActualSize, cx));
@@ -4193,9 +4231,9 @@ mod tests {
         cx.run_until_parked();
         assert!(!showing(cx));
 
-        cx.simulate_keystrokes("cmd--");
+        cx.simulate_keystrokes("secondary--");
         assert_eq!(percent(cx), 110);
-        cx.simulate_keystrokes("cmd-0");
+        cx.simulate_keystrokes("secondary-0");
         assert_eq!(percent(cx), 100);
         assert!(!available(&ActualSize, cx));
         for _ in 0..20 {
@@ -4395,7 +4433,7 @@ mod tests {
         // A pressed key is bound to the same action, so it reaches the editor once, and macOS
         // finds it handled and does not also run the menu item with that key equivalent.
         cx.update(|window, cx| board_view.read(cx).focus_handle(cx).focus(window, cx));
-        cx.simulate_keystrokes("cmd-v cmd-g");
+        cx.simulate_keystrokes("secondary-v secondary-g");
         let downs = board_view.read_with(cx, |b, _| {
             b.forwarded_keys()
                 .iter()
@@ -4413,7 +4451,7 @@ mod tests {
         init(cx);
         let f = Fixture::new();
         let (view, cx, _tx) = open(cx, &f.home, vec![]);
-        cx.simulate_keystrokes("cmd-n");
+        cx.simulate_keystrokes("secondary-n");
         // Markdown is highlighted; down twice reaches the Code file row, → opens it on Rust.
         cx.simulate_keystrokes("down down right");
         view.read_with(cx, |this, _| {
@@ -4434,7 +4472,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(tab_names(&view, cx), ["Untitled.py"]);
         // Escape clears a filter first, then closes the menu.
-        cx.simulate_keystrokes("cmd-n");
+        cx.simulate_keystrokes("secondary-n");
         cx.simulate_input("zz");
         cx.simulate_keystrokes("escape");
         assert!(view.read_with(cx, |this, _| this.new_file_menu_open()));
@@ -4524,7 +4562,7 @@ mod tests {
         // The first save keeps the same page, now with the folder of the new file.
         let target = f.dir.path().join("page.html");
         let chosen = target.clone();
-        cx.simulate_keystrokes("cmd-s");
+        cx.simulate_keystrokes("secondary-s");
         cx.simulate_new_path_selection(move |_| Some(chosen));
         cx.run_until_parked();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), typed);
@@ -4559,7 +4597,7 @@ mod tests {
         init(cx);
         let f = Fixture::new();
         let (view, cx, _tx) = open(cx, &f.home, vec![]);
-        cx.simulate_keystrokes("cmd-n");
+        cx.simulate_keystrokes("secondary-n");
         assert!(view.read_with(cx, |this, _| this.new_file_menu_open()));
         let markdown = cx.update(|_, cx| new_file_types(cx).remove(0));
         assert_eq!(markdown.extension, "md");
@@ -4581,7 +4619,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(&drafts[0]).unwrap().count(), 0);
 
         // With no changes since it opened, it closes without asking and leaves nothing.
-        cx.simulate_keystrokes("cmd-w");
+        cx.simulate_keystrokes("secondary-w");
         assert!(!cx.has_pending_prompt());
         assert!(tab_names(&view, cx).is_empty());
         assert!(draft_dirs(&f.home).is_empty());
@@ -4592,7 +4630,7 @@ mod tests {
         });
         cx.run_until_parked();
         type_text(&view, "# Draft\n", cx);
-        cx.simulate_keystrokes("cmd-s");
+        cx.simulate_keystrokes("secondary-s");
         cx.simulate_new_path_selection(|_| None);
         cx.run_until_parked();
         assert_eq!(tab_names(&view, cx), ["Untitled.md"]);
@@ -4602,7 +4640,7 @@ mod tests {
         // A name without the extension gets it.
         let target = f.dir.path().join("draft.md");
         let typed = f.dir.path().join("draft");
-        cx.simulate_keystrokes("cmd-s");
+        cx.simulate_keystrokes("secondary-s");
         cx.simulate_new_path_selection(move |_| Some(typed));
         cx.run_until_parked();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "# Draft\n");
@@ -4667,7 +4705,7 @@ mod tests {
         // An autosave is asked for, then the person edits and presses ⌘S before it is answered.
         view.update(cx, |this, cx| this.request_draft_autosave(id, cx));
         let typed = f.dir.path().join("plan");
-        cx.simulate_keystrokes("cmd-s");
+        cx.simulate_keystrokes("secondary-s");
         cx.simulate_new_path_selection(move |_| Some(typed));
         cx.run_until_parked();
         let target = f.dir.path().join("plan.board");
@@ -4719,7 +4757,7 @@ mod tests {
         assert!(view.read_with(cx, |this, _| this.recent.is_empty()));
 
         // A clean one closes without asking and leaves nothing behind.
-        cx.simulate_keystrokes("cmd-w");
+        cx.simulate_keystrokes("secondary-w");
         assert!(!cx.has_pending_prompt());
         assert!(!dir.exists());
         assert_eq!(tab_names(&view, cx), ["Untitled.board"]);
@@ -4730,7 +4768,7 @@ mod tests {
         view.update_in(cx, |this, window, cx| {
             this.note_draft_change(id, window, cx)
         });
-        cx.simulate_keystrokes("cmd-w");
+        cx.simulate_keystrokes("secondary-w");
         let (message, _) = cx.pending_prompt().expect("a save prompt");
         assert_eq!(
             message,
@@ -4748,7 +4786,7 @@ mod tests {
         let dir = view.read_with(cx, |this, _| this.tab_draft_dir(0)).unwrap();
         std::fs::write(&draft, b"a board with a title").unwrap();
         let typed = f.dir.path().join("plan");
-        cx.simulate_keystrokes("cmd-s");
+        cx.simulate_keystrokes("secondary-s");
         cx.simulate_new_path_selection(move |_| Some(typed));
         cx.run_until_parked();
         let target = f.dir.path().join("plan.board");
@@ -4872,13 +4910,14 @@ mod tests {
             Some(left.join("Untitled.board"))
         );
         // It has something to lose, so closing it asks.
-        cx.simulate_keystrokes("cmd-w");
+        cx.simulate_keystrokes("secondary-w");
         assert!(cx.has_pending_prompt());
         cx.simulate_prompt_answer("Cancel");
         cx.run_until_parked();
         assert!(left.exists());
     }
 
+    #[cfg(unix)]
     #[gpui::test]
     fn same_file_through_dot_dot_or_symlink_opens_once(cx: &mut TestAppContext) {
         init(cx);
@@ -5019,7 +5058,7 @@ mod tests {
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
         // ⌘F focuses the filter, and typing filters as you type.
-        cx.simulate_keystrokes("cmd-f");
+        cx.simulate_keystrokes("secondary-f");
         cx.simulate_input("PLAN");
         assert_eq!(
             start_names(&view, cx),
@@ -5041,9 +5080,10 @@ mod tests {
             this.set_start_filter(&folder, window, cx)
         });
         assert_eq!(start_names(&view, cx).len(), 12);
-        // No match: the list is empty, and one line says so.
+        // No match: the list is empty, and one line says so. The text is longer than any folder
+        // name (a temporary folder has a random one that a short text can match in order).
         view.update_in(cx, |this, window, cx| {
-            this.set_start_filter("zzz", window, cx)
+            this.set_start_filter("no such file in any folder at all", window, cx)
         });
         assert!(start_names(&view, cx).is_empty());
     }
@@ -5133,6 +5173,7 @@ mod tests {
         assert_eq!(tab_names(&view, cx), ["b.rs"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn atomic_write_replaces_content_and_keeps_permissions() {
         use std::os::unix::fs::PermissionsExt;
@@ -5321,5 +5362,26 @@ mod tests {
             this.preview_at(0).unwrap().read(cx).pixel_size()
         });
         assert_eq!(size, Some((64, 48)));
+    }
+
+    /// Runs the GPUI side until `done` holds. The Markdown guest answers on its own thread, so
+    /// this waits in real time, for up to a minute.
+    fn wait_until(
+        cx: &mut gpui::VisualTestContext,
+        what: &str,
+        mut done: impl FnMut(&mut gpui::VisualTestContext) -> bool,
+    ) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {what}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 }

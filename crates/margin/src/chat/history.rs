@@ -189,7 +189,7 @@ impl ChatPanel {
                     .border_color(t.border)
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("History"))
                     .child(div().text_color(t.text_2).child(self.file_name.clone()))
-                    .child(div().ml_auto().child(kbd("⌘Y", &t))),
+                    .child(div().ml_auto().child(kbd(crate::keys::hint("⌘Y"), &t))),
             )
             .child(
                 div()

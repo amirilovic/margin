@@ -14,6 +14,8 @@
 //! `mcp__margin__replace_text` and the next one with text. What to replace comes from a marker in
 //! the person's message: `[[replace OLD=>NEW]]`.
 
+// Pi's release is a macOS archive and its launcher is a shell script, so this runs on Unix only.
+#![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::{Path, PathBuf};

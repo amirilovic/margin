@@ -141,7 +141,18 @@ pub enum HostMessage {
     Hello {
         api: String,
     },
-    /// Open a document. The file's bytes follow the JSON. The two surfaces travel over the Mach
+    /// Windows only. Two shared surfaces for a document, sent just before the `init` or `resize`
+    /// that names `ids`. Each handle value is an NT handle that Margin duplicated into the
+    /// editor's process. On macOS the surfaces travel over the Mach channel instead.
+    Surfaces {
+        doc: String,
+        ids: [u32; 2],
+        handles: [u64; 2],
+        /// Size of both surfaces in device pixels.
+        width: u32,
+        height: u32,
+    },
+    /// Open a document. The file's bytes follow the JSON. The two surfaces travel over the
     /// surface channel just before this message, tagged with the same ids.
     Init {
         doc: String,
@@ -334,6 +345,7 @@ impl HostMessage {
         match self {
             Self::Hello { .. } => None,
             Self::Init { doc, .. }
+            | Self::Surfaces { doc, .. }
             | Self::Resize { doc, .. }
             | Self::FrameDone { doc, .. }
             | Self::Input { doc, .. }
@@ -537,6 +549,17 @@ mod tests {
             surface: 2,
         })?;
         assert_eq!(done, r#"{"type":"frameDone","doc":"d1","surface":2}"#);
+        let surfaces = serde_json::to_string(&HostMessage::Surfaces {
+            doc: "d1".into(),
+            ids: [1, 2],
+            handles: [4096, 4100],
+            width: 1280,
+            height: 960,
+        })?;
+        assert_eq!(
+            surfaces,
+            r#"{"type":"surfaces","doc":"d1","ids":[1,2],"handles":[4096,4100],"width":1280,"height":960}"#
+        );
         let save = serde_json::to_string(&HostMessage::RequestSave {
             doc: "d1".into(),
             id: None,

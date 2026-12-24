@@ -126,7 +126,13 @@ fn an_update_replaces_the_version_and_the_tab_restarts_once_saved(cx: &mut TestA
         .unwrap();
     let chat = view.read_with(cx, |this, _| this.tabs[0].chat.clone());
     let exe = |cx: &mut VisualTestContext| {
-        ext_view.read_with(cx, |v, _| v.editor().executable.display().to_string())
+        ext_view.read_with(cx, |v, _| {
+            v.editor()
+                .executable
+                .display()
+                .to_string()
+                .replace('\\', "/")
+        })
     };
     assert!(exe(cx).contains("/0.21.0/"), "{}", exe(cx));
 

@@ -308,13 +308,13 @@ mod tests {
     #[test]
     fn open_resolves_against_cwd_and_checks_the_path() {
         let ctx = ParseContext {
-            cwd: Some(PathBuf::from("/work")),
+            cwd: Some(crate::abs("work")),
         };
         let call = parse("open", serde_json::json!({"file": "n.md"}), &ctx);
         assert_eq!(
             call.unwrap().unwrap(),
             Call::Open {
-                path: PathBuf::from("/work/n.md"),
+                path: crate::abs("work/n.md"),
                 focus: false
             }
         );

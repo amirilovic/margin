@@ -9,6 +9,7 @@ pub mod banner;
 #[cfg(feature = "capture")]
 pub mod capture;
 pub mod chat;
+pub mod chrome;
 pub mod component;
 pub mod control;
 pub mod editors;
@@ -16,7 +17,9 @@ pub mod extensions;
 pub mod file_identity;
 pub mod icons;
 pub mod ipc;
+pub mod keys;
 pub mod languages;
+pub mod localtime;
 pub mod menus;
 pub mod panic_log;
 pub mod pi_dialog;

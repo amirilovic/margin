@@ -20,6 +20,12 @@ use crate::editors::TextDocument;
 use crate::theme;
 use crate::workspace::{self, MarginWindow, Save};
 
+/// A program that starts, answers no ACP and exits.
+#[cfg(not(windows))]
+const NOT_AN_AGENT: &str = "/usr/bin/true";
+#[cfg(windows)]
+const NOT_AN_AGENT: &str = r"C:\Windows\System32\hostname.exe";
+
 /// The workspace's `target/debug/<name>`, where cargo puts workspace binaries, or else the
 /// folder of the test binary's ancestors that holds `name`. The test binary may live in a build
 /// directory shared with other checkouts, whose binaries are not this checkout's.
@@ -28,7 +34,7 @@ fn find_bin(name: &str) -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     std::iter::once(own.as_path())
         .chain(exe.ancestors())
-        .map(|dir| dir.join(name))
+        .map(|dir| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
         .find(|candidate| candidate.is_file())
 }
 
@@ -262,6 +268,8 @@ fn edited_entry(chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> Option<
 
 mod ask;
 mod control;
+// Pi setup is Unix only: its tests use shell-script stand-ins for Pi.
+#[cfg(unix)]
 mod pi_setup;
 mod picker;
 mod scroll;
@@ -332,9 +340,9 @@ fn agent_edit_lands_in_the_editor_is_saved_and_undone(cx: &mut TestAppContext) {
     assert!(entries[0].summary.starts_with("Undid"));
 
     // ⌘Y opens the history popover for the active tab.
-    cx.simulate_keystrokes("cmd-y");
+    cx.simulate_keystrokes("secondary-y");
     assert!(chat.read_with(cx, |chat, _| chat.history_open()));
-    cx.simulate_keystrokes("cmd-y");
+    cx.simulate_keystrokes("secondary-y");
     assert!(!chat.read_with(cx, |chat, _| chat.history_open()));
 }
 
@@ -349,18 +357,18 @@ fn two_tabs_keep_their_own_chats_and_a_turn_runs_across_tab_switches(cx: &mut Te
     let chat_b = view.read_with(cx, |this, _| this.chat_at(1)).unwrap();
 
     // A slow turn in a.md, then switch to b.md while it runs.
-    cx.simulate_keystrokes("cmd-1");
+    cx.simulate_keystrokes("secondary-1");
     send(&chat_a, "slow please", cx);
     wait_for(cx, "the session to open", |cx| {
         chat_a.read_with(cx, |chat, _| chat.canceller.is_some())
     });
-    cx.simulate_keystrokes("cmd-2");
+    cx.simulate_keystrokes("secondary-2");
     cx.run_until_parked();
     assert!(chat_a.read_with(cx, |chat, _| chat.is_running()));
     assert!(chat_b.read_with(cx, |chat, _| chat.items().is_empty() && !chat.is_running()));
 
     // Back on a.md, the turn is still running and its rows are there.
-    cx.simulate_keystrokes("cmd-1");
+    cx.simulate_keystrokes("secondary-1");
     assert!(chat_a.read_with(cx, |chat, _| chat.is_running()));
     stop(&chat_a, cx);
     wait_idle(&chat_a, cx);
@@ -933,7 +941,7 @@ fn cmd_z_after_a_turn_undoes_it_and_otherwise_edits(cx: &mut TestAppContext) {
     cx.update(|window, cx| editor.focus_handle(cx).focus(window, cx));
 
     // Right after the turn, ⌘Z goes through the agent core.
-    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes("secondary-z");
     wait_for(cx, "the turn's undo", |cx| editor_text(&view, cx) == NOTES);
     assert_eq!(std::fs::read(&md).unwrap(), NOTES.as_bytes());
 
@@ -946,7 +954,7 @@ fn cmd_z_after_a_turn_undoes_it_and_otherwise_edits(cx: &mut TestAppContext) {
         })
     });
     assert!(editor_text(&view, cx).starts_with("Typed. "));
-    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes("secondary-z");
     cx.run_until_parked();
     assert_eq!(editor_text(&view, cx), NOTES);
     // The file on disk still has the undone turn's result, not the typing.
@@ -1497,7 +1505,7 @@ fn a_pasted_screenshot_goes_as_an_image_and_comes_back_after_a_restart(cx: &mut 
             gpui::ImageFormat::Png,
             tiny_png(),
         )));
-        cx.simulate_keystrokes("cmd-v");
+        cx.simulate_keystrokes("secondary-v");
         let chips = chat.read_with(cx, |chat, _| chat.attachments().to_vec());
         assert_eq!(chips.len(), 1, "{chips:?}");
         assert_eq!(chips[0].name, "Screenshot");
@@ -1867,7 +1875,7 @@ fn add_agent_checks_initialize_before_saving(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         dialog.update(cx, |d, cx| {
             d.open_sheet(None, window, cx);
-            d.fill_sheet("Not an agent", "/usr/bin/true", "", "", window, cx);
+            d.fill_sheet("Not an agent", NOT_AN_AGENT, "", "", window, cx);
             d.check_and_save(cx);
         })
     });
@@ -2085,6 +2093,7 @@ fn a_chat_without_an_agent_points_to_settings_and_starts_once_one_is_added(
     assert!(!agent_text(&chat, cx).is_empty());
 }
 
+#[cfg(unix)]
 #[gpui::test]
 fn a_chat_without_an_agent_switches_to_pi_when_pi_is_connected(cx: &mut TestAppContext) {
     use crate::pi_setup::{KeyChoice, PiSetup, PiState, Secret};
@@ -2248,10 +2257,12 @@ fn an_untitled_tab_has_a_chat_that_follows_it_on_the_first_save(cx: &mut TestApp
     send(&chat, "where are you", cx);
     wait_idle(&chat, cx);
     let folder = canonical(f.dir.path());
+    let folder = folder.display().to_string();
     assert!(
-        agent_text(&chat, cx).contains(&format!("Working in {}.", folder.display())),
-        "{}",
-        agent_text(&chat, cx)
+        agent_text(&chat, cx).contains(&format!("Working in {folder}.")),
+        "{}\n{:?}",
+        agent_text(&chat, cx),
+        chat.read_with(cx, |chat, _| format!("{:?}", chat.items()))
     );
 }
 
@@ -2298,7 +2309,13 @@ fn tree(root: &Path) -> Vec<String> {
         entries.sort_by_key(|e| e.path());
         for entry in entries {
             let path = entry.path();
-            out.push(path.strip_prefix(root).unwrap().display().to_string());
+            out.push(
+                path.strip_prefix(root)
+                    .unwrap()
+                    .display()
+                    .to_string()
+                    .replace('\\', "/"),
+            );
             if path.is_dir() {
                 walk(&path, root, out);
             }

@@ -18,7 +18,7 @@
         "default": true,
         "binary": true,
         "tools": "tools.json",
-        "executable": { "macos-arm64": "bin/figcraft-margin" }
+        "executable": { "macos-arm64": "bin/figcraft-margin", "windows-x64": "bin/figcraft-margin.exe" }
       }
     ]
   }

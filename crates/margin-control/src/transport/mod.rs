@@ -140,15 +140,16 @@ mod tests {
 
     #[test]
     fn a_good_request_is_prepared() {
+        let work = crate::abs("work");
         let prepared = prepare(&line(json!({
             "v": 1, "command": "open", "input": {"file": "n.md"}, "dry_run": true,
-            "cwd": "/work", "client": {"sender": "claude", "inside_agent": false}
+            "cwd": work.to_str().unwrap(), "client": {"sender": "claude", "inside_agent": false}
         })))
         .unwrap();
         assert_eq!(
             prepared.call,
             Call::Open {
-                path: PathBuf::from("/work/n.md"),
+                path: crate::abs("work/n.md"),
                 focus: false
             }
         );

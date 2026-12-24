@@ -156,11 +156,30 @@ impl PiHome {
     }
 }
 
+#[cfg(unix)]
 fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(path)
         .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
         .unwrap_or(false)
+}
+
+/// Windows has no execute bit. Pi is not offered there, so the check is only that the file exists.
+#[cfg(not(unix))]
+fn is_executable(path: &Path) -> bool {
+    path.is_file()
+}
+
+/// Mark `path` executable (mode 0755). Windows has no such bit.
+#[cfg(unix)]
+fn make_executable(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+}
+
+#[cfg(not(unix))]
+fn make_executable(_path: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// `value` as one word of a POSIX shell script.
@@ -232,14 +251,12 @@ fn merged_mcp_config(existing: &str, shim: &ShimCommand) -> anyhow::Result<Strin
 
 /// Write `bytes` to `path` unless it holds them already. `executable` sets mode 0755.
 fn write_if_changed(path: &Path, bytes: &[u8], executable: bool) -> anyhow::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let current = std::fs::read(path).ok();
     if current.as_deref() != Some(bytes) {
         write_atomic(path, bytes).with_context(|| format!("writing {}", path.display()))?;
     }
     if executable {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
-            .with_context(|| format!("making {} executable", path.display()))?;
+        make_executable(path).with_context(|| format!("making {} executable", path.display()))?;
     }
     Ok(())
 }
@@ -284,6 +301,8 @@ mod tests {
         )
     }
 
+    // Pi is not offered on Windows: its launcher is a shell script.
+    #[cfg(unix)]
     #[test]
     fn launcher_sets_the_environment_and_holds_no_secret() {
         let home = PiHome::new(Path::new("/Users/a b/Library/Application Support/Margin"));
@@ -336,7 +355,6 @@ mod tests {
 
     #[test]
     fn runtime_files_are_written_once_and_the_launcher_is_not_among_them() {
-        use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let home = PiHome::new(tmp.path());
         write_runtime_files(&home, &shim()).unwrap();
@@ -347,14 +365,18 @@ mod tests {
                 .unwrap()
                 .contains("pi ACP adapter")
         );
-        assert_eq!(
-            std::fs::metadata(home.wrapper())
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o755
-        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(home.wrapper())
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o755
+            );
+        }
         assert!(home.mcp_config().is_file());
         assert!(home.agent_dir().join("APPEND_SYSTEM.md").is_file());
         assert!(!home.launcher().exists());
@@ -362,6 +384,8 @@ mod tests {
         assert!(is_executable(&home.launcher()));
     }
 
+    // Pi is not offered on Windows: its launcher is a shell script.
+    #[cfg(unix)]
     #[test]
     fn spec_asks_for_one_process_per_chat_with_the_endpoint_in_its_environment() {
         let spec = PiHome::new(Path::new("/s")).spec();

@@ -5,16 +5,20 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
-/// `~/Library/Application Support/Margin`, or `$MARGIN_HOME` when set (used
+/// The system's data folder for Margin (`~/Library/Application Support/Margin` on macOS,
+/// `%APPDATA%\Margin` on Windows), or `$MARGIN_HOME` when set (used
 /// by tests and screenshots to run an isolated instance).
 pub fn support_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("MARGIN_HOME") {
         return PathBuf::from(dir);
     }
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default();
-    home.join("Library/Application Support/Margin")
+    margin_agent::platform::default_data_dir().unwrap_or_default()
+}
+
+/// Where Margin writes its log when it has no console to write it to: `margin.log` in `dir` on
+/// Windows, nothing on macOS (the log goes to stderr).
+pub fn log_path(dir: &Path) -> Option<PathBuf> {
+    cfg!(windows).then(|| dir.join("margin.log"))
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
