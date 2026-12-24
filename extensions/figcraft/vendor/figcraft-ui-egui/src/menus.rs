@@ -85,15 +85,17 @@ pub fn record_recent(app: &mut FigApp, key: &str) {
 /// control-channel fence (`clipboard_set_text`): a synthetic gesture never replaces the user's
 /// clipboard.
 pub(crate) fn copy_link(app: &mut FigApp, id: figcraft_doc::NodeId) {
-    app.clipboard_set_text(&id.link());
-    app.toast(tr("Link copied"));
+    if app.clipboard_set_text(&id.link()) {
+        app.toast(tr("Link copied"));
+    }
 }
 
 /// Put open file `uid`'s link ([`figcraft_engine::Session::file_link`]), which an agent's call
 /// takes as its `document`, on the clipboard and say so (File ▸ Copy file ID, a file tab's menu).
 pub(crate) fn copy_file_id(app: &mut FigApp, uid: u64) {
-    app.clipboard_set_text(&figcraft_engine::Session::file_link(uid));
-    app.toast(tr("File ID copied"));
+    if app.clipboard_set_text(&figcraft_engine::Session::file_link(uid)) {
+        app.toast(tr("File ID copied"));
+    }
 }
 
 /// Run a menu, shortcut or palette action by id: actions that need the UI (dialogs, panels, the
@@ -183,8 +185,9 @@ pub fn invoke(app: &mut FigApp, id: &str) {
             let ids = app.session.selection();
             if let (Some(first), Ok(doc)) = (ids.first(), app.session.doc()) {
                 let code = figcraft_engine::codegen::code_for(doc, *first, lang);
-                app.clipboard_set_text(&code);
-                app.toast(done);
+                if app.clipboard_set_text(&code) {
+                    app.toast(done);
+                }
             }
         }
         "edit.copyAsSvg" => {
@@ -193,8 +196,9 @@ pub fn invoke(app: &mut FigApp, id: &str) {
                 && let Some(svg) = copy_svg(doc, &ids)
             {
                 let name = clipboard_selection_name(doc, &ids).to_owned();
-                app.clipboard_set_svg(&svg, &name);
-                app.toast(tr("Copied as SVG"));
+                if app.clipboard_set_svg(&svg, &name) {
+                    app.toast(tr("Copied as SVG"));
+                }
             }
         }
         "edit.copyAsPng" => {
@@ -205,8 +209,9 @@ pub fn invoke(app: &mut FigApp, id: &str) {
                 // Clipboard images are read as sRGB.
                 figcraft_render::to_srgb(&mut pix, profile);
                 let rgba = figcraft_render::to_rgba8(&pix);
-                app.clipboard_set_png(pix.width(), pix.height(), &rgba);
-                app.toast(tr("Copied as PNG"));
+                if app.clipboard_set_png(pix.width(), pix.height(), &rgba) {
+                    app.toast(tr("Copied as PNG"));
+                }
             }
         }
         "edit.copyAsText" => {
@@ -217,8 +222,9 @@ pub fn invoke(app: &mut FigApp, id: &str) {
                 .iter()
                 .filter_map(|i| doc.and_then(|d| d.node(*i)).and_then(|n| n.kind.text().map(|t| t.characters.clone())))
                 .collect();
-            app.clipboard_set_text(&text.join("\n"));
-            app.toast(tr("Copied as text"));
+            if app.clipboard_set_text(&text.join("\n")) {
+                app.toast(tr("Copied as text"));
+            }
         }
         "edit.copyLink" => {
             // The selected layer's link, else the page's (#2507).

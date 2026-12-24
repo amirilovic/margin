@@ -73,6 +73,15 @@ pub struct FigcraftEditor {
 
 impl FigcraftEditor {
     pub fn new(ctx: &egui::Context, files: margin_editor::MarginFiles) -> Self {
+        Self::with_pasteboard(ctx, files, margin_editor::clipboard::system())
+    }
+
+    /// An editor whose copy and paste go through `pasteboard`.
+    pub fn with_pasteboard(
+        ctx: &egui::Context,
+        files: margin_editor::MarginFiles,
+        pasteboard: Box<dyn margin_editor::clipboard::Pasteboard>,
+    ) -> Self {
         // The UI runtime FigCraft's egui UI is hosted by. Margin owns the window, so there is none.
         figcraft_ui_egui::framework::install_headless(ctx);
         CONTEXTS
@@ -84,7 +93,7 @@ impl FigcraftEditor {
         let mut session = Session::empty();
         // Light or dark follows Margin, which arrives as egui's system theme.
         session.prefs.theme = "system".into();
-        let services = MarginServices::new(want_save.clone(), dark.clone(), files);
+        let services = MarginServices::new(want_save.clone(), dark.clone(), files, pasteboard);
         let mut app = FigApp::new(session, Box::new(services));
         // One file, no FigCraft tabs, panels, Share or built-in agent: Margin has those.
         app.set_embedded(true);
@@ -432,6 +441,11 @@ fn shorten(text: &str, max: usize) -> String {
     let cut: String = line.chars().take(max).collect();
     format!("{}…", cut.trim_end())
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "editor_clipboard_tests.rs"]
+mod clipboard_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]

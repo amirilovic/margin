@@ -15,6 +15,7 @@ use std::sync::Arc;
 use deckcraft_engine::cmd::base64_encode;
 use deckcraft_engine::model::{PhType, Presentation, Shape};
 use deckcraft_ui_egui::{Services, SlideApp};
+use margin_editor::clipboard::{Image, Pasteboard};
 use margin_editor::{DocRect, Editor, FileInfo, MarginFiles, Rect, Selection, ThemeMode};
 use serde_json::{Value, json};
 
@@ -47,10 +48,22 @@ pub struct DeckcraftEditor {
 
 impl DeckcraftEditor {
     pub fn new(ctx: &egui::Context, files: MarginFiles) -> Self {
+        Self::with_pasteboard(ctx, files, margin_editor::clipboard::system())
+    }
+
+    /// An editor whose paste reads `pasteboard`.
+    pub fn with_pasteboard(
+        ctx: &egui::Context,
+        files: MarginFiles,
+        pasteboard: Box<dyn Pasteboard>,
+    ) -> Self {
         let picks = Picks::new(files);
         // The UI runtime DeckCraft's egui UI is hosted by. Margin owns the window, so there is none.
         deckcraft_ui_egui::framework::install_headless(ctx);
-        let mut app = SlideApp::new(deckcraft_engine::Session::default(), services(&picks));
+        let mut app = SlideApp::new(
+            deckcraft_engine::Session::default(),
+            services(&picks, pasteboard),
+        );
         app.set_embedded(true);
         let app = Rc::new(RefCell::new(app));
         let mcp = McpHost::new(app.clone(), ctx.clone());
@@ -146,11 +159,15 @@ impl DeckcraftEditor {
 
 /// DeckCraft's platform services inside Margin. Margin owns the file, so there are no reads or
 /// writes, and a download (an export) has nowhere to go. Pictures, audio and video are picked
-/// with Margin's panels and arrive through the inbox (`files.rs`). One
+/// with Margin's panels and arrive through the inbox (`files.rs`). The clipboard's picture is read
+/// for a paste whose text names a picture file, which is what a Finder copy puts there. One
 /// display, so a slide show plays without Presenter View: DeckCraft would draw it over the slides,
 /// because a tab has no second window to put it in.
-fn services(picks: &Picks) -> Services {
+fn services(picks: &Picks, pasteboard: Box<dyn Pasteboard>) -> Services {
     Services {
+        clipboard_image: Some(Box::new(move || {
+            pasteboard.read_image().and_then(|image| encode_png(&image))
+        })),
         open_async: Some(picks.open_async()),
         inbox: Some(picks.inbox()),
         displays: Some(Box::new(|| Some(1))),
@@ -159,6 +176,18 @@ fn services(picks: &Picks) -> Services {
         })),
         ..Services::default()
     }
+}
+
+/// A picture as PNG bytes, for DeckCraft's clipboard service.
+fn encode_png(image: &Image) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, image.width, image.height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().ok()?;
+    writer.write_image_data(&image.rgba).ok()?;
+    writer.finish().ok()?;
+    Some(bytes)
 }
 
 impl Editor for DeckcraftEditor {
@@ -424,6 +453,11 @@ fn selected_text(shape: &Shape, a: (usize, usize), b: (usize, usize)) -> Option<
     }
     Some(lines.join("\n"))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+#[path = "editor_clipboard_tests.rs"]
+mod clipboard_tests;
 
 #[cfg(test)]
 mod tests {

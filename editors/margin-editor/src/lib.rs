@@ -7,7 +7,7 @@
 //! - offscreen egui on wgpu (Metal), drawn into the IOSurfaces Margin sent, one egui context and
 //!   one renderer per document;
 //! - input and IME into egui, the cursor and caret back to Margin, and plain-text paste and copy
-//!   through the macOS pasteboard;
+//!   through the system pasteboard, and a picture on it as `egui::Event::PasteImage`;
 //! - the file lifecycle: `init`, `ready`, `dirty`, `requestSave`, `save`, `saved`, `saveFailed`,
 //!   `reload` and `encode`;
 //! - the selection, sent once it stayed the same for 250 ms, and MCP messages passed to the
@@ -22,7 +22,7 @@
 //! through its own `Cargo.lock` and `[patch]` section.
 
 mod channel;
-mod clipboard;
+pub mod clipboard;
 mod doc;
 mod files;
 mod gpu;
