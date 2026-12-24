@@ -37,6 +37,7 @@ use crate::watcher::FileWatcher;
 
 mod control;
 mod control_chat;
+mod export;
 mod install;
 mod new_file;
 mod recovery;
@@ -304,6 +305,8 @@ pub struct MarginWindow {
     chat_hidden: bool,
     /// What the menu bar shows now, so it is set again only when that changes.
     menu_state: Option<crate::menus::MenuState>,
+    /// The tabs whose export is running, from the Save panel to the written file.
+    exporting: Vec<TabId>,
     /// Margin › Settings…, while it is open.
     settings_dialog: Option<Entity<SettingsDialog>>,
     /// The Set up Pi dialog, above everything, Settings included.
@@ -383,6 +386,7 @@ impl MarginWindow {
             source_view: session.source_view.clone(),
             chat_hidden: false,
             menu_state: None,
+            exporting: Vec::new(),
             settings_dialog: None,
             pi_dialog: None,
             _pi_dialog_events: None,
@@ -1970,6 +1974,7 @@ impl MarginWindow {
             .and_then(|tab| tab.focus_handle(cx))
             .is_some_and(|handle| handle.contains_focused(window, cx));
         let chat = self.active_chat().filter(|_| editor_focused);
+        let (exports, exporting) = self.export_menu(cx);
         crate::menus::MenuState {
             tabs: self.tabs.iter().map(Tab::name).collect(),
             active: self.active,
@@ -1986,6 +1991,8 @@ impl MarginWindow {
             redo_agent: chat.as_ref().is_some_and(|c| c.read(cx).can_redo_turn(cx)),
             source_label: self.active_source_label(cx),
             source_shown: self.active_view_mode(cx) == Some(ViewMode::Source),
+            exports,
+            exporting,
         }
     }
 
@@ -2698,6 +2705,7 @@ impl Render for MarginWindow {
         let zoom = crate::zoom::Zoom::percent(cx);
         let has_tab = self.active.is_some_and(|ix| ix < self.tabs.len());
         let has_view_mode = self.active_view_mode(cx).is_some();
+        let can_export = self.can_export(cx);
         let can_revert = self
             .active
             .and_then(|ix| self.tabs.get(ix))
@@ -2830,6 +2838,11 @@ impl Render for MarginWindow {
                         this.toggle_source(window, cx)
                     }),
                 )
+            })
+            .when(can_export && !settings_open, |this| {
+                this.on_action(cx.listener(|this, action: &menus::ExportAs, window, cx| {
+                    this.export_active(&action.format, window, cx)
+                }))
             })
             .when(can_revert, |this| {
                 this.on_action(cx.listener(|this, _: &menus::RevertToSaved, window, cx| {
@@ -3138,6 +3151,7 @@ mod tests {
     use crate::editors::{TextDocument, TextKind};
 
     mod control;
+    mod export;
     mod install_card;
     mod recovery;
     mod rename;

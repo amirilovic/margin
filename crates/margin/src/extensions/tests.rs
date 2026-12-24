@@ -22,13 +22,13 @@ use crate::theme;
 
 /// Panels that record what was asked and wait for the test to answer.
 #[derive(Default)]
-struct StubPanels {
-    asked: RefCell<Vec<PanelRequest>>,
+pub(crate) struct StubPanels {
+    pub(crate) asked: RefCell<Vec<PanelRequest>>,
     waiting: RefCell<VecDeque<oneshot::Sender<Option<Vec<PathBuf>>>>>,
 }
 
 impl StubPanels {
-    fn answer(&self, paths: Option<Vec<PathBuf>>) {
+    pub(crate) fn answer(&self, paths: Option<Vec<PathBuf>>) {
         let tx = self.waiting.borrow_mut().pop_front();
         tx.expect("a panel is open").send(paths).unwrap();
     }
