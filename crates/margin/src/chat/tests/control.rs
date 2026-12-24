@@ -650,6 +650,21 @@ fn a_dry_run_changes_no_tab_chat_queue_or_transcript(cx: &mut TestAppContext) {
     // A busy chat: the queue, the rows and the stored transcript stay as they are.
     send(&chat, "slow please", cx);
     wait_session(&chat, cx);
+    // The chat actor saves the record on another thread, so wait for it before the "before" copy.
+    wait_for(cx, "the first message to be saved", |_| {
+        ChatStore::new(&margin_agent::DataDir::new(&f.home))
+            .load(&canonical(&notes))
+            .ok()
+            .flatten()
+            .and_then(|record| {
+                record.current().map(|chat| {
+                    chat.items.iter().any(|item| {
+                        matches!(item, TranscriptItem::User { text, .. } if text == "slow please")
+                    })
+                })
+            })
+            .unwrap_or(false)
+    });
     let before_rows = chat.read_with(cx, |chat, _| chat.items().len());
     let before_record = std::fs::read(
         margin_agent::DataDir::new(&f.home)
