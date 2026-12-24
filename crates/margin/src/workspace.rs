@@ -3202,6 +3202,8 @@ mod tests {
     /// declares and only while it is loaded.
     fn init_with_media(cx: &mut TestAppContext) {
         init(cx);
+        // The media guest answers on a thread of its own.
+        cx.executor().allow_parking();
         cx.update(|cx| crate::extensions::init_fixtures(&["media"], cx));
     }
 
@@ -5407,15 +5409,17 @@ mod tests {
         cx.run_until_parked();
         std::fs::write(&png, png_bytes(64, 48, 255)).unwrap();
         view.update_in(cx, |this, window, cx| this.on_disk_change(&png, window, cx));
-        cx.run_until_parked();
-        let size = view.read_with(cx, |this, cx| {
-            this.preview_at(0).unwrap().read(cx).pixel_size()
-        });
-        assert_eq!(size, Some((64, 48)));
+        let size = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |this, cx| {
+                this.preview_at(0).unwrap().read(cx).pixel_size()
+            })
+        };
+        wait_until(cx, "the reloaded size", |cx| size(cx) == Some((64, 48)));
+        assert_eq!(size(cx), Some((64, 48)));
     }
 
-    /// Runs the GPUI side until `done` holds. The Markdown guest answers on its own thread, so
-    /// this waits in real time, for up to a minute.
+    /// Runs the GPUI side until `done` holds. An extension guest (Markdown, media) answers on
+    /// its own thread, so this waits in real time, for up to a minute.
     fn wait_until(
         cx: &mut gpui::VisualTestContext,
         what: &str,
