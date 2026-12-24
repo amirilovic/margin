@@ -58,6 +58,11 @@ CORE='{"core":true,"editor":false,"extensions":[]}'
 paths_case "S2 crates/margin" "$CORE" crates/margin/src/main.rs
 paths_case "crates/margin-agent" "$CORE" crates/margin-agent/src/lib.rs
 paths_case "crates/margin-agent-cli" "$CORE" crates/margin-agent-cli/src/main.rs
+paths_case "S1 margin-control source" "$CORE" crates/margin-control/src/cli.rs
+paths_case "S1 margin-control manifest" "$CORE" crates/margin-control/Cargo.toml
+paths_case "S2 bundle.sh" "$CORE" scripts/bundle.sh
+paths_case "S4 margin-control markdown is ignored" "$NONE" crates/margin-control/SKILL.md
+paths_case "S6 margin-control plus extension" '{"core":true,"editor":false,"extensions":["gridcraft"]}' crates/margin-control/src/cli.rs extensions/gridcraft/tools.json
 paths_case "spikes" "$CORE" spikes/foo/src/main.rs
 paths_case "vendor" "$CORE" vendor/foo/src/lib.rs
 paths_case "root Cargo.toml" "$CORE" Cargo.toml
@@ -76,7 +81,7 @@ paths_case "package-extensions.sh" "{\"core\":false,\"editor\":false,\"extension
 paths_case ".github" "$EVERYTHING" .github/workflows/ci.yml
 paths_case "scripts/ci" "$EVERYTHING" scripts/ci/core.sh
 paths_case "sweep-build.sh" "$EVERYTHING" scripts/sweep-build.sh
-paths_case "other script" "$EVERYTHING" scripts/bundle.sh
+paths_case "other script" "$EVERYTHING" scripts/icon.sh
 paths_case ".gitignore" "$EVERYTHING" .gitignore
 paths_case "new top-level folder" "$EVERYTHING" newdir/file.rs
 paths_case "new crate" "$EVERYTHING" crates/other/src/lib.rs
