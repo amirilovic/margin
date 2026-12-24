@@ -94,9 +94,10 @@ pub struct WebViewConfig {
 /// A web view in one GPUI window.
 pub struct WebView {
     inner: system::Inner,
-    /// Loads Margin started that the view has not asked about yet. Only those may replace the
-    /// document; the page's own navigations (a script, a form, a meta refresh) may not.
-    expected: Arc<std::sync::atomic::AtomicUsize>,
+    /// The URL of the load Margin started and the view has not asked about yet. Only a main
+    /// frame navigation to exactly that URL may replace the document, once. Every other one
+    /// (a script, a form, a meta refresh, a click, even a click to the same address later) may not.
+    pending: Pending,
 }
 
 impl WebView {
@@ -108,25 +109,25 @@ impl WebView {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<Self> {
-        let expected: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
+        let pending: Pending = Arc::default();
         let decide = {
-            let expected = expected.clone();
+            let pending = pending.clone();
             move |navigation: &Navigation| -> bool {
-                use std::sync::atomic::Ordering;
-                let ours = navigation.target == Target::Main
-                    && !navigation.clicked
-                    && expected
-                        .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-                        .is_ok();
+                let ours = takes_pending(&pending, navigation);
                 let allow = ours || decide(navigation);
                 if !allow && navigation.target != Target::Frame {
-                    log::info!("the page's navigation to {} was refused", navigation.url);
+                    log::info!(
+                        "the page's navigation to {} was refused (clicked: {}, pending: {:?})",
+                        navigation.url,
+                        navigation.clicked,
+                        pending.lock().ok().and_then(|p| p.clone())
+                    );
                 }
                 allow
             }
         };
         let inner = system::Inner::new(config, Box::new(decide), events, window, cx)?;
-        Ok(Self { inner, expected })
+        Ok(Self { inner, pending })
     }
 
     /// The element that shows the page. Paint it where the page goes.
@@ -146,8 +147,9 @@ impl WebView {
 
     /// Loads `url`, one of the schemes this view serves.
     pub fn load_url(&self, url: &str) {
-        self.expected
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(mut pending) = self.pending.lock() {
+            *pending = Some(url.to_string());
+        }
         self.inner.load_url(url);
     }
 
@@ -236,6 +238,56 @@ fn decide(navigation: &Navigation) -> bool {
     }
 }
 
+/// The load Margin started and the view has not reported yet.
+type Pending = Arc<std::sync::Mutex<Option<String>>>;
+
+/// Whether `navigation` is the load Margin itself started: a main frame navigation to exactly the
+/// pending URL. The pending load is used up by it. Whether the web view calls the navigation a
+/// click does not matter, because nothing but that one URL passes.
+fn takes_pending(pending: &Pending, navigation: &Navigation) -> bool {
+    if navigation.target != Target::Main {
+        return false;
+    }
+    let Ok(mut pending) = pending.lock() else {
+        return false;
+    };
+    if pending
+        .as_deref()
+        .is_some_and(|url| same_url(url, &navigation.url))
+    {
+        *pending = None;
+        return true;
+    }
+    false
+}
+
+/// Whether two URLs name the same address: the scheme and host compare without case, an empty
+/// path is `/`, and the rest must match exactly.
+fn same_url(a: &str, b: &str) -> bool {
+    fn parts(url: &str) -> Option<(String, String)> {
+        let (scheme, rest) = url.split_once("://")?;
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (host, tail) = rest.split_at(end);
+        let tail = if tail.is_empty() || tail.starts_with(['?', '#']) {
+            format!("/{tail}")
+        } else {
+            tail.to_string()
+        };
+        Some((
+            format!(
+                "{}://{}",
+                scheme.to_ascii_lowercase(),
+                host.to_ascii_lowercase()
+            ),
+            tail,
+        ))
+    }
+    match (parts(a), parts(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => a == b,
+    }
+}
+
 /// Whether `url` is one the user's frame may load: a `margin-user` URL, or the blank page a
 /// frame starts with.
 fn is_user_url(url: &str) -> bool {
@@ -261,6 +313,59 @@ mod tests {
             path_from_url("file:///a/b.html#top").as_deref(),
             Some(Path::new("/a/b.html"))
         );
+    }
+
+    #[test]
+    fn only_the_load_margin_started_replaces_the_document() {
+        let nav = |url: &str, clicked| Navigation {
+            url: url.into(),
+            target: Target::Main,
+            clicked,
+        };
+        let own = "margin-ext://html/1/index.html";
+        let pending = |url: Option<&str>| -> Pending {
+            Arc::new(std::sync::Mutex::new(url.map(str::to_string)))
+        };
+        // The host's own load passes, whatever the web view calls it, and only once.
+        for clicked in [false, true] {
+            let p = pending(Some(own));
+            assert!(takes_pending(&p, &nav(own, clicked)));
+            assert!(!takes_pending(&p, &nav(own, clicked)));
+        }
+        // A click to another address is refused and leaves the pending load in place.
+        let p = pending(Some(own));
+        assert!(!takes_pending(
+            &p,
+            &nav("margin-ext://other/1/index.html", true)
+        ));
+        assert!(!takes_pending(&p, &nav("https://example.com/", true)));
+        assert!(!takes_pending(&p, &nav("file:///etc/passwd", false)));
+        assert!(takes_pending(&p, &nav(own, false)));
+        // With nothing pending, a click to the same address is refused.
+        let p = pending(None);
+        assert!(!takes_pending(&p, &nav(own, true)));
+        assert!(!takes_pending(&p, &nav(own, false)));
+        // A frame or a new window never takes the pending load.
+        let p = pending(Some(own));
+        let frame = Navigation {
+            target: Target::Frame,
+            ..nav(own, false)
+        };
+        assert!(!takes_pending(&p, &frame));
+        let window = Navigation {
+            target: Target::NewWindow,
+            ..nav(own, true)
+        };
+        assert!(!takes_pending(&p, &window));
+        // The web view may write the same address with another case or an empty path.
+        let p = pending(Some("http://margin-ext.html/1/index.html"));
+        assert!(takes_pending(
+            &p,
+            &nav("HTTP://Margin-Ext.html/1/index.html", false)
+        ));
+        assert!(same_url("margin-ext://html", "margin-ext://html/"));
+        assert!(!same_url("margin-ext://html/a", "margin-ext://html/A"));
+        assert!(!same_url("margin-ext://html/a", "margin-ext://html/a?x=1"));
     }
 
     #[test]

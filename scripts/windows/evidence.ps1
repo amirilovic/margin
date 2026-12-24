@@ -11,6 +11,8 @@ param(
     [Parameter(Mandatory)][string]$Out
 )
 $ErrorActionPreference = 'Stop'
+# A failure in one scenario is written down and the run goes on with the next.
+trap { Add-Content (Join-Path $Out 'fatal.txt') ("$_ (line $($_.InvocationInfo.ScriptLineNumber))"); continue }
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 
 $App = Join-Path $Root 'Margin\margin.exe'
@@ -88,7 +90,7 @@ function Run-Capture($name, $steps, [int]$timeout = 240, $extraEnv = @{}) {
     $psi.EnvironmentVariables['MARGIN_CAPTURE'] = ($steps -join ';')
     foreach ($k in $extraEnv.Keys) { $psi.EnvironmentVariables[$k] = $extraEnv[$k] }
     $p = Track ([System.Diagnostics.Process]::Start($psi))
-    if (-not $p.WaitForExit($timeout * 1000)) { $p.Kill(); return $false }
+    if (-not $p.WaitForExit($timeout * 1000)) { & taskkill.exe /PID $p.Id /T /F *> $null; return $false }
     Copy-Item $Log (Join-Path $Out "$name.log") -ErrorAction SilentlyContinue
     return $true
 }
@@ -131,7 +133,7 @@ if ($null -ne $window -and -not $p.HasExited) {
     $b = Join-Path $Work 'b.md'
     [System.IO.File]::WriteAllText($b, "# Second start`r`nOpened by a second margin.exe.`r`n")
     $second = Track (Start-Process $App -ArgumentList "`"$b`"" -PassThru)
-    if (-not $second.WaitForExit(30000)) { $second.Kill(); Fail 'S6' 'the second process did not exit in 30 s' }
+    if (-not $second.WaitForExit(30000)) { & taskkill.exe /PID $second.Id /T /F *> $null; Fail 'S6' 'the second process did not exit in 30 s' }
     else {
         Start-Sleep -Seconds 3
         Desktop-Shot (Join-Path $Out 's6-desktop.png')
