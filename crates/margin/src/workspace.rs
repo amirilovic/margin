@@ -36,6 +36,7 @@ use crate::theme::{self, CHAT_MAX, CHAT_MIN, CHAT_WIDTH, TITLEBAR_HEIGHT, Tokens
 use crate::watcher::FileWatcher;
 
 mod control;
+mod control_chat;
 mod install;
 mod new_file;
 mod recovery;
@@ -835,16 +836,19 @@ impl MarginWindow {
         let mut known_bytes = None;
         let (editor, subscription) = match spec.kind {
             EditorKind::Text(kind) => {
+                // A new untitled HTML tab starts in Source. The page never sends a `mode`
+                // message, so without this it would open Rendered on an empty file.
                 let source = path
                     .as_ref()
-                    .is_some_and(|p| self.markdown_source.iter().any(|s| s == p));
+                    .is_some_and(|p| self.markdown_source.iter().any(|s| s == p))
+                    || (path.is_none() && kind == TextKind::Html);
                 let dir = path
                     .as_ref()
                     .and_then(|p| p.parent())
                     .map(Path::to_path_buf);
-                let web = path
-                    .as_ref()
-                    .filter(|_| kind == TextKind::Html)
+                // A new untitled HTML tab is an `.html` file in waiting.
+                let web = (kind == TextKind::Html)
+                    .then(|| path.as_deref().unwrap_or(Path::new("untitled.html")))
                     .and_then(|p| ExtensionHost::web_editor_for(p, cx));
                 // A new untitled Markdown tab has no path yet; it is a `.md` file in waiting.
                 let blocks = (kind == TextKind::Markdown)
@@ -3443,25 +3447,7 @@ mod tests {
     ) {
         init(cx);
         let f = Fixture::new();
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/extensions/html");
-        let app = f.dir.path().join("app-extensions");
-        let target = app.join("html/1.0.0");
-        std::fs::create_dir_all(&target).unwrap();
-        for entry in std::fs::read_dir(&source).unwrap() {
-            let entry = entry.unwrap();
-            if entry.path().is_file() {
-                std::fs::copy(entry.path(), target.join(entry.file_name())).unwrap();
-            }
-        }
-        let installs = f.home.join("extensions");
-        cx.update(|cx| {
-            ExtensionHost::init_installed_with_bundled_for_tests(
-                crate::extensions::catalog::Catalog::default(),
-                installs,
-                Some(app),
-                cx,
-            )
-        });
+        load_html_extension(&f, cx);
         let page = "\u{feff}<!doctype html>\r\n<html>\r\n<body>\r\n  <h1>Coffee</h1>\r\n  <p class=\"lede\">Pause or cancel\r\n    whenever you like.</p>\r\n  <p>Gone</p>\r\n</body>\r\n</html>\r\n";
         let html = f.file("index.html", page.as_bytes());
         let (view, cx, _tx) = open(cx, &f.home, vec![html]);
@@ -4508,6 +4494,102 @@ mod tests {
                 .map(|ix| this.tab_untitled(ix))
                 .collect()
         })
+    }
+
+    /// Installs the bundled HTML fixture as the app's HTML extension.
+    fn load_html_extension(f: &Fixture, cx: &mut TestAppContext) {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/extensions/html");
+        let app = f.dir.path().join("app-extensions");
+        let target = app.join("html/1.0.0");
+        std::fs::create_dir_all(&target).unwrap();
+        for entry in std::fs::read_dir(&source).unwrap() {
+            let entry = entry.unwrap();
+            if entry.path().is_file() {
+                std::fs::copy(entry.path(), target.join(entry.file_name())).unwrap();
+            }
+        }
+        let installs = f.home.join("extensions");
+        cx.update(|cx| {
+            ExtensionHost::init_installed_with_bundled_for_tests(
+                crate::extensions::catalog::Catalog::default(),
+                installs,
+                Some(app),
+                cx,
+            )
+        });
+    }
+
+    #[gpui::test]
+    fn a_new_html_file_gets_the_web_editor_starts_in_source_and_keeps_both_on_the_first_save(
+        cx: &mut TestAppContext,
+    ) {
+        init(cx);
+        let f = Fixture::new();
+        load_html_extension(&f, cx);
+        let (view, cx, _tx) = open(cx, &f.home, vec![]);
+        let web_page = cx
+            .update(|_, cx| new_file_types(cx))
+            .into_iter()
+            .find(|t| t.extension == "html")
+            .expect("the New file menu offers a web page");
+        view.update_in(cx, |this, window, cx| {
+            this.choose_new_file_type(web_page, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(untitled(&view, cx), [true]);
+        let editor = view
+            .read_with(cx, |this, _| this.active_text_editor())
+            .unwrap();
+        editor.read_with(cx, |e, _| {
+            assert_eq!(e.kind(), TextKind::Html);
+            assert!(e.html().is_some());
+        });
+        let page_view = editor.read_with(cx, |e, _| e.html().cloned()).unwrap();
+        page_view.read_with(cx, |h, _| assert_eq!(h.path(), None));
+
+        // An edit from the page changes the source.
+        let v = page_view.read_with(cx, |h, _| h.version());
+        page_view.update_in(cx, |h, window, cx| {
+            h.receive(
+                &format!(r#"{{"t":"replace","base":{v},"range":[0,0],"text":"<p>hi</p>"}}"#),
+                window,
+                cx,
+            )
+        });
+        let typed = editor.read_with(cx, |e, cx| e.text(cx));
+        assert!(typed.starts_with("<p>hi</p><!doctype html>"));
+
+        // The first save keeps the same page, now with the folder of the new file.
+        let target = f.dir.path().join("page.html");
+        let chosen = target.clone();
+        cx.simulate_keystrokes("cmd-s");
+        cx.simulate_new_path_selection(move |_| Some(chosen));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), typed);
+        let editor = view
+            .read_with(cx, |this, _| this.active_text_editor())
+            .unwrap();
+        let after = editor.read_with(cx, |e, _| e.html().cloned()).unwrap();
+        assert_eq!(after.entity_id(), page_view.entity_id());
+        after.read_with(cx, |h, _| assert_eq!(h.path(), Some(target.as_path())));
+        // The Source mode moving to `markdown_source` needs a native web view, which the test
+        // platform does not have (`markdown_mode()` is `None`), so the real app covers it.
+    }
+
+    #[gpui::test]
+    fn an_html_draft_left_from_a_crash_comes_back_with_the_web_editor(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        load_html_extension(&f, cx);
+        let left = f.home.join("drafts").join("leftover");
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::write(left.join("Untitled.html"), b"<p>typed</p>").unwrap();
+        let (view, cx, _tx) = open(cx, &f.home, vec![]);
+        assert_eq!(untitled(&view, cx), [true]);
+        let editor = view
+            .read_with(cx, |this, _| this.active_text_editor())
+            .unwrap();
+        editor.read_with(cx, |e, _| assert!(e.html().is_some()));
     }
 
     #[gpui::test]

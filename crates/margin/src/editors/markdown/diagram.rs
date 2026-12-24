@@ -382,6 +382,7 @@ pub fn render(figure: &Figure, source: &str, theme: &DiagramTheme, svg: &SvgRend
         }
         Some(true) => {}
     }
+    let started = std::time::Instant::now();
     let markup = match render_svg(figure, source, theme, Some(svg.clone())) {
         // usvg reads no `normal` spacing and warns about it once per text.
         Ok(markup) => markup
@@ -397,6 +398,7 @@ pub fn render(figure: &Figure, source: &str, theme: &DiagramTheme, svg: &SvgRend
             return Outcome::Error("The diagram renderer is not available.".into());
         }
     };
+    log::info!("markdown: a diagram drawn in {:?}", started.elapsed());
     svg_of(&markup)
 }
 

@@ -87,6 +87,9 @@ function Pixel-Hash($path) {
 # Runs the capture build with these steps and waits for it to end (the steps end with quit).
 function Run-Capture($name, $steps, [int]$timeout = 240, $extraEnv = @{}) {
     Stop-Margin
+    # A scenario starts from an empty data folder, so the tabs of the one before do not come back.
+    # S5 keeps the extensions it installed, and S7 needs the session it just left.
+    if ($name -match '^s(2|3|4|10)$') { Remove-Item -Recurse -Force $env:MARGIN_HOME -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force $env:MARGIN_HOME | Out-Null }
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $Capture
     $psi.UseShellExecute = $false
@@ -170,8 +173,13 @@ $g.Dispose(); $bmp.Dispose()
 $before = @{}
 foreach ($k in $files.Keys) { $before[$k] = (Get-FileHash $files[$k]).Hash }
 $steps = @()
+# The edit stays inside a line: Enter in a CRLF file is a separate question, and a typed newline
+# is a bare LF. The HTML file's rendered page takes its time to start the first time, and its text
+# is edited in the source view.
 foreach ($k in 'md', 'rs', 'html') {
-    $steps += "open:$($files[$k].Replace('\','/'))", 'wait:2500', "type:EDIT$k\n", 'action:save', 'wait:800', "shot:$(Shot "s2-$k")"
+    $steps += "open:$($files[$k].Replace('\','/'))"
+    if ($k -eq 'html') { $steps += 'wait:15000', "shot:$(Shot 's2-html-rendered')", 'action:source', 'wait:2000' } else { $steps += 'wait:4000' }
+    $steps += "type:EDIT$k ", 'action:save', 'wait:800', "shot:$(Shot "s2-$k")"
 }
 $steps += "open:$($png.Replace('\','/'))", 'wait:2500', "shot:$(Shot 's2-png')", 'quit'
 if (-not (Run-Capture 's2' $steps)) { Fail 'S2' 'the capture run did not finish in 240 s' }
@@ -191,9 +199,10 @@ if (Want 'S3') {
 # --- S3: a Mermaid diagram ---
 $mm = Join-Path $Work 'diagram.md'
 [System.IO.File]::WriteAllText($mm, "# Flow`r`n`r`n``````mermaid`r`nflowchart LR`r`n  A[Start] --> B{Choice}`r`n  B --> C[One]`r`n  B --> D[Two]`r`n``````r`n")
-$steps = "open:$($mm.Replace('\','/'))", 'wait:20000', "shot:$(Shot 's3-mermaid')", 'quit'
+$steps = "open:$($mm.Replace('\','/'))", 'wait:40000', "shot:$(Shot 's3-mermaid')", 'quit'
 if (-not (Run-Capture 's3' $steps)) { Fail 'S3' 'the capture run did not finish' }
 elseif (Select-String -Path (Join-Path $Out 's3.log') -Pattern 'a diagram took longer than|diagram module failed' -Quiet) { Fail 'S3' 'the diagram did not draw in time (see s3.log)' }
+elseif (-not (Select-String -Path (Join-Path $Out 's3.log') -Pattern 'markdown: a diagram drawn in' -Quiet)) { Fail 'S3' 'no diagram was drawn (see s3.log)' }
 elseif ((Colours (Shot 's3-mermaid').Replace('/', '\')) -lt 6) { Fail 'S3' 'the shot looks blank' }
 else { Pass 'S3' 'rendered view shot taken; the diagram needs a look in s3-mermaid.png' }
 }

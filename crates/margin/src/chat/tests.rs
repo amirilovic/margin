@@ -267,6 +267,7 @@ fn edited_entry(chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> Option<
 }
 
 mod ask;
+mod control;
 // Pi setup is Unix only: its tests use shell-script stand-ins for Pi.
 #[cfg(unix)]
 mod pi_setup;
@@ -597,6 +598,7 @@ fn save_long_chats(f: &Fixture, md: &Path, current: &str) {
                 text: format!("{agent} question {n}"),
                 context: None,
                 attachments: Vec::new(),
+                sender: None,
             });
             chat.items.push(TranscriptItem::Agent {
                 text: format!("{agent} answer {n}\n\nwith a second paragraph"),

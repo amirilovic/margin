@@ -88,8 +88,9 @@ impl ChatPanel {
                 context,
                 quote,
                 attachments,
+                sender,
             } => {
-                let row = div().flex().justify_end().child(
+                let bubble = div().flex().justify_end().child(
                     div()
                         .max_w(relative(0.9))
                         .px(px(11.))
@@ -129,6 +130,23 @@ impl ChatPanel {
                             )
                         }),
                 );
+                // A message from outside the window says who sent it, above the bubble.
+                let row = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .when_some(sender.as_deref(), |this, sender| {
+                        this.child(
+                            div()
+                                .id(("sender", ix))
+                                .flex()
+                                .justify_end()
+                                .text_size(px(11.))
+                                .text_color(t.text_2)
+                                .child(format!("From {sender}")),
+                        )
+                    })
+                    .child(bubble);
                 self.message_row(ix, text, row, cx)
             }
             ChatItem::Agent { text } => {
@@ -250,7 +268,7 @@ impl ChatPanel {
                 .text_color(t.danger)
                 .child(text.clone())
                 .into_any_element(),
-            ChatItem::Permission { title, state } => {
+            ChatItem::Permission { title, state, .. } => {
                 let name = self.agent_display_name(cx);
                 let answer: AnyElement = match state {
                     PermissionState::Pending(_) => div()

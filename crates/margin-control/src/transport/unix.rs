@@ -82,10 +82,10 @@ pub fn uid_allowed(peer_uid: u32, own_uid: u32) -> bool {
 
 /// Starts the server on its own thread. `handler` runs on a thread per connection, never on the
 /// caller's thread; it gets the validated request, the peer and a function that writes an event
-/// line, and returns the final reply.
+/// line and returns whether the client is still connected, and returns the final reply.
 pub fn serve<F>(dir: &Path, handler: F) -> Result<(), ControlError>
 where
-    F: Fn(Prepared, Peer, &mut dyn FnMut(Value)) -> Reply + Send + Sync + 'static,
+    F: Fn(Prepared, Peer, &mut dyn FnMut(Value) -> bool) -> Reply + Send + Sync + 'static,
 {
     // SAFETY: geteuid has no preconditions.
     let own_uid = unsafe { libc::geteuid() };
@@ -95,7 +95,7 @@ where
 /// [`serve`] with the uid it compares peers against given, for tests.
 pub fn serve_as<F>(dir: &Path, own_uid: u32, handler: F) -> Result<(), ControlError>
 where
-    F: Fn(Prepared, Peer, &mut dyn FnMut(Value)) -> Reply + Send + Sync + 'static,
+    F: Fn(Prepared, Peer, &mut dyn FnMut(Value) -> bool) -> Reply + Send + Sync + 'static,
 {
     let io = |err: std::io::Error| ControlError::internal(format!("control socket: {err}"));
     std::fs::create_dir_all(dir).map_err(io)?;
@@ -151,7 +151,7 @@ fn log_warn(message: &str) {
 
 fn serve_connection<F>(stream: UnixStream, own_uid: u32, handler: &F)
 where
-    F: Fn(Prepared, Peer, &mut dyn FnMut(Value)) -> Reply,
+    F: Fn(Prepared, Peer, &mut dyn FnMut(Value) -> bool) -> Reply,
 {
     let peer = peer_of(&stream);
     // Another user's connection is dropped without an answer.
@@ -184,7 +184,10 @@ where
                 };
                 let mut emit = |event: Value| {
                     let line = format!("{}\n", serde_json::json!({ "event": event }));
-                    let _ = event_out.write_all(line.as_bytes());
+                    event_out
+                        .write_all(line.as_bytes())
+                        .and_then(|()| event_out.flush())
+                        .is_ok()
                 };
                 let reply = handler(prepared, peer, &mut emit);
                 finish(reply, fields.as_deref())
@@ -268,7 +271,7 @@ mod tests {
             .unwrap()
     }
 
-    fn echo(prepared: Prepared, _: Peer, emit: &mut dyn FnMut(Value)) -> Reply {
+    fn echo(prepared: Prepared, _: Peer, emit: &mut dyn FnMut(Value) -> bool) -> Reply {
         emit(json!({"seen": true}));
         match prepared.call {
             Call::List => Reply::Ok(json!({"tabs": []})),
