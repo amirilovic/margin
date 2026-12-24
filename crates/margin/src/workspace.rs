@@ -13,8 +13,8 @@ use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, ExternalPaths, FocusHandle,
     Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     MouseMoveEvent, ParentElement, PathPromptOptions, Pixels, Point, PromptLevel, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window,
-    actions, div, linear_color_stop, linear_gradient, prelude::FluentBuilder, px,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, TextRun,
+    Window, actions, div, linear_color_stop, linear_gradient, prelude::FluentBuilder, px,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 
@@ -35,6 +35,7 @@ use crate::settings_view::{Section, SettingsDialog, SettingsDialogEvent};
 use crate::theme::{self, CHAT_MAX, CHAT_MIN, CHAT_WIDTH, TITLEBAR_HEIGHT, Tokens};
 use crate::watcher::FileWatcher;
 
+mod control;
 mod install;
 mod new_file;
 mod recovery;
@@ -310,6 +311,31 @@ pub struct MarginWindow {
     _settings_dialog_events: Option<Subscription>,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The least width an inactive tab shrinks to when the row is full.
+const TAB_MIN_WIDTH: Pixels = px(120.);
+/// The widest a tab's name gets before it is cut in the middle.
+const TAB_NAME_MAX_WIDTH: Pixels = px(200.);
+
+/// The width of a tab's name at weight 500 and 12.5 px, up to 200 px.
+fn tab_name_width(name: &SharedString, t: &Tokens, window: &Window) -> Pixels {
+    let mut font = window.text_style().font();
+    font.family = t.ui_font.clone();
+    font.weight = FontWeight::MEDIUM;
+    let run = TextRun {
+        len: name.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(name.clone(), px(12.5), &[run], None);
+    // One extra pixel, so rounding in the layout never cuts a name that fits.
+    (line.width.ceil() + px(1.)).min(TAB_NAME_MAX_WIDTH)
 }
 
 impl MarginWindow {
@@ -789,6 +815,21 @@ impl MarginWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.push_tab_with(path, untitled_name, spec, text, true, window, cx);
+    }
+
+    /// Adds a tab. With `activate` false the tab in front stays in front (`control.rs`).
+    #[allow(clippy::too_many_arguments)]
+    fn push_tab_with(
+        &mut self,
+        path: Option<PathBuf>,
+        untitled_name: String,
+        spec: EditorSpec,
+        text: String,
+        activate: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let id = TabId(self.next_id);
         self.next_id += 1;
         let mut known_bytes = None;
@@ -952,7 +993,11 @@ impl MarginWindow {
         self.tabs.push(tab);
         let ix = self.tabs.len() - 1;
         self.tabs[ix].set_known(known_bytes);
-        self.activate(ix, window, cx);
+        if activate {
+            self.activate(ix, window, cx);
+        } else {
+            self.settle_background_tab(ix, cx);
+        }
     }
 
     fn prompt_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2095,7 +2140,7 @@ impl MarginWindow {
                 .into_any_element();
         }
         let tabs: Vec<AnyElement> = (0..self.tabs.len())
-            .map(|ix| self.render_tab(ix, &t, cx).into_any_element())
+            .map(|ix| self.render_tab(ix, &t, window, cx).into_any_element())
             .collect();
         // The "+" sits right after the last tab and stays in view when the tabs scroll.
         let new_file = self.render_new_file_button(&t, window, cx);
@@ -2357,7 +2402,13 @@ impl MarginWindow {
             }))
     }
 
-    fn render_tab(&mut self, ix: usize, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_tab(
+        &mut self,
+        ix: usize,
+        t: &Tokens,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let tab = &self.tabs[ix];
         let id = tab.id;
         let is_active = self.active == Some(ix);
@@ -2368,6 +2419,9 @@ impl MarginWindow {
             .clone()
             .unwrap_or_else(|| PathBuf::from(&tab.untitled_name));
         let b = icons::badge_for(&badge_path);
+        let name_w = tab_name_width(&name, t, window);
+        // Badge, name, close slot, the two gaps and the padding on both sides.
+        let full_w = name_w + px(8. + 14. + 7. + 7. + 16. + 6.);
         let dragged = DraggedTab {
             id,
             name: name.clone(),
@@ -2433,21 +2487,21 @@ impl MarginWindow {
             .pr(px(6.))
             .text_size(px(12.5))
             .text_color(if is_active { t.text } else { t.text_2 })
-            .when(is_active, |this| {
-                this.bg(t.fill_strong)
-                    .font_weight(FontWeight::MEDIUM)
-                    .flex_none()
-            })
+            // Both states measure the name at weight 500, so the width never depends on
+            // which tab is active.
+            .font_weight(FontWeight::MEDIUM)
+            .when(is_active, |this| this.bg(t.fill_strong).flex_none())
             .when(!is_active, |this| {
                 this.hover(move |style| style.bg(fill))
                     .flex_shrink(1.)
-                    .min_w(px(120.))
+                    .min_w(TAB_MIN_WIDTH.min(full_w))
             })
             .child(badge(b.letter, b.color))
             .child(match rename_field {
                 Some(field) => field,
                 None => div()
-                    .max_w(px(200.))
+                    .w(name_w)
+                    .flex_shrink(1.)
                     .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
@@ -3099,6 +3153,7 @@ mod tests {
     use super::*;
     use crate::editors::TextDocument;
 
+    mod control;
     mod install_card;
     mod recovery;
     mod rename;

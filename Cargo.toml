@@ -26,6 +26,9 @@ notify = "8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "io-std", "net", "fs", "process"] }
 futures = "0.3"
 tempfile = "3"
+clap = { version = "4", features = ["derive"] }
+schemars = "1"
+libc = "0.2"
 sha2 = "0.11"
 base64 = "0.23"
 # The version GPUI's Windows back end already pulls, so there is one copy.

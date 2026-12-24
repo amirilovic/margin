@@ -19,6 +19,11 @@ use windows as system;
 
 pub use system::Stream;
 
+/// Whether a Margin is listening. Connects and sends nothing, so the running one stays as it is.
+pub fn is_running(dir: &Path) -> bool {
+    matches!(system::connect(dir), Ok(Some(_)))
+}
+
 /// Sends `paths` to a running Margin. Returns `Ok(true)` when one answered.
 pub fn send_to_running(dir: &Path, paths: &[PathBuf]) -> Result<bool> {
     let Some(mut stream) = system::connect(dir)? else {

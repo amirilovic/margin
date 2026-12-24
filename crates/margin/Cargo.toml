@@ -38,6 +38,7 @@ shell-words = "1"
 sha2.workspace = true
 tempfile.workspace = true
 margin-blocks = { path = "../margin-blocks" }
+margin-control = { path = "../margin-control" }
 unicode-segmentation = "1"
 png = "0.18"
 
