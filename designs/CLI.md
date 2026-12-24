@@ -6,7 +6,7 @@ The code lives in `crates/margin-control` (no GPUI dependency) and, on the app s
 
 ## Running the CLI
 
-`margin` runs the CLI when its first argument is a command name: `open`, `list`, `read`, `send`, `wait`, `stop`, `chat`, `schema` or `help`. Any other first argument keeps the old behaviour, so `margin notes.md other.md` opens both files as tabs. To open a file that is named like a command, write `margin open list` or `margin ./list`.
+`margin` runs the CLI when its first argument is a command name: `open`, `list`, `read`, `send`, `wait`, `stop`, `chat`, `new`, `save`, `close`, `revert`, `schema` or `help`. Any other first argument keeps the old behaviour, so `margin notes.md other.md` opens both files as tabs. To open a file that is named like a command, write `margin open list` or `margin ./list`.
 
 Output is JSON when `--json` is given or stdout is not a terminal, and short text otherwise. In JSON mode stdout is exactly one JSON document, also for errors, so `margin list | jq .` and `margin read missing.md | jq .error.code` work.
 
@@ -151,6 +151,24 @@ Returns the last N rows of the chat, 20 when `--last` is not given. Each row has
 A file with a tab is read from the tab (`"source":"tab"`). A file without a tab is read from the saved chat on disk (`"source":"disk"`) and nothing opens. `--agent` reads that agent's chat, from disk when it is not the one that shows.
 
 With `--follow` the command keeps running and writes one JSON object per line: each row that is added or changes, as `{"type":"item","index":...}` with the fields above (a streamed reply comes again as it grows), and `{"type":"state","state":...,"turns":N}` when the agent's state changes. With `--last`, the last rows come first. The file must have a tab (`not_open`). The command ends when the connection closes or after `--timeout` seconds, with exit 0 and no final line.
+
+### `margin new <file> [--dry-run]`
+
+Creates the file with the bytes the New file menu gives its type (`NewFileType::initial_bytes`: a template, a built-in skeleton such as the web page, or nothing), then opens it in a tab behind the tab in front. An unknown type gets an empty file. A file that exists, or that a tab has, is `file_exists` and stays unchanged. A folder that is missing is `not_found`.
+
+### `margin save <file> [--dry-run]`
+
+Saves the open file through the window's own save, so extension editors, recovery copies and the file's history behave as with Save. The reply comes when the file is written. A file without a tab, and an untitled tab, are `not_open`. A tab with nothing to save, or an extension tab whose agent is running a turn (Margin saves it when the turn ends), is `not_supported`.
+
+### `margin close <file> [--dry-run]`
+
+Closes the tab as its close button does, and when it was in front the window picks the next tab. A tab with unsaved changes (`has_changes`, which also covers extension tabs with recovered bytes) is `unsaved_changes`, exit 4: the tab stays and no dialog opens. There is no force option. Save or revert first, or ask the person.
+
+### `margin revert <file> [--dry-run]`
+
+Reloads the tab from disk like Revert to saved, without a prompt, so unsaved changes are lost. Ask the person first. A file that is gone from disk is `not_found`. Preview, install and unsupported tabs have no editor to revert and are `not_supported`.
+
+All four reply with `path`, `name`, `action` (`created`, `saved`, `closed`, `reverted`, or with `--dry-run` `would_create`, `would_save`, `would_close`, `would_revert`), `dry_run` and `message`. With `--dry-run` the checks on the file and its tab run and give the same errors as the real command (`save` also leaves out the outcomes that only show while writing), but no file, tab or active tab changes. None of them switches the tab in front.
 
 ### `margin schema [command]`
 

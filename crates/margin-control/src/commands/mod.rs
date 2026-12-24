@@ -38,6 +38,18 @@ pub enum Call {
         path: PathBuf,
     },
     Chat(chat::ChatCall),
+    New {
+        path: PathBuf,
+    },
+    Save {
+        path: PathBuf,
+    },
+    Close {
+        path: PathBuf,
+    },
+    Revert {
+        path: PathBuf,
+    },
 }
 
 /// What a command takes and gives, for `margin schema` and the parser.
@@ -81,7 +93,7 @@ pub(crate) fn schema_of<T: JsonSchema>() -> Value {
 
 /// Every command, in the order `margin schema` lists them.
 pub fn all() -> &'static [CommandDef] {
-    static ALL: [CommandDef; 8] = [
+    static ALL: [CommandDef; 12] = [
         files::OPEN,
         files::LIST,
         files::READ,
@@ -89,6 +101,10 @@ pub fn all() -> &'static [CommandDef] {
         chat::WAIT,
         chat::STOP,
         chat::CHAT,
+        files::NEW,
+        files::SAVE,
+        files::CLOSE,
+        files::REVERT,
         schema::SCHEMA,
     ];
     &ALL

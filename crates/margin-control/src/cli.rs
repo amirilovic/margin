@@ -16,7 +16,9 @@ use serde_json::Value;
 use crate::commands::chat::{
     ChatInput, DEFAULT_TIMEOUT, SendInput, StopInput, WaitInput, exit_code_for,
 };
-use crate::commands::files::{ListInput, OpenInput, ReadInput};
+use crate::commands::files::{
+    CloseInput, ListInput, NewInput, OpenInput, ReadInput, RevertInput, SaveInput,
+};
 use crate::commands::schema::{self, SchemaInput};
 use crate::commands::{self, from_input};
 use crate::envelope::{Client, ControlError, ErrorCode, Reply, Request, VERSION};
@@ -103,6 +105,42 @@ enum Cmd {
     Chat {
         #[command(flatten)]
         input: ChatInput,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Create a file with the starting bytes of the New file menu and open it behind the tab in front
+    New {
+        #[command(flatten)]
+        input: NewInput,
+        #[command(flatten)]
+        dry: DryRun,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Save an open file as the Save menu item does
+    Save {
+        #[command(flatten)]
+        input: SaveInput,
+        #[command(flatten)]
+        dry: DryRun,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Close the tab of a file that has no unsaved changes
+    Close {
+        #[command(flatten)]
+        input: CloseInput,
+        #[command(flatten)]
+        dry: DryRun,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Throw away unsaved changes and show the file as it is on disk
+    Revert {
+        #[command(flatten)]
+        input: RevertInput,
+        #[command(flatten)]
+        dry: DryRun,
         #[command(flatten)]
         common: Common,
     },
@@ -286,6 +324,34 @@ fn parse(argv: &[OsString]) -> Result<Parsed, ParseFailure> {
             command: "chat",
             input: to_value(&input)?,
             dry_run: false,
+            fields: common.fields,
+            sender: common.sender,
+        },
+        Cmd::New { input, dry, common } => Parsed {
+            command: "new",
+            input: to_value(&input)?,
+            dry_run: dry.dry_run,
+            fields: common.fields,
+            sender: common.sender,
+        },
+        Cmd::Save { input, dry, common } => Parsed {
+            command: "save",
+            input: to_value(&input)?,
+            dry_run: dry.dry_run,
+            fields: common.fields,
+            sender: common.sender,
+        },
+        Cmd::Close { input, dry, common } => Parsed {
+            command: "close",
+            input: to_value(&input)?,
+            dry_run: dry.dry_run,
+            fields: common.fields,
+            sender: common.sender,
+        },
+        Cmd::Revert { input, dry, common } => Parsed {
+            command: "revert",
+            input: to_value(&input)?,
+            dry_run: dry.dry_run,
             fields: common.fields,
             sender: common.sender,
         },
@@ -665,7 +731,9 @@ fn print_result(command: &str, result: &Value, json: bool) {
                 Ok(())
             }
         }
-        "open" | "stop" => writeln!(out, "{}", result["message"].as_str().unwrap_or("Done.")),
+        "open" | "stop" | "new" | "save" | "close" | "revert" => {
+            writeln!(out, "{}", result["message"].as_str().unwrap_or("Done."))
+        }
         "send" | "wait" => {
             if let Some(message) = result["message"].as_str() {
                 let _ = writeln!(out, "{message}");
@@ -774,6 +842,20 @@ mod tests {
         match parse(&argv(parts)) {
             Err(ParseFailure::Error(err)) => err,
             _ => panic!("expected an error"),
+        }
+    }
+
+    #[test]
+    fn file_commands_refuse_bad_options_with_a_json_error_not_the_app() {
+        for name in ["new", "save", "close", "revert"] {
+            assert!(is_command(OsStr::new(name)), "{name}");
+            let err = parse_err(&[name, "--bogus", "x"]);
+            assert_eq!(err.code, ErrorCode::BadInput, "{name}");
+            assert_eq!(err.exit_code(), 2, "{name}");
+            assert_eq!(parse_err(&[name]).code, ErrorCode::BadInput, "{name}");
+            let ok = parse_ok(&[name, "a.md", "--dry-run"]);
+            assert_eq!(ok.command, name);
+            assert!(ok.dry_run);
         }
     }
 
