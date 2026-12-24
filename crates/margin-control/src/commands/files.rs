@@ -437,31 +437,31 @@ mod tests {
     #[test]
     fn file_commands_resolve_paths_and_refuse_extra_fields() {
         let ctx = ParseContext {
-            cwd: Some(PathBuf::from("/work")),
+            cwd: Some(crate::abs("work")),
         };
         for (name, call) in [
             (
                 "new",
                 Call::New {
-                    path: PathBuf::from("/work/n.md"),
+                    path: crate::abs("work/n.md"),
                 },
             ),
             (
                 "save",
                 Call::Save {
-                    path: PathBuf::from("/work/n.md"),
+                    path: crate::abs("work/n.md"),
                 },
             ),
             (
                 "close",
                 Call::Close {
-                    path: PathBuf::from("/work/n.md"),
+                    path: crate::abs("work/n.md"),
                 },
             ),
             (
                 "revert",
                 Call::Revert {
-                    path: PathBuf::from("/work/n.md"),
+                    path: crate::abs("work/n.md"),
                 },
             ),
         ] {
