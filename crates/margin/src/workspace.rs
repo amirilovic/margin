@@ -37,6 +37,7 @@ use crate::watcher::FileWatcher;
 
 mod control;
 mod control_chat;
+mod export;
 mod install;
 mod new_file;
 mod recovery;
@@ -304,6 +305,8 @@ pub struct MarginWindow {
     chat_hidden: bool,
     /// What the menu bar shows now, so it is set again only when that changes.
     menu_state: Option<crate::menus::MenuState>,
+    /// The tabs whose export is running, from the Save panel to the written file.
+    exporting: Vec<TabId>,
     /// Margin › Settings…, while it is open.
     settings_dialog: Option<Entity<SettingsDialog>>,
     /// The Set up Pi dialog, above everything, Settings included.
@@ -383,6 +386,7 @@ impl MarginWindow {
             source_view: session.source_view.clone(),
             chat_hidden: false,
             menu_state: None,
+            exporting: Vec::new(),
             settings_dialog: None,
             pi_dialog: None,
             _pi_dialog_events: None,
@@ -1970,6 +1974,7 @@ impl MarginWindow {
             .and_then(|tab| tab.focus_handle(cx))
             .is_some_and(|handle| handle.contains_focused(window, cx));
         let chat = self.active_chat().filter(|_| editor_focused);
+        let (exports, exporting) = self.export_menu(cx);
         crate::menus::MenuState {
             tabs: self.tabs.iter().map(Tab::name).collect(),
             active: self.active,
@@ -1986,6 +1991,8 @@ impl MarginWindow {
             redo_agent: chat.as_ref().is_some_and(|c| c.read(cx).can_redo_turn(cx)),
             source_label: self.active_source_label(cx),
             source_shown: self.active_view_mode(cx) == Some(ViewMode::Source),
+            exports,
+            exporting,
         }
     }
 
@@ -2698,6 +2705,7 @@ impl Render for MarginWindow {
         let zoom = crate::zoom::Zoom::percent(cx);
         let has_tab = self.active.is_some_and(|ix| ix < self.tabs.len());
         let has_view_mode = self.active_view_mode(cx).is_some();
+        let can_export = self.can_export(cx);
         let can_revert = self
             .active
             .and_then(|ix| self.tabs.get(ix))
@@ -2830,6 +2838,11 @@ impl Render for MarginWindow {
                         this.toggle_source(window, cx)
                     }),
                 )
+            })
+            .when(can_export && !settings_open, |this| {
+                this.on_action(cx.listener(|this, action: &menus::ExportAs, window, cx| {
+                    this.export_active(&action.format, window, cx)
+                }))
             })
             .when(can_revert, |this| {
                 this.on_action(cx.listener(|this, _: &menus::RevertToSaved, window, cx| {
@@ -3138,6 +3151,7 @@ mod tests {
     use crate::editors::{TextDocument, TextKind};
 
     mod control;
+    mod export;
     mod install_card;
     mod recovery;
     mod rename;
@@ -3188,6 +3202,8 @@ mod tests {
     /// declares and only while it is loaded.
     fn init_with_media(cx: &mut TestAppContext) {
         init(cx);
+        // The media guest answers on a thread of its own.
+        cx.executor().allow_parking();
         cx.update(|cx| crate::extensions::init_fixtures(&["media"], cx));
     }
 
@@ -4591,6 +4607,59 @@ mod tests {
     }
 
     #[gpui::test]
+    fn an_untitled_html_page_is_served_from_its_text_and_after_saving_from_its_folder(
+        cx: &mut TestAppContext,
+    ) {
+        init(cx);
+        let f = Fixture::new();
+        load_html_extension(&f, cx);
+        let (view, cx, _tx) = open(cx, &f.home, vec![]);
+        let web_page = cx
+            .update(|_, cx| new_file_types(cx))
+            .into_iter()
+            .find(|t| t.extension == "html")
+            .expect("the New file menu offers a web page");
+        view.update_in(cx, |this, window, cx| {
+            this.choose_new_file_type(web_page, window, cx)
+        });
+        cx.run_until_parked();
+        let editor = view
+            .read_with(cx, |this, _| this.active_text_editor())
+            .unwrap();
+        let page_view = editor.read_with(cx, |e, _| e.page().cloned()).unwrap();
+        // A neighbour that exists somewhere is still not served to an unsaved page.
+        std::fs::write(f.dir.path().join("style.css"), "h1{}").unwrap();
+
+        let text = editor.read_with(cx, |e, cx| e.text(cx));
+        let (status, body) = page_view.read_with(cx, |h, _| h.user_file("untitled.html"));
+        assert_eq!((status, body), (200, text));
+        assert_eq!(
+            page_view.read_with(cx, |h, _| h.user_file("style.css").0),
+            404
+        );
+
+        // Typed text reaches the frame.
+        type_text(&view, "<h1>Hi</h1>", cx);
+        let text = editor.read_with(cx, |e, cx| e.text(cx));
+        assert!(text.contains("<h1>Hi</h1>"));
+        let (status, body) = page_view.read_with(cx, |h, _| h.user_file("untitled.html"));
+        assert_eq!((status, body), (200, text.clone()));
+
+        // After the first save the name and folder are the file's.
+        let target = f.dir.path().join("page.html");
+        let chosen = target.clone();
+        cx.simulate_keystrokes("secondary-s");
+        cx.simulate_new_path_selection(move |_| Some(chosen));
+        cx.run_until_parked();
+        let (status, body) = page_view.read_with(cx, |h, _| h.user_file("page.html"));
+        assert_eq!((status, body), (200, text));
+        assert_eq!(
+            page_view.read_with(cx, |h, _| h.user_file("style.css")),
+            (200, "h1{}".to_string())
+        );
+    }
+
+    #[gpui::test]
     fn an_html_draft_left_from_a_crash_comes_back_with_the_web_editor(cx: &mut TestAppContext) {
         init(cx);
         let f = Fixture::new();
@@ -5393,15 +5462,17 @@ mod tests {
         cx.run_until_parked();
         std::fs::write(&png, png_bytes(64, 48, 255)).unwrap();
         view.update_in(cx, |this, window, cx| this.on_disk_change(&png, window, cx));
-        cx.run_until_parked();
-        let size = view.read_with(cx, |this, cx| {
-            this.preview_at(0).unwrap().read(cx).pixel_size()
-        });
-        assert_eq!(size, Some((64, 48)));
+        let size = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |this, cx| {
+                this.preview_at(0).unwrap().read(cx).pixel_size()
+            })
+        };
+        wait_until(cx, "the reloaded size", |cx| size(cx) == Some((64, 48)));
+        assert_eq!(size(cx), Some((64, 48)));
     }
 
-    /// Runs the GPUI side until `done` holds. The Markdown guest answers on its own thread, so
-    /// this waits in real time, for up to a minute.
+    /// Runs the GPUI side until `done` holds. An extension guest (Markdown, media) answers on
+    /// its own thread, so this waits in real time, for up to a minute.
     fn wait_until(
         cx: &mut gpui::VisualTestContext,
         what: &str,

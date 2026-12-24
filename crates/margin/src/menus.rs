@@ -61,6 +61,13 @@ pub struct OpenRecent {
     pub path: PathBuf,
 }
 
+/// Exports the active tab in the format with this id, from File › Export.
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = margin, no_json)]
+pub struct ExportAs {
+    pub format: String,
+}
+
 /// Switches to the tab at `index` from the Window menu, past the ninth tab.
 #[derive(Clone, Debug, PartialEq, gpui::Action)]
 #[action(namespace = margin, no_json)]
@@ -142,6 +149,10 @@ pub struct MenuState {
     pub source_label: Option<String>,
     /// The active file is shown as source.
     pub source_shown: bool,
+    /// The formats the active tab's editor exports to, as (id, label), in manifest order.
+    pub exports: Vec<(String, String)>,
+    /// An export of the active tab is running.
+    pub exporting: bool,
 }
 
 /// The whole menu bar.
@@ -169,6 +180,7 @@ pub fn app_menus(state: &MenuState) -> Vec<Menu> {
             MenuItem::action("Close Tab", CloseTab),
             MenuItem::action("Save", Save),
             MenuItem::action("Save As…", SaveAs),
+            export_item(state),
             MenuItem::action("Revert to Saved", RevertToSaved),
         ]),
         Menu::new("Edit").items([
@@ -236,6 +248,29 @@ pub fn app_menus(state: &MenuState) -> Vec<Menu> {
         Menu::new("Window").items(window_items(state)),
         Menu::new("Help").items([MenuItem::action("Margin Help", OpenHelp)]),
     ]
+}
+
+/// File › Export: a submenu with one item per format, or one disabled item without formats.
+fn export_item(state: &MenuState) -> MenuItem {
+    if state.exports.is_empty() {
+        return MenuItem::Action {
+            name: "Export".into(),
+            action: Box::new(ExportAs {
+                format: String::new(),
+            }),
+            os_action: None,
+            checked: false,
+            disabled: true,
+        };
+    }
+    let items = state.exports.iter().map(|(id, label)| MenuItem::Action {
+        name: format!("{label}…").into(),
+        action: Box::new(ExportAs { format: id.clone() }),
+        os_action: None,
+        checked: false,
+        disabled: state.exporting,
+    });
+    MenuItem::submenu(Menu::new("Export").items(items))
 }
 
 fn recent_items(recent: &[PathBuf]) -> Vec<MenuItem> {
@@ -388,6 +423,50 @@ mod tests {
             .find(|i| i.contains("Source"))
             .cloned()
             .unwrap()
+    }
+
+    fn file_items(state: &MenuState) -> Vec<String> {
+        let menus = describe(&app_menus(state));
+        let (_, items) = menus.iter().find(|(name, _)| name == "File").unwrap();
+        items.clone()
+    }
+
+    #[test]
+    fn export_is_a_submenu_of_the_formats_in_order() {
+        let state = MenuState {
+            exports: vec![
+                ("text".into(), "Plain text".into()),
+                ("page".into(), "Web page".into()),
+            ],
+            ..MenuState::default()
+        };
+        let items = file_items(&state);
+        let at = items.iter().position(|i| i == "Export ›").unwrap();
+        assert_eq!(items[at + 1], "  Plain text… [margin::ExportAs]");
+        assert_eq!(items[at + 2], "  Web page… [margin::ExportAs]");
+        assert!(items[at - 1].starts_with("Save As"));
+    }
+
+    #[test]
+    fn export_without_formats_is_one_disabled_item() {
+        let menus = app_menus(&MenuState::default());
+        let file = menus.iter().find(|m| m.name == "File").unwrap();
+        let item = file
+            .items
+            .iter()
+            .find_map(|i| match i {
+                MenuItem::Action { name, disabled, .. } if name.as_ref() == "Export" => {
+                    Some(*disabled)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!(item);
+        assert!(
+            !file_items(&MenuState::default())
+                .iter()
+                .any(|i| i == "Export ›")
+        );
     }
 
     #[test]

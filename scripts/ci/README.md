@@ -45,7 +45,7 @@ The first matching row wins for each path. The results of all paths are combined
 | `extensions/<name>/**` | no | no | `<name>` |
 | `editors/margin-editor/**` | no | yes | all |
 | `crates/margin-editor-protocol/**` | yes | yes | all |
-| `crates/margin/**`, `crates/margin-agent/**`, `crates/margin-agent-cli/**`, `spikes/**`, `vendor/**`, root `Cargo.toml`, root `Cargo.lock` | yes | no | none |
+| `crates/margin/**`, `crates/margin-agent/**`, `crates/margin-agent-cli/**`, `crates/margin-control/**`, `scripts/bundle.sh`, `spikes/**`, `vendor/**`, root `Cargo.toml`, root `Cargo.lock` | yes | no | none |
 | `scripts/package-extensions.sh` | no | no | all |
 | `.github/**`, `scripts/ci/**`, `scripts/sweep-build.sh` | yes | yes | all |
 | anything else | yes | yes | all |

@@ -8,7 +8,7 @@
 //! rules (`webview/macos.rs`).
 
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -113,6 +113,21 @@ fn link_target(url: &str) -> LinkTarget {
     }
 }
 
+// core-names: allow the web view's own page and bridge files
+/// The name the user's frame is served under: the file's name, or `untitled.html` for a file
+/// that was never saved, so the frame URL always names a document.
+fn document_name(path: Option<&Path>) -> String {
+    path.and_then(Path::file_name)
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "untitled.html".to_string())
+}
+// core-names: end
+
+/// The folder whose files the page may load next to it. An untitled file has none.
+fn document_folder(path: Option<&Path>) -> Option<PathBuf> {
+    path.and_then(Path::parent).map(PathBuf::from)
+}
+
 pub struct WebExtView {
     state: Entity<EditorState>,
     editor: Arc<FileEditor>,
@@ -152,8 +167,9 @@ impl WebExtView {
     ) -> Self {
         let text = state.read(cx).text().to_string();
         let document: SharedDocument = Arc::new(Mutex::new(Document {
+            name: document_name(None),
+            folder: None,
             text: text.clone(),
-            ..Document::default()
         }));
         let (tx, rx) = unbounded::<WebEvent>();
         let (web, unavailable) = match Self::make_web(&editor, &document, tx, window, cx) {
@@ -322,6 +338,21 @@ impl WebExtView {
         self.path.as_deref()
     }
 
+    /// The response for `path` in the user's frame, as the scheme handler gives it. For tests.
+    #[cfg(test)]
+    #[allow(clippy::expect_used)]
+    pub fn user_file(&self, path: &str) -> (u16, String) {
+        let request =
+            crate::webview::http::Request::get(scheme::user_url(&host_of(&self.editor), path, 0))
+                .body(Vec::new())
+                .expect("a request");
+        let response = scheme::user_response(&self.document, &request);
+        (
+            response.status().as_u16(),
+            String::from_utf8_lossy(response.body()).into_owned(),
+        )
+    }
+
     /// The file the page is, so relative URLs resolve and the user's frame finds its neighbours.
     pub fn set_path(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
         if self.path == path {
@@ -329,19 +360,8 @@ impl WebExtView {
         }
         self.path = path;
         if let Ok(mut doc) = self.document.lock() {
-            doc.name = self
-                .path
-                .as_ref()
-                .and_then(|p| p.file_name())
-                .map(|n| n.to_string_lossy().into_owned())
-                // core-names: allow the web view's own page and bridge files
-                .unwrap_or_else(|| "untitled.html".to_string());
-            // core-names: end
-            doc.folder = self
-                .path
-                .as_ref()
-                .and_then(|p| p.parent())
-                .map(PathBuf::from);
+            doc.name = document_name(self.path.as_deref());
+            doc.folder = document_folder(self.path.as_deref());
         }
         if self.ready {
             self.send_init(cx);
@@ -406,6 +426,10 @@ impl WebExtView {
             return None;
         }
         let (tx, rx) = futures::channel::oneshot::channel();
+        if let Err(why) = scheme::check_frame(&self.document, &host_of(&self.editor)) {
+            let _ = tx.send(Err(anyhow::anyhow!(why)));
+            return Some(rx);
+        }
         if self.ready {
             self.take_snapshot_later(vec![tx], _cx);
         } else {

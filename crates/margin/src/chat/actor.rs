@@ -178,9 +178,9 @@ pub struct ActorSetup {
     pub untitled: Arc<AtomicBool>,
 }
 
-/// `stop` is set by the panel's Stop button; it is checked once the session
-/// is open, before the prompt goes out, since there is nothing to cancel yet
-/// while the agent starts.
+/// `stop` is set by the panel's Stop button. It is checked once the session is open, before the
+/// prompt goes out, since there is nothing to cancel yet while the agent starts. After the prompt
+/// is sent, the chat watches the flag and cancels the turn when it is set.
 pub async fn run(
     setup: ActorSetup,
     mut commands: mpsc::UnboundedReceiver<Command>,
@@ -271,6 +271,7 @@ pub async fn run(
                     match tokio::time::timeout(CONNECT_TIMEOUT, opening).await {
                         Ok(Ok(mut opened)) => {
                             opened.set_write_to(write_to.clone());
+                            opened.set_stop(stop.clone());
                             send(opened_update(&agent, &opened));
                             chat = Some(opened);
                             events_closed = false;
@@ -297,6 +298,7 @@ pub async fn run(
                     match open(&pool, &agent, &path, &buffer, tools.as_ref(), &now).await {
                         Ok(mut opened) => {
                             opened.set_write_to(write_to.clone());
+                            opened.set_stop(stop.clone());
                             send(opened_update(&agent, &opened));
                             chat = Some(opened);
                             events_closed = false;
@@ -314,6 +316,8 @@ pub async fn run(
                     send(Update::Stopped);
                     continue;
                 }
+                #[cfg(test)]
+                run_before_prompt_hook(&path);
                 if let Some(model) = wanted_model.take()
                     && open_chat.models().is_some_and(|m| m.current != model)
                 {
@@ -388,6 +392,28 @@ pub static UNPROMPTED_QUIET_MS: std::sync::atomic::AtomicU64 =
 
 fn unprompted_quiet() -> std::time::Duration {
     std::time::Duration::from_millis(UNPROMPTED_QUIET_MS.load(Ordering::SeqCst))
+}
+
+/// Callbacks tests run in the actor just before it sends a prompt, by the chat's canonical path.
+/// Each runs once.
+#[cfg(test)]
+pub static BEFORE_PROMPT: Mutex<Vec<(PathBuf, PromptHook)>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub type PromptHook = Box<dyn FnOnce() + Send>;
+
+#[cfg(test)]
+fn run_before_prompt_hook(path: &std::path::Path) {
+    let hook = {
+        let mut hooks = BEFORE_PROMPT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let at = hooks.iter().position(|(p, _)| p == path);
+        at.map(|at| hooks.remove(at).1)
+    };
+    if let Some(hook) = hook {
+        hook();
+    }
 }
 
 /// How long a `Connect` waits for the agent to start.

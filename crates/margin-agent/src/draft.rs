@@ -19,7 +19,16 @@ pub const SAVE_DRAFT: &str = "save_draft";
 pub const DRAFT_INSTRUCTIONS: &str = "This document is an untitled draft. To save it, call \
      save_draft with the absolute path to save it at. Never write a copy with other tools: \
      save_draft moves the draft itself, and the tab, the chat and this session continue on the \
-     saved file.";
+     saved file. The draft's file may not exist on disk yet, so read and change the document \
+     only with the tools of this server.";
+
+/// The text that stands in for a link to the document while its file is not on disk yet.
+pub fn not_on_disk(name: &str) -> String {
+    format!(
+        "The document {name} is not on disk yet. Read and change it only with the tools of \
+         Margin's MCP server; do not look for its file."
+    )
+}
 
 /// What the app does when the agent saves the draft.
 pub trait DraftSaver: Send + Sync {

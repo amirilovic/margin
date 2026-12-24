@@ -185,6 +185,27 @@ pub fn ext_response(
     }
 }
 
+/// Whether the user's frame for `document` is served: the page a snapshot would show. The error
+/// text is for the agent.
+pub fn check_frame(document: &SharedDocument, host: &str) -> Result<(), String> {
+    let name = document
+        .lock()
+        .map(|d| d.name.clone())
+        .map_err(|_| "the page of this document could not be loaded".to_string())?;
+    let url = user_url(host, &name, 0);
+    let served = Request::get(url.as_str())
+        .body(Vec::new())
+        .map(|request| user_response(document, &request).status() == StatusCode::OK)
+        .unwrap_or(false);
+    if served {
+        Ok(())
+    } else {
+        Err(format!(
+            "the page of this document could not be loaded: {url} was not found"
+        ))
+    }
+}
+
 /// Serves `margin-user://<host>/<file>`: the document from its text, other files from its
 /// folder. The response lets any origin read it, because the sandboxed frame has an opaque one.
 pub fn user_response(
@@ -312,6 +333,26 @@ mod tests {
         ] {
             assert_eq!(serve(uri).status(), StatusCode::NOT_FOUND, "{uri}");
         }
+    }
+
+    #[test]
+    fn the_frame_check_passes_for_a_named_document_and_says_why_for_an_unnamed_one() {
+        let named: SharedDocument = Arc::new(Mutex::new(Document {
+            name: "untitled.html".into(),
+            folder: None,
+            text: "<p>hi</p>".into(),
+        }));
+        assert_eq!(check_frame(&named, "html"), Ok(()));
+        let unnamed: SharedDocument = Arc::new(Mutex::new(Document {
+            name: String::new(),
+            folder: None,
+            text: "<p>hi</p>".into(),
+        }));
+        let err = check_frame(&unnamed, "html").unwrap_err();
+        assert!(
+            err.starts_with("the page of this document could not be loaded"),
+            "{err}"
+        );
     }
 
     #[test]
