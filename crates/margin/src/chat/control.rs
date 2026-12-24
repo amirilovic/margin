@@ -584,6 +584,9 @@ pub enum WaitPlan {
         base: Value,
         timeout: Duration,
     },
+    /// Wait for a job on another thread, and answer with its result. The job has its own time
+    /// limit.
+    Job { result: mpsc::Receiver<Reply> },
     /// Write events until the connection closes or the time runs out.
     Follow {
         first_items: Vec<Value>,
@@ -663,6 +666,9 @@ pub fn run_waiter(waiter: Waiter, emit: &mut dyn FnMut(Value) -> bool) -> Reply 
                 }
             }
         }
+        WaitPlan::Job { result } => result.recv().unwrap_or_else(|_| {
+            Reply::Err(ControlError::internal("The job ended without an answer."))
+        }),
         WaitPlan::Follow {
             first_items,
             timeout,

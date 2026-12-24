@@ -38,15 +38,18 @@ fn test_editor() -> &'static PathBuf {
     })
 }
 
-struct Open {
-    f: Fixture,
-    view: Entity<MarginWindow>,
+pub(super) struct Open {
+    pub(super) f: Fixture,
+    pub(super) view: Entity<MarginWindow>,
     panels: Rc<StubPanels>,
-    file: PathBuf,
+    pub(super) file: PathBuf,
 }
 
 /// The window with `note.xtest` open, holding `text`, and the stub panels in place.
-fn open_xtest<'a>(cx: &'a mut TestAppContext, text: &str) -> (Open, &'a mut VisualTestContext) {
+pub(super) fn open_xtest<'a>(
+    cx: &'a mut TestAppContext,
+    text: &str,
+) -> (Open, &'a mut VisualTestContext) {
     init(cx);
     cx.executor().allow_parking();
     let f = Fixture::new();
@@ -79,7 +82,7 @@ fn open_xtest<'a>(cx: &'a mut TestAppContext, text: &str) -> (Open, &'a mut Visu
 
 impl Open {
     /// Lets the window and the editor process run until `done`.
-    fn wait_until(
+    pub(super) fn wait_until(
         &self,
         cx: &mut VisualTestContext,
         done: impl Fn(&MarginWindow, &gpui::App) -> bool,
@@ -96,7 +99,7 @@ impl Open {
     }
 
     /// Changes the text in the editor's memory, so the tab is dirty.
-    fn append(&self, text: &str, cx: &mut VisualTestContext) {
+    pub(super) fn append(&self, text: &str, cx: &mut VisualTestContext) {
         let link = self
             .view
             .read_with(cx, |this, _| this.active_extension_view())
@@ -128,7 +131,7 @@ impl Open {
     }
 
     /// The folder's file names, sorted.
-    fn names(&self) -> Vec<String> {
+    pub(super) fn names(&self) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(self.f.dir.path())
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
