@@ -23,6 +23,7 @@ gridcraft-ui-egui = { git = "https://github.com/storytold/gridcraft.git", rev = 
 egui = "0.37"
 anyhow = "1"
 log = "0.4"
+image = { version = "0.25", default-features = false }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 

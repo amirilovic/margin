@@ -53,27 +53,25 @@ pub fn read_text() -> Option<String> {
 }
 
 /// Puts `text` on the clipboard in place of what it held.
-pub fn write_text(text: &str) {
+pub fn write_text(text: &str) -> Result<(), String> {
     let Some(_open) = Open::new() else {
-        log::warn!("the clipboard is busy; the copied text was not written");
-        return;
+        return Err("the clipboard is busy; the copied text was not written".into());
     };
     let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
     // SAFETY: The clipboard is open. The block is moved to the clipboard, which owns it after
     // `SetClipboardData` succeeds.
     unsafe {
         let _ = EmptyClipboard();
-        let Ok(global) = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2) else {
-            return;
-        };
+        let global = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2)
+            .map_err(|e| format!("the clipboard has no room for the copied text: {e}"))?;
         let ptr = GlobalLock(global) as *mut u16;
         if ptr.is_null() {
-            return;
+            return Err("the clipboard block could not be locked".into());
         }
         std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
         let _ = GlobalUnlock(global);
-        if SetClipboardData(CF_UNICODETEXT.0.into(), Some(HANDLE(global.0))).is_err() {
-            log::warn!("the clipboard did not take the copied text");
-        }
+        SetClipboardData(CF_UNICODETEXT.0.into(), Some(HANDLE(global.0)))
+            .map(|_| ())
+            .map_err(|e| format!("the clipboard did not take the copied text: {e}"))
     }
 }

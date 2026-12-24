@@ -72,6 +72,12 @@ pub trait Services {
         Box::pin(std::future::ready(None))
     }
     fn clipboard_set_text(&mut self, _s: &str) {}
+    /// Why the last clipboard write (text, SVG or image) failed, once, or `None` when it worked.
+    /// The app asks right after each write and tells the user. Services that cannot fail keep
+    /// the default.
+    fn clipboard_write_failed(&mut self) -> Option<String> {
+        None
+    }
     /// A layer copy. A desktop may offer a named SVG file alongside the same inline markup.
     fn clipboard_set_svg(&mut self, svg: &str, _name: &str) {
         self.clipboard_set_text(svg);

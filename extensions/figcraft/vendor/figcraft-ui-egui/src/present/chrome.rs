@@ -244,8 +244,9 @@ fn full(app: &mut FigApp, ui: &mut Ui, pres: &mut Presenter, host: Host) -> Opti
     }
     // Cmd/Ctrl+L copies a link to the prototype from the frame on screen.
     if !typing && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::L)) {
-        app.clipboard_set_text(&figcraft_engine::cmd::proto::present_link(pres.current));
-        app.toast(tr("Link copied"));
+        if app.clipboard_set_text(&figcraft_engine::cmd::proto::present_link(pres.current)) {
+            app.toast(tr("Link copied"));
+        }
     }
     // The comment mode shows the comments sidebar: the threads on the flow's screens. Picking one
     // on another screen goes there first. The prototype keeps out of its room. A tab lists the
@@ -951,12 +952,13 @@ pub fn show_pane(app: &mut FigApp, ctx: &egui::Context) {
             });
     }
     if let Some(shown) = copy_link {
-        app.clipboard_set_text(&figcraft_engine::cmd::proto::present_link(shown));
-        if windowed {
-            // Shown in the preview's window; the notices keep it, as they keep every toast.
-            app.ui.notices.push(tr("Link copied"), figcraft_engine::cmd::comment::now_secs());
-        } else {
-            app.toast(tr("Link copied"));
+        if app.clipboard_set_text(&figcraft_engine::cmd::proto::present_link(shown)) {
+            if windowed {
+                // Shown in the preview's window; the notices keep it, as they keep every toast.
+                app.ui.notices.push(tr("Link copied"), figcraft_engine::cmd::comment::now_secs());
+            } else {
+                app.toast(tr("Link copied"));
+            }
         }
     }
     finish(app, ctx, &mut pane.player);
