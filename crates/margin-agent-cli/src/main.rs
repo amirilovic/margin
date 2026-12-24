@@ -355,6 +355,7 @@ fn print_event(event: &SessionEvent, json: bool, in_message: &mut bool) {
             println!("[history] {} {}", entry.id, entry.summary)
         }
         SessionEvent::Notice { text } => println!("[notice] {text}"),
+        SessionEvent::Commands { commands } => println!("[commands] {}", commands.len()),
         SessionEvent::ExternalChangeConflict => {
             println!("[notice] the file changed on disk too; kept Margin's version")
         }

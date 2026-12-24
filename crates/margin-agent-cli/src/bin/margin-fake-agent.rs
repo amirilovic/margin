@@ -28,6 +28,10 @@
 //!   answered. With ` then edit` after the path, it makes the default edit afterwards, in the
 //!   same turn.
 //!
+//! - `export <format> to <path>`: calls Margin's `export_document` tool with the format and the
+//!   path, and says what the tool answered. With ` overwrite` after the path, it passes
+//!   `overwrite: true`.
+//!
 //! - `explode`: fails the turn with an error after 700 ms.
 //! - `later`: answers "Working on it in the background." and ends the prompt. About 300 ms
 //!   later, outside any prompt, it sends a message chunk "Background work done." and a tool call
@@ -36,7 +40,18 @@
 //!   `permission` to ask permission outside the prompt, or `slow` to send a thought chunk every
 //!   300 ms for up to 10 s, or until the session is cancelled.
 //!
+//! - `new-commands`: sends a second list of commands (see `MARGIN_FAKE_AGENT_COMMANDS`), the
+//!   first one plus `{name: "added", description: "Added later"}`, and answers "Sent new commands."
+//! - `/name rest`: when the prompt's first text block starts with `/name` and `name` is in the
+//!   list, replies `Ran /name with "rest" in N blocks`, N being the number of blocks the prompt
+//!   had, and makes no edit.
+//!
 //! The open document's path comes from the prompt's resource link.
+//!
+//! `MARGIN_FAKE_AGENT_COMMANDS` holds a JSON array of `{name, description, hint?}`. The agent
+//! reports it with `available_commands_update` right after `session/new`, before its answer, and
+//! during `session/load`. Unset, it reports nothing. `MARGIN_FAKE_AGENT_COMMANDS_DELAY_MS`
+//! sends the list that many milliseconds later instead.
 //!
 //! `MARGIN_FAKE_AGENT_STEERING` decides what the agent does with `_session/steering`. Unset, it
 //! does not advertise steering. The other values advertise `_meta.steering.supported`:
@@ -55,15 +70,16 @@ use std::time::Duration;
 
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    AgentCapabilities, CancelNotification, ContentBlock, ContentChunk, EmbeddedResourceResource,
-    InitializeRequest, InitializeResponse, LoadSessionRequest, LoadSessionResponse, McpServer,
-    NewSessionRequest, NewSessionResponse, PermissionOption, PermissionOptionKind, Plan, PlanEntry,
-    PlanEntryPriority, PlanEntryStatus, PromptCapabilities, PromptRequest, PromptResponse,
-    ReadTextFileRequest, RequestPermissionOutcome, RequestPermissionRequest, SessionConfigOption,
+    AgentCapabilities, AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate,
+    CancelNotification, ContentBlock, ContentChunk, EmbeddedResourceResource, InitializeRequest,
+    InitializeResponse, LoadSessionRequest, LoadSessionResponse, McpServer, NewSessionRequest,
+    NewSessionResponse, PermissionOption, PermissionOptionKind, Plan, PlanEntry, PlanEntryPriority,
+    PlanEntryStatus, PromptCapabilities, PromptRequest, PromptResponse, ReadTextFileRequest,
+    RequestPermissionOutcome, RequestPermissionRequest, SessionConfigOption,
     SessionConfigOptionCategory, SessionConfigSelectOption, SessionId, SessionNotification,
     SessionUpdate, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason,
     TextContent, ToolCall, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
-    WriteTextFileRequest,
+    UnstructuredCommandInput, WriteTextFileRequest,
 };
 use agent_client_protocol::{Agent, Client, JsonRpcRequest, JsonRpcResponse, Stdio};
 use rmcp::ServiceExt;
@@ -272,6 +288,78 @@ fn model_option(current: &str) -> Vec<SessionConfigOption> {
     ]
 }
 
+/// One command of `MARGIN_FAKE_AGENT_COMMANDS`.
+#[derive(Debug, Clone, Deserialize)]
+struct FakeCommand {
+    name: String,
+    description: String,
+    #[serde(default)]
+    hint: Option<String>,
+}
+
+/// The commands the agent reports, from `MARGIN_FAKE_AGENT_COMMANDS`.
+fn fake_commands() -> Vec<FakeCommand> {
+    std::env::var("MARGIN_FAKE_AGENT_COMMANDS")
+        .ok()
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default()
+}
+
+/// Reports `commands` to the client in one `available_commands_update`.
+fn send_commands(cx: &ConnectionTo<Client>, session: &SessionId, commands: &[FakeCommand]) {
+    let list = commands
+        .iter()
+        .map(|c| {
+            let mut command = AvailableCommand::new(&c.name, &c.description);
+            if let Some(hint) = &c.hint {
+                command.input = Some(AvailableCommandInput::Unstructured(
+                    UnstructuredCommandInput::new(hint),
+                ));
+            }
+            command
+        })
+        .collect();
+    say(
+        cx,
+        session,
+        SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(list)),
+    );
+}
+
+/// Reports the configured commands, now or after `MARGIN_FAKE_AGENT_COMMANDS_DELAY_MS`.
+fn report_commands(cx: &ConnectionTo<Client>, session: &SessionId) {
+    let commands = fake_commands();
+    if commands.is_empty() {
+        return;
+    }
+    let delay = std::env::var("MARGIN_FAKE_AGENT_COMMANDS_DELAY_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|ms| *ms > 0);
+    match delay {
+        None => send_commands(cx, session, &commands),
+        Some(ms) => {
+            let (cx, session) = (cx.clone(), session.clone());
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+                send_commands(&cx, &session, &commands);
+            });
+        }
+    }
+}
+
+/// The command a prompt runs, and the text after its name.
+fn command_run(prompt: &str) -> Option<(String, String)> {
+    let rest = prompt.trim().strip_prefix('/')?;
+    let (word, args) = rest
+        .split_once(char::is_whitespace)
+        .map_or((rest, ""), |(w, a)| (w, a.trim()));
+    fake_commands()
+        .iter()
+        .any(|c| c.name == word)
+        .then(|| (word.to_string(), args.to_string()))
+}
+
 fn new_session_id() -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -326,7 +414,7 @@ async fn main() -> agent_client_protocol::Result<()> {
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |req: NewSessionRequest, responder, _cx| {
+            async move |req: NewSessionRequest, responder, cx| {
                 let id = new_session_id();
                 let live = LiveSession {
                     saved: SavedSession {
@@ -340,6 +428,7 @@ async fn main() -> agent_client_protocol::Result<()> {
                 };
                 save(&id, &live.saved);
                 lock(&new_state.sessions).insert(id.clone(), live);
+                report_commands(&cx, &SessionId::new(id.clone()));
                 responder.respond(
                     NewSessionResponse::new(id).config_options(model_option(&first_model())),
                 )
@@ -373,6 +462,7 @@ async fn main() -> agent_client_protocol::Result<()> {
                         SessionUpdate::AgentMessageChunk(text_chunk(agent)),
                     );
                 }
+                report_commands(&cx, &req.session_id);
                 lock(&load_state.sessions).insert(
                     id,
                     LiveSession {
@@ -639,12 +729,25 @@ async fn run_turn(
     );
 
     let mut stop = StopReason::EndTurn;
-    let reply: String = if let Some(rest) = prompt.strip_prefix("save to ") {
+    let reply: String = if let Some((name, args)) = command_run(&prompt) {
+        format!("Ran /{name} with \"{args}\" in {} blocks", req.prompt.len())
+    } else if lower.contains("new-commands") {
+        let mut commands = fake_commands();
+        commands.push(FakeCommand {
+            name: "added".into(),
+            description: "Added later".into(),
+            hint: None,
+        });
+        send_commands(cx, session, &commands);
+        "Sent new commands.".into()
+    } else if let Some(rest) = prompt.strip_prefix("save to ") {
         let (path, then_edit) = match rest.split_once(" then edit") {
             Some((path, _)) => (path, true),
             None => (rest, false),
         };
         save_draft_turn(cx, session, &live, path.trim(), then_edit).await?
+    } else if let Some(rest) = prompt.strip_prefix("export ") {
+        export_turn(cx, session, &live, rest).await?
     } else if lower.contains("echo") {
         let mut reply = format!("You sent: {}", texts.join(" | "));
         if !attached.is_empty() {
@@ -953,10 +1056,15 @@ async fn run_turn(
     } else if lower.contains("probe") {
         let (tools, first_line) = with_mcp(&live.mcp, async |client| {
             let tools = client.list_all_tools().await?;
-            let read = client
+            // An extension editor has no `read_document`; the listing still counts.
+            let first_line = match client
                 .call_tool(CallToolRequestParams::new("read_document"))
-                .await?;
-            Ok((tools, result_text(&read.content)))
+                .await
+            {
+                Ok(read) => result_text(&read.content),
+                Err(_) => String::new(),
+            };
+            Ok((tools, first_line))
         })
         .await?;
         let names: Vec<String> = tools.iter().map(|t| t.name.to_string()).collect();
@@ -1044,6 +1152,49 @@ async fn save_draft_turn(
         default_edit(cx, session, live).await?;
     }
     Ok(format!("Saved. {text}"))
+}
+
+/// A turn that exports the document through Margin's `export_document` tool. `rest` is
+/// `<format> to <path>`, with ` overwrite` after the path to replace an existing file.
+async fn export_turn(
+    cx: &ConnectionTo<Client>,
+    session: &SessionId,
+    live: &LiveSession,
+    rest: &str,
+) -> anyhow::Result<String> {
+    let (format, path) = rest.split_once(" to ").unwrap_or((rest, ""));
+    let (path, overwrite) = match path.strip_suffix(" overwrite") {
+        Some(path) => (path, true),
+        None => (path, false),
+    };
+    let input = json!({ "format": format.trim(), "path": path.trim(), "overwrite": overwrite });
+    tool_call_with(
+        cx,
+        session,
+        "export-1",
+        "mcp__margin__export_document",
+        ToolKind::Other,
+        input.clone(),
+    );
+    let (failed, text) = with_mcp(&live.mcp, async |client| {
+        let args = input.as_object().cloned().unwrap_or_default();
+        let result = client
+            .call_tool(CallToolRequestParams::new("export_document").with_arguments(args))
+            .await?;
+        Ok((result.is_error == Some(true), result_text(&result.content)))
+    })
+    .await?;
+    let status = if failed {
+        ToolCallStatus::Failed
+    } else {
+        ToolCallStatus::Completed
+    };
+    tool_result(cx, session, "export-1", status, &text);
+    Ok(if failed {
+        format!("Could not export: {text}")
+    } else {
+        format!("Exported. {text}")
+    })
 }
 
 /// The work of a `later` prompt, sent after the prompt response.

@@ -625,6 +625,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_commands_event_adds_nothing_to_the_transcript() {
+        let mut chat = AgentChat::default();
+        chat.apply(&SessionEvent::AgentMessage { text: "hi".into() });
+        let before = chat.items.clone();
+        chat.apply(&SessionEvent::Commands {
+            commands: vec![crate::events::AgentCommand {
+                name: "review".into(),
+                description: String::new(),
+                hint: None,
+            }],
+        });
+        assert_eq!(chat.items, before);
+    }
+
+    #[test]
     fn chunks_merge_and_round_trip() {
         let tmp = tempfile::tempdir().unwrap();
         let store = ChatStore::new(&DataDir::new(tmp.path()));

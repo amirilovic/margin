@@ -18,7 +18,7 @@ defaults:
 
 jobs:
   changes:
-    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","macOS","ARM64","margin"]') || 'macos-26' }}
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","macOS","ARM64","margin"]') || 'ubuntu-24.04' }}
     outputs:
       core: ${{ steps.affected.outputs.core }}
       editor: ${{ steps.affected.outputs.editor }}
@@ -307,7 +307,7 @@ jobs:
   ci:
     needs: [changes, core, margin-editor, extension, windows-core, windows-extension]
     if: always()
-    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","macOS","ARM64","margin"]') || 'macos-26' }}
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","macOS","ARM64","margin"]') || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

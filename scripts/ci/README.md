@@ -1,6 +1,6 @@
 # CI scripts
 
-Every pull request and every push to `main` runs `.github/workflows/ci.yml`. While the repository is public, every job runs on a GitHub-hosted macOS runner (`macos-26`, Apple silicon). While it is private, every job runs on a self-hosted runner instead (see "Runner rule" and "Private mode"). The `changes` job decides which parts the change affects. Only those parts are formatted, linted, tested and built. The last job, `ci`, always runs and is the only required check on `main`.
+Every pull request and every push to `main` runs `.github/workflows/ci.yml`. While the repository is public, the `changes` and `ci` jobs run on a GitHub-hosted Linux runner (`ubuntu-24.04`) and the build and publish jobs run on a GitHub-hosted macOS runner (`macos-26`, Apple silicon). While it is private, all of them run on a self-hosted runner instead (see "Runner rule" and "Private mode"). The `changes` job decides which parts the change affects. Only those parts are formatted, linted, tested and built. The last job, `ci`, always runs and is the only required check on `main`.
 
 ## Windows jobs
 
@@ -65,7 +65,7 @@ The `publish-extensions` job runs after the `ci` job, only for a push to `refs/h
 
 With nothing to publish it exits 0. Otherwise it creates the release if it is missing (prerelease, not the latest release) and publishes the extensions one at a time, in name order. For each one it packages the new version with `scripts/package-extensions.sh` (release profile, one target folder per extension through `env.sh`), uploads its archives, and replaces `index.json` with one that also lists it. The swap uploads the index as `index.json.new`, deletes the old `index.json`, and renames the new file, trying the rename up to 3 times. Nothing else runs between the delete and the rename, so `index.json` is missing for two requests. A run that fails or is cancelled keeps the extensions it already published, and the next run continues with the rest. An archive that is already in the release, left by a run cut before its index, is not uploaded again; its sha256 and size go into the index. A published archive is never replaced or deleted. Only an asset whose `state` is `uploaded` counts. An archive or `index.json.new` left half uploaded is deleted and uploaded again. If a run was cut between the delete and the rename, the release has an uploaded `index.json.new` and no `index.json`. The next run reads that file as the published index and renames it first, even when a version check then fails. An extension that fails to build is named on stderr (`publish-extensions: <name> failed to build`) and writes nothing. The others are still published, and the job ends red. The first run builds all nine extensions one after another and is slow, but each one is published as soon as it is built.
 
-The job runs on the same runner kind as the others. On a hosted runner it runs `setup-hosted.sh` first and has no cache.
+The job runs on the same runner kind as the other build jobs. On a hosted runner it runs `setup-hosted.sh` first and has no cache.
 
 Because the version rule applies to every merge to `main`, a change to an extension's files without a version bump fails this job on `main`.
 
@@ -105,19 +105,27 @@ On the self-hosted runner each job trims its folders at the end, even when it fa
 
 ## Runner rule
 
-Every job's `runs-on` is the same expression:
+Two expressions are in use. The `changes` and `ci` jobs only read the repository and run shell scripts, so they use the Linux one:
+
+```yaml
+runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","macOS","ARM64","margin"]') || 'ubuntu-24.04' }}
+```
+
+`core`, `margin-editor`, `extension` and `publish-extensions` need macOS, so they use the macOS one:
 
 ```yaml
 runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","macOS","ARM64","margin"]') || 'macos-26' }}
 ```
 
-When the repository is private it resolves to the four self-hosted labels. Otherwise it resolves to `macos-26`. A public repository must never reach a self-hosted runner, because a pull request from a fork would run its code there. `runs-on` cannot read `env` or a job output, so the expression is repeated in each job. The `a && b || c` form is safe here because a `fromJSON` array is always truthy.
+When the repository is private both resolve to the four self-hosted labels. Otherwise the first resolves to `ubuntu-24.04` and the second to `macos-26`. A public repository must never reach a self-hosted runner, because a pull request from a fork would run its code there. `runs-on` cannot read `env` or a job output, so the expression is repeated in each job. The `a && b || c` form is safe here because a `fromJSON` array is always truthy.
 
 `workflow-test.sh` reads `ci.yml` with awk and fails when:
 
 - a job resolves to a label set that contains `self-hosted` while the repository is public;
 - a macOS job does not resolve to exactly `self-hosted, macOS, ARM64, margin` while it is private, or any job resolves to a hosted macOS label while it is private;
 - the macOS jobs do not use the same expression, or the hosted label is not `macos-<number>` (so never `macos-latest`, `-large`, `-xlarge` or `-intel`);
+- a job other than `changes` and `ci` resolves to a Linux label while public, or `core`, `margin-editor`, `extension` or `publish-extensions` does not resolve to `macos-<number>`;
+- `changes` and `ci` do not use the same expression, or the hosted label is not `ubuntu-<number>.<number>` (so never `ubuntu-latest` or `ubuntu-24.04-arm`), or they do not resolve to exactly the four self-hosted labels while private;
 - a job other than `publish-extensions` can write, `publish-extensions` can run for anything but a push to `refs/heads/main`, or the top-level permissions are not `contents: read`;
 - a `uses:` is not pinned to a 40-character commit SHA with a `# vX.Y.Z` comment.
 

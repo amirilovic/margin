@@ -1,0 +1,189 @@
+//! The chat's export tools: `export_formats` and `export_document`, added to the tab's editor
+//! tools when its editor declares export formats. They call the export service, so a chat export
+//! is the same code as the menu's and the CLI's.
+//!
+//! Both tools carry `"agent": true`, because the name filter hides every tool with `export` in its
+//! name otherwise, and `readOnlyHint: true`, because Margin saves the document and records a
+//! history step after a turn that used a tool without it. An export changes neither the document
+//! nor its file.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use margin_agent::tools::{EditorTools, ToolError};
+use serde_json::{Value, json};
+
+use super::surface::SurfaceProducer;
+use super::{EXPORT_TIMEOUT, ErrorKind, export};
+use crate::extensions::agent::DocLink;
+use crate::extensions::manifest::ExportFormat;
+
+/// The tool that lists the formats.
+pub const EXPORT_FORMATS: &str = "export_formats";
+/// The tool that exports.
+pub const EXPORT_DOCUMENT: &str = "export_document";
+
+/// An editor's tools plus the two export tools.
+pub struct ExportTools {
+    inner: Arc<dyn EditorTools>,
+    formats: Vec<ExportFormat>,
+    link: DocLink,
+    /// The tab's file.
+    document: PathBuf,
+    /// Set while the tab is an untitled draft, which has no folder to resolve a relative path in.
+    untitled: Arc<AtomicBool>,
+}
+
+impl ExportTools {
+    pub fn new(
+        inner: Arc<dyn EditorTools>,
+        formats: Vec<ExportFormat>,
+        link: DocLink,
+        document: PathBuf,
+        untitled: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            inner,
+            formats,
+            link,
+            document,
+            untitled,
+        }
+    }
+
+    fn list(&self) -> Value {
+        Value::Array(
+            self.formats
+                .iter()
+                .map(|f| json!({"id": f.id, "label": f.label, "extension": f.extension}))
+                .collect(),
+        )
+    }
+
+    /// Where `path` points: itself when absolute, else in the document's folder.
+    fn target(&self, path: &str) -> Result<PathBuf, ToolError> {
+        if path.trim().is_empty() {
+            return Err(ToolError::new(
+                "export_document needs a `path`: where to write the file.",
+            ));
+        }
+        let path = Path::new(path);
+        if path.is_absolute() {
+            return Ok(path.to_path_buf());
+        }
+        if self.untitled.load(Ordering::SeqCst) {
+            return Err(ToolError::new(
+                "bad_path: this document is untitled and has no folder, so `path` must be absolute.",
+            ));
+        }
+        let folder = self.document.parent().unwrap_or(Path::new("."));
+        Ok(folder.join(path))
+    }
+
+    fn export_document(&self, args: &Value) -> Result<Value, ToolError> {
+        let text = |key: &str| args.get(key).and_then(Value::as_str);
+        let Some(format) = text("format") else {
+            return Err(ToolError::new(
+                "export_document needs a `format`: an id from export_formats.",
+            ));
+        };
+        let target = self.target(text("path").unwrap_or_default())?;
+        let overwrite = args
+            .get("overwrite")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let document = (!self.untitled.load(Ordering::SeqCst)).then(|| self.document.clone());
+        let producer = SurfaceProducer::new(self.formats.clone(), self.link.clone(), document);
+        match export(&producer, format, &target, overwrite, EXPORT_TIMEOUT) {
+            Ok(done) => Ok(json!({"path": done.path, "warnings": done.warnings})),
+            Err(error) => {
+                let hint = if error.kind == ErrorKind::FileExists {
+                    " Pass `overwrite: true` to replace it."
+                } else {
+                    ""
+                };
+                Err(ToolError::new(format!(
+                    "{}: {}{hint}",
+                    error.kind.code(),
+                    error.message
+                )))
+            }
+        }
+    }
+}
+
+fn tool_definitions() -> [Value; 2] {
+    [
+        json!({
+            "name": EXPORT_FORMATS,
+            "description": "List the formats this document can be exported to, each with an id, a \
+                label and the file extension of the result. Use it before export_document.",
+            "inputSchema": {"type": "object", "properties": {}},
+            "annotations": {"readOnlyHint": true},
+            "agent": true,
+        }),
+        json!({
+            "name": EXPORT_DOCUMENT,
+            "description": "Export the document, with its unsaved changes, to a new file in one \
+                of the formats from export_formats, for sharing or publishing. It changes neither \
+                the document nor its own file. Returns the absolute path of the file and \
+                `warnings`, sentences about what could not be exported faithfully. Pass every \
+                warning on to the person in your answer.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "format": {"type": "string", "description": "A format id from export_formats"},
+                    "path": {
+                        "type": "string",
+                        "description": "Where to write the file. A relative path is in the \
+                            document's folder; an untitled document needs an absolute path."
+                    },
+                    "overwrite": {
+                        "type": "boolean",
+                        "description": "Replace the file when it exists. Default false."
+                    }
+                },
+                "required": ["format", "path"]
+            },
+            "annotations": {"readOnlyHint": true},
+            "agent": true,
+        }),
+    ]
+}
+
+impl EditorTools for ExportTools {
+    fn tools(&self) -> Vec<Value> {
+        let mut tools = self.inner.tools();
+        tools.extend(tool_definitions());
+        tools
+    }
+
+    fn call(&self, name: &str, args: Value) -> Result<Value, ToolError> {
+        match name {
+            EXPORT_FORMATS => Ok(self.list()),
+            EXPORT_DOCUMENT => self.export_document(&args),
+            _ => self.inner.call(name, args),
+        }
+    }
+}
+
+/// `tools` with the export tools added when `editor` declares formats, else `tools` itself.
+pub fn wrap(
+    tools: Arc<dyn EditorTools>,
+    editor: &crate::extensions::manifest::FileEditor,
+    link: &DocLink,
+    document: &Path,
+    untitled: &Arc<AtomicBool>,
+) -> Arc<dyn EditorTools> {
+    if editor.exports.is_empty() {
+        return tools;
+    }
+    Arc::new(ExportTools::new(
+        tools,
+        editor.exports.clone(),
+        link.clone(),
+        document.to_path_buf(),
+        untitled.clone(),
+    ))
+}
