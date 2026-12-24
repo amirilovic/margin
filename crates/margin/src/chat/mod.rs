@@ -6,6 +6,7 @@
 
 pub mod actor;
 pub mod buffer;
+pub mod control;
 mod history;
 mod links;
 mod picker;
@@ -113,6 +114,9 @@ pub enum ChatItem {
         /// The part of an earlier message the question is about.
         quote: Option<String>,
         attachments: Vec<Attachment>,
+        /// Who sent it from outside the window, for example `claude`. `None` for a message the
+        /// person typed.
+        sender: Option<String>,
     },
     Agent {
         text: String,
@@ -156,7 +160,11 @@ pub enum ChatItem {
         text: String,
     },
     Permission {
+        /// `r<n>`, unique while Margin runs.
+        id: String,
         title: String,
+        /// The ACP tool kind of the request.
+        kind: String,
         state: PermissionState,
     },
 }
@@ -302,6 +310,8 @@ pub struct ChatPanel {
     untitled: Arc<std::sync::atomic::AtomicBool>,
     /// The sender the policy routes this chat's permission requests to.
     updates_tx: Option<futures::channel::mpsc::UnboundedSender<Update>>,
+    /// What the control connection reads: the feed and how the last turn ended.
+    ctl: control::ControlState,
     /// Files and images attached in the composer, sent with the next message.
     attachments: Vec<Attachment>,
     /// Expanded tool groups, by the index of their first call.
@@ -424,6 +434,7 @@ impl ChatPanel {
             stop_flag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             untitled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             updates_tx: None,
+            ctl: control::ControlState::default(),
             attachments: Vec::new(),
             open_groups: HashSet::new(),
             link_cache: Default::default(),
@@ -899,6 +910,7 @@ impl ChatPanel {
             }
             Update::TurnDone(result) => self.turn_done(result, false, cx),
             Update::OwnTurnStarted => {
+                self.ctl.turn_start = self.items.len();
                 self.running = true;
                 self.own_turn = true;
                 self.stopped_own_turn = false;
@@ -906,6 +918,7 @@ impl ChatPanel {
             }
             Update::OwnTurnDone(result) => self.turn_done(result, true, cx),
             Update::Stopped => {
+                self.record_turn_end(control::TurnEnd::Stopped, false);
                 self.running = false;
                 self.connecting = false;
                 self.items.push(ChatItem::Notice {
@@ -966,6 +979,7 @@ impl ChatPanel {
             Update::SaveRequest(request) => cx.emit(ChatPanelEvent::SaveUntitled(request)),
         }
         self.follow_end();
+        self.publish();
         cx.notify();
     }
 
@@ -1141,11 +1155,13 @@ impl ChatPanel {
                 context,
                 quote,
                 attachments,
+                sender,
             } => self.items.push(ChatItem::User {
                 text,
                 context: context.filter(|l| !l.is_empty()),
                 quote,
                 attachments,
+                sender,
             }),
             SessionEvent::PermissionDecided { .. }
             | SessionEvent::UserMessage { .. }
@@ -1196,7 +1212,9 @@ impl ChatPanel {
             _ => title,
         };
         self.items.push(ChatItem::Permission {
+            id: control::next_request_id(),
             title,
+            kind,
             state: PermissionState::Pending(Some(reply)),
         });
     }
@@ -1220,6 +1238,7 @@ impl ChatPanel {
             };
         }
         self.steer_next(cx);
+        self.publish();
         cx.notify();
     }
 
@@ -1231,6 +1250,14 @@ impl ChatPanel {
         cx: &mut Context<Self>,
     ) {
         let failed = result.is_err();
+        let end = match &result {
+            Err(_) => control::TurnEnd::Failed,
+            Ok(outcome) if outcome.stop_reason == "cancelled" || (own && self.stopped_own_turn) => {
+                control::TurnEnd::Stopped
+            }
+            Ok(_) => control::TurnEnd::Done,
+        };
+        self.record_turn_end(end, result.as_ref().is_ok_and(|o| o.changed));
         // The turn may have created or moved files that code spans name.
         self.link_cache.borrow_mut().clear();
         self.running = false;
@@ -1612,13 +1639,7 @@ impl ChatPanel {
             context,
             attachments: self.attachments.clone(),
         };
-        // A steer still in flight after the turn ended answers first, so this message waits
-        // behind it instead of starting a turn ahead of the queue.
-        if self.running || self.steering_id.is_some() {
-            self.queue.push_back(message);
-            self.save_queue();
-            self.steer_next(cx);
-        } else if !self.dispatch(&message, cx) {
+        if self.send_message(message, cx).is_none() {
             // The composer keeps the message.
             return;
         }
@@ -1626,8 +1647,6 @@ impl ChatPanel {
         self.quote = None;
         self.composer
             .update(cx, |composer, cx| composer.clean(window, cx));
-        self.follow = true;
-        self.scroll.scroll_to_bottom();
         cx.notify();
     }
 
@@ -1639,11 +1658,13 @@ impl ChatPanel {
         let Some(agent) = self.agent.clone().filter(|_| self.has_usable_agent(cx)) else {
             return false;
         };
+        self.ctl.turn_start = self.items.len();
         self.items.push(ChatItem::User {
             text: message.text.clone(),
             context: message.context_label.clone(),
             quote: message.context.as_ref().and_then(|c| c.quote.clone()),
             attachments: message.attachments.clone(),
+            sender: message.context.as_ref().and_then(|c| c.sender.clone()),
         });
         // A Stop pressed earlier does not apply to this message.
         self.stop_flag
@@ -1932,6 +1953,7 @@ impl ChatPanel {
             self.stopped_own_turn = true;
         }
         self.cancel_pending_permissions();
+        self.publish();
         cx.notify();
     }
 
@@ -2181,6 +2203,7 @@ fn element_context(
             "The person selected an element in the rendered page of {file_name}, CSS selector `{selector}`{source}"
         ),
         quote: None,
+        sender: None,
     }
 }
 
@@ -2202,6 +2225,7 @@ fn extension_context(
             label: String::new(),
             text,
             quote: None,
+            sender: None,
         };
     };
     text.push_str(&format!(
@@ -2215,6 +2239,7 @@ fn extension_context(
         label: selection.label.clone(),
         text,
         quote: None,
+        sender: None,
     }
 }
 
@@ -2287,11 +2312,13 @@ fn items_from_transcript(items: &[TranscriptItem], history: Option<&History>) ->
                 context,
                 quote,
                 attachments,
+                sender,
             } => ChatItem::User {
                 text: text.clone(),
                 context: context.clone().filter(|l| !l.is_empty()),
                 quote: quote.clone(),
                 attachments: attachments.clone(),
+                sender: sender.clone(),
             },
             TranscriptItem::Agent { text } => ChatItem::Agent { text: text.clone() },
             TranscriptItem::Thought { text } => ChatItem::Thought {

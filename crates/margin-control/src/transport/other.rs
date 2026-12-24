@@ -37,7 +37,7 @@ pub fn request(
 
 pub fn serve<F>(_dir: &Path, _handler: F) -> Result<(), ControlError>
 where
-    F: Fn(Prepared, Peer, &mut dyn FnMut(Value)) -> Reply + Send + Sync + 'static,
+    F: Fn(Prepared, Peer, &mut dyn FnMut(Value) -> bool) -> Reply + Send + Sync + 'static,
 {
     Err(unsupported())
 }

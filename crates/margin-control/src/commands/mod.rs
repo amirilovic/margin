@@ -1,9 +1,10 @@
 //! The commands: one registry that the parser, the server and `margin schema` all read, so the
 //! schema cannot drift from what is accepted.
 //!
-//! Each group of commands has its own module (`files` now; `chat`, `document` and `app` later),
+//! Each group of commands has its own module (`files`, `chat`; `document` and `app` later),
 //! so tasks that add commands touch different files.
 
+pub mod chat;
 pub mod files;
 pub mod schema;
 
@@ -27,6 +28,16 @@ pub enum Call {
         path: PathBuf,
         lines: Option<files::LineRange>,
     },
+    Send(chat::SendCall),
+    Wait {
+        path: PathBuf,
+        /// Seconds.
+        timeout: u64,
+    },
+    Stop {
+        path: PathBuf,
+    },
+    Chat(chat::ChatCall),
 }
 
 /// What a command takes and gives, for `margin schema` and the parser.
@@ -70,7 +81,16 @@ pub(crate) fn schema_of<T: JsonSchema>() -> Value {
 
 /// Every command, in the order `margin schema` lists them.
 pub fn all() -> &'static [CommandDef] {
-    static ALL: [CommandDef; 4] = [files::OPEN, files::LIST, files::READ, schema::SCHEMA];
+    static ALL: [CommandDef; 8] = [
+        files::OPEN,
+        files::LIST,
+        files::READ,
+        chat::SEND,
+        chat::WAIT,
+        chat::STOP,
+        chat::CHAT,
+        schema::SCHEMA,
+    ];
     &ALL
 }
 
@@ -116,7 +136,11 @@ pub fn parse_call(name: &str, input: Value, ctx: &ParseContext) -> Result<Call, 
             format!("`{name}` runs in the CLI, not in Margin."),
         ));
     }
-    match files::parse(name, input, ctx) {
+    let input = match files::parse(name, input.clone(), ctx) {
+        Some(call) => return call,
+        None => input,
+    };
+    match chat::parse(name, input, ctx) {
         Some(call) => call,
         None => Err(unknown_command(name)),
     }
