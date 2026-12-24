@@ -26,7 +26,7 @@ impl MarginWindow {
         }
         self.extensions_seen = generation;
         self.registry =
-            crate::editors::EditorRegistry::builtin().with_extensions(&ExtensionHost::editors(cx));
+            crate::editors::EditorRegistry::empty().with_extensions(&ExtensionHost::editors(cx));
         let stale: Vec<usize> = (0..self.tabs.len())
             .filter(|ix| self.tab_is_stale(*ix, cx))
             .collect();
@@ -50,11 +50,11 @@ impl MarginWindow {
                 let Some(markdown) = editor.read(cx).markdown_view().cloned() else {
                     continue;
                 };
-                let Some(path) = tab.path.clone() else {
+                let Some(rendered) = editor.read(cx).rendered_editor().cloned() else {
                     continue;
                 };
                 let running = markdown.read(cx).guest_version().map(str::to_string);
-                let current = ExtensionHost::blocks_editor_for(&path, cx)
+                let current = ExtensionHost::current_editor(&rendered.id, cx)
                     .and_then(|e| crate::editors::markdown::BlocksEnv::from_editor(&e));
                 if let Some(env) = current
                     && running.as_deref() != Some(env.env.version.as_str())

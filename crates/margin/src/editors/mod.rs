@@ -1,7 +1,8 @@
-//! Built-in editors and the registry that picks one per file.
+//! The editor registry, which picks one editor per file.
 //!
-//! The registry maps a file to an [`EditorSpec`]. Extension editors are
-//! another [`EditorKind`], registered from the extensions Margin found.
+//! The registry maps a file to an [`EditorSpec`]. It starts empty and is filled from the
+//! manifests of the extensions Margin found: every editor, whatever its type, registers the same
+//! way. A file nothing claims opens as plain text, or in no editor.
 
 pub mod markdown;
 mod media;
@@ -17,18 +18,20 @@ use crate::extensions::manifest::FileEditor;
 use crate::file_types::FileTypeDecl;
 
 pub use media::{MagicTest, MediaKind, magic_matches};
-pub use text::{MarkdownMode, TextEditor, TextEditorEvent};
+pub use text::{TextEditor, TextEditorEvent, ViewMode};
 
 /// The text a code editor should highlight, as a gpui-component language name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextKind {
-    Markdown,
-    /// HTML, with a rendered mode next to the source.
-    Html,
-    /// Source in the language with this id, which an extension contributes. In an entry of the
-    /// registry the empty id stands for "the language of the file", worked out when a path is
-    /// resolved.
+    /// Source in the language with this id, which an extension contributes, laid out as code:
+    /// line numbers, no soft wrap, indent guides. In an entry of the registry the empty id
+    /// stands for "the language of the file", worked out when a path is resolved.
     Code(&'static str),
+    /// Source in the language with this id, laid out as prose: a centred column, soft wrap, no
+    /// line numbers. The editor's manifest asks for it with `textStyle: "prose"`. In an entry of
+    /// the registry the empty id is worked out as for `Code`.
+    Prose(&'static str),
+    /// Plain text.
     Plain,
 }
 
@@ -54,10 +57,25 @@ pub struct EditorSpec {
     /// Stable id of the editor, for logs and the session file.
     pub id: SharedString,
     pub kind: EditorKind,
+    /// For a text editor, the index of the extension editor that renders the text (blocks or a
+    /// page) next to the source. `None`: the source is all there is.
+    pub view: Option<usize>,
+}
+
+impl EditorSpec {
+    /// A spec with no rendered view.
+    pub fn new(id: impl Into<SharedString>, kind: EditorKind) -> Self {
+        Self {
+            id: id.into(),
+            kind,
+            view: None,
+        }
+    }
 }
 
 /// The editor ids of the editors that moved into the default extensions, with the ids they had
-/// when they were built in. A saved `opens_with` choice names either one.
+/// when they were built in. A saved `opens_with` choice names either one. This is migration
+/// data: no editor registers under an old id any more.
 const EDITOR_ID_GROUPS: [&[&str]; 4] = [
     &["markdown", "markdown.editor"],
     &["html", "html.editor"],
@@ -91,6 +109,8 @@ struct Entry {
     /// File names matched exactly, for files without an extension.
     file_names: Vec<String>,
     kind: EditorKind,
+    /// For a text entry, the extension editor that renders the text.
+    view: Option<usize>,
     /// For a preview entry, the media types it shows. An extension of the entry that is not
     /// here is not claimed.
     media: Vec<MediaType>,
@@ -160,8 +180,7 @@ fn media_types(editor: &FileEditor) -> Vec<MediaType> {
         .collect()
 }
 
-/// Maps file extensions to editors. Built-in entries come first; later
-/// registrations win, so an extension editor can take over a type.
+/// Maps file extensions to editors. Later registrations win, so an editor can take over a type.
 pub struct EditorRegistry {
     entries: Vec<Entry>,
     /// The languages extensions contribute, first loaded first.
@@ -177,41 +196,35 @@ struct LanguageEntry {
 
 impl Default for EditorRegistry {
     fn default() -> Self {
-        Self::builtin()
+        Self::empty()
     }
 }
 
+/// Whether a component editor is a blocks editor: its world is `margin:ext/blocks-editor`.
+fn is_blocks_editor(editor: &FileEditor) -> bool {
+    editor
+        .component
+        .as_ref()
+        .is_some_and(|c| c.world.starts_with("margin:ext/blocks-editor@"))
+}
+
 impl EditorRegistry {
-    /// The editors the core itself has: Markdown and the HTML source. Code and every other
-    /// language come from extensions ([`Self::with_extensions`]), and a text file nothing claims
-    /// opens as plain text.
-    pub fn builtin() -> Self {
-        let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    /// A registry with no editors. Every editor is registered from a manifest
+    /// ([`Self::with_extensions`]); a file nothing claims opens as plain text.
+    pub fn empty() -> Self {
         Self {
-            entries: vec![
-                Entry {
-                    id: "markdown".into(),
-                    extensions: names(&["md", "markdown"]),
-                    file_names: Vec::new(),
-                    kind: EditorKind::Text(TextKind::Markdown),
-                    media: Vec::new(),
-                },
-                Entry {
-                    id: "html".into(),
-                    extensions: names(&["html", "htm"]),
-                    file_names: Vec::new(),
-                    kind: EditorKind::Text(TextKind::Html),
-                    media: Vec::new(),
-                },
-            ],
+            entries: Vec::new(),
             languages: Vec::new(),
         }
     }
 
-    /// Registers extension editors, each with its index in the extension host, after the
-    /// built-in ones, so they win for their types. A later one wins over an earlier one.
+    /// Registers the editors of the extensions, each with its index in the extension host. A
+    /// later one wins over an earlier one. A text editor of a component extension with no module
+    /// or with a blocks world, and a text editor of a web extension, open the text in the core's
+    /// text editor; the last two also render it. Any other editor whose runtime the core does
+    /// not have yet is skipped with a log line, and its types fall through.
     pub fn with_extensions(mut self, editors: &[(usize, Arc<FileEditor>)]) -> Self {
-        use crate::extensions::manifest::ExtensionType;
+        use crate::extensions::manifest::{ExtensionType, TextStyle};
         for (index, editor) in editors {
             for language in &editor.languages {
                 if !self.languages.iter().any(|l| l.id == language.id) {
@@ -222,24 +235,31 @@ impl EditorRegistry {
                     });
                 }
             }
+            let text_kind = match editor.text_style {
+                TextStyle::Prose => TextKind::Prose(""),
+                TextStyle::Code => TextKind::Code(""),
+            };
+            let text_entry = |view: Option<usize>| Entry {
+                id: editor.id.clone().into(),
+                extensions: editor.extensions.clone(),
+                file_names: editor.file_names.clone(),
+                kind: EditorKind::Text(text_kind),
+                view,
+                media: Vec::new(),
+            };
             match editor.kind {
                 ExtensionType::Surface => self.entries.push(Entry {
                     id: editor.id.clone().into(),
                     extensions: editor.extensions.clone(),
                     file_names: editor.file_names.clone(),
                     kind: EditorKind::Extension(*index),
+                    view: None,
                     media: Vec::new(),
                 }),
                 // An editor of a component extension that has no module shows the text in the
                 // core's text editor, in the language of the file.
                 ExtensionType::Component if editor.text && editor.component.is_none() => {
-                    self.entries.push(Entry {
-                        id: editor.id.clone().into(),
-                        extensions: editor.extensions.clone(),
-                        file_names: editor.file_names.clone(),
-                        kind: EditorKind::Text(TextKind::Code("")),
-                        media: Vec::new(),
-                    })
+                    self.entries.push(text_entry(None))
                 }
                 // The media preview is the last resort for its types: an editor of any other
                 // extension that opens the same type comes before it, whatever loaded first.
@@ -250,12 +270,23 @@ impl EditorRegistry {
                         extensions: editor.extensions.clone(),
                         file_names: Vec::new(),
                         kind: EditorKind::Preview(MediaKind::Image),
+                        view: None,
                         media: media_types(editor),
                     },
                 ),
-                // Other component editors and the web editors get their own kinds with their
-                // runtimes. The HTML extension's page is chosen for `TextKind::Html`.
-                _ => {}
+                // A blocks editor parses and edits the text in blocks, which the core's text
+                // editor shows next to the source.
+                ExtensionType::Component if editor.text && is_blocks_editor(editor) => {
+                    self.entries.push(text_entry(Some(*index)))
+                }
+                // A web editor of text shows the text as a page.
+                ExtensionType::Web if editor.text => self.entries.push(text_entry(Some(*index))),
+                _ => log::warn!(
+                    "{}: the core cannot run this editor yet (a component editor needs a \
+                     blocks-editor, text-editor or media-view world, a web editor needs \
+                     \"text\": true); its types fall through",
+                    editor.id
+                ),
             }
         }
         self
@@ -287,6 +318,9 @@ impl EditorRegistry {
                 Some(language) => EditorKind::Text(TextKind::Code(language)),
                 None => EditorKind::Text(TextKind::Plain),
             },
+            EditorKind::Text(TextKind::Prose("")) => {
+                EditorKind::Text(TextKind::Prose(self.language_of(path).unwrap_or("text")))
+            }
             EditorKind::Preview(fallback) => {
                 let extension = path
                     .extension()
@@ -303,10 +337,11 @@ impl EditorRegistry {
         EditorSpec {
             id: entry.id.clone(),
             kind,
+            view: entry.view,
         }
     }
 
-    /// Every entry as its id, the file extensions it claims and its kind, built-in ones first.
+    /// Every entry as its id, the file extensions it claims and its kind, in registration order.
     pub fn claims(&self) -> Vec<(SharedString, Vec<String>, EditorKind)> {
         self.entries
             .iter()
@@ -367,14 +402,10 @@ impl EditorRegistry {
     pub fn resolve(&self, path: &Path, bytes: Option<&[u8]>) -> EditorSpec {
         self.resolve_claimed(path, bytes)
             .unwrap_or_else(|| match bytes {
-                Some(bytes) if is_text(bytes) => EditorSpec {
-                    id: "plain".into(),
-                    kind: EditorKind::Text(TextKind::Plain),
-                },
-                _ => EditorSpec {
-                    id: "none".into(),
-                    kind: EditorKind::Unsupported,
-                },
+                Some(bytes) if is_text(bytes) => {
+                    EditorSpec::new("plain", EditorKind::Text(TextKind::Plain))
+                }
+                _ => EditorSpec::new("none", EditorKind::Unsupported),
             })
     }
 
@@ -392,7 +423,7 @@ impl EditorRegistry {
             .rev()
             .find(|entry| entry.claims(file_name, extension.as_deref(), bytes, true));
         if let Some(entry) = hit {
-            // A built-in text editor cannot show binary content.
+            // The core's text editor cannot show binary content.
             let is_text_editor = matches!(entry.kind, EditorKind::Text(_));
             if !is_text_editor || bytes.is_none_or(is_text) {
                 return Some(self.spec(entry, path));
@@ -440,10 +471,11 @@ mod tests {
         registry().resolve(Path::new(path), bytes).kind
     }
 
-    /// The editors and languages of the Code and HTML extensions, as the fixtures in `fixtures/extensions` describe them.
+    /// The editors and languages of the Markdown, HTML and Code extensions, as the fixtures in
+    /// `fixtures/extensions` describe them.
     #[allow(clippy::unwrap_used)]
     fn code_editors() -> Vec<(usize, Arc<FileEditor>)> {
-        ["html", "code"]
+        ["markdown", "html", "code"]
             .iter()
             .flat_map(|name| {
                 let folder = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -456,7 +488,7 @@ mod tests {
     }
 
     fn registry() -> EditorRegistry {
-        EditorRegistry::builtin().with_extensions(&code_editors())
+        EditorRegistry::empty().with_extensions(&code_editors())
     }
 
     #[test]
@@ -474,7 +506,7 @@ mod tests {
             registry
                 .resolve_preferred(Path::new("a.md"), Some(b"# Hi"), Some("markdown.editor"))
                 .map(|s| s.kind),
-            Some(EditorKind::Text(TextKind::Markdown))
+            Some(EditorKind::Text(TextKind::Prose("markdown")))
         );
         assert_eq!(
             registry
@@ -486,13 +518,22 @@ mod tests {
 
     #[test]
     fn markdown_and_code_by_extension() {
-        assert_eq!(kind("a.md", None), EditorKind::Text(TextKind::Markdown));
+        assert_eq!(
+            kind("a.md", None),
+            EditorKind::Text(TextKind::Prose("markdown"))
+        );
         assert_eq!(
             kind("A.MARKDOWN", None),
-            EditorKind::Text(TextKind::Markdown)
+            EditorKind::Text(TextKind::Prose("markdown"))
         );
-        assert_eq!(kind("index.html", None), EditorKind::Text(TextKind::Html));
-        assert_eq!(kind("OLD.HTM", None), EditorKind::Text(TextKind::Html));
+        assert_eq!(
+            kind("index.html", None),
+            EditorKind::Text(TextKind::Code("html"))
+        );
+        assert_eq!(
+            kind("OLD.HTM", None),
+            EditorKind::Text(TextKind::Code("html"))
+        );
         for (path, language) in [
             ("x.rs", "rust"),
             ("Cargo.toml", "toml"),
@@ -547,7 +588,9 @@ mod tests {
 
             ..Default::default()
         });
-        let registry = EditorRegistry::builtin().with_extensions(&[(3, board)]);
+        let mut editors = code_editors();
+        editors.push((3, board));
+        let registry = EditorRegistry::empty().with_extensions(&editors);
         let spec = registry.resolve(Path::new("retro.FIGCRAFT"), Some(b"PK\x03\x04\0"));
         assert_eq!(spec.kind, EditorKind::Extension(3));
         assert_eq!(spec.id, "figcraft.board");
@@ -557,7 +600,7 @@ mod tests {
         );
         assert_eq!(
             registry.resolve(Path::new("a.md"), None).kind,
-            EditorKind::Text(TextKind::Markdown)
+            EditorKind::Text(TextKind::Prose("markdown"))
         );
     }
 
@@ -578,42 +621,44 @@ mod tests {
                 ..Default::default()
             })
         };
-        let registry = EditorRegistry::builtin().with_extensions(&[
-            (0, editor("wordcraft.document", "rtf")),
-            (1, editor("rtfpad.editor", "rtf")),
-            (2, editor("mdpro.editor", "md")),
+        let mut editors = code_editors();
+        editors.extend([
+            (10, editor("wordcraft.document", "rtf")),
+            (11, editor("rtfpad.editor", "rtf")),
+            (12, editor("mdpro.editor", "md")),
         ]);
+        let registry = EditorRegistry::empty().with_extensions(&editors);
         let path = Path::new("letter.rtf");
         // Without a choice, the last one registered wins.
         assert_eq!(
             registry.resolve_preferred(path, None, None).map(|s| s.kind),
-            Some(EditorKind::Extension(1))
+            Some(EditorKind::Extension(11))
         );
         assert_eq!(
             registry
                 .resolve_preferred(path, None, Some("wordcraft.document"))
                 .map(|s| s.kind),
-            Some(EditorKind::Extension(0))
+            Some(EditorKind::Extension(10))
         );
         // A choice that does not open the type, or is gone, falls back to the default.
         assert_eq!(
             registry
                 .resolve_preferred(path, None, Some("markdown"))
                 .map(|s| s.kind),
-            Some(EditorKind::Extension(1))
+            Some(EditorKind::Extension(11))
         );
         // A built-in can win back its type.
         assert_eq!(
             registry
                 .resolve_preferred(Path::new("a.md"), Some(b"# Hi"), Some("markdown"))
                 .map(|s| s.kind),
-            Some(EditorKind::Text(TextKind::Markdown))
+            Some(EditorKind::Text(TextKind::Prose("markdown")))
         );
         assert_eq!(
             registry
                 .resolve_preferred(Path::new("a.md"), Some(b"# Hi"), None)
                 .map(|s| s.kind),
-            Some(EditorKind::Extension(2))
+            Some(EditorKind::Extension(12))
         );
     }
 
@@ -630,7 +675,7 @@ mod tests {
             .into_iter()
             .map(|e| (0, Arc::new(e)))
             .collect::<Vec<_>>();
-        EditorRegistry::builtin().with_extensions(&editors)
+        EditorRegistry::empty().with_extensions(&editors)
     }
 
     fn preview_kind(
@@ -748,7 +793,7 @@ mod tests {
                 .map(|e| (0, Arc::new(e)))
                 .collect();
         editors.push((1, other));
-        let registry = EditorRegistry::builtin().with_extensions(&editors);
+        let registry = EditorRegistry::empty().with_extensions(&editors);
         assert_eq!(
             registry.resolve(Path::new("a.png"), Some(b"hello")).kind,
             EditorKind::Extension(1)
@@ -843,6 +888,7 @@ mod tests {
     /// Which editor opens `path` and in which view, as the registry picks them.
     fn route(path: &str, registry: &EditorRegistry, cx: &gpui::App) -> String {
         use crate::extensions::ExtensionHost;
+        use crate::extensions::manifest::ExtensionType;
         let path = Path::new(path);
         let ext = path
             .extension()
@@ -852,32 +898,29 @@ mod tests {
         let head = media_head(&ext);
         let spec = registry.resolve(path, Some(&head));
         let view = match spec.kind {
-            EditorKind::Text(TextKind::Markdown) => {
-                if ExtensionHost::blocks_editor_for(path, cx).is_some() {
-                    "blocks".to_string()
-                } else {
-                    "source".to_string()
+            EditorKind::Text(kind) => {
+                match spec.view.and_then(|index| ExtensionHost::editor(index, cx)) {
+                    Some(editor) if editor.kind == ExtensionType::Web => "page".to_string(),
+                    Some(_) => "blocks".to_string(),
+                    None => match kind {
+                        TextKind::Code(language) => format!("code {language}"),
+                        TextKind::Prose(_) => "source".to_string(),
+                        TextKind::Plain => "plain".to_string(),
+                    },
                 }
             }
-            EditorKind::Text(TextKind::Html) => {
-                if ExtensionHost::web_editor_for(path, cx).is_some() {
-                    "page".to_string()
-                } else {
-                    "source".to_string()
-                }
-            }
-            EditorKind::Text(TextKind::Code(language)) => format!("code {language}"),
-            EditorKind::Text(TextKind::Plain) => "plain".to_string(),
             EditorKind::Preview(kind) => format!("preview {}", kind.label()),
             EditorKind::Extension(_) => "extension".to_string(),
             EditorKind::Install => "install".to_string(),
             EditorKind::Unsupported => "none".to_string(),
         };
-        // The media preview was the built-in "preview" before it moved into its extension.
-        let id = if spec.id == "media.viewer" {
-            "preview"
-        } else {
-            spec.id.as_ref()
+        // Markdown, the HTML page and the media preview had these ids before they moved into
+        // their extensions.
+        let id = match spec.id.as_ref() {
+            "media.viewer" => "preview",
+            "markdown.editor" => "markdown",
+            "html.editor" => "html",
+            other => other,
         };
         format!("{id} {view}")
     }
@@ -891,7 +934,7 @@ mod tests {
     ) {
         cx.update(|cx| crate::extensions::init_fixtures(&crate::extensions::BUNDLED_FIXTURES, cx));
         let table: Vec<(String, String)> = cx.update(|cx| {
-            let registry = EditorRegistry::builtin()
+            let registry = EditorRegistry::empty()
                 .with_extensions(&crate::extensions::ExtensionHost::editors(cx));
             let mut selectors: Vec<String> = Vec::new();
             for editor in crate::extensions::ExtensionHost::loaded_editors(cx) {

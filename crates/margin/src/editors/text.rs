@@ -1,6 +1,6 @@
-//! The built-in text editor: gpui-component's code editor, set up for
-//! Markdown, HTML, code or plain text. Markdown has a rendered mode ([`MarkdownView`]), and a
-//! text format whose web extension is loaded has one too ([`WebExtView`]).
+//! The core's text editor: gpui-component's code editor, set up for prose, code or plain text.
+//! A text format whose editor renders it has a rendered mode next to the source: blocks, from a
+//! component extension ([`MarkdownView`]), or a page, from a web extension ([`WebExtView`]).
 
 use std::ops::Range;
 use std::path::PathBuf;
@@ -32,10 +32,10 @@ pub enum TextEditorEvent {
     Edited,
 }
 
-/// How a Markdown or HTML file shows: rendered (formatted blocks, the page), or its source in
+/// How a file with a rendered mode shows: rendered (formatted blocks, the page), or its source in
 /// the code editor.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum MarkdownMode {
+pub enum ViewMode {
     #[default]
     Rendered,
     Source,
@@ -50,11 +50,13 @@ pub struct TextEditor {
     /// when to start over.
     saved_rev: u64,
     dirty: bool,
-    /// The rendered view of a Markdown file, over the same text.
+    /// The editor that renders the text, whose label the Show Source item carries.
+    rendered_by: Option<Arc<FileEditor>>,
+    /// The blocks of a text file whose editor is a component extension, over the same text.
     markdown: Option<Entity<MarkdownView>>,
-    /// Why the Markdown extension stopped, while the tab shows the source instead.
+    /// Why the blocks editor stopped, while the tab shows the source instead.
     markdown_stopped: Option<String>,
-    /// The rendered page of an HTML file, over the same text.
+    /// The rendered page of a text file whose editor is a web extension, over the same text.
     html: Option<Entity<WebExtView>>,
     /// Whether the rendered page can show: the platform has a system web view.
     html_available: bool,
@@ -62,7 +64,7 @@ pub struct TextEditor {
     mode_chosen: bool,
     /// Set while ⌘Z from the page is on its way to the source's history.
     undoing: std::rc::Rc<std::cell::Cell<bool>>,
-    mode: MarkdownMode,
+    mode: ViewMode,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -70,19 +72,24 @@ impl EventEmitter<TextEditorEvent> for TextEditor {}
 
 impl TextEditor {
     pub fn new(kind: TextKind, text: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with_extensions(kind, text, None, None, window, cx)
+        Self::with_extensions(kind, text, None, window, cx)
     }
 
-    /// A text editor that also has a rendered view: a page, from the web extension `web`, or
-    /// blocks, from the component extension `blocks`.
+    /// A text editor that also has a rendered view, from `rendered`: a page when it is a web
+    /// extension's editor, blocks when it is a component extension's.
     pub fn with_extensions(
         kind: TextKind,
         text: String,
-        web: Option<Arc<FileEditor>>,
-        blocks: Option<Arc<FileEditor>>,
+        rendered: Option<Arc<FileEditor>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        use crate::extensions::manifest::ExtensionType;
+        let (web, blocks) = match &rendered {
+            Some(e) if e.kind == ExtensionType::Web => (Some(e.clone()), None),
+            Some(e) => (None, Some(e.clone())),
+            None => (None, None),
+        };
         let initial = text.clone();
         let state = cx.new(|cx| {
             let state = EditorState::new(window, cx)
@@ -92,17 +99,12 @@ impl TextEditor {
                 })
                 .default_value(initial);
             match kind {
-                TextKind::Markdown => state
-                    .language("markdown")
+                TextKind::Prose(language) => state
+                    .language(language)
                     .line_number(false)
                     .soft_wrap(true)
                     .indent_guides(false)
                     .folding(false),
-                TextKind::Html => state
-                    .language("html")
-                    .line_number(true)
-                    .soft_wrap(false)
-                    .indent_guides(true),
                 TextKind::Code(language) => state
                     .language(language)
                     .line_number(true)
@@ -127,17 +129,14 @@ impl TextEditor {
                 }),
             ];
         let setup = blocks.as_deref().and_then(BlocksEnv::from_editor);
-        let markdown = (kind == TextKind::Markdown)
-            .then_some(setup)
-            .flatten()
-            .map(|setup| {
-                let state = state.clone();
-                cx.new(|cx| {
-                    let mut view = MarkdownView::new(state, None, window, cx);
-                    view.set_guest(setup, window, cx);
-                    view
-                })
-            });
+        let markdown = setup.map(|setup| {
+            let state = state.clone();
+            cx.new(|cx| {
+                let mut view = MarkdownView::new(state, None, window, cx);
+                view.set_guest(setup, window, cx);
+                view
+            })
+        });
         if let Some(view) = &markdown {
             subscriptions.push(cx.subscribe_in(
                 view,
@@ -146,10 +145,10 @@ impl TextEditor {
                     // The extension stopped: the tab goes on as the text, which is safe.
                     MarkdownViewEvent::Stopped(reason) => {
                         this.markdown_stopped = Some(reason.clone());
-                        this.set_markdown_mode(MarkdownMode::Source, window, cx);
+                        this.set_view_mode(ViewMode::Source, window, cx);
                     }
                     MarkdownViewEvent::ShowSource => {
-                        this.set_markdown_mode(MarkdownMode::Source, window, cx);
+                        this.set_view_mode(ViewMode::Source, window, cx);
                     }
                 },
             ));
@@ -171,13 +170,13 @@ impl TextEditor {
                     // An empty page (a new page's skeleton) opens in Source to be written.
                     WebExtEvent::PreferSource => {
                         if !this.mode_chosen {
-                            this.set_html_mode(MarkdownMode::Source, window, cx);
+                            this.set_html_mode(ViewMode::Source, window, cx);
                             this.mode_chosen = false;
                         }
                     }
                     // The page stopped: the tab goes on as the text, which is safe.
                     WebExtEvent::Stopped => {
-                        this.set_html_mode(MarkdownMode::Source, window, cx);
+                        this.set_html_mode(ViewMode::Source, window, cx);
                         this.mode_chosen = false;
                     }
                 },
@@ -187,13 +186,14 @@ impl TextEditor {
         // system web view there is only Source.
         let html_available = html.as_ref().is_some_and(|h| h.read(cx).available());
         let mode = if html.is_some() && !html_available {
-            MarkdownMode::Source
+            ViewMode::Source
         } else {
-            MarkdownMode::Rendered
+            ViewMode::Rendered
         };
         Self {
             kind,
             state,
+            rendered_by: rendered,
             saved: text,
             saved_rev: 0,
             dirty: false,
@@ -232,7 +232,7 @@ impl TextEditor {
 
     /// Whether an HTML file shows its rendered page.
     pub fn is_rendered(&self) -> bool {
-        self.html.is_some() && self.mode == MarkdownMode::Rendered
+        self.html.is_some() && self.mode == ViewMode::Rendered
     }
 
     /// The element selected in the rendered page, while it shows.
@@ -259,11 +259,20 @@ impl TextEditor {
         }
     }
 
-    /// The mode of a Markdown file, or of an HTML file that can show its page; `None` for other
-    /// text.
-    pub fn markdown_mode(&self) -> Option<MarkdownMode> {
+    /// The mode of a file that has a rendered view it can show; `None` for other text.
+    pub fn view_mode(&self) -> Option<ViewMode> {
         let html = self.html.is_some() && self.html_available;
         (self.markdown.is_some() || html).then_some(self.mode)
+    }
+
+    /// The label of the editor that renders the text, for "Show <label> Source".
+    pub fn rendered_label(&self) -> Option<&str> {
+        self.rendered_by.as_deref().map(|e| e.label.as_str())
+    }
+
+    /// The editor that renders the text, as the registry gave it to this tab.
+    pub fn rendered_editor(&self) -> Option<&Arc<FileEditor>> {
+        self.rendered_by.as_ref()
     }
 
     pub fn markdown_view(&self) -> Option<&Entity<MarkdownView>> {
@@ -271,12 +280,7 @@ impl TextEditor {
     }
 
     /// Shows the file rendered or as source. The caret stays in the same block.
-    pub fn set_markdown_mode(
-        &mut self,
-        mode: MarkdownMode,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_view_mode(&mut self, mode: ViewMode, window: &mut Window, cx: &mut Context<Self>) {
         if self.html.is_some() {
             self.mode_chosen = true;
             self.set_html_mode(mode, window, cx);
@@ -293,7 +297,7 @@ impl TextEditor {
         view.update(cx, |view, cx| view.end_typing(cx));
         self.mode = mode;
         match mode {
-            MarkdownMode::Source => {
+            ViewMode::Source => {
                 let range = self.state.read(cx).selected_range();
                 let reversed = self.state.read(cx).is_selection_reversed();
                 self.state.update(cx, |state, cx| {
@@ -302,7 +306,7 @@ impl TextEditor {
                     state.set_cursor_position(position, window, cx);
                 });
             }
-            MarkdownMode::Rendered => {
+            ViewMode::Rendered => {
                 view.update(cx, |view, cx| {
                     let offset = view.caret_offset();
                     view.reveal_offset(offset, cx);
@@ -323,7 +327,7 @@ impl TextEditor {
             return;
         };
         html.update(cx, |html, cx| html.restart(cx));
-        self.set_html_mode(MarkdownMode::Rendered, window, cx);
+        self.set_html_mode(ViewMode::Rendered, window, cx);
     }
 
     /// Starts the Markdown extension again after it stopped, and shows the blocks.
@@ -333,16 +337,16 @@ impl TextEditor {
         };
         self.markdown_stopped = None;
         view.update(cx, |view, cx| view.restart_guest(window, cx));
-        self.set_markdown_mode(MarkdownMode::Rendered, window, cx);
+        self.set_view_mode(ViewMode::Rendered, window, cx);
     }
 
-    fn set_html_mode(&mut self, mode: MarkdownMode, window: &mut Window, cx: &mut Context<Self>) {
-        if mode == self.mode || (mode == MarkdownMode::Rendered && !self.html_available) {
+    fn set_html_mode(&mut self, mode: ViewMode, window: &mut Window, cx: &mut Context<Self>) {
+        if mode == self.mode || (mode == ViewMode::Rendered && !self.html_available) {
             return;
         }
         let had_focus = self.focus_handle(cx).contains_focused(window, cx);
         self.mode = mode;
-        if mode == MarkdownMode::Source {
+        if mode == ViewMode::Source {
             self.state.update(cx, |state, cx| {
                 // Moving the cursor scrolls it into view but collapses the selection, so the
                 // element's range is set again after it.
@@ -491,8 +495,8 @@ fn clamp_to_char_boundary(text: &str, offset: usize) -> usize {
 impl Focusable for TextEditor {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match (&self.markdown, &self.html, self.mode) {
-            (Some(view), _, MarkdownMode::Rendered) => view.read(cx).focus_handle(cx),
-            (_, Some(html), MarkdownMode::Rendered) => html.read(cx).focus_handle(cx),
+            (Some(view), _, ViewMode::Rendered) => view.read(cx).focus_handle(cx),
+            (_, Some(html), ViewMode::Rendered) => html.read(cx).focus_handle(cx),
             _ => self.state.read(cx).focus_handle(cx),
         }
     }
@@ -501,7 +505,7 @@ impl Focusable for TextEditor {
 impl Render for TextEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::tokens(cx);
-        if let (Some(html), MarkdownMode::Rendered) = (&self.html, self.mode) {
+        if let (Some(html), ViewMode::Rendered) = (&self.html, self.mode) {
             // As for Markdown, the code editor stays in the frame out of sight, and ⌘Z and ⇧⌘Z
             // in the page go to its history: every edit made in the page is one step of it.
             let focus = self.state.read(cx).focus_handle(cx);
@@ -528,7 +532,7 @@ impl Render for TextEditor {
                 )
                 .into_any_element();
         }
-        if let (Some(view), MarkdownMode::Rendered) = (&self.markdown, self.mode) {
+        if let (Some(view), ViewMode::Rendered) = (&self.markdown, self.mode) {
             // The code editor stays in the frame, out of sight, so its undo and redo can be
             // sent to it while the rendered view has the focus.
             return div()
@@ -552,13 +556,13 @@ impl Render for TextEditor {
             .h_full();
         // The reading text sizes, scaled by the Text size setting.
         let (size, line_height) = match self.kind {
-            TextKind::Markdown => (t.prose_size, t.prose_line_height),
+            TextKind::Prose(_) => (t.prose_size, t.prose_line_height),
             _ => (t.code_size, t.code_line_height),
         };
         let stopped = self.html.as_ref().is_some_and(|h| h.read(cx).is_stopped());
         let view = match self.kind {
             // Prose in a centred column at a readable width.
-            TextKind::Markdown | TextKind::Plain => div()
+            TextKind::Prose(_) | TextKind::Plain => div()
                 .size_full()
                 .bg(t.bg_editor)
                 .flex()
@@ -576,7 +580,7 @@ impl Render for TextEditor {
                                 .line_height(line_height),
                         ),
                 ),
-            TextKind::Code(_) | TextKind::Html => div()
+            TextKind::Code(_) => div()
                 .size_full()
                 .bg(t.bg_editor)
                 .pt(px(8.))
@@ -601,10 +605,14 @@ impl Render for TextEditor {
                 crate::banner::stopped(
                     t,
                     "markdown-stopped-restart",
-                    "The Markdown editor stopped. Your text is safe.",
+                    &format!(
+                        "The {} editor stopped. Your text is safe.",
+                        self.rendered_label().unwrap_or("rendered")
+                    ),
                     "Restart",
                     cx.listener(|this, _, window, cx| this.restart_markdown(window, cx)),
                 )
+                .into_any_element()
             }))
             .children(stopped.then(|| {
                 // The page's process ended or it did not answer. The text is all here.

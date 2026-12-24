@@ -18,6 +18,7 @@
         ],
         "default": true,
         "text": true,
+        "textStyle": "prose",
         "create": [
           {
             "label": "Markdown",

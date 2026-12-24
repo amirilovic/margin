@@ -21,8 +21,9 @@ use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use crate::agents::AgentHub;
 use crate::chat::{ChatPanel, ChatPanelEvent, PanelEditor};
 use crate::editors::{
-    EditorKind, EditorRegistry, EditorSpec, MarkdownMode, TextEditor, TextEditorEvent, TextKind,
+    EditorKind, EditorRegistry, EditorSpec, TextEditor, TextEditorEvent, ViewMode,
 };
+use crate::extensions::manifest::ExtensionType;
 use crate::extensions::view::Status;
 use crate::extensions::{ExtensionHost, ExtensionView, ExtensionViewEvent};
 use crate::file_identity;
@@ -76,7 +77,7 @@ actions!(
         ActivateTab9,
         ToggleHistory,
         RemoveExtension,
-        ToggleMarkdownSource,
+        ToggleSource,
     ]
 );
 
@@ -102,7 +103,7 @@ pub fn bind_keys(cx: &mut App) {
         crate::keys::binding(cx, "secondary-8", ActivateTab8, None),
         crate::keys::binding(cx, "secondary-9", ActivateTab9, None),
         crate::keys::binding(cx, "secondary-y", ToggleHistory, None),
-        crate::keys::binding(cx, "alt-secondary-u", ToggleMarkdownSource, None),
+        crate::keys::binding(cx, "alt-secondary-u", ToggleSource, None),
         // Find on the start screen focuses the recent files' filter. Editors bind ⌘F in their
         // own contexts, which come first.
         crate::keys::binding(
@@ -141,6 +142,8 @@ struct Tab {
     /// file, but the tab shows and saves as untitled.
     draft: Option<untitled::Draft>,
     editor: TabEditor,
+    /// The id of the editor the registry picked, as `margin list` reports it.
+    editor_id: SharedString,
     chat: Entity<ChatPanel>,
     /// The file changed on disk while the tab had unsaved edits.
     disk_changed: bool,
@@ -295,8 +298,8 @@ pub struct MarginWindow {
     recent: Vec<RecentFile>,
     /// The start screen's filter, type chip and highlighted row.
     start: start::StartScreen,
-    /// Markdown files shown as source, remembered between openings.
-    markdown_source: Vec<PathBuf>,
+    /// Files with a rendered mode that are shown as source, remembered between openings.
+    source_view: Vec<PathBuf>,
     /// View › Hide Chat.
     chat_hidden: bool,
     /// What the menu bar shows now, so it is set again only when that changes.
@@ -349,7 +352,7 @@ impl MarginWindow {
         let (watcher, mut changes) = FileWatcher::new();
         let session = Session::load(&support_dir);
         let mut this = Self {
-            registry: EditorRegistry::builtin().with_extensions(&ExtensionHost::editors(cx)),
+            registry: EditorRegistry::empty().with_extensions(&ExtensionHost::editors(cx)),
             tabs: Vec::new(),
             active: None,
             next_id: 0,
@@ -377,7 +380,7 @@ impl MarginWindow {
             installing_for_new_file: None,
             recent: session.recent.clone(),
             start: start::StartScreen::new(window, cx),
-            markdown_source: session.markdown_source.clone(),
+            source_view: session.source_view.clone(),
             chat_hidden: false,
             menu_state: None,
             settings_dialog: None,
@@ -777,10 +780,7 @@ impl MarginWindow {
             return spec;
         }
         if let Some(entry) = ExtensionHost::catalog_entry_for(path, cx) {
-            return EditorSpec {
-                id: entry.id.into(),
-                kind: EditorKind::Install,
-            };
+            return EditorSpec::new(entry.id, EditorKind::Install);
         }
         self.registry.resolve(path, head)
     }
@@ -823,31 +823,28 @@ impl MarginWindow {
         let mut known_bytes = None;
         let (editor, subscription) = match spec.kind {
             EditorKind::Text(kind) => {
-                // A new untitled HTML tab starts in Source. The page never sends a `mode`
-                // message, so without this it would open Rendered on an empty file.
+                // The editor that renders the text, picked by the registry from the manifests.
+                let rendered = spec.view.and_then(|index| ExtensionHost::editor(index, cx));
+                // A page never sends a `mode` message, so a new untitled tab with a page view
+                // would open Rendered on an empty file: it starts in Source. A file the person
+                // last left as source opens so.
                 let source = path
                     .as_ref()
-                    .is_some_and(|p| self.markdown_source.iter().any(|s| s == p))
-                    || (path.is_none() && kind == TextKind::Html);
+                    .is_some_and(|p| self.source_view.iter().any(|s| s == p))
+                    || (path.is_none()
+                        && rendered
+                            .as_ref()
+                            .is_some_and(|e| e.kind == ExtensionType::Web));
                 let dir = path
                     .as_ref()
                     .and_then(|p| p.parent())
                     .map(Path::to_path_buf);
-                // A new untitled HTML tab is an `.html` file in waiting.
-                let web = (kind == TextKind::Html)
-                    .then(|| path.as_deref().unwrap_or(Path::new("untitled.html")))
-                    .and_then(|p| ExtensionHost::web_editor_for(p, cx));
-                // A new untitled Markdown tab has no path yet; it is a `.md` file in waiting.
-                let blocks = (kind == TextKind::Markdown)
-                    .then(|| path.clone().unwrap_or_else(|| PathBuf::from("untitled.md")))
-                    .and_then(|p| ExtensionHost::blocks_editor_for(&p, cx));
                 let editor = cx.new(|cx| {
-                    let mut editor =
-                        TextEditor::with_extensions(kind, text, web, blocks, window, cx);
+                    let mut editor = TextEditor::with_extensions(kind, text, rendered, window, cx);
                     editor.set_dir(dir, cx);
                     editor.set_path(path.clone(), cx);
                     if source {
-                        editor.set_markdown_mode(MarkdownMode::Source, window, cx);
+                        editor.set_view_mode(ViewMode::Source, window, cx);
                     }
                     editor
                 });
@@ -967,6 +964,7 @@ impl MarginWindow {
             untitled_name,
             draft: None,
             editor,
+            editor_id: spec.id.clone(),
             chat,
             disk_changed: false,
             disk_stamp,
@@ -1308,14 +1306,14 @@ impl MarginWindow {
         if let Some(old) = self.tabs[ix].path.replace(path.clone()) {
             self.watcher.unwatch(&old);
             // A file shown as source stays so under its new name.
-            if self.markdown_source.contains(&old) {
-                self.markdown_source.retain(|p| p != &old);
-                self.markdown_source.push(path.clone());
+            if self.source_view.contains(&old) {
+                self.source_view.retain(|p| p != &old);
+                self.source_view.push(path.clone());
             }
         } else if let TabEditor::Text(editor) = &self.tabs[ix].editor
-            && editor.read(cx).markdown_mode() == Some(MarkdownMode::Source)
+            && editor.read(cx).view_mode() == Some(ViewMode::Source)
         {
-            self.markdown_source.push(path.clone());
+            self.source_view.push(path.clone());
         }
         self.watcher.watch(&path);
         if let TabEditor::Text(editor) = &self.tabs[ix].editor {
@@ -1943,7 +1941,7 @@ impl MarginWindow {
             active: self.active.filter(|ix| *ix < self.tabs.len()),
             chat_width: Some(self.chat_width),
             recent: self.recent.clone(),
-            markdown_source: self.markdown_source.clone(),
+            source_view: self.source_view.clone(),
             untitled,
         };
         if let Err(err) = session.save(&self.support_dir) {
@@ -1987,44 +1985,49 @@ impl MarginWindow {
             chat_hidden: self.chat_hidden,
             undo_agent: chat.as_ref().is_some_and(|c| c.read(cx).can_undo_turn(cx)),
             redo_agent: chat.as_ref().is_some_and(|c| c.read(cx).can_redo_turn(cx)),
-            markdown_source: self
-                .active_markdown_mode(cx)
-                .map(|mode| mode == MarkdownMode::Source),
-            html_source: self
-                .active_text_editor()
-                .is_some_and(|e| e.read(cx).kind() == TextKind::Html),
+            source_label: self.active_source_label(cx),
+            source_shown: self.active_view_mode(cx) == Some(ViewMode::Source),
         }
     }
 
-    /// The active tab's Markdown mode, when it is a Markdown file.
-    fn active_markdown_mode(&self, cx: &App) -> Option<MarkdownMode> {
+    /// The label of the editor that gives the active tab a rendered mode, for "Show <label>
+    /// Source". `None` when the tab has no rendered mode.
+    fn active_source_label(&self, cx: &App) -> Option<String> {
+        self.active_view_mode(cx)?;
+        self.active_text_editor()?
+            .read(cx)
+            .rendered_label()
+            .map(str::to_string)
+    }
+
+    /// The active tab's mode, when its file has a rendered mode.
+    fn active_view_mode(&self, cx: &App) -> Option<ViewMode> {
         let tab = self.active.and_then(|ix| self.tabs.get(ix))?;
         match &tab.editor {
-            TabEditor::Text(editor) => editor.read(cx).markdown_mode(),
+            TabEditor::Text(editor) => editor.read(cx).view_mode(),
             _ => None,
         }
     }
 
-    /// Shows the active Markdown file as source, or rendered again, and remembers the choice
-    /// for the file.
-    fn toggle_markdown_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows the active file as source, or rendered again, and remembers the choice for the file.
+    fn toggle_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.active.filter(|ix| *ix < self.tabs.len()) else {
             return;
         };
-        let Some(mode) = self.active_markdown_mode(cx) else {
+        let Some(mode) = self.active_view_mode(cx) else {
             return;
         };
         let next = match mode {
-            MarkdownMode::Rendered => MarkdownMode::Source,
-            MarkdownMode::Source => MarkdownMode::Rendered,
+            ViewMode::Rendered => ViewMode::Source,
+            ViewMode::Source => ViewMode::Rendered,
         };
-        self.set_markdown_mode(ix, next, window, cx);
+        self.set_view_mode(ix, next, window, cx);
     }
 
-    fn set_markdown_mode(
+    fn set_view_mode(
         &mut self,
         ix: usize,
-        mode: MarkdownMode,
+        mode: ViewMode,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2032,11 +2035,11 @@ impl MarginWindow {
         let TabEditor::Text(editor) = &tab.editor else {
             return;
         };
-        editor.update(cx, |editor, cx| editor.set_markdown_mode(mode, window, cx));
+        editor.update(cx, |editor, cx| editor.set_view_mode(mode, window, cx));
         if let Some(path) = tab.path.clone() {
-            self.markdown_source.retain(|p| p != &path);
-            if mode == MarkdownMode::Source {
-                self.markdown_source.push(path);
+            self.source_view.retain(|p| p != &path);
+            if mode == ViewMode::Source {
+                self.source_view.push(path);
             }
             self.save_session();
         }
@@ -2213,7 +2216,7 @@ impl MarginWindow {
                 cx.notify();
             }));
         let markdown_switch = self
-            .active_markdown_mode(cx)
+            .active_view_mode(cx)
             .map(|mode| self.render_markdown_switch(mode, &t, cx));
         bar.child(lights)
             .child(
@@ -2264,51 +2267,46 @@ impl MarginWindow {
     /// The Rendered and Source buttons for a Markdown or HTML tab, left of the history clock.
     fn render_markdown_switch(
         &self,
-        mode: MarkdownMode,
+        mode: ViewMode,
         t: &Tokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let is_html = self
-            .active_text_editor()
-            .is_some_and(|e| e.read(cx).kind() == TextKind::Html);
+        let source_tip = self.active_source_label(cx).unwrap_or_default();
         let fill_strong = t.fill_strong;
         let fill = t.fill;
-        let button = |id: &'static str,
-                      active: bool,
-                      icon: AnyElement,
-                      tip: &'static str,
-                      target: MarkdownMode| {
-            div()
-                .id(id)
-                .w(px(24.))
-                .h(px(22.))
-                .rounded(px(5.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .when(active, |this| this.bg(fill_strong))
-                .when(!active, |this| this.hover(move |s| s.bg(fill)))
-                .child(icon)
-                .tooltip(move |window, cx| {
-                    gpui_component::tooltip::Tooltip::new(tip)
-                        .key_binding(
-                            gpui_component::kbd::Kbd::new(crate::keys::keystroke(
-                                cx,
-                                "alt-secondary-u",
-                            ))
-                            .into(),
-                        )
-                        .build(window, cx)
-                })
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    if let Some(ix) = this.active {
-                        this.set_markdown_mode(ix, target, window, cx);
-                    }
-                }))
-        };
-        let rendered = mode == MarkdownMode::Rendered;
+        let button =
+            |id: &'static str, active: bool, icon: AnyElement, tip: String, target: ViewMode| {
+                div()
+                    .id(id)
+                    .w(px(24.))
+                    .h(px(22.))
+                    .rounded(px(5.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .when(active, |this| this.bg(fill_strong))
+                    .when(!active, |this| this.hover(move |s| s.bg(fill)))
+                    .child(icon)
+                    .tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(tip.clone())
+                            .key_binding(
+                                gpui_component::kbd::Kbd::new(crate::keys::keystroke(
+                                    cx,
+                                    "alt-secondary-u",
+                                ))
+                                .into(),
+                            )
+                            .build(window, cx)
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        if let Some(ix) = this.active {
+                            this.set_view_mode(ix, target, window, cx);
+                        }
+                    }))
+            };
+        let rendered = mode == ViewMode::Rendered;
         let color = |active: bool| if active { t.text } else { t.text_2 };
         div()
             .flex()
@@ -2321,8 +2319,8 @@ impl MarginWindow {
                     .size(px(15.))
                     .text_color(color(rendered))
                     .into_any_element(),
-                "Rendered",
-                MarkdownMode::Rendered,
+                "Rendered".to_string(),
+                ViewMode::Rendered,
             ))
             .child(button(
                 "markdown-source",
@@ -2332,12 +2330,8 @@ impl MarginWindow {
                     .size(px(15.))
                     .text_color(color(!rendered))
                     .into_any_element(),
-                if is_html {
-                    "HTML source"
-                } else {
-                    "Markdown source"
-                },
-                MarkdownMode::Source,
+                format!("{source_tip} source"),
+                ViewMode::Source,
             ))
             .into_any_element()
     }
@@ -2709,7 +2703,7 @@ impl Render for MarginWindow {
         crate::zoom::sync_window(window, self.presenting.is_some(), cx);
         let zoom = crate::zoom::Zoom::percent(cx);
         let has_tab = self.active.is_some_and(|ix| ix < self.tabs.len());
-        let is_markdown = self.active_markdown_mode(cx).is_some();
+        let is_markdown = self.active_view_mode(cx).is_some();
         let can_revert = self
             .active
             .and_then(|ix| self.tabs.get(ix))
@@ -2835,9 +2829,11 @@ impl Render for MarginWindow {
                 ))
             })
             .when(is_markdown, |this| {
-                this.on_action(cx.listener(|this, _: &ToggleMarkdownSource, window, cx| {
-                    this.toggle_markdown_source(window, cx)
-                }))
+                this.on_action(
+                    cx.listener(|this, _: &ToggleSource, window, cx| {
+                        this.toggle_source(window, cx)
+                    }),
+                )
             })
             .when(can_revert, |this| {
                 this.on_action(cx.listener(|this, _: &menus::RevertToSaved, window, cx| {
@@ -3143,7 +3139,7 @@ mod tests {
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
     use super::*;
-    use crate::editors::TextDocument;
+    use crate::editors::{TextDocument, TextKind};
 
     mod control;
     mod install_card;
@@ -3152,6 +3148,7 @@ mod tests {
     mod settings_extensions;
     mod start_screen;
     mod tabs;
+    mod text_editors;
 
     struct Fixture {
         dir: tempfile::TempDir,
@@ -3396,12 +3393,9 @@ mod tests {
     #[gpui::test]
     fn picks_editors_and_focuses_open_files(cx: &mut TestAppContext) {
         init(cx);
-        // A Code extension gives .rs its language.
-        let code = crate::extensions::manifest::load_extension(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/extensions/code"),
-        )
-        .unwrap();
-        cx.update(|cx| ExtensionHost::init_with(code, cx));
+        // A Markdown extension opens .md, and a Code extension gives .rs its language.
+        cx.executor().allow_parking();
+        cx.update(|cx| crate::extensions::init_fixtures(&["markdown", "code"], cx));
         let f = Fixture::new();
         let md = f.file("notes.md", b"# Notes\n");
         let rs = f.file("lib.rs", b"fn main() {}\n");
@@ -3427,7 +3421,7 @@ mod tests {
             assert_eq!(
                 kinds,
                 [
-                    EditorKind::Text(TextKind::Markdown),
+                    EditorKind::Text(TextKind::Prose("markdown")),
                     EditorKind::Text(TextKind::Code("rust")),
                     EditorKind::Text(TextKind::Plain),
                     EditorKind::Unsupported,
@@ -3459,7 +3453,7 @@ mod tests {
             .read_with(cx, |this, _| this.active_text_editor())
             .unwrap();
         editor.read_with(cx, |editor, cx| {
-            assert_eq!(editor.kind(), TextKind::Html);
+            assert_eq!(editor.kind(), TextKind::Code("html"));
             // GPUI's test platform has no native views, so there is no rendered page and the
             // tab shows the source.
             assert!(!editor.can_render(cx));
@@ -3921,8 +3915,8 @@ mod tests {
             .read_with(cx, |this, _| this.active_text_editor())
             .unwrap();
         assert_eq!(
-            editor.read_with(cx, |e, _| e.markdown_mode()),
-            Some(MarkdownMode::Rendered)
+            editor.read_with(cx, |e, _| e.view_mode()),
+            Some(ViewMode::Rendered)
         );
         let markdown = editor
             .read_with(cx, |e, _| e.markdown_view().cloned())
@@ -3956,19 +3950,24 @@ mod tests {
         assert_eq!(text(cx).matches("# Notes").count(), 2, "{:?}", text(cx));
 
         // ⌥⌘U shows the source, and the choice is remembered for the file.
-        assert!(available(&ToggleMarkdownSource, cx));
-        dispatch(ToggleMarkdownSource, cx);
+        assert!(available(&ToggleSource, cx));
+        dispatch(ToggleSource, cx);
         assert_eq!(
-            editor.read_with(cx, |e, _| e.markdown_mode()),
-            Some(MarkdownMode::Source)
+            editor.read_with(cx, |e, _| e.view_mode()),
+            Some(ViewMode::Source)
         );
-        assert_eq!(Session::load(&f.home).markdown_source, vec![md.clone()]);
-        dispatch(ToggleMarkdownSource, cx);
+        assert_eq!(Session::load(&f.home).source_view, vec![md.clone()]);
+        let state = cx.update(|window, cx| view.read(cx).menu_state(window, cx));
+        assert_eq!(state.source_label.as_deref(), Some("Markdown"));
+        assert!(state.source_shown);
+        dispatch(ToggleSource, cx);
         assert_eq!(
-            editor.read_with(cx, |e, _| e.markdown_mode()),
-            Some(MarkdownMode::Rendered)
+            editor.read_with(cx, |e, _| e.view_mode()),
+            Some(ViewMode::Rendered)
         );
-        assert!(Session::load(&f.home).markdown_source.is_empty());
+        assert!(Session::load(&f.home).source_view.is_empty());
+        let state = cx.update(|window, cx| view.read(cx).menu_state(window, cx));
+        assert!(!state.source_shown);
     }
 
     #[gpui::test]
@@ -4035,7 +4034,7 @@ mod tests {
         let editor = view
             .read_with(cx, |this, _| this.active_text_editor())
             .unwrap();
-        assert_eq!(editor.read_with(cx, |e, _| e.markdown_mode()), None);
+        assert_eq!(editor.read_with(cx, |e, _| e.view_mode()), None);
         assert!(editor.read_with(cx, |e, _| e.markdown_view().is_none()));
         assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "# Notes\n");
     }
@@ -4560,7 +4559,7 @@ mod tests {
             .read_with(cx, |this, _| this.active_text_editor())
             .unwrap();
         editor.read_with(cx, |e, _| {
-            assert_eq!(e.kind(), TextKind::Html);
+            assert_eq!(e.kind(), TextKind::Code("html"));
             assert!(e.html().is_some());
         });
         let page_view = editor.read_with(cx, |e, _| e.html().cloned()).unwrap();
@@ -4591,8 +4590,8 @@ mod tests {
         let after = editor.read_with(cx, |e, _| e.html().cloned()).unwrap();
         assert_eq!(after.entity_id(), page_view.entity_id());
         after.read_with(cx, |h, _| assert_eq!(h.path(), Some(target.as_path())));
-        // The Source mode moving to `markdown_source` needs a native web view, which the test
-        // platform does not have (`markdown_mode()` is `None`), so the real app covers it.
+        // The Source mode moving to `source_view` needs a native web view, which the test
+        // platform does not have (`view_mode()` is `None`), so the real app covers it.
     }
 
     #[gpui::test]
@@ -4963,7 +4962,7 @@ mod tests {
             active: Some(1),
             chat_width: None,
             recent: Vec::new(),
-            markdown_source: Vec::new(),
+            source_view: Vec::new(),
             untitled: Vec::new(),
         }
         .save(&f.home)
