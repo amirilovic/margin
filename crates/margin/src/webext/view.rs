@@ -314,6 +314,12 @@ impl WebExtView {
         self.version
     }
 
+    /// The file the page is, or `None` while it is untitled. For tests.
+    #[cfg(test)]
+    pub fn path(&self) -> Option<&std::path::Path> {
+        self.path.as_deref()
+    }
+
     /// The file the page is, so relative URLs resolve and the user's frame finds its neighbours.
     pub fn set_path(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
         if self.path == path {
