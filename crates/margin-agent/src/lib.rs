@@ -33,5 +33,5 @@ pub mod tools;
 
 pub use data_dir::DataDir;
 pub use document::{MemoryDocument, Selection, TextBuffer};
-pub use events::SessionEvent;
+pub use events::{AgentCommand, SessionEvent, command_in};
 pub use file_chat::{FileChat, FileChatOptions, PromptContext, TurnOutcome};

@@ -234,6 +234,11 @@ pub async fn run(
                     events_closed = true;
                     continue;
                 };
+                // The agent's list of commands is not a turn.
+                if let SessionEvent::Commands { .. } = first {
+                    send(Update::Event(first));
+                    continue;
+                }
                 send(Update::OwnTurnStarted);
                 let result = open_chat
                     .run_unprompted(first, unprompted_quiet(), |event| {

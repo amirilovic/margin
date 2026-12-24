@@ -2,9 +2,9 @@
 //! `session/update`, plus what the file chat itself does during a turn.
 
 use agent_client_protocol::v1::schema::{
-    ContentBlock, PlanEntryPriority, PlanEntryStatus, SessionConfigKind, SessionConfigOption,
-    SessionConfigOptionCategory, SessionConfigSelectOptions, SessionUpdate, ToolCallContent,
-    ToolCallStatus, ToolKind,
+    AvailableCommandInput, ContentBlock, PlanEntryPriority, PlanEntryStatus, SessionConfigKind,
+    SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOptions, SessionUpdate,
+    ToolCallContent, ToolCallStatus, ToolKind,
 };
 use serde::{Deserialize, Serialize};
 
@@ -89,6 +89,28 @@ impl ModelSelector {
     }
 }
 
+/// A slash command or skill the agent reports through `available_commands_update`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentCommand {
+    /// The name without the leading `/`. It can hold `:` and `$`.
+    pub name: String,
+    pub description: String,
+    /// The hint for the text after the name, when the agent gives one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+}
+
+/// The command a message runs: the trimmed text starts with `/`, then a reported name exactly
+/// (case-sensitive), then whitespace or the end of the text.
+pub fn command_in<'a>(text: &str, commands: &'a [AgentCommand]) -> Option<&'a AgentCommand> {
+    let rest = text.trim().strip_prefix('/')?;
+    let word = rest.split(char::is_whitespace).next().unwrap_or("");
+    if word.is_empty() {
+        return None;
+    }
+    commands.iter().find(|c| c.name == word)
+}
+
 /// How the document changed during a turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "via", content = "detail")]
@@ -155,6 +177,8 @@ pub enum SessionEvent {
     },
     /// The agent's plan, replacing any earlier one.
     Plan { entries: Vec<PlanItem> },
+    /// The commands and skills the agent offers now. Each update carries the whole list.
+    Commands { commands: Vec<AgentCommand> },
     /// The agent's model selector changed.
     Models { models: Option<ModelSelector> },
     /// The session's mode changed.
@@ -176,7 +200,7 @@ pub enum SessionEvent {
 
 impl SessionEvent {
     /// Convert an ACP session update. Returns `None` for updates the chat
-    /// does not show (usage, available commands and the like).
+    /// does not show (usage and the like).
     pub fn from_update(update: SessionUpdate) -> Option<Self> {
         Some(match update {
             SessionUpdate::UserMessageChunk(c) => Self::UserMessage {
@@ -237,6 +261,20 @@ impl SessionEvent {
                             _ => "other",
                         }
                         .into(),
+                    })
+                    .collect(),
+            },
+            SessionUpdate::AvailableCommandsUpdate(u) => Self::Commands {
+                commands: u
+                    .available_commands
+                    .into_iter()
+                    .map(|c| AgentCommand {
+                        name: c.name,
+                        description: c.description,
+                        hint: match c.input {
+                            Some(AvailableCommandInput::Unstructured(u)) => Some(u.hint),
+                            _ => None,
+                        },
                     })
                     .collect(),
             },
@@ -329,5 +367,71 @@ fn kind_name(kind: &ToolKind) -> &'static str {
         ToolKind::Fetch => "fetch",
         ToolKind::SwitchMode => "switch_mode",
         _ => "other",
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::panic)]
+mod tests {
+    use super::*;
+    use agent_client_protocol::v1::schema::{
+        AvailableCommand, AvailableCommandsUpdate, UnstructuredCommandInput,
+    };
+
+    fn cmd(name: &str) -> AgentCommand {
+        AgentCommand {
+            name: name.into(),
+            description: String::new(),
+            hint: None,
+        }
+    }
+
+    #[test]
+    fn commands_update_keeps_the_agents_order_and_hints() {
+        let mut review = AvailableCommand::new("review", "Review the text");
+        review.input = Some(AvailableCommandInput::Unstructured(
+            UnstructuredCommandInput::new("what to review"),
+        ));
+        let update = SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(vec![
+            review,
+            AvailableCommand::new("init", "Set up"),
+        ]));
+        let Some(SessionEvent::Commands { commands }) = SessionEvent::from_update(update) else {
+            panic!("expected Commands");
+        };
+        assert_eq!(commands.len(), 2);
+        assert_eq!(commands[0].name, "review");
+        assert_eq!(commands[0].description, "Review the text");
+        assert_eq!(commands[0].hint.as_deref(), Some("what to review"));
+        assert_eq!(commands[1].name, "init");
+        assert_eq!(commands[1].hint, None);
+    }
+
+    #[test]
+    fn an_empty_update_gives_an_empty_list() {
+        let update = SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(vec![]));
+        assert_eq!(
+            SessionEvent::from_update(update),
+            Some(SessionEvent::Commands { commands: vec![] })
+        );
+    }
+
+    #[test]
+    fn command_in_matches_a_reported_name_only() {
+        let list = vec![cmd("review"), cmd("mcp:srv:prompt"), cmd("$skill")];
+        assert_eq!(
+            command_in("/review", &list).map(|c| &*c.name),
+            Some("review")
+        );
+        assert!(command_in("  /review the intro \n", &list).is_some());
+        assert!(command_in("/review\tx", &list).is_some());
+        assert!(command_in("/mcp:srv:prompt a", &list).is_some());
+        assert!(command_in("/$skill", &list).is_some());
+        assert!(command_in("/Review", &list).is_none());
+        assert!(command_in("/reviewer", &list).is_none());
+        assert!(command_in("/tmp/notes.md is wrong", &list).is_none());
+        assert!(command_in("please /review", &list).is_none());
+        assert!(command_in("/", &list).is_none());
+        assert!(command_in("/review", &[]).is_none());
     }
 }

@@ -449,6 +449,26 @@ impl AgentConnection {
             .await
     }
 
+    /// Send a slash command as the agent runs it: one text block, nothing else. Claude Code runs
+    /// a message as a command only when its last block is text starting with `/name`, and Codex
+    /// reads only the first block, so one block is the only shape both take.
+    pub async fn prompt_command(
+        &self,
+        session_id: &str,
+        text: &str,
+    ) -> anyhow::Result<PromptResponse> {
+        self.request(PromptRequest::new(
+            SessionId::new(session_id),
+            Self::command_blocks(text),
+        ))
+        .await
+    }
+
+    /// The content blocks of a slash command message: the text alone.
+    pub fn command_blocks(text: &str) -> Vec<ContentBlock> {
+        vec![ContentBlock::Text(TextContent::new(text))]
+    }
+
     /// The content blocks of a message: the text, the context's text, the attachments, and the
     /// open document's link last. A prompt and a steered message use the same blocks.
     pub fn prompt_blocks(
@@ -843,6 +863,18 @@ fn slice_lines(text: &str, line: Option<u32>, limit: Option<u32>) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_message_is_one_text_block() {
+        for text in ["/review the intro", "/review"] {
+            let blocks = AgentConnection::command_blocks(text);
+            assert_eq!(blocks.len(), 1);
+            let ContentBlock::Text(block) = &blocks[0] else {
+                panic!("expected a text block");
+            };
+            assert_eq!(block.text, text);
+        }
+    }
 
     fn init_with(name: &str, version: &str, supported: Option<bool>) -> InitializeResponse {
         let mut init = InitializeResponse::new(ProtocolVersion::V1)
