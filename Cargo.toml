@@ -13,6 +13,7 @@ publish = false
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit"] }
 gpui_platform_macos = "=0.3.0"
+gpui_platform_windows = "=0.3.0"
 gpui-component = "1.1.0"
 gpui-base = "1.1.0"
 agent-client-protocol = "5.9.0"
@@ -30,6 +31,8 @@ schemars = "1"
 libc = "0.2"
 sha2 = "0.11"
 base64 = "0.23"
+# The version GPUI's Windows back end already pulls, so there is one copy.
+windows = "0.61"
 # The component runtime (crates/margin/src/component). The version follows tree-sitter's
 # `wasmtime-c-api-impl` pin (tree-sitter 0.27.3 needs ^48.0.11), so the binary links one copy of
 # wasmtime. Both move together when tree-sitter moves.
@@ -42,9 +45,16 @@ unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
 
-# gpui 0.3.0 draws only NV12 surfaces. This vendored copy adds single-plane BGRA
-# (a port of zed PR #61291). See spikes/surface/README.md.
-# gpui_platform_macos adds window zoom (Plan T13): see its src/zoom.rs.
+# Vendored copies, each with a PATCHES.md (gpui_platform_apple and gpui_platform_macos are older
+# and describe their changes in their sources):
+# - gpui_platform_apple: single-plane BGRA surfaces (a port of zed PR #61291). See
+#   spikes/surface/README.md.
+# - gpui_platform_macos: window zoom (Plan T13), see its src/zoom.rs.
+# - gpui_platform_windows, gpui, gpui_renderer_d3d11: window zoom and shared Direct3D surfaces
+#   on Windows, every change behind cfg(target_os = "windows").
 [patch.crates-io]
 gpui_platform_apple = { path = "vendor/gpui_platform_apple" }
 gpui_platform_macos = { path = "vendor/gpui_platform_macos" }
+gpui_platform_windows = { path = "vendor/gpui_platform_windows" }
+gpui = { path = "vendor/gpui" }
+gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }

@@ -166,7 +166,7 @@ pub fn ext_response(
     match std::fs::read(&path) {
         Ok(bytes) => {
             let mut response = respond(StatusCode::OK, mime_for(&path), bytes);
-            if let Ok(csp) = EXT_CSP.parse() {
+            if let Ok(csp) = crate::webview::csp(EXT_CSP, host).parse() {
                 response
                     .headers_mut()
                     .insert(header::CONTENT_SECURITY_POLICY, csp);
@@ -273,6 +273,7 @@ mod tests {
         std::fs::write(root.join("index.html"), "<p>hi</p>").unwrap();
         std::fs::write(root.join("sub/page.js"), "1").unwrap();
         std::fs::write(dir.path().join("secret.txt"), "secret").unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(dir.path().join("secret.txt"), root.join("link.txt")).unwrap();
         let serve = |uri: &str| ext_response(&root, "html", "1.0.0", &get(uri));
         let ok = serve("margin-ext://html/1.0.0/index.html");
@@ -285,7 +286,7 @@ mod tests {
         let csp = ok.headers()[header::CONTENT_SECURITY_POLICY]
             .to_str()
             .unwrap();
-        assert!(csp.contains("connect-src 'none'") && csp.contains("frame-src margin-user:"));
+        assert!(csp == crate::webview::csp(EXT_CSP, "html") && csp.contains("connect-src 'none'"));
         assert_eq!(
             serve("margin-ext://html/1.0.0/sub/page.js").headers()[header::CONTENT_TYPE],
             "text/javascript; charset=utf-8"

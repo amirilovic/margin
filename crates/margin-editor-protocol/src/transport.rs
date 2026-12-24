@@ -5,6 +5,12 @@ use anyhow::{Context as _, Result, bail};
 use serde::{Serialize, de::DeserializeOwned};
 use std::io::{ErrorKind, Read, Write};
 
+/// Windows: the environment variables that carry the control channel to the editor. Each holds
+/// the value of an inheritable handle: the pipe the editor reads host messages from, and the pipe
+/// it writes its own to. (On macOS the channel is file descriptor 3.)
+pub const CONTROL_IN_ENV: &str = "MARGIN_CONTROL_IN";
+pub const CONTROL_OUT_ENV: &str = "MARGIN_CONTROL_OUT";
+
 /// Messages larger than this are treated as a broken stream.
 const MAX_MESSAGE: usize = 64 * 1024 * 1024;
 

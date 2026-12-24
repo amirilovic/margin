@@ -25,7 +25,8 @@
         "binary": true,
         "tools": "tools.json",
         "executable": {
-          "macos-arm64": "bin/deckcraft-margin"
+          "macos-arm64": "bin/deckcraft-margin",
+          "windows-x64": "bin/deckcraft-margin.exe"
         }
       }
     ],

@@ -1,19 +1,17 @@
-//! The video and audio previews: an `AVPlayer` with Margin's own controls. Video frames are drawn
-//! with GPUI's `surface()` element, so popovers and menus draw over them. While nothing plays the
+//! The video and audio previews: the system player with Margin's own controls. Video frames are
+//! drawn by GPUI itself, so popovers and menus draw over them. While nothing plays the
 //! view runs no timer and asks for no frames.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, StatefulInteractiveElement,
-    Styled, Task, Window, div, prelude::FluentBuilder, px, surface,
+    Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
+    Task, Window, div, prelude::FluentBuilder, px,
 };
-use objc2_core_foundation::CFRetained;
-use objc2_core_video::CVPixelBuffer;
 
 use super::MediaPreview;
-use super::av::{Player, Status};
+use super::av::{Frame, Player, Status, frame_element};
 use crate::editors::MediaKind;
 use crate::theme::Tokens;
 
@@ -31,7 +29,7 @@ pub struct PlayerPreview {
     pub(super) kind: MediaKind,
     player: Option<Player>,
     pub(super) status: Status,
-    frame: Option<CFRetained<CVPixelBuffer>>,
+    frame: Option<Frame>,
     /// Paused, but a frame for a new position is still to come until then.
     frame_wanted_until: Option<Instant>,
     _load: Option<Task<()>>,
@@ -134,7 +132,7 @@ impl PlayerPreview {
     }
 
     /// The frame on screen, for captures.
-    pub fn frame(&self) -> Option<CFRetained<CVPixelBuffer>> {
+    pub fn frame(&self) -> Option<Frame> {
         self.frame.clone()
     }
 
@@ -249,7 +247,7 @@ impl PlayerPreview {
                 cx.notify();
             }))
             .when_some(self.frame.clone(), |this, frame| {
-                this.child(surface(frame).object_fit(ObjectFit::Contain).size_full())
+                this.child(frame_element(frame))
             })
     }
 }

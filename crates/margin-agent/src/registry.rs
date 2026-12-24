@@ -89,6 +89,8 @@ impl AgentSpec {
     pub fn resolve_with(&self, path_var: Option<&std::ffi::OsStr>) -> Option<ResolvedLaunch> {
         self.launches.iter().find_map(|launch| {
             let program = find_program(&launch.command, path_var)?;
+            let (program, args) =
+                crate::platform::launch_command(program, launch.args.clone(), path_var);
             if launch
                 .requires
                 .iter()
@@ -98,7 +100,7 @@ impl AgentSpec {
             }
             Some(ResolvedLaunch {
                 program,
-                args: launch.args.clone(),
+                args,
                 env: self.env.clone(),
             })
         })
@@ -266,35 +268,45 @@ impl Registry {
     }
 }
 
-/// Find `command` on `path_var`, or accept it as is when it contains a slash
-/// and is an executable file.
+/// Find `command` on `path_var`, or accept it as is when it is a path to an executable file.
+/// On Windows a name without an extension also matches each extension in PATHEXT.
 pub fn find_program(command: &str, path_var: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
-    if command.contains('/') {
-        let p = PathBuf::from(command);
-        return is_executable(&p).then_some(p);
+    use crate::platform::{is_executable, is_path_like, program_candidates};
+    if is_path_like(command) {
+        let dir = Path::new(command).parent().unwrap_or_else(|| Path::new(""));
+        let name = Path::new(command).file_name()?.to_str()?;
+        return program_candidates(dir, name)
+            .into_iter()
+            .find(|p| is_executable(p));
     }
     std::env::split_paths(path_var?)
-        .map(|dir| dir.join(command))
+        .flat_map(|dir| program_candidates(&dir, command))
         .find(|p| is_executable(p))
-}
-
-fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path)
-        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
-    fn exe(dir: &Path, name: &str) {
-        let p = dir.join(name);
+    /// The file name of a program on this system: `.exe` on Windows.
+    fn exe_name(name: &str) -> String {
+        if cfg!(windows) {
+            format!("{name}.exe")
+        } else {
+            name.to_string()
+        }
+    }
+
+    fn exe(dir: &Path, name: &str) -> PathBuf {
+        let p = dir.join(exe_name(name));
         std::fs::write(&p, "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        p
     }
 
     #[test]
@@ -309,12 +321,12 @@ mod tests {
         assert!(claude.resolve_with(Some(path)).is_none());
         exe(tmp.path(), "claude");
         let l = claude.resolve_with(Some(path)).unwrap();
-        assert_eq!(l.program, tmp.path().join("npx"));
+        assert_eq!(l.program, tmp.path().join(exe_name("npx")));
         assert_eq!(l.args, ["-y", "@agentclientprotocol/claude-agent-acp"]);
         // A direct adapter install wins.
         exe(tmp.path(), "claude-agent-acp");
         let l = claude.resolve_with(Some(path)).unwrap();
-        assert_eq!(l.program, tmp.path().join("claude-agent-acp"));
+        assert_eq!(l.program, tmp.path().join(exe_name("claude-agent-acp")));
         assert!(l.args.is_empty());
     }
 
@@ -322,18 +334,22 @@ mod tests {
     fn config_adds_and_replaces() {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = tmp.path().join("agents.json");
+        let echo = exe(tmp.path(), "echo");
         assert_eq!(Registry::load(&cfg).unwrap().agents().len(), 8);
+        let command = serde_json::to_string(&echo.to_string_lossy()).unwrap();
         std::fs::write(
             &cfg,
-            r#"[{"id": "mine", "command": "/bin/echo", "args": ["acp"]},
-                {"id": "gemini", "name": "Gemini dev", "command": "/bin/echo"}]"#,
+            format!(
+                r#"[{{"id": "mine", "command": {command}, "args": ["acp"]}},
+                    {{"id": "gemini", "name": "Gemini dev", "command": {command}}}]"#
+            ),
         )
         .unwrap();
         let reg = Registry::load(&cfg).unwrap();
         assert_eq!(reg.agents().len(), 9);
         assert_eq!(reg.get("gemini").unwrap().name, "Gemini dev");
         let mine = reg.get("mine").unwrap().resolve().unwrap();
-        assert_eq!(mine.program, PathBuf::from("/bin/echo"));
+        assert_eq!(mine.program, echo);
         assert_eq!(mine.args, ["acp"]);
     }
 }

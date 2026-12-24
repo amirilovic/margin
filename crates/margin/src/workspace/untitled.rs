@@ -126,8 +126,7 @@ fn new_draft_dir(support: &Path) -> Result<PathBuf> {
         .tempdir_in(&root)
         .with_context(|| format!("creating a draft in {}", root.display()))?;
     let dir = dir.keep();
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+    margin_agent::platform::restrict_to_owner(&dir)
         .with_context(|| format!("protecting {}", dir.display()))?;
     Ok(dir)
 }
@@ -193,7 +192,7 @@ impl MarginWindow {
                 Some(draft) => Some(draft.save_dir.clone()),
                 None => tab.path.as_ref()?.parent().map(Path::to_path_buf),
             })
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Documents")))
+            .or_else(|| margin_agent::platform::home_dir().map(|h| h.join("Documents")))
             .unwrap_or_else(|| PathBuf::from("/"))
     }
 
@@ -846,35 +845,46 @@ mod tests {
 
     #[test]
     fn the_agents_target_is_absolute_and_keeps_the_drafts_type() {
-        let home = Some(Path::new("/Users/me"));
+        // A path is absolute with a drive letter on Windows.
+        let (d, root, home) = if cfg!(windows) {
+            ("C:/d", "C:/", "C:/Users/me")
+        } else {
+            ("/d", "/", "/Users/me")
+        };
+        let home_dir = home;
+        let home = Some(Path::new(home));
+        let p = |rest: &str| format!("{d}{rest}");
         let target = |p: &str| agent_target(p, "md", home);
-        assert_eq!(target("/d/notes.md"), Ok(PathBuf::from("/d/notes.md")));
+        assert_eq!(target(&p("/notes.md")), Ok(PathBuf::from(p("/notes.md"))));
         // A missing extension is added, in any case that matches.
         assert_eq!(
-            target("/d/Weekly notes"),
-            Ok(PathBuf::from("/d/Weekly notes.md"))
+            target(&p("/Weekly notes")),
+            Ok(PathBuf::from(p("/Weekly notes.md")))
         );
-        assert_eq!(target("/d/NOTES.MD"), Ok(PathBuf::from("/d/NOTES.MD")));
-        assert_eq!(target("~/Docs/a"), Ok(PathBuf::from("/Users/me/Docs/a.md")));
+        assert_eq!(target(&p("/NOTES.MD")), Ok(PathBuf::from(p("/NOTES.MD"))));
         assert_eq!(
-            target("/d/./x/../notes.md"),
-            Ok(PathBuf::from("/d/notes.md"))
+            target("~/Docs/a"),
+            Ok(PathBuf::from(home_dir).join("Docs/a.md"))
+        );
+        assert_eq!(
+            target(&p("/./x/../notes.md")),
+            Ok(PathBuf::from(p("/notes.md")))
         );
         // A draft without an extension takes the name as given.
         assert_eq!(
-            agent_target("/d/README", "", home),
-            Ok(PathBuf::from("/d/README"))
+            agent_target(&p("/README"), "", home),
+            Ok(PathBuf::from(p("/README")))
         );
 
         let relative = target("notes/plan.md").unwrap_err();
         assert!(relative.contains("not an absolute path"), "{relative}");
         // `~` needs a home, and a bare relative path is refused, not read from the current folder.
         assert!(agent_target("~/a.md", "md", None).is_err());
-        let other = target("/d/plan.txt").unwrap_err();
+        let other = target(&p("/plan.txt")).unwrap_err();
         assert!(other.contains("has to end in .md"), "{other}");
         assert!(other.contains("not .txt"), "{other}");
-        assert!(target("/d/plan.v2").is_err());
-        assert!(target("/").unwrap_err().contains("folder"));
+        assert!(target(&p("/plan.v2")).is_err());
+        assert!(target(root).unwrap_err().contains("folder"));
         assert!(target("").is_err());
     }
 
@@ -888,15 +898,18 @@ mod tests {
 
     #[test]
     fn a_draft_folder_has_a_random_name_and_only_margin_reads_it() {
-        use std::os::unix::fs::PermissionsExt as _;
         let support = tempfile::tempdir().unwrap();
         let a = new_draft_dir(support.path()).unwrap();
         let b = new_draft_dir(support.path()).unwrap();
         assert_ne!(a, b);
         assert_eq!(a.parent(), Some(support.path().join(DRAFTS).as_path()));
         assert_eq!(file_name(&a).len(), 24);
-        let mode = a.metadata().map(|m| m.permissions().mode() & 0o777).ok();
-        assert_eq!(mode, Some(0o700));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = a.metadata().map(|m| m.permissions().mode() & 0o777).ok();
+            assert_eq!(mode, Some(0o700));
+        }
     }
 
     #[test]

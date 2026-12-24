@@ -142,7 +142,10 @@ new_fixture() {
   cp "$ROOT/scripts/ci/env.sh" "$REPO/scripts/ci/"
   for n in $NAMES; do
     mkdir -p "$REPO/extensions/$n"
-    printf '{"id":"%s","version":"1.0.0"}\n' "$n" > "$REPO/extensions/$n/margin-extension.json"
+    case $n in
+      code | html | markdown | media) printf '{"id":"%s","type":"component","version":"1.0.0"}\n' "$n" ;;
+      *) printf '{"id":"%s","version":"1.0.0"}\n' "$n" ;;
+    esac > "$REPO/extensions/$n/margin-extension.json"
     echo "code of $n" > "$REPO/extensions/$n/main.rs"
     echo "# $n" > "$REPO/extensions/$n/README.md"
   done
@@ -162,6 +165,7 @@ publish() {
   RC=0
   (
     cd "$REPO"
+    if [ -n "${WIN-}" ]; then export WINDOWS_DIR=$WIN; else unset WINDOWS_DIR; fi
     export STATE FAKE_CUT_AFTER FAKE_CUT_COUNT FAKE_PATCH_FAILS FAKE_FAIL_BUILD PUBLISH_RETRY_SLEEP=0 PUBLISH_HTTP=$TMP/fake-http.sh PACKAGE=$TMP/fake-package.sh BUILDSLOT="" \
       CI_ROOT=$TMP/ci GITHUB_TOKEN=secret-token GITHUB_SHA=abc123 GITHUB_REPOSITORY=o/r
     "$SCRIPT" "$@"
@@ -423,6 +427,84 @@ check "dry run exit status" 0 "$RC"
 check "dry run no writes" "" "$(writes)"
 check "dry run says the release is missing" "release extensions is missing" "$(sed -n 1p <<< "$OUT")"
 check "dry run lists all nine" "to publish: $NAMES" "$(sed -n 2p <<< "$OUT")"
+
+# --- windows-x64: a surface extension version goes up with both platforms or not at all.
+SURFACE="deckcraft figcraft gridcraft pdfcraft wordcraft"
+# win_archives <dir> <version> <name>...: a stand-in for what the Windows job uploads.
+win_archives() {
+  local dir=$1 version=$2 n
+  shift 2
+  rm -rf "$dir"
+  mkdir -p "$dir/publish-x"
+  for n in "$@"; do echo "windows build of $n $version" > "$dir/publish-x/$n-$version-windows-x64.tar.gz"; done
+}
+platforms_of() { # ids: "id:platform,platform" of the listed ids, from the published index
+  published_index | jq -r --argjson ids "$(printf '%s\n' "$@" | jq -R . | jq -s .)" \
+    '[.extensions[] | select(.id | IN($ids[])) | "\(.id):\(.platforms | keys | join(","))"] | join(" ")'
+}
+
+# W1: first publish with a Windows folder. Surface extensions get both platforms, the others one.
+new_fixture w1
+win_archives "$TMP/win-w1" 1.0.0 $SURFACE
+WIN=$TMP/win-w1 publish
+check "W1 exit status" 0 "$RC"
+check "W1 five windows uploads" 5 "$(grep -c '^POST upload .*-windows-x64.tar.gz' <<< "$LOG")"
+check "W1 nine macOS uploads" 9 "$(grep -c '^POST upload .*-macos-arm64.tar.gz' <<< "$LOG")"
+check "W1 surface entries list both" "deckcraft:macos-arm64,windows-x64 figcraft:macos-arm64,windows-x64 gridcraft:macos-arm64,windows-x64 pdfcraft:macos-arm64,windows-x64 wordcraft:macos-arm64,windows-x64" \
+  "$(platforms_of $SURFACE)"
+check "W1 the others stay one platform" "code:macos-arm64 html:macos-arm64 markdown:macos-arm64 media:macos-arm64" \
+  "$(platforms_of code html markdown media)"
+asset=$(jq -r '[.assets[] | select(.name == "gridcraft-1.0.0-windows-x64.tar.gz") | .id][0]' "$STATE/release.json")
+check "W1 windows sha256 and size" "$(shasum -a 256 "$STATE/assets/$asset" | cut -d' ' -f1) $(wc -c < "$STATE/assets/$asset" | tr -d ' ')" \
+  "$(published_index | jq -r '.extensions[] | select(.id == "gridcraft") | .platforms["windows-x64"] | "\(.sha256) \(.size)"')"
+
+# W2: a new version without its Windows archive is not published at all. The others still go out.
+new_fixture w2
+win_archives "$TMP/win-w2" 1.0.0 $SURFACE
+WIN=$TMP/win-w2 publish
+printf '{"id":"gridcraft","version":"1.1.0"}\n' > "$REPO/extensions/gridcraft/margin-extension.json"
+printf '{"id":"code","type":"component","version":"1.0.1"}\n' > "$REPO/extensions/code/margin-extension.json"
+commit "bump gridcraft and code"
+win_archives "$TMP/win-w2b" 1.0.0 $SURFACE
+WIN=$TMP/win-w2b publish
+check "W2 exit status" 1 "$RC"
+check "W2 names the extension" "publish-extensions: gridcraft 1.1.0 has no windows-x64 archive; a version is published with both platforms or not at all" "$(grep 'has no windows-x64' <<< "$ERR")"
+check "W2 nothing of gridcraft 1.1.0 goes up" 0 "$(grep -c '^POST upload gridcraft-1.1.0' <<< "$LOG" || true)"
+check "W2 code still goes up" 1 "$(grep -c '^POST upload code-1.0.1-macos-arm64.tar.gz' <<< "$LOG")"
+check "W2 index still has gridcraft 1.0.0" 1.0.0 "$(published_index | jq -r '.extensions[] | select(.id == "gridcraft") | .version')"
+# With the archive, both platforms go up and the old version's archives stay.
+win_archives "$TMP/win-w2c" 1.1.0 gridcraft
+WIN=$TMP/win-w2c publish
+check "W2 with the archive: exit status" 0 "$RC"
+check "W2 with the archive: both gridcraft uploads" "POST upload gridcraft-1.1.0-macos-arm64.tar.gz
+POST upload gridcraft-1.1.0-windows-x64.tar.gz" "$(grep '^POST upload gridcraft' <<< "$LOG")"
+check "W2 old windows archive stays" 1 "$(jq '[.assets[] | select(.name == "gridcraft-1.0.0-windows-x64.tar.gz")] | length' "$STATE/release.json")"
+check "W2 the entry lists both" "gridcraft:macos-arm64,windows-x64" "$(platforms_of gridcraft)"
+
+# W3: versions published without Windows get it added, and nothing already published is replaced.
+new_fixture w3
+publish
+index_before=$(published_index)
+win_archives "$TMP/win-w3" 1.0.0 $SURFACE
+WIN=$TMP/win-w3 publish
+check "W3 exit status" 0 "$RC"
+check "W3 only the five windows archives go up" "$(for n in $SURFACE; do echo "POST upload $n-1.0.0-windows-x64.tar.gz"; done)" "$(grep '^POST upload .*tar.gz' <<< "$LOG")"
+check "W3 no archive deleted" 0 "$(grep -c '^DELETE asset .*tar.gz' <<< "$LOG" || true)"
+check "W3 macOS entries are unchanged" "$(jq -c '[.extensions[] | {id, version, source, mac: .platforms["macos-arm64"]}]' <<< "$index_before")" \
+  "$(published_index | jq -c '[.extensions[] | {id, version, source, mac: .platforms["macos-arm64"]}]')"
+check "W3 surface entries now list windows-x64" 5 "$(published_index | jq '[.extensions[] | select(.platforms["windows-x64"].url != null)] | length')"
+WIN=$TMP/win-w3 publish
+check "W3 second run: nothing to publish" "nothing to publish" "$(grep nothing <<< "$OUT")"
+check "W3 second run: no writes" "" "$(writes)"
+
+# W4: a published version whose Windows archive is not ready is left alone, with a note.
+new_fixture w4
+publish
+win_archives "$TMP/win-w4" 1.0.0 deckcraft figcraft gridcraft pdfcraft
+WIN=$TMP/win-w4 publish
+check "W4 exit status" 0 "$RC"
+check "W4 wordcraft is reported" "publish-extensions: wordcraft 1.0.0 has no windows-x64 archive yet; not added" "$ERR"
+check "W4 four windows uploads" 4 "$(grep -c '^POST upload .*-windows-x64.tar.gz' <<< "$LOG")"
 
 # The job-level condition of publish-extensions needs a status function. Without one GitHub
 # adds success(), which is false when an earlier build job was skipped.

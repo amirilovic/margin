@@ -1,7 +1,8 @@
 //! The per-file MCP server.
 //!
 //! Each file's session gets its own [`McpEndpoint`]: an `rmcp` server bound to
-//! a Unix socket in a private folder (mode 0700), guarded by a random token.
+//! a local transport only this user can open (a Unix socket in a mode 0700 folder, or a named pipe
+//! on Windows, see [`crate::platform`]), guarded by a random token.
 //! The agent starts it as an ordinary stdio MCP server: the command is a small
 //! shim ([`run_shim`]) that connects to the socket, sends the token and then
 //! copies bytes between its stdio and the socket. The token travels in the
@@ -11,7 +12,6 @@
 //! socket path and token, and the server only exposes that file's document,
 //! so tools of one file cannot reach another.
 
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -26,11 +26,11 @@ use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::draft::{DRAFT_INSTRUCTIONS, DraftTools, SAVE_DRAFT, save_draft_tool};
+use crate::platform::{self, Listener};
 use crate::tools::{FilteredTools, is_read_only};
 
 /// Environment variable the shim reads the token from.
@@ -74,9 +74,9 @@ pub struct ToolActivity {
 /// A running per-file MCP server. Dropping it stops the server and removes
 /// the socket.
 pub struct McpEndpoint {
-    dir: PathBuf,
     socket: PathBuf,
     token: String,
+    _cleanup: platform::Cleanup,
     accept_task: JoinHandle<()>,
     in_flight: Arc<AtomicUsize>,
 }
@@ -97,12 +97,11 @@ impl McpEndpoint {
         activity: mpsc::UnboundedSender<ToolActivity>,
         draft: Option<DraftTools>,
     ) -> anyhow::Result<Self> {
-        let dir = private_dir()?;
-        let socket = dir.join("mcp.sock");
-        let listener = UnixListener::bind(&socket)?;
+        let mut listener = Listener::bind()?;
+        let socket = listener.address().to_path_buf();
+        let cleanup = listener.cleanup();
         let token = random_hex(16)?;
         let expected = token.clone();
-        let owner = std::fs::metadata(&dir)?.uid();
         let in_flight = Arc::new(AtomicUsize::new(0));
         let server_in_flight = in_flight.clone();
         let accept_task = tokio::spawn(async move {
@@ -112,15 +111,13 @@ impl McpEndpoint {
             loop {
                 let stream = tokio::select! {
                     accepted = listener.accept() => match accepted {
-                        Ok((stream, _)) => stream,
+                        Ok(Some(stream)) => stream,
+                        // A peer of another user.
+                        Ok(None) => continue,
                         Err(_) => break,
                     },
                     Some(_) = connections.join_next(), if !connections.is_empty() => continue,
                 };
-                // Only processes of the user who owns the socket folder.
-                if stream.peer_cred().map(|c| c.uid()).ok() != Some(owner) {
-                    continue;
-                }
                 let server = DocumentServer {
                     tools: tools.clone(),
                     activity: activity.clone(),
@@ -136,9 +133,9 @@ impl McpEndpoint {
             }
         });
         Ok(Self {
-            dir,
             socket,
             token,
+            _cleanup: cleanup,
             accept_task,
             in_flight,
         })
@@ -192,16 +189,17 @@ impl McpEndpoint {
 impl Drop for McpEndpoint {
     fn drop(&mut self) {
         self.accept_task.abort();
-        let _ = std::fs::remove_file(&self.socket);
-        let _ = std::fs::remove_dir(&self.dir);
     }
 }
 
-async fn serve_connection(
-    mut stream: UnixStream,
+async fn serve_connection<S>(
+    mut stream: S,
     expected: &str,
     server: DocumentServer,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<()>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
     let token = tokio::time::timeout(Duration::from_secs(5), read_token_line(&mut stream))
         .await
         .map_err(|_| anyhow::anyhow!("no token within 5 s"))??;
@@ -215,7 +213,9 @@ async fn serve_connection(
 }
 
 /// Read bytes up to the first newline, without buffering past it.
-async fn read_token_line(stream: &mut UnixStream) -> anyhow::Result<String> {
+async fn read_token_line<S: tokio::io::AsyncRead + Unpin>(
+    stream: &mut S,
+) -> anyhow::Result<String> {
     let mut line = Vec::new();
     loop {
         let byte = stream.read_u8().await?;
@@ -418,8 +418,8 @@ fn instructions(draft: bool) -> String {
 /// The shim's main loop: connect to `socket`, send `token`, then copy stdin to
 /// the socket and the socket to stdout until either side closes.
 pub async fn run_shim(socket: &Path, token: &str) -> anyhow::Result<()> {
-    let stream = UnixStream::connect(socket).await?;
-    let (mut read, mut write) = stream.into_split();
+    let stream = platform::connect(socket).await?;
+    let (mut read, mut write) = tokio::io::split(stream);
     write.write_all(token.as_bytes()).await?;
     write.write_all(b"\n").await?;
     let upstream = async move {
@@ -458,28 +458,7 @@ pub async fn run_shim_from_env(socket: Option<&Path>) -> anyhow::Result<()> {
     run_shim(socket, &token).await
 }
 
-fn private_dir() -> anyhow::Result<PathBuf> {
-    use std::os::unix::fs::DirBuilderExt;
-    // Unix socket paths are limited to 104 bytes on macOS, so stay short.
-    let base = std::env::temp_dir();
-    for _ in 0..16 {
-        let dir = base.join(format!("margin-mcp-{}", random_hex(6)?));
-        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
-            Ok(()) => return Ok(dir),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e.into()),
-        }
-    }
-    anyhow::bail!("could not create a private folder for the MCP socket")
-}
-
-/// `n` random bytes from the system, as hex.
-pub(crate) fn random_hex(n: usize) -> anyhow::Result<String> {
-    let mut bytes = vec![0u8; n];
-    let mut file = std::fs::File::open("/dev/urandom")?;
-    std::io::Read::read_exact(&mut file, &mut bytes)?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
-}
+pub(crate) use crate::platform::random_hex;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -499,8 +478,8 @@ mod tests {
     }
 
     async fn rpc(
-        lines: &mut tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
-        write: &mut tokio::net::unix::OwnedWriteHalf,
+        lines: &mut tokio::io::Lines<BufReader<tokio::io::ReadHalf<platform::Connected>>>,
+        write: &mut tokio::io::WriteHalf<platform::Connected>,
         msg: Value,
     ) -> Option<Value> {
         let mut text = msg.to_string();
@@ -519,7 +498,7 @@ mod tests {
             .unwrap();
 
         // Wrong token: the server closes the connection.
-        let mut bad = UnixStream::connect(ep.socket_path()).await.unwrap();
+        let mut bad = platform::connect(ep.socket_path()).await.unwrap();
         bad.write_all(b"not-the-token\n").await.unwrap();
         let mut buf = Vec::new();
         let n = tokio::time::timeout(Duration::from_secs(5), bad.read_to_end(&mut buf))
@@ -529,8 +508,8 @@ mod tests {
         assert_eq!(n, 0);
 
         // Right token: a full MCP exchange.
-        let stream = UnixStream::connect(ep.socket_path()).await.unwrap();
-        let (read, mut write) = stream.into_split();
+        let stream = platform::connect(ep.socket_path()).await.unwrap();
+        let (read, mut write) = tokio::io::split(stream);
         write
             .write_all(format!("{}\n", ep.token()).as_bytes())
             .await
@@ -589,21 +568,32 @@ mod tests {
 
         let socket = ep.socket_path().to_path_buf();
         drop(ep);
+        // The accept task stops at its next poll, so give it a moment. A Unix socket file is
+        // removed with the endpoint. A pipe name has no file to check, so there a new connection
+        // must fail instead.
+        for _ in 0..100 {
+            if platform::connect(&socket).await.is_err() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        #[cfg(unix)]
         assert!(!socket.exists());
+        assert!(platform::connect(&socket).await.is_err());
     }
 
     /// Connects to `ep`, initializes, and returns the instructions, the tool names and a function
     /// to call a tool.
     struct Client {
-        lines: tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
-        write: tokio::net::unix::OwnedWriteHalf,
+        lines: tokio::io::Lines<BufReader<tokio::io::ReadHalf<platform::Connected>>>,
+        write: tokio::io::WriteHalf<platform::Connected>,
         next_id: u64,
     }
 
     impl Client {
         async fn connect(ep: &McpEndpoint) -> (Self, Value) {
-            let stream = UnixStream::connect(ep.socket_path()).await.unwrap();
-            let (read, mut write) = stream.into_split();
+            let stream = platform::connect(ep.socket_path()).await.unwrap();
+            let (read, mut write) = tokio::io::split(stream);
             write
                 .write_all(format!("{}\n", ep.token()).as_bytes())
                 .await
@@ -777,7 +767,7 @@ mod tests {
         let b = McpEndpoint::start(endpoint_tools("B\n"), tx).await.unwrap();
         assert_ne!(a.socket_path(), b.socket_path());
         assert_ne!(a.token(), b.token());
-        let mut s = UnixStream::connect(b.socket_path()).await.unwrap();
+        let mut s = platform::connect(b.socket_path()).await.unwrap();
         s.write_all(format!("{}\n", a.token()).as_bytes())
             .await
             .unwrap();
@@ -790,13 +780,8 @@ mod tests {
             .unwrap()
             .unwrap_or(0);
         assert_eq!(n, 0, "got {:?}", String::from_utf8_lossy(&buf));
-        // The socket folder is private to this user.
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(a.socket_path().parent().unwrap())
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o700);
+        // The address is private to this user.
+        assert!(platform::address_is_private(a.socket_path()));
     }
 
     #[test]

@@ -1,20 +1,27 @@
-//! The system web view, as Tauri uses it: WKWebView on macOS, later WebView2 on Windows and
+//! The system web view, as Tauri uses it: WKWebView on macOS, WebView2 on Windows and later
 //! WebKitGTK on Linux. Margin never bundles a browser engine.
 //!
-//! [`WebView`] is the one type that holds platform code. The web view is created with `wry` and
-//! shown through GPUI's native view support ([`gpui::NativeView`]), which composites it below
-//! GPUI's own layer: whatever GPUI paints after it, such as a popover or a menu, covers the
-//! page. Another platform adds a back end next to `macos.rs`.
+//! [`WebView`] is the one type the rest of Margin sees. The web view is created with `wry`.
+//! `macos.rs` shows it through GPUI's native view support ([`gpui::NativeView`]), which
+//! composites it below GPUI's own layer: whatever GPUI paints after it, such as a popover or a
+//! menu, covers the page. `windows.rs` places a WebView2 child window. Another platform adds a
+//! back end next to them.
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+use macos as system;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as system;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
 use futures::channel::mpsc::UnboundedSender;
-use gpui::{App, NativeView, Window};
+use gpui::{Action, AnyElement, App, FocusHandle, Window};
 
 /// Where a navigation would load.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +31,7 @@ pub(crate) enum Target {
     /// An iframe in the page.
     Frame,
     /// A new window, as `target="_blank"` asks for.
+    #[cfg_attr(windows, allow(dead_code))]
     NewWindow,
 }
 
@@ -85,12 +93,11 @@ pub struct WebViewConfig {
 
 /// A web view in one GPUI window.
 pub struct WebView {
-    #[cfg(target_os = "macos")]
-    inner: macos::Inner,
-    native: NativeView,
-    /// Loads Margin started that the view has not asked about yet. Only those may replace the
-    /// document; the page's own navigations (a script, a form, a meta refresh) may not.
-    expected: Arc<std::sync::atomic::AtomicUsize>,
+    inner: system::Inner,
+    /// The URL of the load Margin started and the view has not asked about yet. Only a main
+    /// frame navigation to exactly that URL may replace the document, once. Every other one
+    /// (a script, a form, a meta refresh, a click, even a click to the same address later) may not.
+    pending: Pending,
 }
 
 impl WebView {
@@ -102,93 +109,83 @@ impl WebView {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<Self> {
-        let expected: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
+        let pending: Pending = Arc::default();
         let decide = {
-            let expected = expected.clone();
+            let pending = pending.clone();
             move |navigation: &Navigation| -> bool {
-                use std::sync::atomic::Ordering;
-                let ours = navigation.target == Target::Main
-                    && !navigation.clicked
-                    && expected
-                        .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-                        .is_ok();
+                let ours = takes_pending(&pending, navigation);
                 let allow = ours || decide(navigation);
                 if !allow && navigation.target != Target::Frame {
-                    log::info!("the page's navigation to {} was refused", navigation.url);
+                    log::info!(
+                        "the page's navigation to {} was refused (clicked: {}, pending: {:?})",
+                        navigation.url,
+                        navigation.clicked,
+                        pending.lock().ok().and_then(|p| p.clone())
+                    );
                 }
                 allow
             }
         };
-        #[cfg(target_os = "macos")]
-        {
-            let (inner, native) = macos::Inner::new(config, Box::new(decide), events, window, cx)?;
-            Ok(Self {
-                inner,
-                native,
-                expected,
-            })
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = (config, decide, events, window, cx, expected);
-            anyhow::bail!("this platform has no web view back end yet")
-        }
+        let inner = system::Inner::new(config, Box::new(decide), events, window, cx)?;
+        Ok(Self { inner, pending })
     }
 
     /// The element that shows the page. Paint it where the page goes.
-    pub fn element(&self) -> NativeView {
-        self.native.clone()
+    pub fn element(&self) -> AnyElement {
+        self.inner.element()
+    }
+
+    /// The focus handle of the page, so a click or a tab stop gives it the keyboard.
+    pub fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.inner.focus_handle(cx)
+    }
+
+    /// Margin's shortcut for `A` reaches Margin before the page can take it.
+    pub fn reserve_action<A: Action>(&self) {
+        self.inner.reserve_action::<A>();
     }
 
     /// Loads `url`, one of the schemes this view serves.
     pub fn load_url(&self, url: &str) {
-        self.expected
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        #[cfg(target_os = "macos")]
+        if let Ok(mut pending) = self.pending.lock() {
+            *pending = Some(url.to_string());
+        }
         self.inner.load_url(url);
-        #[cfg(not(target_os = "macos"))]
-        let _ = url;
     }
 
     /// Runs `js` in the extension's page (the main frame, in the page's world). Its result is
     /// dropped.
     pub fn eval_page(&self, js: &str) {
-        #[cfg(target_os = "macos")]
         self.inner.eval_page(js);
-        #[cfg(not(target_os = "macos"))]
-        let _ = js;
     }
 
     /// Runs `js` in the user's frame, in the inspector's world, once the inspector has said
     /// hello from it.
     pub fn eval_inspector(&self, js: &str) {
-        #[cfg(target_os = "macos")]
         self.inner.eval_inspector(js);
-        #[cfg(not(target_os = "macos"))]
-        let _ = js;
     }
 
     /// Scales the page, as the window zoom scales Margin.
     pub fn set_zoom(&self, zoom: f64) {
-        #[cfg(target_os = "macos")]
         self.inner.set_zoom(zoom);
-        #[cfg(not(target_os = "macos"))]
-        let _ = zoom;
     }
 
     /// A PNG of what the view shows now, at the view's size and the screen's resolution.
     pub fn snapshot(&self) -> futures::channel::oneshot::Receiver<Result<Vec<u8>>> {
-        #[cfg(target_os = "macos")]
-        {
-            self.inner.snapshot()
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let (tx, rx) = futures::channel::oneshot::channel();
-            let _ = tx.send(Err(anyhow::anyhow!("no web view on this platform")));
-            rx
-        }
+        self.inner.snapshot()
     }
+}
+
+/// `url` as the page must name it: the same on macOS, `http://<scheme>.<host>/...` on Windows,
+/// where WebView2 serves custom schemes from http hosts. Use it for any URL handed to the page.
+pub fn address(url: &str) -> String {
+    system::address(url)
+}
+
+/// The content security policy of the extension's page at `host`, with its scheme sources
+/// written the way this system serves them.
+pub fn csp(policy: &str, host: &str) -> String {
+    system::csp(policy, host)
 }
 
 /// The `file://` URL of `path`, percent-encoded.
@@ -241,6 +238,56 @@ fn decide(navigation: &Navigation) -> bool {
     }
 }
 
+/// The load Margin started and the view has not reported yet.
+type Pending = Arc<std::sync::Mutex<Option<String>>>;
+
+/// Whether `navigation` is the load Margin itself started: a main frame navigation to exactly the
+/// pending URL. The pending load is used up by it. Whether the web view calls the navigation a
+/// click does not matter, because nothing but that one URL passes.
+fn takes_pending(pending: &Pending, navigation: &Navigation) -> bool {
+    if navigation.target != Target::Main {
+        return false;
+    }
+    let Ok(mut pending) = pending.lock() else {
+        return false;
+    };
+    if pending
+        .as_deref()
+        .is_some_and(|url| same_url(url, &navigation.url))
+    {
+        *pending = None;
+        return true;
+    }
+    false
+}
+
+/// Whether two URLs name the same address: the scheme and host compare without case, an empty
+/// path is `/`, and the rest must match exactly.
+fn same_url(a: &str, b: &str) -> bool {
+    fn parts(url: &str) -> Option<(String, String)> {
+        let (scheme, rest) = url.split_once("://")?;
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (host, tail) = rest.split_at(end);
+        let tail = if tail.is_empty() || tail.starts_with(['?', '#']) {
+            format!("/{tail}")
+        } else {
+            tail.to_string()
+        };
+        Some((
+            format!(
+                "{}://{}",
+                scheme.to_ascii_lowercase(),
+                host.to_ascii_lowercase()
+            ),
+            tail,
+        ))
+    }
+    match (parts(a), parts(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => a == b,
+    }
+}
+
 /// Whether `url` is one the user's frame may load: a `margin-user` URL, or the blank page a
 /// frame starts with.
 fn is_user_url(url: &str) -> bool {
@@ -266,6 +313,59 @@ mod tests {
             path_from_url("file:///a/b.html#top").as_deref(),
             Some(Path::new("/a/b.html"))
         );
+    }
+
+    #[test]
+    fn only_the_load_margin_started_replaces_the_document() {
+        let nav = |url: &str, clicked| Navigation {
+            url: url.into(),
+            target: Target::Main,
+            clicked,
+        };
+        let own = "margin-ext://html/1/index.html";
+        let pending = |url: Option<&str>| -> Pending {
+            Arc::new(std::sync::Mutex::new(url.map(str::to_string)))
+        };
+        // The host's own load passes, whatever the web view calls it, and only once.
+        for clicked in [false, true] {
+            let p = pending(Some(own));
+            assert!(takes_pending(&p, &nav(own, clicked)));
+            assert!(!takes_pending(&p, &nav(own, clicked)));
+        }
+        // A click to another address is refused and leaves the pending load in place.
+        let p = pending(Some(own));
+        assert!(!takes_pending(
+            &p,
+            &nav("margin-ext://other/1/index.html", true)
+        ));
+        assert!(!takes_pending(&p, &nav("https://example.com/", true)));
+        assert!(!takes_pending(&p, &nav("file:///etc/passwd", false)));
+        assert!(takes_pending(&p, &nav(own, false)));
+        // With nothing pending, a click to the same address is refused.
+        let p = pending(None);
+        assert!(!takes_pending(&p, &nav(own, true)));
+        assert!(!takes_pending(&p, &nav(own, false)));
+        // A frame or a new window never takes the pending load.
+        let p = pending(Some(own));
+        let frame = Navigation {
+            target: Target::Frame,
+            ..nav(own, false)
+        };
+        assert!(!takes_pending(&p, &frame));
+        let window = Navigation {
+            target: Target::NewWindow,
+            ..nav(own, true)
+        };
+        assert!(!takes_pending(&p, &window));
+        // The web view may write the same address with another case or an empty path.
+        let p = pending(Some("http://margin-ext.html/1/index.html"));
+        assert!(takes_pending(
+            &p,
+            &nav("HTTP://Margin-Ext.html/1/index.html", false)
+        ));
+        assert!(same_url("margin-ext://html", "margin-ext://html/"));
+        assert!(!same_url("margin-ext://html/a", "margin-ext://html/A"));
+        assert!(!same_url("margin-ext://html/a", "margin-ext://html/a?x=1"));
     }
 
     #[test]

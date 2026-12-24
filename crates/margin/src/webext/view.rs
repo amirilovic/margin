@@ -36,7 +36,7 @@ pub const KEY_CONTEXT: &str = "HtmlRendered";
 const BRIDGE_JS: &str = include_str!("bridge.js");
 
 /// How long the page has to say it is ready before the tab calls it stopped.
-const READY_TIMEOUT: Duration = Duration::from_secs(5);
+const READY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The host the pages of all web extensions are served from: the extension's id.
 fn host_of(editor: &FileEditor) -> String {
@@ -372,7 +372,7 @@ impl WebExtView {
             .lock()
             .map(|d| d.name.clone())
             .unwrap_or_default();
-        scheme::user_url(&host_of(&self.editor), &name, 0)
+        crate::webview::address(&scheme::user_url(&host_of(&self.editor), &name, 0))
     }
 
     fn send_init(&mut self, cx: &mut Context<Self>) {
@@ -498,7 +498,8 @@ impl WebExtView {
                 }
             }
             WebEvent::Crashed => self.stop("the web content process ended", cx),
-            WebEvent::Committed | WebEvent::Loaded => {}
+            WebEvent::Committed => log::info!("the page of {} started loading", self.editor.id),
+            WebEvent::Loaded => log::info!("the page of {} finished loading", self.editor.id),
         }
     }
 
@@ -662,7 +663,7 @@ fn reserve_margin_keys(web: &WebView) {
         ActivateTab7, ActivateTab8, ActivateTab9, CloseTab, NewFile, OpenFile, Quit, Save, SaveAs,
         ToggleHistory,
     };
-    let view = web.element();
+    let view = web;
     view.reserve_action::<Save>();
     view.reserve_action::<SaveAs>();
     view.reserve_action::<CloseTab>();
@@ -689,7 +690,7 @@ fn reserve_margin_keys(web: &WebView) {
 impl Focusable for WebExtView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match &self.web {
-            Some(web) => web.element().focus_handle(cx),
+            Some(web) => web.focus_handle(cx),
             None => self.focus.clone(),
         }
     }

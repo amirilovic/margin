@@ -54,7 +54,6 @@ fn child_that_panics_inside_extern_c() {
 
 #[test]
 fn a_panic_inside_extern_c_aborts_but_is_logged() {
-    use std::os::unix::process::ExitStatusExt;
     let dir = tempfile::tempdir().unwrap();
     // A log over 1 MiB from an earlier run, which install must rotate away.
     let logs = dir.path().join("logs");
@@ -70,7 +69,18 @@ fn a_panic_inside_extern_c_aborts_but_is_logged() {
         .env("RUST_BACKTRACE", "0")
         .status()
         .unwrap();
-    assert_eq!(status.signal(), Some(6), "the child dies by SIGABRT");
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(status.signal(), Some(6), "the child dies by SIGABRT");
+    }
+    // abort() on Windows ends the process with STATUS_STACK_BUFFER_OVERRUN.
+    #[cfg(windows)]
+    assert_eq!(
+        status.code(),
+        Some(0xC000_0409_u32 as i32),
+        "the child aborts"
+    );
     let log = std::fs::read_to_string(margin::panic_log::log_path(dir.path())).unwrap();
     assert!(
         log.contains("message: first panic inside extern C"),

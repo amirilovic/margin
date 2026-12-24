@@ -11,6 +11,10 @@
 #                       scripts/package-extensions.sh).
 #   BUILDSLOT           command prefix for the packager (default: "buildslot --" when buildslot is on PATH, else
 #                       empty; an empty value in the environment is kept, as the tests use it).
+#   WINDOWS_DIR         a folder (searched recursively) with the windows-x64 archives built from the same
+#                       commit, named <id>-<version>-windows-x64.tar.gz. When it is set, a new version of a
+#                       surface extension is published with macos-arm64 and windows-x64 or not at all, and a
+#                       published version that lacks windows-x64 gets that archive added. Unset: macOS only.
 #   PUBLISH_HTTP        replaces curl (used by the tests). Called as
 #                       `$PUBLISH_HTTP <method> <url> <out> <body-file|-> <content-type|-> <accept|->`,
 #                       it writes the response body to <out> and prints the HTTP status.
@@ -21,7 +25,7 @@
 # it, upload its archives, and replace index.json with one that lists it. A cut run keeps what it
 # published, and the next run continues with the rest. An extension that fails to build is named,
 # the others still go out, and the run exits 1. An archive that is already published is never
-# replaced or deleted, and index.json never names an archive that is not uploaded.
+# replaced or deleted (only a platform it lacks is added), and index.json never names an archive that is not uploaded.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
@@ -94,6 +98,17 @@ fingerprint() {
   git ls-tree -r HEAD -- "extensions/$1" | grep -v -E '\.md$' | shasum -a 256 | cut -d' ' -f1
 }
 
+# The windows-x64 archive of <id> <version> in $WINDOWS_DIR, or nothing.
+windows_archive() {
+  [ -n "${WINDOWS_DIR:-}" ] || return 0
+  find "$WINDOWS_DIR" -type f -name "$1-$2-windows-x64.tar.gz" 2>/dev/null | LC_ALL=C sort | head -n 1
+}
+
+# Whether an extension is a surface extension (no "type"): a program with a build per platform.
+is_surface() {
+  [ "$(git show "HEAD:extensions/$1/margin-extension.json" | jq -r '.type // "surface"')" = surface ]
+}
+
 # --- Read the release and the published index.
 release=$WORK/release.json
 release_exists=0
@@ -140,6 +155,7 @@ compare='
   if ($a | key) == ($b | key) then "eq" elif ($a | key) < ($b | key) then "lt" else "gt" end'
 
 to_publish=()
+to_add=()
 failures=()
 while IFS= read -r path; do
   name=$(basename "$(dirname "$path")")
@@ -160,6 +176,14 @@ while IFS= read -r path; do
     eq)
       if [ "$pub_source" != "$source" ]; then
         failures+=("$id $version changed since it was published; raise its version")
+      elif [ -n "${WINDOWS_DIR:-}" ] && is_surface "$name" \
+        && [ "$(jq -r '.platforms["windows-x64"].url // empty' <<< "$published")" = "" ]; then
+        # Same version, same source, and the second platform is missing: add it when its archive is here.
+        if [ -n "$(windows_archive "$id" "$version")" ]; then
+          to_add+=("$name")
+        else
+          echo "publish-extensions: $id $version has no windows-x64 archive yet; not added" >&2
+        fi
       fi
       ;;
   esac
@@ -199,11 +223,12 @@ if [ $release_exists = 1 ]; then
 else
   echo "release $TAG is missing"
 fi
-if [ ${#to_publish[@]} -eq 0 ]; then
+if [ ${#to_publish[@]} -eq 0 ] && [ ${#to_add[@]} -eq 0 ]; then
   echo "nothing to publish"
   exit 0
 fi
-echo "to publish: ${to_publish[*]}"
+[ ${#to_publish[@]} -eq 0 ] || echo "to publish: ${to_publish[*]}"
+[ ${#to_add[@]} -eq 0 ] || echo "to add windows-x64: ${to_add[*]}"
 if [ $dry = 1 ]; then
   echo "dry run: nothing written"
   exit 0
@@ -237,35 +262,14 @@ swap_index() {
   cur_index_id=$new_id
 }
 
-# --- Publish each extension: build, upload its archives, swap in an index that lists it.
-running=$WORK/running.json
-cp "$index" "$running"
-published_names=()
-failed_names=()
-for name in "${to_publish[@]}"; do
-  catalog=$WORK/catalog-$name
-  mkdir -p "$catalog"
-  echo '{"catalogVersion":1,"extensions":[]}' > "$catalog/index.json"
-  id=$(git show "HEAD:extensions/$name/margin-extension.json" | jq -r .id)
-  if ! (
-    # shellcheck disable=SC1091
-    . scripts/ci/env.sh "ext-$name" || exit 1
-    export CATALOG_DIR=$catalog
-    # shellcheck disable=SC2086
-    $BUILDSLOT "$PACKAGE" "$name"
-  ); then
-    echo "publish-extensions: $name failed to build" >&2
-    failed_names+=("$name")
-    continue
-  fi
-  entry=$(jq -c --arg id "$id" '[.extensions[] | select(.id == $id)][0] // empty' "$catalog/index.json")
-  if [ -z "$entry" ]; then
-    echo "publish-extensions: $name failed to build" >&2
-    failed_names+=("$name")
-    continue
-  fi
-  source=$(fingerprint "$name")
-  while IFS= read -r platform; do
+# upload_platforms <entry> <platform>...: uploads the archive of each platform from $catalog (one
+# that is already in the release is kept, never replaced), fills in its sha256 and size, and leaves
+# the entry in ENTRY.
+ENTRY=""
+upload_platforms() {
+  local entry=$1 platform archive existing unfinished file reply sha size
+  shift
+  for platform in "$@"; do
     archive=$(jq -r --arg p "$platform" '.platforms[$p].url' <<< "$entry")
     existing=$(jq -r --arg n "$archive" '[.assets[] | select(.name == $n and .state == "uploaded") | .id][0] // empty' "$release")
     if [ -n "$existing" ]; then
@@ -289,17 +293,92 @@ for name in "${to_publish[@]}"; do
     size=$(wc -c < "$file" | tr -d ' ')
     entry=$(jq -c --arg p "$platform" --arg sha "$sha" --argjson size "$size" \
       '.platforms[$p].sha256 = $sha | .platforms[$p].size = $size' <<< "$entry")
-  done < <(jq -r '.platforms | keys[]' <<< "$entry")
-  entry=$(jq -c --arg s "$source" '.source = $s' <<< "$entry")
-  jq --argjson e "$entry" '.extensions = ([.extensions[] | select(.id != $e.id)] + [$e] | sort_by(.id))' \
+  done
+  ENTRY=$entry
+}
+
+# put_entry <entry>: puts the entry in the running index and swaps that in.
+put_entry() {
+  jq --argjson e "$1" '.extensions = ([.extensions[] | select(.id != $e.id)] + [$e] | sort_by(.id))' \
     "$running" > "$running.tmp"
   mv "$running.tmp" "$running"
   swap_index "$running"
+}
+
+# with_windows <entry> <id>: the entry with a windows-x64 platform whose archive is copied into
+# $catalog; the sha256 and size are filled in by the upload.
+with_windows() {
+  local win
+  win=$(windows_archive "$2" "$(jq -r .version <<< "$1")")
+  cp "$win" "$catalog/$(basename "$win")"
+  jq -c --arg u "$(basename "$win")" '.platforms["windows-x64"] = {url: $u, sha256: "", size: 0}' <<< "$1"
+}
+
+# --- Publish each extension: build, upload its archives, swap in an index that lists it.
+running=$WORK/running.json
+cp "$index" "$running"
+published_names=()
+failed_names=()
+for name in ${to_publish[@]+"${to_publish[@]}"}; do
+  catalog=$WORK/catalog-$name
+  mkdir -p "$catalog"
+  echo '{"catalogVersion":1,"extensions":[]}' > "$catalog/index.json"
+  id=$(git show "HEAD:extensions/$name/margin-extension.json" | jq -r .id)
+  version=$(git show "HEAD:extensions/$name/margin-extension.json" | jq -r .version)
+  # A version is published with both platforms or not at all.
+  windows=0
+  if [ -n "${WINDOWS_DIR:-}" ] && is_surface "$name"; then
+    windows=1
+    if [ -z "$(windows_archive "$id" "$version")" ]; then
+      echo "publish-extensions: $id $version has no windows-x64 archive; a version is published with both platforms or not at all" >&2
+      failed_names+=("$name")
+      continue
+    fi
+  fi
+  if ! (
+    # shellcheck disable=SC1091
+    . scripts/ci/env.sh "ext-$name" || exit 1
+    export CATALOG_DIR=$catalog
+    # shellcheck disable=SC2086
+    $BUILDSLOT "$PACKAGE" "$name"
+  ); then
+    echo "publish-extensions: $name failed to build" >&2
+    failed_names+=("$name")
+    continue
+  fi
+  entry=$(jq -c --arg id "$id" '[.extensions[] | select(.id == $id)][0] // empty' "$catalog/index.json")
+  if [ -z "$entry" ]; then
+    echo "publish-extensions: $name failed to build" >&2
+    failed_names+=("$name")
+    continue
+  fi
+  [ $windows = 0 ] || entry=$(with_windows "$entry" "$id")
+  platforms=()
+  while IFS= read -r platform; do platforms+=("$platform"); done < <(jq -r '.platforms | keys[]' <<< "$entry")
+  upload_platforms "$entry" "${platforms[@]}"
+  put_entry "$(jq -c --arg s "$(fingerprint "$name")" '.source = $s' <<< "$ENTRY")"
   published_names+=("$name")
+done
+
+# A published version that lacks windows-x64: only that archive goes up, and its entry keeps the
+# other platforms as they are.
+added_names=()
+for name in ${to_add[@]+"${to_add[@]}"}; do
+  catalog=$WORK/catalog-$name
+  mkdir -p "$catalog"
+  id=$(git show "HEAD:extensions/$name/margin-extension.json" | jq -r .id)
+  entry=$(jq -c --arg id "$id" '[.extensions[] | select(.id == $id)][0]' "$running")
+  entry=$(with_windows "$entry" "$id")
+  upload_platforms "$entry" windows-x64
+  put_entry "$ENTRY"
+  added_names+=("$name")
 done
 
 if [ ${#published_names[@]} -gt 0 ]; then
   echo "published: ${published_names[*]}"
+fi
+if [ ${#added_names[@]} -gt 0 ]; then
+  echo "added windows-x64: ${added_names[*]}"
 fi
 if [ ${#failed_names[@]} -gt 0 ]; then
   echo "publish-extensions: failed to build: ${failed_names[*]}" >&2

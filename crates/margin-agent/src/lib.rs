@@ -17,6 +17,7 @@
 
 pub mod chat_store;
 pub mod client;
+pub mod cmd_shim;
 pub mod data_dir;
 pub mod document;
 pub mod draft;
@@ -25,6 +26,7 @@ pub mod file_chat;
 pub mod history;
 pub mod mcp;
 pub mod pi;
+pub mod platform;
 pub mod policy;
 pub mod registry;
 pub mod tools;

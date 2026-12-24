@@ -14,6 +14,15 @@ use margin_agent::chat_store::{ChatStore, TranscriptItem};
 use margin_agent::policy::canonical;
 use margin_control::Reply;
 use margin_control::transport::{Peer, prepare};
+
+/// An absolute path on this system that does not exist.
+fn absent(name: &str) -> String {
+    std::env::temp_dir()
+        .join("margin-test-absent")
+        .join(name)
+        .to_string_lossy()
+        .into_owned()
+}
 use serde_json::{Value, json};
 
 use super::{
@@ -776,7 +785,7 @@ fn errors_name_their_codes(cx: &mut TestAppContext) {
         code(
             cx,
             "send",
-            json!({"file": "/nope/missing.md", "text": "hi"})
+            json!({"file": absent("missing.md"), "text": "hi"})
         ),
         "not_found"
     );
@@ -792,7 +801,7 @@ fn errors_name_their_codes(cx: &mut TestAppContext) {
         code(
             cx,
             "send",
-            json!({"file": path_str(&notes), "text": "hi", "attach": ["/nope/a.png"]})
+            json!({"file": path_str(&notes), "text": "hi", "attach": [absent("a.png")]})
         ),
         "not_found"
     );

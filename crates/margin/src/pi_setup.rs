@@ -18,7 +18,9 @@
 //! that is never printed, never on a command line, and overwritten once saved.
 
 use std::io::{Read as _, Write as _};
+#[cfg(unix)]
 use std::os::fd::{FromRawFd as _, OwnedFd};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -415,15 +417,25 @@ impl Job {
     fn stop(&self) {
         self.cancel.cancel();
         let pgid = self.pgid.load(Ordering::SeqCst);
-        if pgid > 0 {
-            // SAFETY: `kill` takes plain integers. A negative pid is the process group, which the
-            // sign-in child leads because it called `setsid`.
-            unsafe {
-                libc::kill(-pgid, libc::SIGKILL);
-            }
+        kill_group(pgid);
+    }
+}
+
+/// Kills the sign-in child's process group, if one runs. A negative pid is the group, which the
+/// child leads because it called `setsid`.
+#[cfg(unix)]
+fn kill_group(pgid: i32) {
+    if pgid > 0 {
+        // SAFETY: `kill` takes plain integers.
+        unsafe {
+            libc::kill(-pgid, libc::SIGKILL);
         }
     }
 }
+
+/// Windows has no pseudo-terminal sign-in here (see `spawn_in_pty`), so no group ever runs.
+#[cfg(not(unix))]
+fn kill_group(_pgid: i32) {}
 
 /// The Pi setup service.
 pub struct PiSetup {
@@ -434,6 +446,7 @@ pub struct PiSetup {
     job: Option<Job>,
     next_job: u64,
     #[cfg(test)]
+    #[cfg_attr(not(unix), allow(dead_code))]
     cancel_requests: u32,
 }
 
@@ -492,6 +505,7 @@ impl PiSetup {
 
     /// A service whose key check accepts every key, for tests of the views that follow it.
     #[cfg(test)]
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn accepting_keys(support: &Path, shim: ShimCommand) -> Self {
         struct AcceptAll;
         impl KeyChecker for AcceptAll {
@@ -511,6 +525,7 @@ impl PiSetup {
 
     /// A service whose sign-in runs `program` in place of Pi, for the dialog's tests.
     #[cfg(test)]
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn with_fake_pi(support: &Path, shim: ShimCommand, program: PathBuf) -> Self {
         let mut services = Self::accepting_services();
         services.pi_program = Some(program);
@@ -519,6 +534,7 @@ impl PiSetup {
 
     /// A service whose download writes a few bytes and then waits to be cancelled.
     #[cfg(test)]
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn with_blocking_download(support: &Path, shim: ShimCommand) -> Self {
         struct Blocking;
         impl Transport for Blocking {
@@ -541,6 +557,7 @@ impl PiSetup {
     }
 
     #[cfg(test)]
+    #[cfg_attr(not(unix), allow(dead_code))]
     fn accepting_services() -> Services {
         struct AcceptAll;
         impl KeyChecker for AcceptAll {
@@ -557,6 +574,7 @@ impl PiSetup {
 
     /// How many times [`Self::cancel`] was called.
     #[cfg(test)]
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn cancel_requests(&self) -> u32 {
         self.cancel_requests
     }
@@ -972,12 +990,16 @@ fn json_text(map: serde_json::Map<String, Value>) -> Result<Vec<u8>> {
 
 /// Writes `bytes` to `path` with mode 0600 from the first byte, replacing the file at once.
 fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
     let dir = path.parent().context("a file with no folder")?;
     std::fs::create_dir_all(dir)?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    tmp.as_file()
-        .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    // On Windows the file keeps the permissions of the user's profile folder.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        tmp.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
     tmp.write_all(bytes)?;
     tmp.persist(path).map_err(|e| e.error)?;
     Ok(())
@@ -1080,7 +1102,20 @@ fn find_url(output: &str) -> Option<String> {
     Some(rest[..end].to_string())
 }
 
+/// Pi's browser sign-in needs a pseudo-terminal, which Windows does not give a child process
+/// the way `openpty` does. Margin does not offer Pi setup on Windows (issue #3 leaves it out), so
+/// this only says so.
+#[cfg(not(unix))]
+fn spawn_in_pty(
+    _program: &Path,
+    _args: &[&str],
+    _envs: &[(String, String)],
+) -> Result<(std::process::Child, std::fs::File)> {
+    bail!("signing in with a browser is not available on Windows")
+}
+
 /// Runs `program args` with a pseudo-terminal as its terminal, in its own process group.
+#[cfg(unix)]
 fn spawn_in_pty(
     program: &Path,
     args: &[&str],
@@ -1201,12 +1236,7 @@ fn run_sign_in(
             while !finished.load(Ordering::SeqCst) {
                 if started.elapsed() > SIGN_IN_LIMIT {
                     let pgid = timeout_pgid.load(Ordering::SeqCst);
-                    if pgid > 0 {
-                        // SAFETY: plain integers, as in `Job::stop`.
-                        unsafe {
-                            libc::kill(-pgid, libc::SIGKILL);
-                        }
-                    }
+                    kill_group(pgid);
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(200));
@@ -1281,4 +1311,6 @@ fn run_sign_in(
 }
 
 #[cfg(test)]
+// The tests run Pi stand-ins written as shell scripts and use Unix modes and signals.
+#[cfg(unix)]
 mod tests;

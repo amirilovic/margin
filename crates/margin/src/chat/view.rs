@@ -391,7 +391,7 @@ impl ChatPanel {
                     .child(
                         small_button(("undo", ix), "Undo", true, t)
                             .gap(px(5.))
-                            .child(kbd("⌘Z", t))
+                            .child(kbd(crate::keys::hint("⌘Z"), t))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.undo(Some(id.clone()), cx);
                             })),
@@ -440,6 +440,12 @@ impl ChatPanel {
     /// No agent can be used: what is missing, a button that opens the Set up Pi dialog and one
     /// that opens Settings › Chat. The composer is hidden meanwhile.
     fn render_agent_setup(&self, t: &Tokens, cx: &mut Context<Self>) -> AnyElement {
+        let pi_offered = crate::pi_setup::PiSetup::global(cx).is_some();
+        let computer = if cfg!(target_os = "macos") {
+            "Mac"
+        } else {
+            "computer"
+        };
         div()
             .debug_selector(|| "chat-agent-setup".into())
             .w_full()
@@ -466,11 +472,14 @@ impl ChatPanel {
                     .text_size(px(13.))
                     .line_height(px(18.))
                     .text_color(t.text_2)
-                    .child(
-                        "The chat needs a coding agent, and Margin did not find one on this Mac.",
-                    ),
+                    .child(format!(
+                        "The chat needs a coding agent, and Margin did not find one on this {computer}."
+                    )),
             )
-            .child(
+            // Pi setup is not offered on every system (Windows has none), and the service is the
+            // sign that it is.
+            .when(pi_offered, |this| {
+                this.child(
                 primary_button("set-up-pi", "Set up Pi\u{2026}", t)
                     .debug_selector(|| "set-up-pi".into())
                     .mt(px(16.))
@@ -479,7 +488,8 @@ impl ChatPanel {
                     .on_click(cx.listener(|_, _, window, cx| {
                         window.dispatch_action(Box::new(crate::menus::OpenPiSetup), cx)
                     })),
-            )
+                        )
+            })
             .child(
                 div()
                     .id("use-another-agent")

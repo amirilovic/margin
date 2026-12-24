@@ -336,20 +336,20 @@ fn the_start_screen_keys_and_buttons_work(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     assert!(!filter_focused(&view, cx));
     // ⌘F focuses it again.
-    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_keystrokes("secondary-f");
     assert!(filter_focused(&view, cx));
     cx.simulate_keystrokes("escape");
     // ⌘N opens the new-file menu, and New file does the same.
-    cx.simulate_keystrokes("cmd-n");
+    cx.simulate_keystrokes("secondary-n");
     assert!(view.read_with(cx, |this, _| this.new_file_menu_open()));
-    cx.simulate_keystrokes("cmd-n");
+    cx.simulate_keystrokes("secondary-n");
     assert!(!view.read_with(cx, |this, _| this.new_file_menu_open()));
     click_at(cx, "new-file");
     assert!(view.read_with(cx, |this, _| this.new_file_menu_open()));
     dispatch(NewFile, cx);
     // ⌘O and Open file ask for a file.
     assert!(!cx.did_prompt_for_paths());
-    cx.simulate_keystrokes("cmd-o");
+    cx.simulate_keystrokes("secondary-o");
     assert!(cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(|_| None);
     cx.run_until_parked();
@@ -358,7 +358,7 @@ fn the_start_screen_keys_and_buttons_work(cx: &mut TestAppContext) {
     cx.simulate_path_prompt_response(|_| None);
     cx.run_until_parked();
     // ⌘, and Settings open Settings.
-    cx.simulate_keystrokes("cmd-,");
+    cx.simulate_keystrokes("secondary-,");
     assert!(view.read_with(cx, |this, _| this.settings_dialog().is_some()));
     view.update_in(cx, |this, window, cx| this.close_settings(window, cx));
     redraw(cx);

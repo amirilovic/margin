@@ -1,6 +1,6 @@
 [package]
 name = "margin-editor"
-description = "The child side of Margin's editor protocol: offscreen egui on wgpu into the host's IOSurfaces"
+description = "The child side of Margin's editor protocol: offscreen egui on wgpu into the host's shared surfaces"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
@@ -17,13 +17,27 @@ log = "0.4"
 libc = "0.2"
 serde_json = "1"
 futures = "0.3"
-# The wgpu egui-wgpu 0.37 uses, with only the Metal backend.
+# The wgpu egui-wgpu 0.37 uses, with the one backend of each system.
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "parking_lot"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
 wgpu = { version = "30", default-features = false, features = ["std", "metal", "wgsl", "parking_lot"] }
 objc2-core-foundation = "0.3"
 objc2-io-surface = "0.3"
 objc2-metal = { version = "0.3", features = ["objc2-io-surface"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "30", default-features = false, features = ["std", "dx12", "wgsl", "parking_lot"] }
+# The windows version wgpu-hal 30 uses, so its D3D12 types are the ones used here.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D12",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+] }
 
 [lints.clippy]
 unwrap_used = "deny"

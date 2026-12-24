@@ -112,7 +112,7 @@ impl History {
         // have written since this one was opened.
         self.reload()?;
         let time_ms = now_ms();
-        let id = format!("{time_ms:012x}-{}", crate::mcp::random_hex(3)?);
+        let id = format!("{time_ms:012x}-{}", crate::platform::random_hex(3)?);
         write_atomic(&self.mark_path(&id), before)?;
         let entry = HistoryEntry {
             id,
@@ -467,7 +467,10 @@ mod tests {
     fn moves_and_removes_with_the_file() {
         let tmp = tempfile::tempdir().unwrap();
         let data = DataDir::new(tmp.path());
-        let (from, to) = (Path::new("/x/draft/Untitled.md"), Path::new("/y/notes.md"));
+        // Paths in a real folder, whose canonical form is its own (on Windows `/x` is not).
+        let base = crate::policy::canonical(tmp.path());
+        let (from, to) = (base.join("draft/Untitled.md"), base.join("y/notes.md"));
+        let (from, to) = (from.as_path(), to.as_path());
         let mut h = History::open(&data, from).unwrap();
         let entry = h
             .record(agent(), EntryKind::Change, "one", b"0", b"1")

@@ -16,8 +16,11 @@ pub const EXTENSIONS_DIR_ENV: &str = "MARGIN_EXTENSIONS_DIR";
 /// The manifest's name inside an extension's folder.
 pub const MANIFEST: &str = "margin-extension.json";
 
-/// The executable key for this Mac.
+/// The executable key for this system.
+#[cfg(target_os = "macos")]
 pub const PLATFORM: &str = "macos-arm64";
+#[cfg(windows)]
+pub const PLATFORM: &str = "windows-x64";
 
 /// The platform key of an archive that is the same on every platform: component and web
 /// extensions (`designs/EXTENSIONS.md`, "Catalog entry").
@@ -601,7 +604,8 @@ mod tests {
               {"label":"Jam","extension":"JAM","init":"empty"},
               {"label":"Missing","extension":"figcraft","template":"templates/none.figcraft"},
               {"label":"Other type","extension":"png","init":"empty"}],
-            "executable":{"macos-arm64":"bin/figcraft-margin"}}]}}"#,
+            "executable":{"macos-arm64":"bin/figcraft-margin"}}]}}"#
+                .replace("macos-arm64", PLATFORM),
         )
         .unwrap();
         // A folder without a manifest is not an extension.
@@ -644,7 +648,8 @@ mod tests {
         std::fs::write(
             ext.join(MANIFEST),
             r#"{"id":"x","marginApi":1,"contributes":{"fileEditors":[{"id":"e","label":"E",
-            "selector":["*.x"],"executable":{"macos-arm64":"bin/x"}}]}}"#,
+            "selector":["*.x"],"executable":{"macos-arm64":"bin/x"}}]}}"#
+                .replace("macos-arm64", PLATFORM),
         )
         .unwrap();
         assert!(load_dir(dir.path()).is_empty());
@@ -661,7 +666,7 @@ mod tests {
                 ext.join(MANIFEST),
                 format!(
                     r#"{{"id":"x","marginApi":{api},"contributes":{{"fileEditors":[{{"id":"e",
-                    "label":"E","selector":["*.x"],"executable":{{"macos-arm64":"bin/x"}}}}]}}}}"#
+                    "label":"E","selector":["*.x"],"executable":{{"{PLATFORM}":"bin/x"}}}}]}}}}"#
                 ),
             )
             .unwrap();

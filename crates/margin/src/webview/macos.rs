@@ -269,6 +269,17 @@ impl NavigationDelegate {
     }
 }
 
+/// A URL as the page sees it: WKWebView serves Margin's schemes as they are.
+pub(super) fn address(url: &str) -> String {
+    url.to_string()
+}
+
+/// The content security policy for the extension's page at `host`: WKWebView takes scheme
+/// sources as they are.
+pub(super) fn csp(policy: &str, _host: &str) -> String {
+    policy.to_string()
+}
+
 pub(super) struct Inner {
     /// Owns the web view and its handlers; dropping it removes the view.
     wry: wry::WebView,
@@ -281,6 +292,7 @@ pub(super) struct Inner {
     user_frame: Rc<RefCell<Option<Retained<WKFrameInfo>>>>,
     /// The web view holds its navigation delegate weakly; this keeps it alive.
     _navigation: Retained<NavigationDelegate>,
+    native: NativeView,
 }
 
 impl Drop for Inner {
@@ -308,7 +320,7 @@ impl Inner {
         events: UnboundedSender<WebEvent>,
         window: &mut Window,
         cx: &mut App,
-    ) -> Result<(Self, NativeView)> {
+    ) -> Result<Self> {
         let mtm = MainThreadMarker::new().context("the web view needs the main thread")?;
         let ext = config.ext.clone();
         let user = config.user.clone();
@@ -389,18 +401,29 @@ impl Inner {
         let view = NonNull::from(&*web).cast();
         // SAFETY: `view` is a live NSView, kept alive by `web` for as long as the native view.
         let native = unsafe { NativeView::new(view, window, cx) }?;
-        Ok((
-            Self {
-                wry: built,
-                web,
-                controller,
-                world,
-                page_world,
-                user_frame,
-                _navigation: navigation,
-            },
+        Ok(Self {
+            wry: built,
+            web,
+            controller,
+            world,
+            page_world,
+            user_frame,
+            _navigation: navigation,
             native,
-        ))
+        })
+    }
+
+    /// The page as an element GPUI paints below its own layer.
+    pub(super) fn element(&self) -> gpui::AnyElement {
+        gpui::IntoElement::into_any_element(self.native.clone())
+    }
+
+    pub(super) fn focus_handle(&self, cx: &App) -> gpui::FocusHandle {
+        gpui::Focusable::focus_handle(&self.native, cx)
+    }
+
+    pub(super) fn reserve_action<A: gpui::Action>(&self) {
+        self.native.reserve_action::<A>();
     }
 
     pub(super) fn load_url(&self, url: &str) {

@@ -1,6 +1,6 @@
 [package]
 name = "margin-editor-protocol"
-description = "Margin's editor protocol: message types, the control channel framing and the Mach surface channel"
+description = "Margin's editor protocol: message types, the control channel framing and the surface channel (Mach ports on macOS, shared D3D11 handles on Windows)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,12 +8,25 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+log.workspace = true
 mach2 = "0.6"
 objc2-core-foundation = "0.3"
 objc2-io-surface = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Security",
+    "Win32_System_Threading",
+] }
 
 [lints]
 workspace = true

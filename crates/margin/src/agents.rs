@@ -333,7 +333,7 @@ pub fn badge_for(agent: &str) -> AgentBadge {
 
 /// `~/…` for paths in the home folder, for display.
 pub fn display_path(path: &Path) -> String {
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
+    if let Some(home) = margin_agent::platform::home_dir()
         && let Ok(rest) = path.strip_prefix(&home)
     {
         return format!("~/{}", rest.display());
@@ -415,26 +415,34 @@ impl CustomAgent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
+    #[cfg(unix)]
     fn shim() -> ShimCommand {
         ShimCommand::new("/bin/margin", vec![SHIM_ARG.into()])
     }
 
+    #[cfg(unix)]
     fn executable(path: &Path) -> Result<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
         std::fs::write(path, "#!/bin/sh\n")?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+        }
         Ok(())
     }
 
+    #[cfg(unix)]
     fn pi_state(support: &Path) -> Result<Option<DetectedAgent>> {
         let registry = load_registry(&DataDir::new(support), &shim());
         Ok(registry.detect().into_iter().find(|a| a.spec.id == "pi"))
     }
 
+    // Pi is not offered on Windows: its launcher is a shell script.
+    #[cfg(unix)]
     #[test]
     fn pi_is_installed_when_its_folder_has_pi_and_the_launcher() -> Result<()> {
         let tmp = tempfile::tempdir()?;
@@ -464,6 +472,8 @@ mod tests {
         Ok(())
     }
 
+    // Pi is not offered on Windows: its launcher is a shell script.
+    #[cfg(unix)]
     #[test]
     fn an_extra_agent_with_the_id_pi_replaces_the_built_in_one() -> Result<()> {
         let tmp = tempfile::tempdir()?;

@@ -232,16 +232,12 @@ pub(crate) fn default_urls_for(
         let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         file_url(&path)
     };
-    // <dist>/Margin.app/Contents/MacOS/margin
-    let app = exe
-        .and_then(|exe| exe.parent()?.parent()?.parent())
-        .filter(|app| app.extension().is_some_and(|e| e == "app"));
-    match app {
-        Some(app) => {
+    // <dist>/Margin.app/Contents/MacOS/margin, or <dist>\Margin\margin.exe
+    let next_to_app = exe.and_then(super::layout::catalog_next_to_app);
+    match next_to_app {
+        Some(next_to_app) => {
             let mut urls = vec![GITHUB_CATALOG_URL.to_string()];
-            if let Some(next_to_app) = app.parent().map(|d| d.join("catalog/index.json"))
-                && exists(&next_to_app)
-            {
+            if exists(&next_to_app) {
                 urls.push(local(&next_to_app));
             }
             urls
@@ -254,11 +250,13 @@ pub(crate) fn default_urls_for(
 /// `path` as a `file://` URL. Characters a URL path can't hold are percent-encoded.
 pub fn file_url(path: &Path) -> String {
     let mut url = String::from("file://");
-    for byte in path.to_string_lossy().bytes() {
+    for byte in super::layout::url_path(path).bytes() {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
                 url.push(byte as char)
             }
+            // The drive letter's colon in `/C:/Users`.
+            b':' if cfg!(windows) => url.push(':'),
             other => url.push_str(&format!("%{other:02X}")),
         }
     }
@@ -286,7 +284,9 @@ fn file_path(url: &str) -> Option<PathBuf> {
         out.push(bytes[i]);
         i += 1;
     }
-    Some(PathBuf::from(String::from_utf8(out).ok()?))
+    Some(super::layout::path_from_url_path(
+        &String::from_utf8(out).ok()?,
+    ))
 }
 
 /// A short limit for reading `index.json`, so a dead network falls back to the next address soon.
@@ -351,7 +351,7 @@ fn curl(url: &str, max_secs: u32) -> Result<Command> {
     if !url.starts_with("https://") {
         bail!("Margin reads only file:// and https:// URLs, not {url}");
     }
-    let mut curl = Command::new("/usr/bin/curl");
+    let mut curl = Command::new(super::layout::curl());
     curl.args(["--fail", "--silent", "--show-error", "--location"])
         .args(["--proto", "=https", "--proto-redir", "=https"])
         .args([
@@ -688,7 +688,7 @@ pub(crate) fn install_via(
 ) -> Result<Installed> {
     let archive = entry
         .archive()
-        .with_context(|| format!("{} has no build for this Mac ({PLATFORM})", entry.name))?;
+        .with_context(|| format!("{} has no build for this system ({PLATFORM})", entry.name))?;
     safe_component(&entry.id)?;
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let staging = tempfile::Builder::new()
@@ -718,7 +718,7 @@ pub(crate) fn install_via(
     let unpacked = staging.path().join("unpacked");
     std::fs::create_dir(&unpacked)?;
     // bsdtar refuses absolute paths and `..` in an archive unless told otherwise.
-    let out = Command::new("/usr/bin/tar")
+    let out = Command::new(super::layout::tar())
         .arg("-xzf")
         .arg(&archive_path)
         .arg("-C")
@@ -873,7 +873,7 @@ pub(crate) fn packed_with_selector_for_tests(
             r#"{{"id":"{id}","name":"Grid","version":"{version}","marginApi":1,
             "contributes":{{"fileEditors":[{{"id":"sheet","label":"Grid","selector":{selector_json},
                 "create":[{{"label":"Spreadsheet","extension":"xlsx","init":"empty"}}],
-            "executable":{{"macos-arm64":"bin/{id}-margin"}}}}]}}}}"#
+            "executable":{{"{PLATFORM}":"bin/{id}-margin"}}}}]}}}}"#
         ),
     )
     .unwrap();
@@ -883,7 +883,7 @@ pub(crate) fn packed_with_selector_for_tests(
     let out = dir.join("catalog");
     std::fs::create_dir_all(&out).unwrap();
     let archive = out.join(format!("{id}-{version}.tar.gz"));
-    let status = Command::new("/usr/bin/tar")
+    let status = Command::new(super::layout::tar())
         .arg("-czf")
         .arg(&archive)
         .arg("-C")
@@ -897,7 +897,7 @@ pub(crate) fn packed_with_selector_for_tests(
             "id": id, "name": "Grid", "version": version, "description": "Sheets",
             "selector": selector,
             "create": [{"label": "Spreadsheet", "extension": "xlsx"}],
-            "platforms": {"macos-arm64": {
+            "platforms": {(PLATFORM): {
                 "url": format!("{id}-{version}.tar.gz"),
                 "sha256": sha256_file(&archive).unwrap(),
                 "size": std::fs::metadata(&archive).unwrap().len(),
@@ -1257,7 +1257,11 @@ mod tests {
     fn the_default_addresses_depend_on_where_margin_runs() {
         let github = vec![GITHUB_CATALOG_URL.to_string()];
         let source = Path::new("/src/margin/dist/catalog/index.json");
-        let bundled = Path::new("/dist/Margin.app/Contents/MacOS/margin");
+        let bundled = Path::new(if cfg!(windows) {
+            "/dist/Margin/margin.exe"
+        } else {
+            "/dist/Margin.app/Contents/MacOS/margin"
+        });
         let next_to_app = Path::new("/dist/catalog/index.json");
         let has = |files: &[&Path]| {
             let files: Vec<PathBuf> = files.iter().map(|f| f.to_path_buf()).collect();

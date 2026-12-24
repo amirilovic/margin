@@ -468,7 +468,7 @@ mod tests {
 
     fn ctx() -> ParseContext {
         ParseContext {
-            cwd: Some(PathBuf::from("/work")),
+            cwd: Some(crate::abs("work")),
         }
     }
 
@@ -482,7 +482,7 @@ mod tests {
         assert_eq!(
             call.unwrap(),
             Call::Send(SendCall {
-                path: PathBuf::from("/work/n.md"),
+                path: crate::abs("work/n.md"),
                 text: "Shorten the intro".into(),
                 attach: vec![],
                 agent: None,
@@ -531,7 +531,9 @@ mod tests {
 
     #[test]
     fn a_missing_prompt_file_and_an_empty_send_are_refused() {
-        let missing = send(json!({"file": "n.md", "text": "", "prompt_file": "/nope/brief.md"}));
+        let missing = send(
+            json!({"file": "n.md", "text": "", "prompt_file": crate::abs("nope/brief.md").to_str().unwrap()}),
+        );
         assert_eq!(missing.unwrap_err().code, ErrorCode::NotFound);
         assert_eq!(
             send(json!({"file": "n.md", "text": " "})).unwrap_err().code,
@@ -569,7 +571,7 @@ mod tests {
         assert_eq!(
             chat,
             Call::Chat(ChatCall {
-                path: PathBuf::from("/work/n.md"),
+                path: crate::abs("work/n.md"),
                 last: Some(10),
                 follow: true,
                 agent: None,
@@ -582,7 +584,7 @@ mod tests {
         assert_eq!(
             stop.unwrap(),
             Call::Stop {
-                path: PathBuf::from("/work/n.md")
+                path: crate::abs("work/n.md")
             }
         );
     }
