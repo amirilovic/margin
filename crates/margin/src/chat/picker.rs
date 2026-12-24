@@ -893,7 +893,7 @@ fn step(at: Option<usize>, count: usize, down: bool) -> Step {
 
 /// A thumb at the right edge of a scrolling list, drawn from its scroll handle. GPUI's own
 /// scrollbar is transparent in this theme.
-fn scrollbar(handle: ScrollHandle, color: Hsla) -> impl IntoElement {
+pub(super) fn scrollbar(handle: ScrollHandle, color: Hsla) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {

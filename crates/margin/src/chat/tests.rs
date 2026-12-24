@@ -145,6 +145,8 @@ fn init(cx: &mut TestAppContext, home: &Path) {
     cx.executor().allow_parking();
     // The agent's own turns end after a second of quiet instead of five.
     super::actor::UNPROMPTED_QUIET_MS.store(1000, std::sync::atomic::Ordering::SeqCst);
+    // The `/` menu's loading row waits 1.5 s for the commands instead of five.
+    super::SLASH_WAIT_MS.store(1500, std::sync::atomic::Ordering::SeqCst);
     cx.update(|cx| {
         gpui_component::init(cx);
         crate::settings::init(&home, cx);
@@ -292,6 +294,7 @@ mod control;
 mod pi_setup;
 mod picker;
 mod scroll;
+mod slash_menu;
 mod steering;
 mod unprompted;
 
