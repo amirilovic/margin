@@ -366,26 +366,68 @@ impl AgentConnection {
         self.routes.unregister_route(session_id, token);
     }
 
-    /// Send `request` and wait for the answer.
-    async fn request<Req>(&self, request: Req) -> anyhow::Result<Req::Response>
+    /// Queue `request` on the connection and return where its answer arrives. The message is
+    /// on the connection's queue when this returns, so a later [`Self::cancel`] goes out after it.
+    fn enqueue<Req>(
+        &self,
+        request: Req,
+    ) -> anyhow::Result<oneshot::Receiver<Result<Req::Response, agent_client_protocol::Error>>>
     where
         Req: agent_client_protocol::JsonRpcRequest + Send + 'static,
         Req::Response: Send + 'static,
     {
         let (tx, rx) = oneshot::channel();
         let job: Job = Box::new(move |cx: ConnectionTo<Agent>| {
+            // Sent here, in job order, so wire order is job order. Only the wait for the answer
+            // runs on its own task.
+            let sent = cx.send_request(request);
             tokio::spawn(async move {
-                let result = cx.send_request(request).block_task().await;
-                let _ = tx.send(result);
+                let _ = tx.send(sent.block_task().await);
             });
         });
         self.jobs
             .send(job)
             .map_err(|_| anyhow::anyhow!("agent {} is not running", self.agent_id))?;
+        Ok(rx)
+    }
+
+    /// Send `request` and wait for the answer.
+    async fn request<Req>(&self, request: Req) -> anyhow::Result<Req::Response>
+    where
+        Req: agent_client_protocol::JsonRpcRequest + Send + 'static,
+        Req::Response: Send + 'static,
+    {
+        let rx = self.enqueue(request)?;
+        self.answer(rx).await
+    }
+
+    async fn answer<T>(
+        &self,
+        rx: oneshot::Receiver<Result<T, agent_client_protocol::Error>>,
+    ) -> anyhow::Result<T> {
         match rx.await {
             Ok(result) => result.map_err(|e| anyhow::anyhow!("{e}")),
             Err(_) => anyhow::bail!("agent {} stopped", self.agent_id),
         }
+    }
+
+    /// Queue `session/prompt` with `blocks` and return a future for its answer. The prompt is on
+    /// the connection's queue when this returns, so a `session/cancel` sent afterwards reaches the
+    /// agent after it.
+    pub fn start_prompt(
+        &self,
+        session_id: &str,
+        blocks: Vec<ContentBlock>,
+    ) -> anyhow::Result<impl std::future::Future<Output = anyhow::Result<PromptResponse>> + use<>>
+    {
+        let rx = self.enqueue(PromptRequest::new(SessionId::new(session_id), blocks))?;
+        let agent_id = self.agent_id.clone();
+        Ok(async move {
+            match rx.await {
+                Ok(result) => result.map_err(|e| anyhow::anyhow!("{e}")),
+                Err(_) => anyhow::bail!("agent {agent_id} stopped"),
+            }
+        })
     }
 
     pub async fn new_session(

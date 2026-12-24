@@ -1169,6 +1169,49 @@ fn stop_while_the_agent_starts_sends_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn stop_just_as_the_session_opens_cancels_the_turn(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let md = f.file("notes.md", NOTES);
+    let (view, cx) = open_window(cx, &f.home, vec![md.clone()]);
+    let chat = chat(&view, cx);
+    // Pause the actor after its own stop check, so Stop lands once the session is open and
+    // before the prompt goes out.
+    let (reached_tx, reached) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go) = std::sync::mpsc::channel::<()>();
+    super::actor::BEFORE_PROMPT.lock().unwrap().push((
+        canonical(&md),
+        Box::new(move || {
+            let _ = reached_tx.send(());
+            let _ = go.recv_timeout(Duration::from_secs(60));
+        }),
+    ));
+    send(&chat, "add a summary heading", cx);
+    wait_for(cx, "the actor to reach the prompt", |_| {
+        reached.try_recv().is_ok()
+    });
+    stop(&chat, cx);
+    go_tx.send(()).unwrap();
+    wait_idle(&chat, cx);
+    assert_eq!(std::fs::read(&md).unwrap(), NOTES.as_bytes());
+    assert_eq!(editor_text(&view, cx), NOTES);
+    let stopped = chat.read_with(cx, |chat, _| {
+        matches!(chat.items().last(), Some(ChatItem::Notice { text }) if text == "Stopped.")
+    });
+    assert!(stopped, "{:?}", rows(&chat, cx));
+
+    // The next message runs normally.
+    send(&chat, "add a summary heading", cx);
+    wait_idle(&chat, cx);
+    let disk = String::from_utf8(std::fs::read(&md).unwrap()).unwrap();
+    assert!(disk.contains("## Summary"), "{disk}");
+    let stopped = chat.read_with(cx, |chat, _| {
+        matches!(chat.items().last(), Some(ChatItem::Notice { text }) if text == "Stopped.")
+    });
+    assert!(!stopped);
+}
+
+#[gpui::test]
 fn a_person_save_between_turns_is_not_an_outside_change(cx: &mut TestAppContext) {
     let f = Fixture::new();
     init(cx, &f.home);

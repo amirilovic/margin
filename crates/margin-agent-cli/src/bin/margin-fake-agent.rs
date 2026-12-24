@@ -5,7 +5,8 @@
 //! models through a config option, and acts on keywords in the prompt:
 //!
 //! - default: adds a `## Summary` heading through Margin's MCP tools
-//!   (`read_document`, then `insert_text`).
+//!   (`read_document`, then `insert_text`). A `session/cancel` that arrives after the prompt, by
+//!   the time the document is read, skips the edit and ends the turn with `cancelled`.
 //! - `fs-write`: reads the document with `fs/read_text_file` and writes it
 //!   twice with `fs/write_text_file`, checking the disk between writes.
 //! - `shell`: appends a line to the file directly on disk, the way a shell
@@ -536,6 +537,12 @@ async fn main() -> agent_client_protocol::Result<()> {
             async move |req: PromptRequest, responder, cx| {
                 let state = prompt_state.clone();
                 let task_cx = cx.clone();
+                // Reset here, in wire order: a cancel after this prompt must survive, and one
+                // before it does not count, as in ACP.
+                if let Some(live) = lock(&state.sessions).get(req.session_id.0.as_ref()) {
+                    live.cancelled
+                        .store(false, std::sync::atomic::Ordering::SeqCst);
+                }
                 // Turns call back into the client, so run them off the dispatch loop.
                 cx.spawn(async move {
                     let stop = run_turn(&task_cx, &state, &req).await;
@@ -671,8 +678,6 @@ async fn run_turn(
         .get(&id)
         .cloned()
         .ok_or_else(|| anyhow::anyhow!("unknown session {id}"))?;
-    live.cancelled
-        .store(false, std::sync::atomic::Ordering::SeqCst);
     let Parsed {
         prompt,
         texts,
@@ -1069,9 +1074,11 @@ async fn run_turn(
             names.join(", "),
             first_line.lines().next().unwrap_or("")
         )
-    } else {
-        default_edit(cx, session, &live).await?;
+    } else if default_edit(cx, session, &live).await? {
         "Added a summary heading.".into()
+    } else {
+        stop = StopReason::Cancelled;
+        String::new()
     };
 
     // A message that arrived while the last step ran still joins the turn.
@@ -1214,12 +1221,13 @@ async fn work_later(
     Ok(())
 }
 
-/// The default turn: a plan, then a `## Summary` heading through Margin's MCP tools.
+/// The default turn: a plan, then a `## Summary` heading through Margin's MCP tools. A cancel that
+/// arrives while it reads the document skips the edit. Returns whether the edit was made.
 async fn default_edit(
     cx: &ConnectionTo<Client>,
     session: &SessionId,
     live: &LiveSession,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     say(
         cx,
         session,
@@ -1243,10 +1251,13 @@ async fn default_edit(
         "mcp__margin__insert_text",
         ToolKind::Edit,
     );
-    with_mcp(&live.mcp, async |client| {
+    let edited = with_mcp(&live.mcp, async |client| {
         client
             .call_tool(CallToolRequestParams::new("read_document"))
             .await?;
+        if live.cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(false);
+        }
         let mut args = serde_json::Map::new();
         args.insert("line".into(), json!(2));
         args.insert("text".into(), json!("\n## Summary\n\nA short summary.\n\n"));
@@ -1256,11 +1267,13 @@ async fn default_edit(
         if result.is_error == Some(true) {
             anyhow::bail!("insert_text failed: {}", result_text(&result.content));
         }
-        Ok(())
+        Ok(true)
     })
     .await?;
-    tool_done(cx, session, "mcp-1");
-    Ok(())
+    if edited {
+        tool_done(cx, session, "mcp-1");
+    }
+    Ok(edited)
 }
 
 fn tool_call(
