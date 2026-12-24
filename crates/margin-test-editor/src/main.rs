@@ -81,6 +81,8 @@ fn main() -> Result<()> {
         bail!("Margin starts this editor with {EDITOR_ARG}");
     }
     let (mut reader, mut writer) = channel::open_control()?;
+    // Windows has nothing to keep alive, so there the value is unit.
+    #[allow(clippy::let_unit_value)]
     let _inbox = channel::check_in()?;
     let mut docs: HashMap<String, String> = HashMap::new();
     let mut send = move |message: &EditorMessage, bytes: Option<&[u8]>| {
