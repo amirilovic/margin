@@ -8,6 +8,8 @@ use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::file_types::FileTypeDecl;
+
 /// The environment variable that names the development extensions folder.
 pub const EXTENSIONS_DIR_ENV: &str = "MARGIN_EXTENSIONS_DIR";
 
@@ -135,7 +137,15 @@ pub struct FileEditor {
     pub tools: Vec<Value>,
     /// The file types the "+" menu creates with this editor.
     pub create: Vec<CreateEntry>,
+    /// The extension's `contributes.fileTypes`: the badge and chip of its types, including types
+    /// no editor of it opens. Every editor of the extension holds the same list.
+    pub file_types: Vec<FileTypeDecl>,
+    /// A default extension, which ships in the app (`bundled` in the manifest).
+    pub bundled: bool,
 }
+
+/// The `order` of a create entry that gives none: after every entry that does.
+pub const DEFAULT_CREATE_ORDER: i32 = 1000;
 
 /// One file type an editor creates (`create` in the manifest): an entry in the "+" menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -147,6 +157,11 @@ pub struct CreateEntry {
     /// The file a new file starts as, inside the extension's folder. `None`: the new file is
     /// empty, and the editor opens zero bytes as a new document of the type (`"init": "empty"`).
     pub template: Option<PathBuf>,
+    /// The submenu the entry sits in, for example "Code file". `None`: the menu's main list.
+    pub group: Option<String>,
+    /// Where the entry goes in the menu, lower first. Entries with the same number keep the
+    /// order the extensions loaded in.
+    pub order: i32,
 }
 
 impl CreateEntry {
@@ -175,6 +190,8 @@ struct Manifest {
     #[serde(default)]
     permissions: Vec<String>,
     #[serde(default)]
+    bundled: bool,
+    #[serde(default)]
     contributes: Contributes,
 }
 
@@ -185,6 +202,8 @@ struct Contributes {
     file_editors: Vec<ManifestEditor>,
     #[serde(default)]
     languages: Vec<ManifestLanguage>,
+    #[serde(default)]
+    file_types: Vec<FileTypeDecl>,
 }
 
 #[derive(Deserialize)]
@@ -272,6 +291,12 @@ struct ManifestCreate {
     /// `"empty"`: the new file has no bytes and the editor fills it in.
     #[serde(default)]
     init: Option<String>,
+    /// The submenu the entry sits in.
+    #[serde(default)]
+    group: Option<String>,
+    /// Where it goes in the menu, lower first.
+    #[serde(default)]
+    order: Option<i32>,
 }
 
 impl FileEditor {
@@ -438,6 +463,7 @@ pub fn load_extension(folder: &Path) -> Result<Vec<FileEditor>> {
             }
         })
         .collect();
+    let file_types = manifest.contributes.file_types;
     let mut editors = Vec::new();
     for editor in manifest.contributes.file_editors {
         let executable = if kind == ExtensionType::Surface {
@@ -510,6 +536,8 @@ pub fn load_extension(folder: &Path) -> Result<Vec<FileEditor>> {
                 label: entry.label,
                 extension,
                 template,
+                group: entry.group.filter(|g| !g.trim().is_empty()),
+                order: entry.order.unwrap_or(DEFAULT_CREATE_ORDER),
             });
         }
         editors.push(FileEditor {
@@ -530,6 +558,8 @@ pub fn load_extension(folder: &Path) -> Result<Vec<FileEditor>> {
             permissions: manifest.permissions.clone(),
             tools,
             create,
+            file_types: file_types.clone(),
+            bundled: manifest.bundled,
         });
     }
     Ok(editors)
@@ -693,5 +723,75 @@ mod tests {
         )
         .unwrap();
         assert!(load_extension(&ext).is_err());
+    }
+
+    #[test]
+    fn a_manifest_without_the_file_type_fields_loads_with_their_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let ext = dir.path().join("old");
+        std::fs::create_dir_all(&ext).unwrap();
+        std::fs::write(ext.join("index.html"), b"<html></html>").unwrap();
+        std::fs::write(
+            ext.join(MANIFEST),
+            r#"{"id":"old","type":"web","marginApi":2,"web":{"entry":"index.html"},
+            "contributes":{"fileEditors":[{"id":"e","label":"E","selector":["*.old"],"text":true,
+              "create":[{"label":"Old","extension":"old","init":"empty"},
+                {"label":"Older","extension":"old","init":"empty","order":3,"group":"Ancient"}]}]}}"#,
+        )
+        .unwrap();
+        let editors = load_extension(&ext).unwrap();
+        let editor = &editors[0];
+        assert!(editor.file_types.is_empty() && !editor.bundled);
+        assert_eq!(editor.create[0].group, None);
+        assert_eq!(editor.create[0].order, DEFAULT_CREATE_ORDER);
+        assert_eq!(editor.create[1].group.as_deref(), Some("Ancient"));
+        assert_eq!(editor.create[1].order, 3);
+        // Its types get the neutral badge and the Other chip.
+        let table =
+            crate::file_types::FileTypes::build(&[std::sync::Arc::new(editors[0].clone())], &[]);
+        let badge = table.badge(Path::new("a.old"));
+        assert_eq!((badge.letter.as_ref(), badge.color), ("F", 0x6e7781));
+        assert_eq!(table.group(Path::new("a.old")).label(), "Other");
+    }
+
+    #[test]
+    fn file_types_load_with_their_badge_and_category_and_drop_what_is_not_valid() {
+        let dir = tempfile::tempdir().unwrap();
+        let ext = dir.path().join("kinds");
+        std::fs::create_dir_all(&ext).unwrap();
+        std::fs::write(ext.join("index.html"), b"<html></html>").unwrap();
+        std::fs::write(
+            ext.join(MANIFEST),
+            r##"{"id":"kinds","type":"web","marginApi":2,"bundled":true,"web":{"entry":"index.html"},
+            "contributes":{"fileEditors":[{"id":"e","label":"E","selector":["*.kind"],"text":true}],
+              "fileTypes":[
+                {"selector":["*.KIND","*.kin"],"badge":{"letter":"K","color":"#A1b2C3"},
+                 "category":{"label":"Kinds","order":77,"inSentence":"kinds"}},
+                {"selector":["*.long"],"badge":{"letter":"Lng","color":"#112233"},
+                 "category":{"label":"Longs","order":78}},
+                {"selector":["*.dim"],"badge":{"letter":"D","color":"grey"}}]}}"##,
+        )
+        .unwrap();
+        let editors = load_extension(&ext).unwrap();
+        let editor = &editors[0];
+        assert!(editor.bundled);
+        let types = &editor.file_types;
+        assert_eq!(types.len(), 3);
+        assert_eq!(types[0].extensions, ["kind", "kin"]);
+        assert_eq!(types[0].badge, Some(("K".to_string(), 0xa1b2c3)));
+        let category = types[0].category.as_ref().unwrap();
+        assert_eq!(
+            (
+                category.label.as_str(),
+                category.order,
+                category.in_sentence.as_deref()
+            ),
+            ("Kinds", 77, Some("kinds"))
+        );
+        // A letter of three characters and a colour that is not #rrggbb drop the badge only.
+        assert_eq!(types[1].badge, None);
+        assert_eq!(types[1].category.as_ref().map(|c| c.order), Some(78));
+        assert_eq!(types[2].badge, None);
+        assert_eq!(types[2].category, None);
     }
 }

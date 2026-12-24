@@ -48,6 +48,29 @@ fn highlight(view: &Entity<MarginWindow>, cx: &mut VisualTestContext) -> Option<
     view.read_with(cx, |this, cx| this.start_highlight(cx))
 }
 
+/// [`init`], with the extensions whose types the start screen's chips come from.
+fn init_typed(cx: &mut TestAppContext) {
+    init(cx);
+    // The Markdown fixture's guest answers on a thread of its own.
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        crate::extensions::init_fixtures(
+            &[
+                "markdown",
+                "html",
+                "code",
+                "media",
+                "wordcraft",
+                "figcraft",
+                "gridcraft",
+                "deckcraft",
+                "pdfcraft",
+            ],
+            cx,
+        )
+    });
+}
+
 fn eleven_files(f: &Fixture) -> Vec<PathBuf> {
     let files = [
         ("Projects/alpine-trails", "trail-guide.md"),
@@ -77,7 +100,7 @@ fn thirty_files(f: &Fixture) -> Vec<PathBuf> {
 
 #[gpui::test]
 fn the_design_sizes_hold_at_1100_by_822(cx: &mut TestAppContext) {
-    init(cx);
+    init_typed(cx);
     let f = Fixture::new();
     eleven_files(&f);
     let (view, cx, _tx) = open(cx, &f.home, vec![]);
@@ -114,7 +137,7 @@ fn the_design_sizes_hold_at_1100_by_822(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn return_opens_the_newest_file_on_a_fresh_start_screen(cx: &mut TestAppContext) {
-    init(cx);
+    init_typed(cx);
     let f = Fixture::new();
     eleven_files(&f);
     let (view, cx, _tx) = open(cx, &f.home, vec![]);
@@ -130,7 +153,7 @@ fn return_opens_the_newest_file_on_a_fresh_start_screen(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn a_folder_filter_lists_that_folder_and_return_opens_its_first_file(cx: &mut TestAppContext) {
-    init(cx);
+    init_typed(cx);
     let f = Fixture::new();
     eleven_files(&f);
     let (view, cx, _tx) = open(cx, &f.home, vec![]);
@@ -158,7 +181,7 @@ fn a_folder_filter_lists_that_folder_and_return_opens_its_first_file(cx: &mut Te
 fn a_filter_that_matches_nothing_highlights_nothing_and_return_opens_nothing(
     cx: &mut TestAppContext,
 ) {
-    init(cx);
+    init_typed(cx);
     let f = Fixture::new();
     eleven_files(&f);
     let (view, cx, _tx) = open(cx, &f.home, vec![]);
@@ -177,7 +200,7 @@ fn a_filter_that_matches_nothing_highlights_nothing_and_return_opens_nothing(
 
 #[gpui::test]
 fn the_list_scrolls_inside_its_card_while_header_and_footer_stay(cx: &mut TestAppContext) {
-    init(cx);
+    init_typed(cx);
     let f = Fixture::new();
     thirty_files(&f);
     let (view, cx, _tx) = open(cx, &f.home, vec![]);
@@ -217,7 +240,7 @@ fn the_list_scrolls_inside_its_card_while_header_and_footer_stay(cx: &mut TestAp
 fn with_no_recent_files_the_drop_area_shows_and_a_drop_on_the_header_opens(
     cx: &mut TestAppContext,
 ) {
-    init(cx);
+    init_typed(cx);
     let f = Fixture::new();
     let file = f.file("b.rs", b"b");
     let (view, cx, _tx) = open(cx, &f.home, vec![]);
@@ -249,7 +272,7 @@ fn with_no_recent_files_the_drop_area_shows_and_a_drop_on_the_header_opens(
 
 #[gpui::test]
 fn a_long_name_and_folder_end_in_an_ellipsis_and_the_time_stays_whole(cx: &mut TestAppContext) {
-    init(cx);
+    init_typed(cx);
     let f = Fixture::new();
     let folder = (0..12)
         .map(|ix| format!("deeply-nested-folder-{ix}"))
@@ -281,7 +304,7 @@ fn a_long_name_and_folder_end_in_an_ellipsis_and_the_time_stays_whole(cx: &mut T
 
 #[gpui::test]
 fn the_start_screen_keys_and_buttons_work(cx: &mut TestAppContext) {
-    init(cx);
+    init_typed(cx);
     let f = Fixture::new();
     eleven_files(&f);
     let (view, cx, _tx) = open(cx, &f.home, vec![]);
@@ -346,7 +369,7 @@ fn the_start_screen_keys_and_buttons_work(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn turning_a_chip_on_highlights_the_first_row_again(cx: &mut TestAppContext) {
-    init(cx);
+    init_typed(cx);
     let f = Fixture::new();
     eleven_files(&f);
     let (view, cx, _tx) = open(cx, &f.home, vec![]);
@@ -354,7 +377,10 @@ fn turning_a_chip_on_highlights_the_first_row_again(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("down down down");
     assert_eq!(highlight(&view, cx), Some(3));
     view.update(cx, |this, cx| {
-        this.set_start_group(Some(crate::workspace::start::FileGroup::Markdown), cx)
+        this.set_start_group(
+            Some(crate::workspace::start::FileGroup::new("Markdown", 10)),
+            cx,
+        )
     });
     redraw(cx);
     assert_eq!(highlight(&view, cx), Some(0));

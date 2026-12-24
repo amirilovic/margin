@@ -215,7 +215,7 @@ impl MarginWindow {
                     .border_1()
                     .border_color(t.border_strong)
                     .rounded(px(8.))
-                    .child(card_header(&entry, install, t))
+                    .child(card_header(&entry, install, t, cx))
                     .when(!entry.description.is_empty(), |this| {
                         this.child(
                             div()
@@ -322,7 +322,7 @@ impl MarginWindow {
                 }))
             });
         let first = entry.extensions().into_iter().next().unwrap_or_default();
-        let badge = icons::badge_for(Path::new(&format!("x.{first}")));
+        let badge = icons::badge_for(Path::new(&format!("x.{first}")), cx);
         let bar = div()
             .id("edit-with-bar")
             .h(px(34.))
@@ -492,9 +492,14 @@ impl MarginWindow {
     }
 }
 
-fn card_header(entry: &CatalogEntry, install: impl IntoElement, t: &Tokens) -> impl IntoElement {
+fn card_header(
+    entry: &CatalogEntry,
+    install: impl IntoElement,
+    t: &Tokens,
+    cx: &App,
+) -> impl IntoElement {
     let first = entry.extensions().into_iter().next().unwrap_or_default();
-    let badge = icons::badge_for(Path::new(&format!("x.{first}")));
+    let badge = icons::badge_for(Path::new(&format!("x.{first}")), cx);
     let size = entry.archive().and_then(|a| a.size).map(human_size);
     div()
         .flex()

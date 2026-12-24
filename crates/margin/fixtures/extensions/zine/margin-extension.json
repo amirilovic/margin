@@ -1,0 +1,52 @@
+{
+  "id": "zine",
+  "name": "Zine",
+  "version": "1.0.0",
+  "type": "component",
+  "marginApi": 2,
+  "description": "A fixture for a made-up format opened by a component extension.",
+  "permissions": [],
+  "contributes": {
+    "fileEditors": [
+      {
+        "id": "editor",
+        "label": "Zine",
+        "selector": [
+          "*.zine"
+        ],
+        "default": true,
+        "text": true,
+        "create": [
+          {
+            "label": "Zine",
+            "extension": "zine",
+            "init": "empty",
+            "order": 60
+          }
+        ]
+      }
+    ],
+    "fileTypes": [
+      {
+        "selector": [
+          "*.zine"
+        ],
+        "badge": {
+          "letter": "Z",
+          "color": "#2a9d8f"
+        },
+        "category": {
+          "label": "Zines",
+          "order": 120
+        }
+      }
+    ]
+  },
+  "component": {
+    "module": "fake.module",
+    "world": "margin:ext/blocks-editor@0.1.0",
+    "limits": {
+      "memoryMb": 128
+    }
+  }
+}

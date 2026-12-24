@@ -1,0 +1,39 @@
+{
+  "id": "pdfcraft",
+  "name": "PdfCraft",
+  "version": "0.23.5",
+  "description": "A fixture: the manifest without its program.",
+  "marginApi": 1,
+  "contributes": {
+    "fileEditors": [
+      {
+        "id": "pdf",
+        "label": "PdfCraft",
+        "selector": [
+          "*.pdf"
+        ],
+        "default": true,
+        "binary": true,
+        "executable": {
+          "macos-arm64": "bin/pdfcraft-margin",
+          "windows-x64": "bin/pdfcraft-margin.exe"
+        }
+      }
+    ],
+    "fileTypes": [
+      {
+        "selector": [
+          "*.pdf"
+        ],
+        "badge": {
+          "letter": "P",
+          "color": "#d0342c"
+        },
+        "category": {
+          "label": "PDF",
+          "order": 80
+        }
+      }
+    ]
+  }
+}

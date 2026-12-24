@@ -204,7 +204,8 @@ for name in "${names[@]}"; do
       bundled: (.bundled // false),
       description: (.description // ""),
       selector: ([.contributes.fileEditors[].selector[]] | unique),
-      create: [.contributes.fileEditors[].create // [] | .[] | {label, extension}],
+      create: [.contributes.fileEditors[].create // [] | .[] | {label, extension} + (if .group then {group} else {} end) + (if .order != null then {order} else {} end)],
+      fileTypes: (.contributes.fileTypes // []),
       platforms: {($p): {url: $url, sha256: $sha, size: $size}}
     }' "$manifest")
   # An entry of the same id and version from another platform keeps its platforms.

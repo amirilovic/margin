@@ -12,9 +12,36 @@
       {
         "id": "editor",
         "label": "Markdown",
-        "selector": ["*.md", "*.markdown"],
+        "selector": [
+          "*.md",
+          "*.markdown"
+        ],
         "default": true,
-        "text": true
+        "text": true,
+        "create": [
+          {
+            "label": "Markdown",
+            "extension": "md",
+            "init": "empty",
+            "order": 10
+          }
+        ]
+      }
+    ],
+    "fileTypes": [
+      {
+        "selector": [
+          "*.md",
+          "*.markdown"
+        ],
+        "badge": {
+          "letter": "M",
+          "color": "#6e7781"
+        },
+        "category": {
+          "label": "Markdown",
+          "order": 10
+        }
       }
     ]
   },
@@ -22,9 +49,14 @@
     "module": "fake.module",
     "world": "margin:ext/blocks-editor@0.1.0",
     "modules": {
-      "mermaid": { "module": "fake.module", "world": "margin:ext/figure@0.1.0" }
+      "mermaid": {
+        "module": "fake.module",
+        "world": "margin:ext/figure@0.1.0"
+      }
     },
-    "limits": { "memoryMb": 128 },
+    "limits": {
+      "memoryMb": 128
+    },
     "breaks": "*_~`)]"
   }
 }

@@ -21,7 +21,30 @@
         ],
         "default": true,
         "text": true,
-        "create": []
+        "create": [
+          {
+            "label": "Web page",
+            "extension": "html",
+            "template": "templates/page.html",
+            "order": 50
+          }
+        ]
+      }
+    ],
+    "fileTypes": [
+      {
+        "selector": [
+          "*.html",
+          "*.htm"
+        ],
+        "badge": {
+          "letter": "H",
+          "color": "#d4642a"
+        },
+        "category": {
+          "label": "HTML",
+          "order": 40
+        }
       }
     ],
     "languages": [

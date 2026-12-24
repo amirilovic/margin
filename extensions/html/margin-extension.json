@@ -1,7 +1,7 @@
 {
   "id": "html",
   "name": "HTML",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "type": "web",
   "marginApi": 2,
   "bundled": true,
@@ -23,7 +23,30 @@
         "default": true,
         "text": true,
         "tools": "tools.json",
-        "create": []
+        "create": [
+          {
+            "label": "Web page",
+            "extension": "html",
+            "template": "templates/page.html",
+            "order": 50
+          }
+        ]
+      }
+    ],
+    "fileTypes": [
+      {
+        "selector": [
+          "*.html",
+          "*.htm"
+        ],
+        "badge": {
+          "letter": "H",
+          "color": "#d4642a"
+        },
+        "category": {
+          "label": "HTML",
+          "order": 40
+        }
       }
     ],
     "languages": [

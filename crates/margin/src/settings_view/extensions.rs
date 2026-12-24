@@ -157,7 +157,7 @@ pub fn extension_rows(cx: &App) -> Vec<ExtensionRow> {
             id,
         });
     }
-    // Editors that have not moved out of the core yet, listed as included until they do.
+    // The editors built into the core, listed as included.
     for (id, name, types) in core_editors() {
         if rows.iter().any(|r| r.id == id) || ExtensionHost::has_extension(id, cx) {
             continue;
@@ -215,38 +215,11 @@ fn sort_rows(rows: &mut [ExtensionRow]) {
     rows.sort_by_cached_key(|r| r.name.to_lowercase());
 }
 
-/// The editors that are still built into the core: id, name and the file types. The id is the
-/// id of the extension that replaces the editor, so the row goes once that extension loads.
-/// Plain text stays: it is the core's fallback for any text file.
+/// The editors built into the core: id, name and the file types. Plain text stays, as the
+/// core's fallback for any text file. Every other editor is an extension, and its row comes
+/// from its manifest like any extension's.
 fn core_editors() -> Vec<(&'static str, &'static str, Vec<String>)> {
-    let mut markdown = Vec::new();
-    let mut html = Vec::new();
-    for (_, exts, kind) in EditorRegistry::builtin().claims() {
-        match kind {
-            EditorKind::Text(TextKind::Markdown) => markdown.extend(exts),
-            EditorKind::Text(TextKind::Html) => html.extend(exts),
-            _ => {}
-        }
-    }
-    // The file types of the Code extension, for the row that shows until it loads.
-    let code = [
-        "rs", "toml", "json", "jsonc", "js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx", "py",
-        "pyi", "css", "sh", "bash", "zsh",
-    ]
-    .iter()
-    .map(|e| e.to_string())
-    .collect();
-    vec![
-        ("markdown", "Markdown", markdown),
-        ("html", "HTML", html),
-        ("code", "Code", code),
-        ("plain", "Plain text", vec!["txt".to_string()]),
-        (
-            "media",
-            "Media preview",
-            PREVIEW_EXTENSIONS.iter().map(|e| e.to_string()).collect(),
-        ),
-    ]
+    vec![("plain", "Plain text", vec!["txt".to_string()])]
 }
 
 /// The file types more than one editor opens, with the editors that can and the one that does
@@ -510,7 +483,7 @@ impl SettingsDialog {
                         }
                         menu.min_w(px(180.))
                     });
-                let badge = icons::badge_for(Path::new(&format!("x.{}", row.ext)));
+                let badge = icons::badge_for(Path::new(&format!("x.{}", row.ext)), cx);
                 div()
                     .id(("opens-with-row", ix))
                     .h(px(40.))
@@ -643,7 +616,7 @@ impl SettingsDialog {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let first = row.types.first().cloned().unwrap_or_default();
-        let badge = icons::badge_for(Path::new(&format!("x.{first}")));
+        let badge = icons::badge_for(Path::new(&format!("x.{first}")), cx);
         let status = ExtensionHost::install_status(&row.id, cx);
         let installing = status == Some(InstallStatus::Installing);
         let progress = ExtensionHost::install_progress(&row.id, cx);
@@ -911,7 +884,8 @@ impl SettingsDialog {
 }
 
 /// A file-type tile: the badge letter on its colour.
-fn type_tile(letter: &'static str, color: Hsla, size: f32) -> impl IntoElement {
+fn type_tile(letter: impl Into<SharedString>, color: Hsla, size: f32) -> impl IntoElement {
+    let letter: SharedString = letter.into();
     div()
         .size(px(size))
         .flex_none()
@@ -950,6 +924,7 @@ fn icon_button(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -968,10 +943,8 @@ mod tests {
     fn core_editors_list_their_types() {
         let core = core_editors();
         let ids: Vec<&str> = core.iter().map(|c| c.0).collect();
-        assert_eq!(ids, ["markdown", "html", "code", "plain", "media"]);
-        assert!(core[0].2.contains(&"md".to_string()));
-        assert!(core[2].2.contains(&"rs".to_string()));
-        assert!(core[4].2.contains(&"png".to_string()));
+        assert_eq!(ids, ["plain"]);
+        assert_eq!(core[0].2, ["txt"]);
     }
 
     fn test_row(id: &str, name: &str, installed: bool, included: bool, core: bool) -> ExtensionRow {
@@ -1034,5 +1007,91 @@ mod tests {
         assert_eq!(version_text(&row), "1.0.0 → 1.1.0");
         row.version = String::new();
         assert_eq!(version_text(&row), "");
+    }
+
+    fn strs(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[gpui::test]
+    fn rows_for_the_default_extensions_list_the_types_the_core_rows_listed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| crate::extensions::init_fixtures(&crate::extensions::BUNDLED_FIXTURES, cx));
+        let rows = cx.update(|cx| extension_rows(cx));
+        let types = |id: &str| {
+            rows.iter()
+                .find(|r| r.id == id)
+                .map(|r| r.types.clone())
+                .unwrap_or_default()
+        };
+        // What `core_editors` listed on main, row by row.
+        assert_eq!(types("markdown"), strs(&["md", "markdown"]));
+        assert_eq!(types("html"), strs(&["html", "htm"]));
+        assert_eq!(
+            types("code"),
+            strs(&[
+                "rs", "toml", "json", "jsonc", "js", "mjs", "cjs", "jsx", "ts", "mts", "cts",
+                "tsx", "py", "pyi", "css", "sh", "bash", "zsh"
+            ])
+        );
+        assert_eq!(types("media"), PREVIEW_EXTENSIONS.to_vec());
+        assert_eq!(types("plain"), strs(&["txt"]));
+        // One row each, and Plain text is the only row the core still makes.
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["code", "html", "markdown", "media", "plain"]);
+        assert_eq!(
+            rows.iter()
+                .filter(|r| r.core)
+                .map(|r| r.id.as_str())
+                .collect::<Vec<_>>(),
+            ["plain"]
+        );
+        // The badge each row draws is its first type's.
+        let badge = |id: &str| {
+            let first = types(id).into_iter().next().unwrap();
+            let b = cx.update(|cx| icons::badge_for(Path::new(&format!("x.{first}")), cx));
+            b.letter.to_string()
+        };
+        assert_eq!(
+            ["markdown", "html", "code", "media", "plain"].map(badge),
+            ["M", "H", "R", "I", "T"]
+        );
+    }
+
+    #[gpui::test]
+    fn made_up_formats_get_rows_with_the_types_and_badges_of_their_manifests(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| crate::extensions::init_fixtures(&["zine", "webdoc"], cx));
+        let rows = cx.update(|cx| extension_rows(cx));
+        let row = |id: &str| rows.iter().find(|r| r.id == id).unwrap();
+        assert_eq!(row("zine").types, strs(&["zine"]));
+        assert_eq!(row("webdoc").types, strs(&["webdoc"]));
+        let letters: Vec<String> = ["a.zine", "a.webdoc"]
+            .iter()
+            .map(|name| {
+                cx.update(|cx| icons::badge_for(Path::new(name), cx))
+                    .letter
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(letters, ["Z", "Wd"]);
+    }
+
+    #[gpui::test]
+    fn rows_for_the_surface_extensions_come_from_their_manifests(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::extensions::init_fixtures(
+                &["figcraft", "wordcraft", "gridcraft", "pdfcraft"],
+                cx,
+            )
+        });
+        let rows = cx.update(|cx| extension_rows(cx));
+        let types = |id: &str| rows.iter().find(|r| r.id == id).unwrap().types.clone();
+        assert_eq!(types("figcraft"), strs(&["figcraft", "jam", "fig"]));
+        assert_eq!(types("gridcraft"), strs(&["xlsx", "csv"]));
+        assert_eq!(types("pdfcraft"), strs(&["pdf"]));
+        assert_eq!(types("wordcraft")[0], "docx");
     }
 }

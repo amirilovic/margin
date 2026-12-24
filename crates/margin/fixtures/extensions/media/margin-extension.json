@@ -1,0 +1,135 @@
+{
+  "id": "media",
+  "name": "Media preview",
+  "version": "1.0.0",
+  "type": "component",
+  "marginApi": 2,
+  "bundled": true,
+  "description": "A fixture: the Media extension's manifest without its module.",
+  "permissions": [],
+  "contributes": {
+    "fileEditors": [
+      {
+        "id": "viewer",
+        "label": "Media preview",
+        "selector": [
+          "*.png",
+          "*.jpg",
+          "*.jpeg",
+          "*.gif",
+          "*.webp",
+          "*.bmp",
+          "*.tif",
+          "*.tiff",
+          "*.ico",
+          "*.svg",
+          "*.heic",
+          "*.heif",
+          "*.mp4",
+          "*.m4v",
+          "*.mov",
+          "*.m4a",
+          "*.mp3",
+          "*.aac",
+          "*.wav",
+          "*.aif",
+          "*.aiff",
+          "*.aifc",
+          "*.flac",
+          "*.caf"
+        ],
+        "default": true
+      }
+    ],
+    "fileTypes": [
+      {
+        "selector": [
+          "*.png",
+          "*.jpg",
+          "*.jpeg",
+          "*.gif",
+          "*.webp",
+          "*.bmp",
+          "*.tif",
+          "*.tiff",
+          "*.ico",
+          "*.heic",
+          "*.heif"
+        ],
+        "badge": {
+          "letter": "I",
+          "color": "#8a5cd0"
+        },
+        "category": {
+          "label": "Images",
+          "order": 90,
+          "inSentence": "images"
+        }
+      },
+      {
+        "selector": [
+          "*.svg"
+        ],
+        "badge": {
+          "letter": "S",
+          "color": "#d4467d"
+        },
+        "category": {
+          "label": "Images",
+          "order": 90,
+          "inSentence": "images"
+        }
+      },
+      {
+        "selector": [
+          "*.mp4",
+          "*.mov",
+          "*.m4v",
+          "*.webm",
+          "*.mkv",
+          "*.avi"
+        ],
+        "badge": {
+          "letter": "V",
+          "color": "#c4532a"
+        },
+        "category": {
+          "label": "Video and audio",
+          "order": 100,
+          "inSentence": "video and audio"
+        }
+      },
+      {
+        "selector": [
+          "*.mp3",
+          "*.m4a",
+          "*.aac",
+          "*.wav",
+          "*.aif",
+          "*.aiff",
+          "*.aifc",
+          "*.flac",
+          "*.caf",
+          "*.ogg",
+          "*.opus"
+        ],
+        "badge": {
+          "letter": "A",
+          "color": "#d4467d"
+        },
+        "category": {
+          "label": "Video and audio",
+          "order": 100,
+          "inSentence": "video and audio"
+        }
+      }
+    ]
+  },
+  "component": {
+    "module": "fake.module",
+    "world": "margin:ext/media-view@0.1.0",
+    "limits": {
+      "memoryMb": 64
+    }
+  }
+}

@@ -1,0 +1,60 @@
+{
+  "id": "deckcraft",
+  "name": "DeckCraft",
+  "version": "0.20.3",
+  "marginApi": 1,
+  "contributes": {
+    "fileEditors": [
+      {
+        "id": "deck",
+        "label": "DeckCraft",
+        "selector": [
+          "*.pptx"
+        ],
+        "writes": [
+          "*.pptx"
+        ],
+        "create": [
+          {
+            "label": "Presentation",
+            "extension": "pptx",
+            "template": "templates/presentation.pptx"
+          }
+        ],
+        "default": true,
+        "binary": true,
+        "executable": {
+          "macos-arm64": "bin/deckcraft-margin",
+          "windows-x64": "bin/deckcraft-margin.exe"
+        }
+      }
+    ],
+    "fileTypes": [
+      {
+        "selector": [
+          "*.pptx",
+          "*.ppt"
+        ],
+        "badge": {
+          "letter": "P",
+          "color": "#c4532a"
+        },
+        "category": {
+          "label": "Presentations",
+          "order": 70
+        }
+      },
+      {
+        "selector": [
+          "*.odp",
+          "*.key"
+        ],
+        "category": {
+          "label": "Presentations",
+          "order": 70
+        }
+      }
+    ]
+  },
+  "description": "A fixture: the manifest without its program."
+}

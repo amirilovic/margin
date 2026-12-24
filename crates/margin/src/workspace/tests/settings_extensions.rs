@@ -76,15 +76,11 @@ fn all_extensions_are_listed_by_name(cx: &mut TestAppContext) {
     assert_eq!(
         summary,
         [
-            ("code".to_string(), true),
             ("figcraft".to_string(), true),
             ("wordcraft".to_string(), true),
             ("deckcraft".to_string(), false),
             ("gridcraft".to_string(), false),
             ("pdfcraft".to_string(), false),
-            ("html".to_string(), true),
-            ("markdown".to_string(), true),
-            ("media".to_string(), true),
             ("plain".to_string(), true),
         ]
     );
@@ -100,7 +96,7 @@ fn all_extensions_are_listed_by_name(cx: &mut TestAppContext) {
         word.map(|r| r.types.clone()),
         Some(vec!["docx".to_string()])
     );
-    // The editors still in the core are listed as included, with no actions.
+    // The editor in the core, Plain text, is listed as included, with no actions.
     assert!(
         rows.iter()
             .filter(|r| r.core)
@@ -372,14 +368,11 @@ fn bundled_extension(dir: &Path, id: &str, version: &str, ext: &str) {
 }
 
 #[gpui::test]
-fn a_bundled_default_shows_as_included_with_no_remove_and_replaces_the_core_row(
-    cx: &mut TestAppContext,
-) {
+fn a_bundled_default_shows_as_included_with_no_remove_and_no_core_row(cx: &mut TestAppContext) {
     let f = Fixture::new();
     setup(cx, &f);
     let installs = f.home.join("extensions");
     let app = f.dir.path().join("app-extensions");
-    // The id of an editor that is still in the core, so the core row gives way to it.
     bundled_extension(&app, "html", "1.0.0", "html");
     // No catalog, as with no network.
     cx.update(|cx| {
@@ -409,11 +402,14 @@ fn a_bundled_default_shows_as_included_with_no_remove_and_replaces_the_core_row(
             .to_string()
             .contains("can't be removed")
     );
-    // No separate "Built in" list: every row is in the one list.
-    assert!(
-        rows.iter()
-            .any(|r| r.id == "markdown" && r.core && r.included)
-    );
+    // No separate "Built in" list: every row is in the one list, and the only row for an editor
+    // of the core is Plain text.
+    let core: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.core && r.included)
+        .map(|r| r.id.as_str())
+        .collect();
+    assert_eq!(core, ["plain"]);
 }
 
 #[gpui::test]
