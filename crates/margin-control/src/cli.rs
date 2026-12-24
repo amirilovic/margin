@@ -862,15 +862,16 @@ mod tests {
         assert_eq!(reply_timeout(&follow), None);
     }
 
-    // Unix paths (`/work`) are not absolute on Windows, where the control client is off.
-    #[cfg(unix)]
     #[test]
     fn relative_attachments_become_absolute() {
-        let mut input = json!({"file": "n.md", "attach": ["a.png", "/abs/b.png", "%2e%2e/c"]});
-        absolutize("send", &mut input, Path::new("/work"));
+        let work = crate::abs("work");
+        let (b, a) = (crate::abs("abs/b.png"), crate::abs("work/a.png"));
+        let mut input =
+            json!({"file": "n.md", "attach": ["a.png", b.to_str().unwrap(), "%2e%2e/c"]});
+        absolutize("send", &mut input, &work);
         assert_eq!(
             input["attach"],
-            json!(["/work/a.png", "/abs/b.png", "%2e%2e/c"])
+            json!([a.to_str().unwrap(), b.to_str().unwrap(), "%2e%2e/c"])
         );
     }
 
@@ -921,15 +922,17 @@ mod tests {
         assert!(help_of("open").contains("--focus"));
     }
 
-    // Unix paths (`/tmp`, `/work`) are not absolute on Windows, where the control client is off.
-    #[cfg(unix)]
     #[test]
     fn relative_paths_become_absolute() {
+        let work = crate::abs("work");
         let mut input = json!({"file": "n.md"});
-        absolutize("open", &mut input, Path::new("/work"));
-        assert_eq!(input, json!({"file": "/work/n.md"}));
+        absolutize("open", &mut input, &work);
+        assert_eq!(
+            input,
+            json!({"file": crate::abs("work/n.md").to_str().unwrap()})
+        );
         let mut bad = json!({"file": "%2e%2e/x"});
-        absolutize("open", &mut bad, Path::new("/work"));
+        absolutize("open", &mut bad, &work);
         assert_eq!(bad, json!({"file": "%2e%2e/x"}));
     }
 

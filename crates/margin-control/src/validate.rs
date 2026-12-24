@@ -107,11 +107,10 @@ mod tests {
         result.err().map(|e| e.code)
     }
 
-    // Unix paths (`/tmp`, `/work`) are not absolute on Windows, where the control client is off.
-    #[cfg(unix)]
     #[test]
     fn refuses_control_characters_and_escapes() {
-        let cwd = Path::new("/tmp");
+        let cwd = crate::abs("tmp");
+        let cwd = cwd.as_path();
         assert_eq!(
             code(resolve_path("a\nb.md", Some(cwd))),
             Some(ErrorCode::BadPath)
@@ -144,14 +143,12 @@ mod tests {
         assert_eq!(code(resolve_path("/", Some(cwd))), Some(ErrorCode::BadPath));
     }
 
-    // Unix paths (`/tmp`, `/work`) are not absolute on Windows, where the control client is off.
-    #[cfg(unix)]
     #[test]
     fn a_percent_without_two_hex_digits_is_fine() {
         assert!(!has_percent_escape("100%"));
         assert!(!has_percent_escape("50%x"));
         assert!(has_percent_escape("a%20b"));
-        assert!(resolve_path("/tmp/100%.md", None).is_ok());
+        assert!(resolve_path(crate::abs("tmp/100%.md").to_str().unwrap(), None).is_ok());
     }
 
     #[test]
@@ -161,13 +158,11 @@ mod tests {
         assert_eq!(code(resolve_path(&raw, None)), Some(ErrorCode::BadPath));
     }
 
-    // Unix paths (`/tmp`, `/work`) are not absolute on Windows, where the control client is off.
-    #[cfg(unix)]
     #[test]
     fn relative_paths_need_an_absolute_cwd() {
         assert_eq!(
-            resolve_path("a.md", Some(Path::new("/work"))).unwrap(),
-            PathBuf::from("/work/a.md")
+            resolve_path("a.md", Some(&crate::abs("work"))).unwrap(),
+            crate::abs("work/a.md")
         );
         assert_eq!(code(resolve_path("a.md", None)), Some(ErrorCode::BadInput));
         assert_eq!(
@@ -175,8 +170,8 @@ mod tests {
             Some(ErrorCode::BadInput)
         );
         assert_eq!(
-            resolve_path("/abs/a.md", None).unwrap(),
-            PathBuf::from("/abs/a.md")
+            resolve_path(crate::abs("abs/a.md").to_str().unwrap(), None).unwrap(),
+            crate::abs("abs/a.md")
         );
     }
 

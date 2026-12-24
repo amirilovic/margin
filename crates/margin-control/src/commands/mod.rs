@@ -196,12 +196,10 @@ mod tests {
         }
     }
 
-    // Unix paths (`/tmp`, `/work`) are not absolute on Windows, where the control client is off.
-    #[cfg(unix)]
     #[test]
     fn a_request_built_from_the_schema_parses_for_every_command() {
         let ctx = ParseContext {
-            cwd: Some(PathBuf::from("/work")),
+            cwd: Some(crate::abs("work")),
         };
         for def in all() {
             let input = minimal(&def.input_schema());
