@@ -14,14 +14,16 @@ use gpui::{
 
 use super::MarginWindow;
 use crate::extensions::ExtensionHost;
+use crate::extensions::manifest::DEFAULT_CREATE_ORDER;
 use crate::icons;
 use crate::theme::{self, TITLEBAR_HEIGHT, Tokens};
 
-/// The submenu the built-in code languages sit in.
-const CODE_GROUP: &str = "Code file";
-
 /// The submenu with the types of catalog extensions that are not installed.
 pub const MORE_GROUP: &str = "More";
+
+/// Where "Plain text" goes among the entries the extensions' manifests order (`order` of a
+/// `create` entry). It is the one entry the core itself offers.
+const PLAIN_TEXT_ORDER: i32 = 20;
 
 /// One file type the menu offers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,90 +34,91 @@ pub struct NewFileType {
     /// The file a new one is a copy of; `None` starts it empty.
     pub template: Option<PathBuf>,
     /// The submenu it is in, if any.
-    pub group: Option<&'static str>,
+    pub group: Option<SharedString>,
     /// The catalog extension to install before the file can be made, by id.
     pub install: Option<String>,
-    /// What a new built-in file starts with, when it is not empty.
-    pub skeleton: Option<&'static str>,
+    /// Where the entry sits among the others, lower first. Entries that gave none sort after
+    /// every entry that did, behind a separator.
+    pub order: i32,
 }
-
-/// A new web page: the least a valid HTML document needs.
-const WEB_PAGE: &str = "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <title>Untitled</title>\n</head>\n<body>\n\n</body>\n</html>\n";
 
 impl NewFileType {
-    fn builtin(label: &'static str, extension: &str, group: Option<&'static str>) -> Self {
-        Self {
-            label: label.into(),
-            extension: extension.into(),
-            template: None,
-            group,
-            install: None,
-            skeleton: None,
+    /// The bytes a new file of this type starts with.
+    pub(super) fn initial_bytes(&self) -> Result<Vec<u8>> {
+        match &self.template {
+            Some(template) => std::fs::read(template)
+                .with_context(|| format!("reading the template {}", template.display())),
+            None => Ok(Vec::new()),
         }
     }
 
-    /// The bytes a new file of this type starts with.
-    pub(super) fn initial_bytes(&self) -> Result<Vec<u8>> {
-        match (&self.template, self.skeleton) {
-            (Some(template), _) => std::fs::read(template)
-                .with_context(|| format!("reading the template {}", template.display())),
-            (None, Some(skeleton)) => Ok(skeleton.as_bytes().to_vec()),
-            (None, None) => Ok(Vec::new()),
-        }
+    /// Whether the entry's manifest gave it an order.
+    fn ordered(&self) -> bool {
+        self.order < DEFAULT_CREATE_ORDER
     }
 }
 
-/// Every type the menu offers, in its order: the built-in ones, each loaded extension's `create`
-/// entries, then under "More" those of catalog extensions not installed yet.
+/// Every type the menu offers, in its order: "Plain text" and each loaded extension's `create`
+/// entries, sorted by their `order` and then by the order the extensions loaded in, then under
+/// "More" those of catalog extensions not installed yet.
 pub fn new_file_types(cx: &App) -> Vec<NewFileType> {
-    let code = Some(CODE_GROUP);
-    let mut types = vec![
-        NewFileType::builtin("Markdown", "md", None),
-        NewFileType::builtin("Plain text", "txt", None),
-        NewFileType {
-            skeleton: Some(WEB_PAGE),
-            ..NewFileType::builtin("Web page", "html", None)
-        },
-        NewFileType::builtin("Rust", "rs", code),
-        NewFileType::builtin("TOML", "toml", code),
-        NewFileType::builtin("JSON", "json", code),
-        NewFileType::builtin("JavaScript", "js", code),
-        NewFileType::builtin("TypeScript", "ts", code),
-        NewFileType::builtin("Python", "py", code),
-        NewFileType::builtin("Shell", "sh", code),
-    ];
+    let mut types = vec![NewFileType {
+        label: "Plain text".into(),
+        extension: "txt".into(),
+        template: None,
+        group: None,
+        install: None,
+        order: PLAIN_TEXT_ORDER,
+    }];
     for (_, editor) in ExtensionHost::editors(cx) {
         for entry in &editor.create {
             types.push(NewFileType {
                 label: entry.label.clone().into(),
                 extension: entry.extension.clone(),
                 template: entry.template.clone(),
-                group: None,
+                group: entry.group.clone().map(Into::into),
                 install: None,
-                skeleton: None,
+                order: entry.order,
             });
         }
     }
+    // A stable sort: entries with the same order keep the order the extensions loaded in.
+    types.sort_by_key(|kind| kind.order);
     for extension in ExtensionHost::not_installed(cx) {
         for entry in &extension.create {
             types.push(NewFileType {
                 label: entry.label.clone().into(),
                 extension: entry.extension.trim_start_matches('.').to_ascii_lowercase(),
                 template: None,
-                group: Some(MORE_GROUP),
+                group: Some(MORE_GROUP.into()),
                 install: Some(extension.id.clone()),
-                skeleton: None,
+                order: entry.order.unwrap_or(DEFAULT_CREATE_ORDER),
             });
         }
     }
     types
 }
 
+/// The submenus of `types`, in the order they first appear, with "More" last. A submenu's
+/// number is its place here, and its rows' ids start at that number times 100.
+fn group_names(types: &[NewFileType]) -> Vec<SharedString> {
+    let mut names: Vec<SharedString> = Vec::new();
+    for group in types.iter().filter_map(|k| k.group.as_ref()) {
+        if group.as_ref() != MORE_GROUP && !names.contains(group) {
+            names.push(group.clone());
+        }
+    }
+    if types.iter().any(|k| k.group.as_deref() == Some(MORE_GROUP)) {
+        names.push(MORE_GROUP.into());
+    }
+    names
+}
+
 /// The open menu.
 #[derive(Default)]
 pub(super) struct NewFileMenu {
     /// The submenu that is open: "Code file" or "More".
-    open_group: Option<&'static str>,
+    open_group: Option<SharedString>,
     /// What the person typed; a non-empty filter shows one flat list of matching types.
     pub(super) query: String,
     /// The highlighted row of the main list, for the arrow keys and Return.
@@ -130,7 +133,7 @@ enum Entry {
     /// A file type, by its index in [`new_file_types`].
     Type(usize),
     /// "Code file" or "More".
-    Group(&'static str),
+    Group(SharedString),
     Open,
 }
 
@@ -158,22 +161,31 @@ fn entries(types: &[NewFileType], query: &str) -> Vec<(Entry, bool)> {
             .map(|(_, ix)| (Entry::Type(ix), false))
             .collect();
     }
-    let has = |group| types.iter().any(|k| k.group == Some(group));
+    let names = group_names(types);
     let mut out = Vec::new();
+    let mut listed: Vec<&SharedString> = Vec::new();
+    // The first entry with no order of its own comes after a separator.
+    let mut crossed = false;
     for (ix, kind) in types.iter().enumerate() {
-        if kind.group.is_some() {
-            continue;
-        }
-        // The code languages come after Plain text, as one row with a submenu.
-        let after_code = ix > 0 && types[ix - 1].group == Some(CODE_GROUP);
-        out.push((Entry::Type(ix), after_code));
-        if kind.extension == "txt" && has(CODE_GROUP) {
-            out.push((Entry::Group(CODE_GROUP), false));
+        match &kind.group {
+            // A submenu is one row, where its first entry would be.
+            Some(group) if group.as_ref() != MORE_GROUP => {
+                if !listed.contains(&group) {
+                    listed.push(group);
+                    out.push((Entry::Group(group.clone()), false));
+                }
+            }
+            Some(_) => {}
+            None => {
+                let separated = !kind.ordered() && !crossed && !out.is_empty();
+                crossed = crossed || !kind.ordered();
+                out.push((Entry::Type(ix), separated));
+            }
         }
     }
     // Types of extensions that are not installed yet come last, under "More".
-    if has(MORE_GROUP) {
-        out.push((Entry::Group(MORE_GROUP), true));
+    if names.iter().any(|n| n.as_ref() == MORE_GROUP) {
+        out.push((Entry::Group(MORE_GROUP.into()), true));
     }
     // Last, opening an existing file, as File › Open does.
     out.push((Entry::Open, true));
@@ -196,17 +208,24 @@ impl MarginWindow {
         self.new_file_menu.is_some()
     }
 
-    /// Opens the "Code file" submenu of the open menu, as hovering its row does.
+    /// Opens the first submenu the extensions declare ("Code file" with the bundled ones), as
+    /// hovering its row does.
     pub fn open_code_submenu(&mut self, cx: &mut Context<Self>) {
-        self.open_submenu(CODE_GROUP, cx);
+        let types = new_file_types(cx);
+        if let Some(group) = group_names(&types)
+            .into_iter()
+            .find(|g| g.as_ref() != MORE_GROUP)
+        {
+            self.open_submenu(group, cx);
+        }
     }
 
     /// Opens the "More" submenu of the open menu, as hovering its row does.
     pub fn open_more_submenu(&mut self, cx: &mut Context<Self>) {
-        self.open_submenu(MORE_GROUP, cx);
+        self.open_submenu(MORE_GROUP.into(), cx);
     }
 
-    fn open_submenu(&mut self, group: &'static str, cx: &mut Context<Self>) {
+    fn open_submenu(&mut self, group: SharedString, cx: &mut Context<Self>) {
         if let Some(menu) = &mut self.new_file_menu {
             menu.open_group = Some(group);
             cx.notify();
@@ -256,9 +275,10 @@ impl MarginWindow {
         let list = entries(&types, &menu.query);
         let sub: Vec<usize> = menu
             .open_group
+            .as_ref()
             .map(|g| {
                 (0..types.len())
-                    .filter(|&i| types[i].group == Some(g))
+                    .filter(|&i| types[i].group.as_ref() == Some(g))
                     .collect()
             })
             .unwrap_or_default();
@@ -284,7 +304,7 @@ impl MarginWindow {
                 if menu.sub_highlight.is_none()
                     && let Some((Entry::Group(g), _)) = list.get(menu.highlight)
                 {
-                    menu.open_group = Some(g);
+                    menu.open_group = Some(g.clone());
                     menu.sub_highlight = Some(0);
                 }
             }
@@ -297,7 +317,7 @@ impl MarginWindow {
                 Some(at) => choose = sub.get(at).map(|&ix| Entry::Type(ix)),
                 None => match list.get(menu.highlight) {
                     Some((Entry::Group(g), _)) => {
-                        menu.open_group = Some(g);
+                        menu.open_group = Some(g.clone());
                         menu.sub_highlight = Some(0);
                     }
                     Some((entry, _)) => choose = Some(entry.clone()),
@@ -510,13 +530,13 @@ impl MarginWindow {
         t: &Tokens,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let open_group = self.new_file_menu.as_ref()?.open_group;
+        let open_group = self.new_file_menu.as_ref()?.open_group.clone();
         Some(self.render_new_file_menu(open_group, top, t, cx))
     }
 
     fn render_new_file_menu(
         &self,
-        open_group: Option<&'static str>,
+        open_group: Option<SharedString>,
         top: gpui::Pixels,
         t: &Tokens,
         cx: &mut Context<Self>,
@@ -525,10 +545,11 @@ impl MarginWindow {
         let group = |name: &str| -> Vec<NewFileType> {
             types
                 .iter()
-                .filter(|k| k.group == Some(name))
+                .filter(|k| k.group.as_deref() == Some(name))
                 .cloned()
                 .collect()
         };
+        let names = group_names(&types);
         let (query, highlight, sub_highlight) = self
             .new_file_menu
             .as_ref()
@@ -561,8 +582,9 @@ impl MarginWindow {
             rows.push(match entry {
                 Entry::Type(ix) => self.type_row(*ix, row, &types[*ix], lit, t, cx),
                 Entry::Group(name) => {
-                    let first = if *name == CODE_GROUP { 100 } else { 200 };
-                    let open = open_group == Some(*name);
+                    let place = names.iter().position(|n| n == name).unwrap_or(0);
+                    let first = 100 * (place + 1);
+                    let open = open_group.as_ref() == Some(name);
                     self.group_row(
                         name,
                         open,
@@ -613,7 +635,7 @@ impl MarginWindow {
         let row = row.into();
         // Chosen on the press: the Code file submenu sits outside the panel, so a press there
         // also closes the menu from outside, and a click would never finish on its row.
-        menu_row(("new-file-type", ix), kind, t)
+        menu_row(("new-file-type", ix), kind, t, cx)
             .when(lit, |this| this.bg(t.fill))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 if *hovered {
@@ -675,7 +697,7 @@ impl MarginWindow {
     #[allow(clippy::too_many_arguments)]
     fn group_row(
         &self,
-        group: &'static str,
+        group: &SharedString,
         open: bool,
         row: usize,
         kinds: &[NewFileType],
@@ -701,7 +723,14 @@ impl MarginWindow {
                 .top(px(-5.))
                 .child(menu_panel(("new-file-submenu", first_ix), t).children(rows))
         });
-        let icon = if group == CODE_GROUP { "{}" } else { "…" };
+        // The submenus the manifests name are for code languages, as "Code file" is; "More"
+        // holds the extensions not installed yet.
+        let icon = if group.as_ref() == MORE_GROUP {
+            "…"
+        } else {
+            "{}"
+        };
+        let (hover_group, click_group) = (group.clone(), group.clone());
         div()
             .id(("new-file-group", first_ix))
             .relative()
@@ -716,13 +745,13 @@ impl MarginWindow {
             .when(lit, |this| this.bg(fill))
             .hover(move |s| s.bg(fill))
             .child(badge(icon, t.text_2, t))
-            .child(div().flex_1().child(group))
+            .child(div().flex_1().child(group.clone()))
             .child(div().text_color(t.text_3).child("›"))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 if let Some(menu) = &mut this.new_file_menu
                     && *hovered
                 {
-                    menu.open_group = Some(group);
+                    menu.open_group = Some(hover_group.clone());
                     menu.highlight = row;
                     menu.sub_highlight = None;
                     cx.notify();
@@ -731,10 +760,10 @@ impl MarginWindow {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(menu) = &mut this.new_file_menu {
-                    menu.open_group = if menu.open_group == Some(group) {
+                    menu.open_group = if menu.open_group.as_ref() == Some(&click_group) {
                         None
                     } else {
-                        Some(group)
+                        Some(click_group.clone())
                     };
                     cx.notify();
                 }
@@ -768,9 +797,10 @@ fn menu_row(
     id: impl Into<gpui::ElementId>,
     kind: &NewFileType,
     t: &Tokens,
+    cx: &App,
 ) -> gpui::Stateful<gpui::Div> {
     let fill = t.fill;
-    let b = icons::badge_for(Path::new(&format!("new.{}", kind.extension)));
+    let b = icons::badge_for(Path::new(&format!("new.{}", kind.extension)), cx);
     div()
         .id(id)
         .mx(px(4.))
@@ -792,7 +822,8 @@ fn menu_row(
         )
 }
 
-fn badge(letter: &'static str, color: gpui::Hsla, _: &Tokens) -> impl IntoElement {
+fn badge(letter: impl Into<SharedString>, color: gpui::Hsla, _: &Tokens) -> impl IntoElement {
+    let letter: SharedString = letter.into();
     div()
         .size(px(16.))
         .flex_none()
@@ -822,4 +853,218 @@ fn filter_row(query: &str, t: &Tokens) -> AnyElement {
 
 fn separator(t: &Tokens) -> AnyElement {
     div().my(px(4.)).h(px(1.)).bg(t.border).into_any_element()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::extensions::{ExtensionHost, init_fixtures};
+    use gpui::TestAppContext;
+
+    /// The four default extensions, then the surface ones in the order they load.
+    const ALL: [&str; 9] = [
+        "markdown",
+        "html",
+        "code",
+        "media",
+        "figcraft",
+        "wordcraft",
+        "gridcraft",
+        "deckcraft",
+        "pdfcraft",
+    ];
+
+    fn summary(types: &[NewFileType]) -> Vec<(String, String, Option<String>)> {
+        types
+            .iter()
+            .map(|k| {
+                (
+                    k.label.to_string(),
+                    k.extension.clone(),
+                    k.group.as_ref().map(|g| g.to_string()),
+                )
+            })
+            .collect()
+    }
+
+    fn row(entry: &Entry, types: &[NewFileType]) -> String {
+        match entry {
+            Entry::Type(ix) => types[*ix].label.to_string(),
+            Entry::Group(name) => format!("{name} ›"),
+            Entry::Open => "Open file".to_string(),
+        }
+    }
+
+    #[gpui::test]
+    fn the_menu_lists_what_it_listed_when_the_core_held_the_entries(cx: &mut TestAppContext) {
+        cx.update(|cx| init_fixtures(&ALL, cx));
+        let types = cx.update(|cx| new_file_types(cx));
+        let code = Some("Code file".to_string());
+        let entry = |label: &str, ext: &str, group: &Option<String>| {
+            (label.to_string(), ext.to_string(), group.clone())
+        };
+        // Sorted by order: Markdown 10, Plain text 20, the code languages 40 to 46, Web page 50,
+        // then each surface extension's entries, which give none, in load order.
+        assert_eq!(
+            summary(&types),
+            [
+                entry("Markdown", "md", &None),
+                entry("Plain text", "txt", &None),
+                entry("Rust", "rs", &code),
+                entry("TOML", "toml", &code),
+                entry("JSON", "json", &code),
+                entry("JavaScript", "js", &code),
+                entry("TypeScript", "ts", &code),
+                entry("Python", "py", &code),
+                entry("Shell", "sh", &code),
+                entry("Web page", "html", &None),
+                entry("Board", "figcraft", &None),
+                entry("Design file", "figcraft", &None),
+                entry("Document", "docx", &None),
+                entry("Spreadsheet", "xlsx", &None),
+                entry("Presentation", "pptx", &None),
+            ]
+        );
+        // The rows of the main list: Plain text, then the Code file submenu, then Web page, a
+        // separator, the extensions' entries, and Open file last.
+        let rows: Vec<(String, bool)> = entries(&types, "")
+            .iter()
+            .map(|(e, separated)| (row(e, &types), *separated))
+            .collect();
+        let row = |name: &str, separated: bool| (name.to_string(), separated);
+        assert_eq!(
+            rows,
+            [
+                row("Markdown", false),
+                row("Plain text", false),
+                row("Code file ›", false),
+                row("Web page", false),
+                row("Board", true),
+                row("Design file", false),
+                row("Document", false),
+                row("Spreadsheet", false),
+                row("Presentation", false),
+                row("Open file", true),
+            ]
+        );
+        assert_eq!(group_names(&types), ["Code file"]);
+    }
+
+    #[gpui::test]
+    fn new_files_start_from_their_templates_or_empty(cx: &mut TestAppContext) {
+        cx.update(|cx| init_fixtures(&["html", "markdown", "figcraft"], cx));
+        let types = cx.update(|cx| new_file_types(cx));
+        let by_label = |label: &str| types.iter().find(|k| k.label == label).unwrap();
+        assert!(by_label("Markdown").initial_bytes().unwrap().is_empty());
+        assert!(by_label("Plain text").initial_bytes().unwrap().is_empty());
+        assert_eq!(
+            by_label("Web page").initial_bytes().unwrap(),
+            b"<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <title>Untitled</title>\n</head>\n<body>\n\n</body>\n</html>\n"
+        );
+        assert_eq!(by_label("Board").initial_bytes().unwrap(), b"template");
+    }
+
+    #[gpui::test]
+    fn with_no_extension_loaded_the_menu_has_plain_text_alone(cx: &mut TestAppContext) {
+        let types = cx.update(|cx| new_file_types(cx));
+        assert_eq!(
+            summary(&types),
+            [("Plain text".to_string(), "txt".to_string(), None)]
+        );
+        cx.update(|cx| init_fixtures(&[], cx));
+        assert_eq!(cx.update(|cx| new_file_types(cx)).len(), 1);
+    }
+
+    #[gpui::test]
+    fn made_up_formats_add_the_entries_their_manifests_declare(cx: &mut TestAppContext) {
+        cx.update(|cx| init_fixtures(&["markdown", "zine", "webdoc"], cx));
+        let types = cx.update(|cx| new_file_types(cx));
+        assert_eq!(
+            summary(&types),
+            [
+                ("Markdown".to_string(), "md".to_string(), None),
+                ("Plain text".to_string(), "txt".to_string(), None),
+                ("Zine".to_string(), "zine".to_string(), None),
+                ("Web doc".to_string(), "webdoc".to_string(), None),
+            ]
+        );
+        assert_eq!(types[2].template, None);
+        assert!(
+            types[3]
+                .template
+                .as_ref()
+                .is_some_and(|t| t.ends_with("templates/blank.webdoc"))
+        );
+        // Entries that give an order have no separator before them; only Open file has.
+        let rows: Vec<bool> = entries(&types, "").iter().map(|(_, s)| *s).collect();
+        assert_eq!(rows, [false, false, false, false, true]);
+    }
+
+    #[gpui::test]
+    fn an_extension_with_no_order_comes_after_the_others_in_load_order(cx: &mut TestAppContext) {
+        use crate::extensions::manifest::{CreateEntry, DEFAULT_CREATE_ORDER, FileEditor};
+        let editor = |id: &str, label: &str, order: i32| FileEditor {
+            id: format!("{id}.e"),
+            extension: id.into(),
+            create: vec![CreateEntry {
+                label: label.into(),
+                extension: "x".into(),
+                template: None,
+                group: None,
+                order,
+            }],
+            ..Default::default()
+        };
+        cx.update(|cx| {
+            ExtensionHost::init_with(
+                vec![
+                    editor("a", "Late A", DEFAULT_CREATE_ORDER),
+                    editor("b", "Early", 5),
+                    editor("c", "Late C", DEFAULT_CREATE_ORDER),
+                ],
+                cx,
+            )
+        });
+        let labels: Vec<String> = cx
+            .update(|cx| new_file_types(cx))
+            .iter()
+            .map(|k| k.label.to_string())
+            .collect();
+        assert_eq!(labels, ["Early", "Plain text", "Late A", "Late C"]);
+    }
+
+    #[gpui::test]
+    fn catalog_types_not_installed_sit_under_more_after_the_rest(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog: crate::extensions::catalog::Catalog = serde_json::from_value(
+            serde_json::json!({"extensions": [{"id": "orbit", "name": "Orbit", "version": "1.0.0",
+                "selector": ["*.orbit"],
+                "create": [{"label": "Orbit", "extension": "orbit"}]}]}),
+        )
+        .unwrap();
+        cx.update(|cx| {
+            init_fixtures(&["markdown", "code"], cx);
+            ExtensionHost::set_catalog_for_tests(catalog, dir.path().to_path_buf(), cx);
+        });
+        let types = cx.update(|cx| new_file_types(cx));
+        let rows: Vec<String> = entries(&types, "")
+            .iter()
+            .map(|(e, _)| row(e, &types))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "Markdown",
+                "Plain text",
+                "Code file ›",
+                "More ›",
+                "Open file"
+            ]
+        );
+        assert_eq!(group_names(&types), ["Code file", "More"]);
+        let more = types.last().unwrap();
+        assert_eq!(more.install.as_deref(), Some("orbit"));
+        assert_eq!(more.group.as_deref(), Some(MORE_GROUP));
+    }
 }

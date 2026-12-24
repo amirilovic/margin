@@ -128,6 +128,8 @@ fn init(cx: &mut TestAppContext, home: &Path) {
         crate::settings::init(&home, cx);
         theme::apply(theme::Appearance::Light, cx);
         workspace::bind_keys(cx);
+        // The "+" menu lists the types its extensions create, so Markdown needs its fixture.
+        crate::extensions::init_fixtures(&["markdown"], cx);
         let hub = AgentHub::new(&home, shim).unwrap();
         // Never fall back to a real agent installed on this Mac.
         assert_eq!(

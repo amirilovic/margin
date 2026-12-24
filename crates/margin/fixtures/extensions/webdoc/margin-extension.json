@@ -1,0 +1,48 @@
+{
+  "id": "webdoc",
+  "name": "Web doc",
+  "version": "1.0.0",
+  "type": "web",
+  "marginApi": 2,
+  "description": "A fixture for a made-up format opened by a web extension.",
+  "web": {
+    "entry": "index.html"
+  },
+  "permissions": [],
+  "contributes": {
+    "fileEditors": [
+      {
+        "id": "editor",
+        "label": "Web doc",
+        "selector": [
+          "*.webdoc"
+        ],
+        "default": true,
+        "text": true,
+        "create": [
+          {
+            "label": "Web doc",
+            "extension": "webdoc",
+            "template": "templates/blank.webdoc",
+            "order": 70
+          }
+        ]
+      }
+    ],
+    "fileTypes": [
+      {
+        "selector": [
+          "*.webdoc"
+        ],
+        "badge": {
+          "letter": "Wd",
+          "color": "#e76f51"
+        },
+        "category": {
+          "label": "Web docs",
+          "order": 130
+        }
+      }
+    ]
+  }
+}

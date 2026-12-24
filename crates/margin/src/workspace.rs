@@ -223,7 +223,7 @@ fn file_name(path: &Path) -> String {
 struct DraggedTab {
     id: TabId,
     name: SharedString,
-    badge_letter: &'static str,
+    badge_letter: SharedString,
     badge_color: gpui::Hsla,
 }
 
@@ -243,7 +243,7 @@ impl Render for DraggedTab {
             .text_size(px(12.5))
             .text_color(t.text)
             .font_family(t.ui_font.clone())
-            .child(badge(self.badge_letter, self.badge_color))
+            .child(badge(self.badge_letter.clone(), self.badge_color))
             .child(self.name.clone())
     }
 }
@@ -791,11 +791,13 @@ impl MarginWindow {
         self.registry.resolve(path, head)
     }
 
+    /// ⌘N's quick path: a new file of the menu's first type, which is Markdown while the
+    /// Markdown extension is loaded.
     fn new_markdown_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(markdown) = new_file_types(cx).into_iter().find(|k| k.extension == "md") else {
+        let Some(first) = new_file_types(cx).into_iter().next() else {
             return;
         };
-        self.choose_new_file_type(markdown, window, cx);
+        self.choose_new_file_type(first, window, cx);
     }
 
     fn push_tab(
@@ -2410,14 +2412,14 @@ impl MarginWindow {
             .path
             .clone()
             .unwrap_or_else(|| PathBuf::from(&tab.untitled_name));
-        let b = icons::badge_for(&badge_path);
+        let b = icons::badge_for(&badge_path, cx);
         let name_w = tab_name_width(&name, t, window);
         // Badge, name, close slot, the two gaps and the padding on both sides.
         let full_w = name_w + px(8. + 14. + 7. + 7. + 16. + 6.);
         let dragged = DraggedTab {
             id,
             name: name.clone(),
-            badge_letter: b.letter,
+            badge_letter: b.letter.clone(),
             badge_color: b.color,
         };
         let close_color = t.text_3;
@@ -2720,7 +2722,7 @@ impl Render for MarginWindow {
         let t = theme::tokens(cx).clone();
         let settings_open = self.settings_dialog.is_some() || self.pi_dialog.is_some();
         // The start screen's list: its keys, and Find for its filter.
-        let start_list = !has_tab && !settings_open && !self.recent_rows().is_empty();
+        let start_list = !has_tab && !settings_open && !self.recent_rows(cx).is_empty();
         // Presentation mode shows only the presenting editor, filling the window.
         let presenting = self
             .presenting
@@ -3003,7 +3005,8 @@ fn button(
         .child(label)
 }
 
-pub fn badge(letter: &'static str, color: gpui::Hsla) -> impl IntoElement {
+pub fn badge(letter: impl Into<SharedString>, color: gpui::Hsla) -> impl IntoElement {
+    let letter: SharedString = letter.into();
     div()
         .size(px(14.))
         .flex_none()
@@ -3169,6 +3172,15 @@ mod tests {
             bind_keys(cx);
             crate::menus::bind_keys(cx);
         });
+    }
+
+    /// [`init`], with the Markdown fixture loaded: the "+" menu lists Markdown only when the
+    /// Markdown extension does.
+    fn init_with_markdown(cx: &mut TestAppContext) {
+        init(cx);
+        // The guest answers on a thread of its own.
+        cx.executor().allow_parking();
+        cx.update(|cx| crate::extensions::init_fixtures(&["markdown"], cx));
     }
 
     #[gpui::test]
@@ -3774,7 +3786,7 @@ mod tests {
         });
         assert_eq!(more.len(), 1);
         assert_eq!(more[0].label.as_ref(), "Spreadsheet");
-        assert_eq!(more[0].group, Some(new_file::MORE_GROUP));
+        assert_eq!(more[0].group.as_deref(), Some(new_file::MORE_GROUP));
 
         // Install, as the card's button does. Both tabs follow, in place, and the active tab stays.
         view.update_in(cx, |this, window, cx| this.activate(1, window, cx));
@@ -3801,7 +3813,10 @@ mod tests {
                 .collect()
         });
         assert_eq!(created.len(), 1);
-        assert_eq!((created[0].install.clone(), created[0].group), (None, None));
+        assert_eq!(
+            (created[0].install.clone(), created[0].group.clone()),
+            (None, None)
+        );
 
         // Remove it: the card is back and the files are gone from the support folder.
         view.update_in(cx, |this, window, cx| {
@@ -4410,6 +4425,7 @@ mod tests {
     #[gpui::test]
     fn new_file_menu_moves_with_arrows_and_filters_as_you_type(cx: &mut TestAppContext) {
         init(cx);
+        cx.update(|cx| crate::extensions::init_fixtures(&["markdown", "code"], cx));
         let f = Fixture::new();
         let (view, cx, _tx) = open(cx, &f.home, vec![]);
         cx.simulate_keystrokes("cmd-n");
@@ -4457,18 +4473,27 @@ mod tests {
         })
     }
 
+    /// Copies the folder `from` and what is in it to `to`.
+    fn copy_dir(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy_dir(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+
     /// Installs the bundled HTML fixture as the app's HTML extension.
     fn load_html_extension(f: &Fixture, cx: &mut TestAppContext) {
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/extensions/html");
         let app = f.dir.path().join("app-extensions");
         let target = app.join("html/1.0.0");
         std::fs::create_dir_all(&target).unwrap();
-        for entry in std::fs::read_dir(&source).unwrap() {
-            let entry = entry.unwrap();
-            if entry.path().is_file() {
-                std::fs::copy(entry.path(), target.join(entry.file_name())).unwrap();
-            }
-        }
+        copy_dir(&source, &target);
         let installs = f.home.join("extensions");
         cx.update(|cx| {
             ExtensionHost::init_installed_with_bundled_for_tests(
@@ -4555,7 +4580,7 @@ mod tests {
 
     #[gpui::test]
     fn a_new_text_file_opens_untitled_and_asks_where_on_the_first_save(cx: &mut TestAppContext) {
-        init(cx);
+        init_with_markdown(cx);
         let f = Fixture::new();
         let (view, cx, _tx) = open(cx, &f.home, vec![]);
         cx.simulate_keystrokes("cmd-n");
@@ -4629,6 +4654,8 @@ mod tests {
                 label: "Board".into(),
                 extension: "board".into(),
                 template: Some(template),
+                group: None,
+                order: crate::extensions::manifest::DEFAULT_CREATE_ORDER,
             }],
 
             ..Default::default()
@@ -4973,6 +5000,12 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         init(cx);
+        cx.update(|cx| {
+            crate::extensions::init_fixtures(
+                &["markdown", "html", "code", "media", "gridcraft", "pdfcraft"],
+                cx,
+            )
+        });
         let f = Fixture::new();
         let paths = twelve_recent_files(&f);
         let (view, cx, _tx) = open(cx, &f.home, vec![]);
@@ -4980,17 +5013,17 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("start-screen").is_some());
         // The deleted file is left out; the rest are newest first.
-        let rows = view.read_with(cx, |this, _| this.recent_rows());
+        let rows = view.read_with(cx, |this, cx| this.recent_rows(cx));
         let listed: Vec<PathBuf> = rows.iter().map(|r| r.path.clone()).collect();
         assert_eq!(listed, paths);
         assert!(rows.iter().all(|r| r.opened.is_some()));
         assert_eq!(
             start::groups(&rows),
             [
-                start::FileGroup::Markdown,
-                start::FileGroup::Code,
-                start::FileGroup::Spreadsheets,
-                start::FileGroup::Pdf,
+                start::FileGroup::new("Markdown", 10),
+                start::FileGroup::new("Code", 30),
+                start::FileGroup::new("Spreadsheets", 60),
+                start::FileGroup::new("PDF", 80),
             ]
         );
         for chip in [
@@ -5012,6 +5045,12 @@ mod tests {
     #[gpui::test]
     fn the_filter_matches_name_or_folder_and_a_chip_narrows_it(cx: &mut TestAppContext) {
         init(cx);
+        cx.update(|cx| {
+            crate::extensions::init_fixtures(
+                &["markdown", "html", "code", "media", "gridcraft", "pdfcraft"],
+                cx,
+            )
+        });
         let f = Fixture::new();
         twelve_recent_files(&f);
         let (view, cx, _tx) = open(cx, &f.home, vec![]);
@@ -5101,7 +5140,7 @@ mod tests {
         let (view, cx, _tx) = open(cx, &f.home, vec![]);
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
-        let rows = view.read_with(cx, |this, _| this.recent_rows());
+        let rows = view.read_with(cx, |this, cx| this.recent_rows(cx));
         assert_eq!(
             rows.iter().map(|r| r.path.clone()).collect::<Vec<_>>(),
             [a.clone(), b.clone()]

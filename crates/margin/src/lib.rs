@@ -14,6 +14,7 @@ pub mod control;
 pub mod editors;
 pub mod extensions;
 pub mod file_identity;
+pub mod file_types;
 pub mod icons;
 pub mod ipc;
 pub mod languages;

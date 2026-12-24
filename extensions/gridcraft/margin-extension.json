@@ -1,22 +1,61 @@
 {
   "id": "gridcraft",
   "name": "GridCraft",
-  "version": "0.20.2",
+  "version": "0.20.3",
   "marginApi": 1,
   "contributes": {
     "fileEditors": [
       {
         "id": "spreadsheet",
         "label": "GridCraft",
-        "selector": ["*.xlsx", "*.csv"],
-        "writes": ["*.xlsx", "*.csv"],
+        "selector": [
+          "*.xlsx",
+          "*.csv"
+        ],
+        "writes": [
+          "*.xlsx",
+          "*.csv"
+        ],
         "create": [
-          { "label": "Spreadsheet", "extension": "xlsx", "template": "templates/empty.xlsx" }
+          {
+            "label": "Spreadsheet",
+            "extension": "xlsx",
+            "template": "templates/empty.xlsx"
+          }
         ],
         "default": true,
         "binary": true,
         "tools": "tools.json",
-        "executable": { "macos-arm64": "bin/gridcraft-margin" }
+        "executable": {
+          "macos-arm64": "bin/gridcraft-margin"
+        }
+      }
+    ],
+    "fileTypes": [
+      {
+        "selector": [
+          "*.xlsx",
+          "*.xls",
+          "*.csv"
+        ],
+        "badge": {
+          "letter": "X",
+          "color": "#1d7f45"
+        },
+        "category": {
+          "label": "Spreadsheets",
+          "order": 60
+        }
+      },
+      {
+        "selector": [
+          "*.ods",
+          "*.numbers"
+        ],
+        "category": {
+          "label": "Spreadsheets",
+          "order": 60
+        }
       }
     ]
   }

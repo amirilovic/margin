@@ -38,7 +38,204 @@
           ".bash_profile"
         ],
         "default": true,
-        "text": true
+        "text": true,
+        "create": [
+          {
+            "label": "Rust",
+            "extension": "rs",
+            "init": "empty",
+            "group": "Code file",
+            "order": 40
+          },
+          {
+            "label": "TOML",
+            "extension": "toml",
+            "init": "empty",
+            "group": "Code file",
+            "order": 41
+          },
+          {
+            "label": "JSON",
+            "extension": "json",
+            "init": "empty",
+            "group": "Code file",
+            "order": 42
+          },
+          {
+            "label": "JavaScript",
+            "extension": "js",
+            "init": "empty",
+            "group": "Code file",
+            "order": 43
+          },
+          {
+            "label": "TypeScript",
+            "extension": "ts",
+            "init": "empty",
+            "group": "Code file",
+            "order": 44
+          },
+          {
+            "label": "Python",
+            "extension": "py",
+            "init": "empty",
+            "group": "Code file",
+            "order": 45
+          },
+          {
+            "label": "Shell",
+            "extension": "sh",
+            "init": "empty",
+            "group": "Code file",
+            "order": 46
+          }
+        ]
+      }
+    ],
+    "fileTypes": [
+      {
+        "selector": [
+          "*.css"
+        ],
+        "badge": {
+          "letter": "C",
+          "color": "#5a6fd6"
+        },
+        "category": {
+          "label": "Code",
+          "order": 30,
+          "inSentence": "code"
+        }
+      },
+      {
+        "selector": [
+          "*.rs"
+        ],
+        "badge": {
+          "letter": "R",
+          "color": "#b7410e"
+        },
+        "category": {
+          "label": "Code",
+          "order": 30,
+          "inSentence": "code"
+        }
+      },
+      {
+        "selector": [
+          "*.toml"
+        ],
+        "badge": {
+          "letter": "T",
+          "color": "#8a7a12"
+        },
+        "category": {
+          "label": "Code",
+          "order": 30,
+          "inSentence": "code"
+        }
+      },
+      {
+        "selector": [
+          "*.json",
+          "*.jsonc"
+        ],
+        "badge": {
+          "letter": "J",
+          "color": "#8a7a12"
+        },
+        "category": {
+          "label": "Code",
+          "order": 30,
+          "inSentence": "code"
+        }
+      },
+      {
+        "selector": [
+          "*.js",
+          "*.mjs",
+          "*.cjs",
+          "*.jsx"
+        ],
+        "badge": {
+          "letter": "J",
+          "color": "#b59a00"
+        },
+        "category": {
+          "label": "Code",
+          "order": 30,
+          "inSentence": "code"
+        }
+      },
+      {
+        "selector": [
+          "*.ts",
+          "*.mts",
+          "*.cts",
+          "*.tsx"
+        ],
+        "badge": {
+          "letter": "T",
+          "color": "#2f6fde"
+        },
+        "category": {
+          "label": "Code",
+          "order": 30,
+          "inSentence": "code"
+        }
+      },
+      {
+        "selector": [
+          "*.py",
+          "*.pyi"
+        ],
+        "badge": {
+          "letter": "P",
+          "color": "#3572a5"
+        },
+        "category": {
+          "label": "Code",
+          "order": 30,
+          "inSentence": "code"
+        }
+      },
+      {
+        "selector": [
+          "*.sh",
+          "*.bash",
+          "*.zsh"
+        ],
+        "badge": {
+          "letter": "$",
+          "color": "#3b3b3b"
+        },
+        "category": {
+          "label": "Code",
+          "order": 30,
+          "inSentence": "code"
+        }
+      },
+      {
+        "selector": [
+          "*.yaml",
+          "*.yml",
+          "*.c",
+          "*.h",
+          "*.cpp",
+          "*.hpp",
+          "*.go",
+          "*.java",
+          "*.rb",
+          "*.swift",
+          "*.kt",
+          "*.sql",
+          "*.xml"
+        ],
+        "category": {
+          "label": "Code",
+          "order": 30,
+          "inSentence": "code"
+        }
       }
     ],
     "languages": [

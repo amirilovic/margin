@@ -319,6 +319,8 @@ pub trait TextDocument {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
 
     fn kind(path: &str, bytes: Option<&[u8]>) -> EditorKind {
@@ -508,5 +510,165 @@ mod tests {
         assert!(is_text("é".as_bytes()));
         // The first byte of "é" alone, as at the end of a file's first 8 KiB.
         assert!(is_text(&[b'a', 0xc3]));
+    }
+
+    /// The first bytes of a file of each type the media preview shows, so its check passes.
+    fn media_head(ext: &str) -> Vec<u8> {
+        match ext {
+            "png" => b"\x89PNG\r\n\x1a\n....".to_vec(),
+            "jpg" | "jpeg" => vec![0xff, 0xd8, 0xff, 0xe0],
+            "gif" => b"GIF89a".to_vec(),
+            "webp" => b"RIFF....WEBP".to_vec(),
+            "bmp" => b"BM......".to_vec(),
+            "tif" | "tiff" => b"II*\0....".to_vec(),
+            "ico" => vec![0, 0, 1, 0, 1, 0],
+            "svg" => b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec(),
+            "heic" | "heif" | "mp4" | "m4v" | "mov" | "m4a" => b"....ftypisom".to_vec(),
+            "mp3" => b"ID3\x04".to_vec(),
+            "aac" => vec![0xff, 0xf1, 0x50, 0x80],
+            "wav" => b"RIFF....WAVE".to_vec(),
+            "aif" | "aiff" | "aifc" => b"FORM....AIFF".to_vec(),
+            "flac" => b"fLaC".to_vec(),
+            "caf" => b"caff".to_vec(),
+            _ => b"text\n".to_vec(),
+        }
+    }
+
+    /// Which editor opens `path` and in which view, as the window picks them: the registry
+    /// first, then the media preview for an image, video or audio file, then plain text.
+    fn route(path: &str, registry: &EditorRegistry, cx: &gpui::App) -> String {
+        use crate::extensions::ExtensionHost;
+        let path = Path::new(path);
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let head = media_head(&ext);
+        let spec = registry
+            .resolve_claimed(path, Some(&head))
+            .or_else(|| {
+                media_kind(path, &head).map(|kind| EditorSpec {
+                    id: "preview".into(),
+                    kind: EditorKind::Preview(kind),
+                })
+            })
+            .unwrap_or_else(|| registry.resolve(path, Some(&head)));
+        let view = match spec.kind {
+            EditorKind::Text(TextKind::Markdown) => {
+                if ExtensionHost::blocks_editor_for(path, cx).is_some() {
+                    "blocks".to_string()
+                } else {
+                    "source".to_string()
+                }
+            }
+            EditorKind::Text(TextKind::Html) => {
+                if ExtensionHost::web_editor_for(path, cx).is_some() {
+                    "page".to_string()
+                } else {
+                    "source".to_string()
+                }
+            }
+            EditorKind::Text(TextKind::Code(language)) => format!("code {language}"),
+            EditorKind::Text(TextKind::Plain) => "plain".to_string(),
+            EditorKind::Preview(kind) => format!("preview {}", kind.label()),
+            EditorKind::Extension(_) => "extension".to_string(),
+            EditorKind::Install => "install".to_string(),
+            EditorKind::Unsupported => "none".to_string(),
+        };
+        format!("{} {view}", spec.id)
+    }
+
+    /// For every selector of the four default extensions' fixtures, the editor that opens a
+    /// file of the type and the view it opens in. The moves of the editors into their
+    /// extensions may change how a result is described, never the result.
+    #[gpui::test]
+    fn the_default_extensions_types_open_in_the_editors_and_views_they_did(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| crate::extensions::init_fixtures(&crate::extensions::BUNDLED_FIXTURES, cx));
+        let table: Vec<(String, String)> = cx.update(|cx| {
+            let registry = EditorRegistry::builtin()
+                .with_extensions(&crate::extensions::ExtensionHost::editors(cx));
+            let mut selectors: Vec<String> = Vec::new();
+            for editor in crate::extensions::ExtensionHost::loaded_editors(cx) {
+                for ext in &editor.extensions {
+                    selectors.push(format!("*.{ext}"));
+                }
+                selectors.extend(editor.file_names.iter().cloned());
+            }
+            selectors
+                .into_iter()
+                .map(|selector| {
+                    let name = selector
+                        .strip_prefix("*.")
+                        .map_or_else(|| selector.clone(), |ext| format!("file.{ext}"));
+                    let routed = route(&name, &registry, cx);
+                    (selector, routed)
+                })
+                .collect()
+        });
+        let routed: Vec<(&str, &str, &str)> = table
+            .iter()
+            .map(|(selector, routed)| {
+                let (id, view) = routed.split_once(' ').unwrap_or((routed, ""));
+                (selector.as_str(), id, view)
+            })
+            .collect();
+        // Recorded on main, before the routing moved: selector, editor id, view.
+        let expected: [(&str, &str, &str); 51] = [
+            ("*.md", "markdown", "blocks"),
+            ("*.markdown", "markdown", "blocks"),
+            ("*.html", "html", "page"),
+            ("*.htm", "html", "page"),
+            ("*.rs", "code.editor", "code rust"),
+            ("*.toml", "code.editor", "code toml"),
+            ("*.json", "code.editor", "code json"),
+            ("*.jsonc", "code.editor", "code json"),
+            ("*.js", "code.editor", "code javascript"),
+            ("*.mjs", "code.editor", "code javascript"),
+            ("*.cjs", "code.editor", "code javascript"),
+            ("*.jsx", "code.editor", "code javascript"),
+            ("*.ts", "code.editor", "code typescript"),
+            ("*.mts", "code.editor", "code typescript"),
+            ("*.cts", "code.editor", "code typescript"),
+            ("*.tsx", "code.editor", "code tsx"),
+            ("*.py", "code.editor", "code python"),
+            ("*.pyi", "code.editor", "code python"),
+            ("*.css", "code.editor", "code css"),
+            ("*.sh", "code.editor", "code bash"),
+            ("*.bash", "code.editor", "code bash"),
+            ("*.zsh", "code.editor", "code bash"),
+            ("Cargo.lock", "code.editor", "code toml"),
+            (".bashrc", "code.editor", "code bash"),
+            (".zshrc", "code.editor", "code bash"),
+            (".profile", "code.editor", "code bash"),
+            (".bash_profile", "code.editor", "code bash"),
+            ("*.png", "preview", "preview image"),
+            ("*.jpg", "preview", "preview image"),
+            ("*.jpeg", "preview", "preview image"),
+            ("*.gif", "preview", "preview image"),
+            ("*.webp", "preview", "preview image"),
+            ("*.bmp", "preview", "preview image"),
+            ("*.tif", "preview", "preview image"),
+            ("*.tiff", "preview", "preview image"),
+            ("*.ico", "preview", "preview image"),
+            ("*.svg", "preview", "preview image"),
+            ("*.heic", "preview", "preview image"),
+            ("*.heif", "preview", "preview image"),
+            ("*.mp4", "preview", "preview video"),
+            ("*.m4v", "preview", "preview video"),
+            ("*.mov", "preview", "preview video"),
+            ("*.m4a", "preview", "preview audio"),
+            ("*.mp3", "preview", "preview audio"),
+            ("*.aac", "preview", "preview audio"),
+            ("*.wav", "preview", "preview audio"),
+            ("*.aif", "preview", "preview audio"),
+            ("*.aiff", "preview", "preview audio"),
+            ("*.aifc", "preview", "preview audio"),
+            ("*.flac", "preview", "preview audio"),
+            ("*.caf", "preview", "preview audio"),
+        ];
+        assert_eq!(routed, expected);
     }
 }

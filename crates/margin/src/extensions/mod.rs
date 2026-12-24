@@ -20,7 +20,7 @@ pub mod view;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -31,6 +31,8 @@ use gpui::{App, Global, Task};
 use catalog::{Catalog, CatalogEntry, Installed, Progress};
 use manifest::FileEditor;
 use process::ExtensionProcess;
+
+use crate::file_types::FileTypes;
 pub use view::{ExtensionView, ExtensionViewEvent};
 
 /// `Margin.app/Contents/Resources/extensions` for the running app, or the folder
@@ -146,6 +148,8 @@ pub struct ExtensionHost {
     /// Goes up whenever the editors, the catalog or an install's status change, so windows know
     /// to look at their tabs again.
     generation: u64,
+    /// The badge and chip table, built for the generation it is stored with.
+    file_types: Mutex<Option<(u64, Arc<FileTypes>)>>,
     /// By editor id.
     processes: HashMap<String, Arc<ExtensionProcess>>,
     next_doc: u64,
@@ -336,6 +340,28 @@ impl ExtensionHost {
     /// Changes whenever the editors, the catalog or an install's status change.
     pub fn generation(cx: &App) -> u64 {
         cx.try_global::<Self>().map_or(0, |h| h.generation)
+    }
+
+    /// The badge and chip of every file type, from the loaded extensions, the catalog entries not
+    /// installed and the core. Built again only when [`Self::generation`] has changed since the
+    /// last call, so a caller that draws a tab pays for a lock and a reference count.
+    pub fn file_types(cx: &App) -> Arc<FileTypes> {
+        let Some(host) = cx.try_global::<Self>() else {
+            return FileTypes::core();
+        };
+        let mut cached = host
+            .file_types
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some((generation, table)) = cached.as_ref()
+            && *generation == host.generation
+        {
+            return table.clone();
+        }
+        let editors: Vec<Arc<FileEditor>> = Self::editors(cx).into_iter().map(|(_, e)| e).collect();
+        let table = Arc::new(FileTypes::build(&editors, &Self::not_installed(cx)));
+        *cached = Some((host.generation, table.clone()));
+        table
     }
 
     /// The live extension editors, each with the index [`crate::editors::EditorKind::Extension`]
@@ -744,6 +770,32 @@ impl ExtensionHost {
         }
     }
 }
+
+/// The extensions in `fixtures/extensions` named in `names`, in that order, as the core's own
+/// tests load them.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+pub(crate) fn fixture_editors(names: &[&str]) -> Vec<FileEditor> {
+    names
+        .iter()
+        .flat_map(|name| {
+            let folder = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("fixtures/extensions")
+                .join(name);
+            manifest::load_extension(&folder).unwrap()
+        })
+        .collect()
+}
+
+/// Loads the fixtures `names` into the host, as the development folder would.
+#[cfg(test)]
+pub(crate) fn init_fixtures(names: &[&str], cx: &mut App) {
+    ExtensionHost::init_with(fixture_editors(names), cx);
+}
+
+/// The four default extensions' fixtures.
+#[cfg(test)]
+pub(crate) const BUNDLED_FIXTURES: [&str; 4] = ["markdown", "html", "code", "media"];
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

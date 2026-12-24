@@ -1,7 +1,7 @@
 {
   "id": "pdfcraft",
   "name": "PdfCraft",
-  "version": "0.23.4",
+  "version": "0.23.5",
   "description": "PDFs: read, comment, fill forms, organise pages and edit text.",
   "marginApi": 1,
   "contributes": {
@@ -17,6 +17,21 @@
         "tools": "tools.json",
         "executable": {
           "macos-arm64": "bin/pdfcraft-margin"
+        }
+      }
+    ],
+    "fileTypes": [
+      {
+        "selector": [
+          "*.pdf"
+        ],
+        "badge": {
+          "letter": "P",
+          "color": "#d0342c"
+        },
+        "category": {
+          "label": "PDF",
+          "order": 80
         }
       }
     ]

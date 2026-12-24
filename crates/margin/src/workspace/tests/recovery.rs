@@ -126,7 +126,7 @@ fn code_and_html_source_edits_come_back_too(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn an_untitled_text_tab_comes_back_untitled_dirty_and_asks_before_closing(cx: &mut TestAppContext) {
-    init(cx);
+    init_with_markdown(cx);
     let f = Fixture::new();
     let (view, vcx, _tx) = open(cx, &f.home, vec![]);
     view.update_in(vcx, |this, window, cx| this.new_markdown_file(window, cx));
@@ -156,7 +156,7 @@ fn an_untitled_text_tab_comes_back_untitled_dirty_and_asks_before_closing(cx: &m
 
 #[gpui::test]
 fn four_tabs_come_back_in_order_with_the_same_one_active(cx: &mut TestAppContext) {
-    init(cx);
+    init_with_markdown(cx);
     let f = Fixture::new();
     let clean = f.file("a-clean.md", b"clean\n");
     let notes = f.file("b-notes.md", b"notes\n");
@@ -404,7 +404,7 @@ fn undoing_back_to_the_saved_text_deletes_the_copy(cx: &mut TestAppContext) {
 fn a_normal_quit_leaves_no_copy_and_a_quit_that_does_not_ask_keeps_them_current(
     cx: &mut TestAppContext,
 ) {
-    init(cx);
+    init_with_markdown(cx);
     let f = Fixture::new();
     let notes = f.file("notes.md", b"saved\n");
     let (view, vcx, _tx) = open(cx, &f.home, vec![notes.clone()]);
@@ -497,7 +497,7 @@ fn bad_entries_do_not_stop_the_start_and_stay_on_disk(cx: &mut TestAppContext) {
 #[cfg(unix)]
 #[gpui::test]
 fn copies_are_private_to_the_user(cx: &mut TestAppContext) {
-    init(cx);
+    init_with_markdown(cx);
     let f = Fixture::new();
     let notes = f.file("notes.md", b"saved\n");
     let (view, vcx, _tx) = open(cx, &f.home, vec![notes]);

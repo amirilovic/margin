@@ -1,0 +1,57 @@
+{
+  "id": "figcraft",
+  "name": "FigCraft",
+  "version": "0.21.3",
+  "description": "A fixture: the manifest without its program.",
+  "marginApi": 1,
+  "contributes": {
+    "fileEditors": [
+      {
+        "id": "board",
+        "label": "FigCraft",
+        "selector": [
+          "*.figcraft",
+          "*.jam",
+          "*.fig"
+        ],
+        "writes": [
+          "*.figcraft"
+        ],
+        "create": [
+          {
+            "label": "Board",
+            "extension": "figcraft",
+            "template": "templates/board.figcraft"
+          },
+          {
+            "label": "Design file",
+            "extension": "figcraft",
+            "template": "templates/design.figcraft"
+          }
+        ],
+        "default": true,
+        "binary": true,
+        "executable": {
+          "macos-arm64": "bin/figcraft-margin"
+        }
+      }
+    ],
+    "fileTypes": [
+      {
+        "selector": [
+          "*.figcraft",
+          "*.fig",
+          "*.jam"
+        ],
+        "badge": {
+          "letter": "F",
+          "color": "#7b5cd6"
+        },
+        "category": {
+          "label": "Boards",
+          "order": 110
+        }
+      }
+    ]
+  }
+}
