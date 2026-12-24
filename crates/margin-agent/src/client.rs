@@ -470,7 +470,8 @@ impl AgentConnection {
     }
 
     /// The content blocks of a message: the text, the context's text, the attachments, and the
-    /// open document's link last. A prompt and a steered message use the same blocks.
+    /// open document's link last, or a sentence that it is not on disk yet. A prompt and a
+    /// steered message use the same blocks.
     pub fn prompt_blocks(
         &self,
         text: &str,
@@ -494,14 +495,7 @@ impl AgentConnection {
             ));
         }
         if let Some(path) = document {
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            blocks.push(ContentBlock::ResourceLink(ResourceLink::new(
-                name,
-                file_uri(path),
-            )));
+            blocks.push(document_block(path));
         }
         blocks
     }
@@ -859,6 +853,21 @@ fn slice_lines(text: &str, line: Option<u32>, limit: Option<u32>) -> String {
     text.split_inclusive('\n').skip(start).take(take).collect()
 }
 
+/// The block that names the open document: a link to its file, or, while the file does not
+/// exist yet (an unsaved text draft), a sentence that says so, since a link to nothing sends the
+/// agent looking for it.
+fn document_block(path: &Path) -> ContentBlock {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if path.is_file() {
+        ContentBlock::ResourceLink(ResourceLink::new(name, file_uri(path)))
+    } else {
+        ContentBlock::Text(TextContent::new(crate::draft::not_on_disk(&name)))
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
@@ -874,6 +883,29 @@ mod tests {
             };
             assert_eq!(block.text, text);
         }
+    }
+
+    #[test]
+    fn a_draft_not_on_disk_is_a_sentence_and_a_saved_file_is_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("Untitled.md");
+        let ContentBlock::Text(block) = document_block(&missing) else {
+            panic!("expected a text block");
+        };
+        assert!(
+            block.text.contains("Untitled.md is not on disk yet"),
+            "{}",
+            block.text
+        );
+        assert!(block.text.contains("Margin's MCP server"), "{}", block.text);
+
+        let saved = dir.path().join("notes.md");
+        std::fs::write(&saved, "hi").unwrap();
+        let ContentBlock::ResourceLink(link) = document_block(&saved) else {
+            panic!("expected a link");
+        };
+        assert_eq!(link.name, "notes.md");
+        assert_eq!(link.uri, file_uri(&saved));
     }
 
     fn init_with(name: &str, version: &str, supported: Option<bool>) -> InitializeResponse {

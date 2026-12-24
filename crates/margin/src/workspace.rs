@@ -4591,6 +4591,59 @@ mod tests {
     }
 
     #[gpui::test]
+    fn an_untitled_html_page_is_served_from_its_text_and_after_saving_from_its_folder(
+        cx: &mut TestAppContext,
+    ) {
+        init(cx);
+        let f = Fixture::new();
+        load_html_extension(&f, cx);
+        let (view, cx, _tx) = open(cx, &f.home, vec![]);
+        let web_page = cx
+            .update(|_, cx| new_file_types(cx))
+            .into_iter()
+            .find(|t| t.extension == "html")
+            .expect("the New file menu offers a web page");
+        view.update_in(cx, |this, window, cx| {
+            this.choose_new_file_type(web_page, window, cx)
+        });
+        cx.run_until_parked();
+        let editor = view
+            .read_with(cx, |this, _| this.active_text_editor())
+            .unwrap();
+        let page_view = editor.read_with(cx, |e, _| e.page().cloned()).unwrap();
+        // A neighbour that exists somewhere is still not served to an unsaved page.
+        std::fs::write(f.dir.path().join("style.css"), "h1{}").unwrap();
+
+        let text = editor.read_with(cx, |e, cx| e.text(cx));
+        let (status, body) = page_view.read_with(cx, |h, _| h.user_file("untitled.html"));
+        assert_eq!((status, body), (200, text));
+        assert_eq!(
+            page_view.read_with(cx, |h, _| h.user_file("style.css").0),
+            404
+        );
+
+        // Typed text reaches the frame.
+        type_text(&view, "<h1>Hi</h1>", cx);
+        let text = editor.read_with(cx, |e, cx| e.text(cx));
+        assert!(text.contains("<h1>Hi</h1>"));
+        let (status, body) = page_view.read_with(cx, |h, _| h.user_file("untitled.html"));
+        assert_eq!((status, body), (200, text.clone()));
+
+        // After the first save the name and folder are the file's.
+        let target = f.dir.path().join("page.html");
+        let chosen = target.clone();
+        cx.simulate_keystrokes("secondary-s");
+        cx.simulate_new_path_selection(move |_| Some(chosen));
+        cx.run_until_parked();
+        let (status, body) = page_view.read_with(cx, |h, _| h.user_file("page.html"));
+        assert_eq!((status, body), (200, text));
+        assert_eq!(
+            page_view.read_with(cx, |h, _| h.user_file("style.css")),
+            (200, "h1{}".to_string())
+        );
+    }
+
+    #[gpui::test]
     fn an_html_draft_left_from_a_crash_comes_back_with_the_web_editor(cx: &mut TestAppContext) {
         init(cx);
         let f = Fixture::new();

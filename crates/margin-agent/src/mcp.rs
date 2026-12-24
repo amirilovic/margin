@@ -709,6 +709,7 @@ mod tests {
         let text = init["result"]["instructions"].as_str().unwrap();
         assert!(text.contains("save_draft"), "{text}");
         assert!(text.contains("Never write a copy"), "{text}");
+        assert!(text.contains("may not exist on disk yet"), "{text}");
 
         // A refused save is a tool error and moves nothing.
         let refused = client
