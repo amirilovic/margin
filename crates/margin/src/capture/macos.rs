@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
-use gpui::{AnyWindowHandle, AsyncApp};
+use gpui::{AnyWindowHandle, AppContext as _, AsyncApp};
 
 pub fn window_zoom(window: &gpui::Window) -> f32 {
     // SAFETY: the window's own live content view, on the main thread.

@@ -19,8 +19,8 @@ use std::rc::Rc;
 use anyhow::{Context as _, Result, anyhow};
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{
-    Action, AnyElement, App, Bounds, FocusHandle, IntoElement as _, Pixels, Styled as _, Window,
-    canvas,
+    Action, AnyElement, App, Bounds, FocusHandle, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Pixels, Styled as _, Window, canvas, div,
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
@@ -350,7 +350,7 @@ impl Inner {
         let painted = self.painted.clone();
         let checking = self.checking.clone();
         let placed = self.placed.clone();
-        canvas(
+        let surface = canvas(
             move |bounds: Bounds<Pixels>, window: &mut Window, _cx: &mut App| {
                 let scale = window.scale_factor();
                 let rect = (
@@ -375,7 +375,15 @@ impl Inner {
             |_, _, _, _| {},
         )
         .size_full()
-        .into_any_element()
+        .into_any_element();
+        // The focus handle sits in the element tree, so an action sent from it (Save, close
+        // tab, a menu item) climbs to the window's handlers. Without a node for the handle,
+        // the dispatch path is empty and the action goes nowhere.
+        div()
+            .size_full()
+            .track_focus(&self.focus)
+            .child(surface)
+            .into_any_element()
     }
 
     pub(super) fn focus_handle(&self, _cx: &App) -> FocusHandle {

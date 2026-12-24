@@ -215,7 +215,7 @@ $fake = Join-Path $Root 'Fake\margin-fake-agent.exe'
 Set-Content -Path (Join-Path $shim 'fake-agent.cmd') -Value "@echo off`r`n`"$fake`" %*" -Encoding ASCII
 $doc = Join-Path $Work 'agent.md'
 [System.IO.File]::WriteAllText($doc, "# Agent notes`r`n`r`nBody`r`n")
-$steps = "open:$($doc.Replace('\','/'))", 'wait:2500', 'addagent:fake|fake-agent.cmd||', 'sheetwait', 'prompt:add a summary heading', 'idle', 'wait:1000', "shot:$(Shot 's4-agent')", 'quit'
+$steps = "open:$($doc.Replace('\','/'))", 'wait:2500', 'settings:chat', 'wait:800', 'addagent:fake|fake-agent.cmd||', 'sheetwait', 'wait:500', 'set:default_agent=fake', 'closesettings', 'wait:1500', 'prompt:add a summary heading', 'idle', 'wait:1000', "shot:$(Shot 's4-agent')", 'quit'
 $oldPath = $env:PATH
 $env:PATH = "$shim;$env:PATH"
 $ok = Run-Capture 's4' $steps 300
