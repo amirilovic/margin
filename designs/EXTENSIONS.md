@@ -70,6 +70,7 @@ Every extension has `margin-extension.json` at the root of its folder. Two field
 - `type` is `component`, `web` or `surface`. A manifest without it is a surface extension, so every existing manifest stays valid.
 - `marginApi` names the generation of the host contract. `1` is the surface protocol as it is today. `2` adds the component and web runtimes. Margin loads an extension only when it knows its `marginApi`, and an older Margin shows "Needs a newer Margin" on the extension's row instead of failing.
 - `text: true` on a file editor says the file is UTF-8 text and the core keeps its bytes (see "Text formats"). Without it the extension owns the document, as surface extensions do.
+- `textStyle` on a text editor (`"prose"` or `"code"`, `"code"` when missing) says how the core shows the editor's source. Prose is a centred column at the reading size with soft wrap, no line numbers, no indent guides and no folding. Code has line numbers, no soft wrap and indent guides, at the code size. Markdown asks for prose, HTML and the code editor for code.
 - `component` (component type) names the WebAssembly module and the interface world it implements, extra modules the core loads on demand (`modules`, each with its own world), and the memory it asks for. The core clamps `memoryMb` to its maximum (512). A component extension that only contributes languages, such as Code, has no `component` block. Deadlines are the core's and not the extension's to set.
 - `web` (web type) names the entry page, for example `{ "entry": "index.html" }`.
 - `permissions` lists capabilities beyond the type's defaults (see each type). Margin shows them on the extension's row before install.
@@ -142,7 +143,8 @@ The four default extensions are Code, Markdown, HTML and Media preview. They are
 - A higher version in the catalog updates a default extension through the same update path as any other (T21). The new version goes to the support folder, the old support folder version is deleted, and the bundled version stays in the app untouched. If a version in the support folder fails to load, Margin falls back to the bundled one and shows the failure on the row.
 - Remove is not offered for the bundled version. Updating and then removing the update returns to the bundled version.
 - Settings › Extensions lists the four in the same list as the others, without a remove button. The separate "Built in" list goes away. A row for an editor that has not moved yet shows as included with no actions, until its commit turns it into a real extension.
-- `opens_with` keeps its meaning. A default extension's editor ids are `markdown.editor`, `html.editor`, `code.editor` and `media.viewer`. The old built-in ids (`markdown`, `html`, `preview` and the code languages) map to them when read from `settings.json`, so a person's choice survives the move.
+- `opens_with` keeps its meaning. A default extension's editor ids are `markdown.editor`, `html.editor`, `code.editor` and `media.viewer`. The old built-in ids (`markdown`, `html`, `preview` and the code languages) map to them when read from `settings.json`, so a person's choice survives the move. The map is migration data in `editors/mod.rs`; no editor registers under an old id.
+- The core's editor registry starts empty and is filled only from manifests. Margin with no extension loaded opens a text file as plain text and a binary file with the no-editor screen. `margin list` reports an editor's id as the registry gave it: `markdown.editor`, `html.editor`, `code.editor`, `plain`, `media.viewer` or `none`.
 
 ### Text formats
 
@@ -153,6 +155,15 @@ The core keeps the bytes of a text format. This is the decision that keeps the a
 - The agent's text tools in `crates/margin-agent/src/tools.rs` (`read_document`, `replace_text`, `insert_text`, `get_selection`) work on the core's text, so they behave the same for every text extension. History records every write as it does now. The selection chip reads the core's selection.
 - Only the edited bytes change. A change the extension asks for is a byte range replacement, and the core refuses a range that cuts a UTF-8 character.
 - Binary formats keep today's model, where the extension owns the document and the agent uses the extension's own tools.
+
+Every text editor registers the same way, from its manifest, so a new text format needs no change to Margin:
+
+- A component editor with `text: true` and no module, or a language contribution only (Code), opens its files in the core's text editor, in the language of the file.
+- A component editor with `text: true` and the `margin:ext/blocks-editor` world (Markdown) opens them in the core's text editor with a blocks view next to the source.
+- A web editor with `text: true` (HTML) opens them in the core's text editor with its page next to the source.
+- Any other editor whose runtime the core does not have is skipped with a log line that names it, and its types fall through to the next editor or to plain text.
+- An editor with a rendered view and a source view adds Show Source to the View menu (⌥⌘U) and the Rendered and Source buttons. The menu item reads "Show <editor label> Source", for example "Show Markdown Source" or "Show HTML Source", and "Show Source" while the active tab has no rendered view. Margin remembers a file shown as source in `session.json` (`source_view`; sessions from before it was general call it `markdown_source`, which Margin still reads).
+- A new untitled tab resolves its editor with a stand-in name `Untitled.<extension>`. When that editor has a page view, the tab starts in Source, because the page never asks for it on an empty file. Other tabs start rendered.
 
 ### Language contributions
 
@@ -182,7 +193,7 @@ A grammar is something any extension can ship, so the HTML extension carries its
 
 ### Plain text fallback
 
-The core's text editing component opens any UTF-8 file as plain text with no language when no extension claims it. A file always opens, even with no extension installed. This replaces the part of the built-in registry that falls back to plain text today (`EditorKind::Text(TextKind::Plain)`), and it is the editor the tab falls back to when a component extension stops (see "Crash behaviour").
+The core's text editing component opens any UTF-8 file as plain text with no language when no extension claims it. A file always opens, even with no extension installed. The registry has no built-in entry, and this fallback (`EditorKind::Text(TextKind::Plain)`, id `plain`) is the editor the tab falls back to when a component extension stops (see "Crash behaviour").
 
 ### General capabilities the moves add
 

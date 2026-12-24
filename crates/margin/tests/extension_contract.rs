@@ -129,6 +129,7 @@ fn the_fixtures_declare_the_same_file_types_and_create_entries() {
                 serde_json::json!({
                     "id": editor["id"],
                     "create": editor.get("create").cloned().unwrap_or(serde_json::json!([])),
+                    "textStyle": editor.get("textStyle").cloned().unwrap_or(serde_json::json!("code")),
                 })
             })
             .collect()
@@ -136,7 +137,7 @@ fn the_fixtures_declare_the_same_file_types_and_create_entries() {
     assert_eq!(
         creates(&real),
         creates(&fixture),
-        "{id}: create entries differ from the fixture's"
+        "{id}: create entries or text styles differ from the fixture's"
     );
     // The entries say where they go and what they look like, so the menu and the chips need
     // nothing from the core.

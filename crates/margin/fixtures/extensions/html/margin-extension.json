@@ -21,6 +21,7 @@
         ],
         "default": true,
         "text": true,
+        "textStyle": "code",
         "create": [
           {
             "label": "Web page",

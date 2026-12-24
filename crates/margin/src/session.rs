@@ -33,9 +33,15 @@ pub struct Session {
     /// Files opened lately, most recent first, for the start screen and File › Open Recent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent: Vec<RecentFile>,
-    /// Markdown files last shown as source rather than rendered.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub markdown_source: Vec<PathBuf>,
+    /// Files with a rendered mode last shown as source rather than rendered. Sessions written
+    /// before the rendered mode was general call this `markdown_source`; the alias is migration
+    /// data and the next save writes `source_view`.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        alias = "markdown_source"
+    )]
+    pub source_view: Vec<PathBuf>,
     /// Where the untitled tabs sit among the tabs. Their text comes back from their drafts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub untitled: Vec<UntitledSlot>,
@@ -142,7 +148,7 @@ mod tests {
                     opened: None,
                 },
             ],
-            markdown_source: vec![PathBuf::from("/tmp/a.md")],
+            source_view: vec![PathBuf::from("/tmp/a.md")],
             untitled: vec![UntitledSlot {
                 at: 1,
                 draft: "abc".into(),
@@ -166,6 +172,21 @@ mod tests {
         assert_eq!(session.tabs.len(), 2);
         assert_eq!(session.active, Some(1));
         assert!(session.untitled.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn reads_the_source_list_saved_as_markdown_source() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(
+            Session::path(dir.path()),
+            br#"{"tabs":["/x/a.md"],"active":0,"chat_width":null,"markdown_source":["/x/a.md"]}"#,
+        )?;
+        let session = Session::load(dir.path());
+        assert_eq!(session.source_view, [PathBuf::from("/x/a.md")]);
+        session.save(dir.path())?;
+        let written = std::fs::read_to_string(Session::path(dir.path()))?;
+        assert!(written.contains("source_view") && !written.contains("markdown_source"));
         Ok(())
     }
 

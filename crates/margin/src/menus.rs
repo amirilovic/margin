@@ -18,7 +18,7 @@ use gpui_component::input;
 use crate::workspace::{
     ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
     ActivateTab7, ActivateTab8, ActivateTab9, CloseTab, NewFile, OpenFile, Quit, RemoveExtension,
-    Save, SaveAs, ToggleHistory, ToggleMarkdownSource,
+    Save, SaveAs, ToggleHistory, ToggleSource,
 };
 
 actions!(
@@ -136,10 +136,12 @@ pub struct MenuState {
     /// ⌘Z would undo the last agent turn, and ⇧⌘Z would put it back.
     pub undo_agent: bool,
     pub redo_agent: bool,
-    /// The active tab is a Markdown file shown as source (`Some(true)`) or rendered.
-    pub markdown_source: Option<bool>,
-    /// The active file with a source mode is HTML, so the item says HTML.
-    pub html_source: bool,
+    /// The label of the editor that gives the active file a rendered and a source mode, for
+    /// "Show <label> Source". `None` when the active tab has no such mode: the item reads "Show
+    /// Source".
+    pub source_label: Option<String>,
+    /// The active file is shown as source.
+    pub source_shown: bool,
 }
 
 /// The whole menu bar.
@@ -214,14 +216,13 @@ pub fn app_menus(state: &MenuState) -> Vec<Menu> {
             ),
             MenuItem::action("Show History", ToggleHistory),
             MenuItem::Action {
-                name: if state.html_source {
-                    "Show HTML Source".into()
-                } else {
-                    "Show Markdown Source".into()
+                name: match &state.source_label {
+                    Some(label) => format!("Show {label} Source").into(),
+                    None => "Show Source".into(),
                 },
-                action: Box::new(ToggleMarkdownSource),
+                action: Box::new(ToggleSource),
                 os_action: None,
-                checked: state.markdown_source == Some(true),
+                checked: state.source_label.is_some() && state.source_shown,
                 disabled: false,
             },
             MenuItem::separator(),
@@ -367,4 +368,37 @@ pub fn menu_actions(menus: &[Menu]) -> Vec<(String, Box<dyn Action>)> {
         walk(&menu.name, &menu.items, &mut out);
     }
     out
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// The View menu's Show Source item, as `describe` prints it.
+    fn source_item(state: &MenuState) -> String {
+        let menus = describe(&app_menus(state));
+        let (_, items) = menus.iter().find(|(name, _)| name == "View").unwrap();
+        items
+            .iter()
+            .find(|i| i.contains("Source"))
+            .cloned()
+            .unwrap()
+    }
+
+    #[test]
+    fn show_source_is_named_by_the_editor_that_renders_the_file() {
+        let state = |label: Option<&str>, shown| MenuState {
+            source_label: label.map(str::to_string),
+            source_shown: shown,
+            ..MenuState::default()
+        };
+        assert!(source_item(&state(Some("Markdown"), false)).starts_with("Show Markdown Source ["));
+        assert!(source_item(&state(Some("HTML"), true)).starts_with("Show HTML Source ["));
+        assert!(source_item(&state(Some("HTML"), true)).ends_with(" ✓"));
+        assert!(!source_item(&state(Some("HTML"), false)).ends_with(" ✓"));
+        assert!(source_item(&state(None, false)).starts_with("Show Source ["));
+        // Without a rendered mode nothing is checked.
+        assert!(!source_item(&state(None, true)).ends_with(" ✓"));
+    }
 }

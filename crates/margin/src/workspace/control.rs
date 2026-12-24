@@ -18,7 +18,6 @@ use serde_json::Value;
 use super::new_file::new_file_types;
 use super::{MarginWindow, Tab, TabEditor, file_name, write_atomically};
 use crate::control::ControlRequest;
-use crate::editors::TextKind;
 
 /// The largest file `read` returns from disk.
 const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
@@ -491,15 +490,8 @@ fn read_output(
 /// The id of the editor that shows a tab, as `list` reports it.
 fn editor_id(tab: &Tab, cx: &gpui::App) -> String {
     match &tab.editor {
-        TabEditor::Text(editor) => match editor.read(cx).kind() {
-            TextKind::Markdown => "markdown",
-            TextKind::Html => "html",
-            TextKind::Code(_) => "code",
-            TextKind::Plain => "plain",
-        }
-        .to_string(),
+        TabEditor::Text(_) | TabEditor::Preview(_) => tab.editor_id.to_string(),
         TabEditor::Extension(view) => view.read(cx).editor().id.to_string(),
-        TabEditor::Preview(_) => "preview".to_string(),
         TabEditor::Install(id) => id.clone(),
         TabEditor::Unsupported => "none".to_string(),
     }
