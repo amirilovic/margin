@@ -13,14 +13,21 @@
 #      self-hosted, macOS, ARM64, margin, and no job resolves to a hosted macOS label.
 #   3. Every macOS job writes runs-on as the same expression, character for character, and its
 #      hosted label is `macos-<number>`, never `-latest`, `-large`, `-xlarge` or `-intel`.
-#   4. Only `publish-extensions` has `contents: write`. Its `if:` requires a push to
+#   4. Only `changes` and `ci` run on Linux when public. Both write runs-on as the same
+#      expression, their hosted label is `ubuntu-<number>.<number>` (never `-latest` or `-arm`),
+#      and when private they resolve to exactly the four self-hosted labels. `core`,
+#      `margin-editor`, `extension` and `publish-extensions` must resolve to `macos-<number>`
+#      when public.
+#   5. Only `publish-extensions` has `contents: write`. Its `if:` requires a push to
 #      refs/heads/main. The top-level permissions are `contents: read`.
-#   5. Every `uses:` is pinned to a 40-character commit SHA with a `# vX.Y.Z` comment.
+#   6. Every `uses:` is pinned to a 40-character commit SHA with a `# vX.Y.Z` comment.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 WORKFLOW=${CI_WORKFLOW:-$ROOT/.github/workflows/ci.yml}
 SELF_HOSTED="self-hosted,macOS,ARM64,margin"
 PUBLISH_JOB=publish-extensions
+LINUX_JOBS="changes ci"
+MACOS_JOBS="core margin-editor extension publish-extensions"
 
 # facts <workflow>: one tab-separated line per fact.
 #   job <name>
@@ -80,7 +87,7 @@ resolve() {
 
 # lint <workflow> prints one line per violation and returns 1 if there is any.
 lint() {
-  local file=$1 bad=0 line kind job a b first_expr="" pub_if="" pub_write=0 seen_publish=0 seen_top=0
+  local file=$1 bad=0 line kind job a b first_expr="" first_linux_expr="" pub_if="" pub_write=0 seen_publish=0 seen_top=0
   local facts
   facts=$(facts "$file")
   complain() { echo "  $*"; bad=1; }
@@ -97,6 +104,28 @@ lint() {
           continue
         fi
         case ",$pub," in *,self-hosted,*) complain "$job: runs on a self-hosted runner when the repository is public ($pub)" ;; esac
+        case " $LINUX_JOBS " in
+          *" $job "*) [[ $pub == ubuntu* ]] || complain "$job: must run on ubuntu-<number>.<number> when public, not \"$pub\"" ;;
+        esac
+        case " $MACOS_JOBS " in
+          *" $job "*) [[ $pub == macos* ]] || complain "$job: must run on macos-<number> when public, not \"$pub\"" ;;
+        esac
+        # A job that is Linux when public, and on the self-hosted labels when private.
+        case $pub in
+          ubuntu*)
+            case " $LINUX_JOBS " in
+              *" $job "*) ;;
+              *) complain "$job: runs on \"$pub\" when public; only $LINUX_JOBS may run on Linux" ;;
+            esac
+            [[ $pub =~ ^ubuntu-[0-9]+\.[0-9]+$ ]] || complain "$job: hosted label \"$pub\" is not ubuntu-<number>.<number>"
+            [ "$pri" = "$SELF_HOSTED" ] || complain "$job: when private it resolves to \"$pri\", not \"$SELF_HOSTED\""
+            if [ -z "$first_linux_expr" ]; then
+              first_linux_expr=$a
+            elif [ "$a" != "$first_linux_expr" ]; then
+              complain "$job: runs-on differs from the first Linux job's"
+            fi
+            ;;
+        esac
         # A job that is macOS when public (or on the self-hosted macOS labels when private).
         case $pub in
           macos*)
@@ -193,7 +222,15 @@ if [ -z "${CI_WORKFLOW:-}" ]; then
     fi
   }
 
-  PRIVATE_EXPR=$(awk '/^    runs-on:/ { sub(/^    runs-on: */, ""); print; exit }' "$WORKFLOW")
+  # job_expr <job>: the runs-on text of one job.
+  job_expr() {
+    JOB="  $1:" awk '
+      /^  [A-Za-z0-9_-]+:[ \t]*$/ { in_job = ($0 == ENVIRON["JOB"]) }
+      in_job && /^    runs-on:/ { sub(/^    runs-on: */, ""); print; exit }
+    ' "$WORKFLOW"
+  }
+  PRIVATE_EXPR=$(job_expr core)
+  LINUX_EXPR=$(job_expr changes)
   expect_fail "S3 a job set back to the self-hosted labels" \
     "$(mutate margin-editor '    runs-on:' '    runs-on: [self-hosted, macOS, ARM64, margin]')" "margin-editor: runs on a self-hosted runner"
   expect_fail "S3 a job with a list that names self-hosted" \
@@ -208,6 +245,26 @@ if [ -z "${CI_WORKFLOW:-}" ]; then
     "$(mutate extension '    runs-on:' "    runs-on: ${PRIVATE_EXPR/macos-26/macos-15}")" "extension: runs-on differs"
   expect_fail "S4 a private label set that is not the four labels" \
     "$(mutate core '    runs-on:' "    runs-on: ${PRIVATE_EXPR/\"margin\"/\"other\"}")" "core: when private it resolves to"
+  expect_fail "S2 core moved to ubuntu-24.04" \
+    "$(mutate core '    runs-on:' "    runs-on: $LINUX_EXPR")" "core: must run on macos"
+  expect_fail "S2 extension moved to ubuntu-24.04" \
+    "$(mutate extension '    runs-on:' "    runs-on: $LINUX_EXPR")" "extension: must run on macos"
+  expect_fail "S2 publish-extensions moved to ubuntu-24.04" \
+    "$(mutate "$PUBLISH_JOB" '    runs-on:' "    runs-on: $LINUX_EXPR")" "$PUBLISH_JOB: must run on macos"
+  expect_fail "S3 changes with ubuntu-latest" \
+    "$(mutate changes '    runs-on:' "    runs-on: ${LINUX_EXPR/ubuntu-24.04/ubuntu-latest}")" "changes: hosted label"
+  expect_fail "S3 ci with ubuntu-latest" \
+    "$(mutate ci '    runs-on:' "    runs-on: ${LINUX_EXPR/ubuntu-24.04/ubuntu-latest}")" "ci: hosted label"
+  expect_fail "S3 changes with ubuntu-24.04-arm" \
+    "$(mutate changes '    runs-on:' "    runs-on: ${LINUX_EXPR/ubuntu-24.04/ubuntu-24.04-arm}")" "changes: hosted label"
+  expect_fail "S3 ci with ubuntu-24.04-arm" \
+    "$(mutate ci '    runs-on:' "    runs-on: ${LINUX_EXPR/ubuntu-24.04/ubuntu-24.04-arm}")" "ci: hosted label"
+  expect_fail "S3 changes private labels are not the four labels" \
+    "$(mutate changes '    runs-on:' "    runs-on: ${LINUX_EXPR/\"margin\"/\"other\"}")" "changes: when private it resolves to"
+  expect_fail "S3 changes hosted label with a different version" \
+    "$(mutate ci '    runs-on:' "    runs-on: ${LINUX_EXPR/ubuntu-24.04/ubuntu-22.04}")" "ci: runs-on differs from the first Linux job's"
+  expect_fail "S3 a build job on Linux outside the Linux list" \
+    "$(mutate margin-editor '    runs-on:' "    runs-on: $LINUX_EXPR")" "margin-editor: runs on \"ubuntu-24.04\" when public"
   expect_fail "S5 contents: write on another job" \
     "$(mutate core '    needs:' $'    permissions:\n      contents: write\n    needs: changes')" "core: has contents: write"
   expect_fail "S5 a write permission that is not contents" \
