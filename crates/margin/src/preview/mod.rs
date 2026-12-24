@@ -24,6 +24,7 @@ pub use image::Zoom;
 pub use player::format_time;
 
 use crate::editors::MediaKind;
+use crate::extensions::ExtensionHost;
 use crate::extensions::catalog::human_size;
 use crate::theme::{self, Tokens};
 use image::ImagePreview;
@@ -472,7 +473,10 @@ impl Render for MediaPreview {
             )
         });
         if failed {
-            return root.child(no_editor_card(&self.path, true, &t));
+            let detail = ExtensionHost::file_types(cx)
+                .no_editor_detail(&self.path)
+                .or_else(|| ExtensionHost::file_types(cx).playback_failed_detail());
+            return root.child(no_editor_card(&self.path, detail, &t));
         }
         match &self.content {
             Content::Image(image) => {
@@ -494,16 +498,20 @@ impl Render for MediaPreview {
     }
 }
 
-/// The card for a file no editor opens. `media` adds "Open with default app", for media files
-/// macOS can't play in Margin.
-pub fn no_editor_card(path: &Path, media: bool, t: &Tokens) -> impl IntoElement + use<> {
-    no_editor_card_with(path, media, None, t)
+/// The card for a file no editor opens. `detail` is the line the file type's manifest gives for
+/// a file macOS can't play in Margin. With it the card also offers "Open with default app".
+pub fn no_editor_card(
+    path: &Path,
+    detail: Option<SharedString>,
+    t: &Tokens,
+) -> impl IntoElement + use<> {
+    no_editor_card_with(path, detail, None, t)
 }
 
 /// [`no_editor_card`] with `extra` under the text, for a message and its button.
 pub fn no_editor_card_with(
     path: &Path,
-    media: bool,
+    detail: Option<SharedString>,
     extra: Option<gpui::AnyElement>,
     t: &Tokens,
 ) -> impl IntoElement + use<> {
@@ -511,11 +519,9 @@ pub fn no_editor_card_with(
         .extension()
         .map(|e| format!(".{}", e.to_string_lossy()))
         .unwrap_or_else(|| "this type of".into());
-    let detail = if media {
-        "macOS can't play this file in Margin."
-    } else {
-        "Margin has no editor installed for this file type yet."
-    };
+    let media = detail.is_some();
+    let detail =
+        detail.unwrap_or_else(|| "Margin has no editor installed for this file type yet.".into());
     let path = path.to_path_buf();
     let fill = t.fill;
     let fill_strong = t.fill_strong;

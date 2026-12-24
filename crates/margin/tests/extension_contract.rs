@@ -145,6 +145,11 @@ fn the_fixtures_declare_the_same_file_types_and_create_entries() {
         .into_iter()
         .flatten()
     {
+        // An entry that only gives the no-editor card its line, for types that stay under
+        // "Other" with the neutral badge, needs no chip.
+        if file_type["noEditorDetail"].is_string() && file_type["badge"].is_null() {
+            continue;
+        }
         assert!(
             file_type["category"]["label"].is_string(),
             "{id}: a fileTypes entry has no category"
@@ -152,8 +157,9 @@ fn the_fixtures_declare_the_same_file_types_and_create_entries() {
     }
 }
 
-/// The Media extension claims exactly the types the core's elements decode, so a file that
-/// opens in the preview is one the extension's row lists, and the reverse.
+/// Every type the Media extension's editor opens says what media it is and what its first bytes
+/// look like, and every media type is one the editor opens. The core's elements decode each
+/// kind the manifest can name.
 #[test]
 fn the_media_extension_claims_every_type_the_elements_decode() {
     if !is_media() {
@@ -166,13 +172,38 @@ fn the_media_extension_claims_every_type_the_elements_decode() {
         .iter()
         .map(|g| g.as_str().unwrap().trim_start_matches("*.").to_string())
         .collect();
-    let mut decoded: Vec<String> = margin::editors::PREVIEW_EXTENSIONS
-        .iter()
-        .map(|e| e.to_string())
-        .collect();
+    let mut media: Vec<String> = Vec::new();
+    for decl in json["contributes"]["fileTypes"].as_array().unwrap() {
+        let selector = decl["selector"].as_array().unwrap();
+        let Some(kind) = decl["media"].as_str() else {
+            // A type no player decodes carries only the card's text, and no magic.
+            assert!(
+                decl["magic"].is_null(),
+                "{selector:?} has magic but no media"
+            );
+            continue;
+        };
+        assert!(
+            MediaKind::parse(kind).is_some(),
+            "{selector:?}: {kind} is not a kind the elements decode"
+        );
+        let magic = decl["magic"].as_array().unwrap();
+        assert!(
+            !magic.is_empty(),
+            "{selector:?} has a media kind and no magic"
+        );
+        for alternative in magic {
+            assert!(!alternative.as_array().unwrap().is_empty());
+        }
+        media.extend(
+            selector
+                .iter()
+                .map(|g| g.as_str().unwrap().trim_start_matches("*.").to_string()),
+        );
+    }
     claimed.sort();
-    decoded.sort();
-    assert_eq!(claimed, decoded);
+    media.sort();
+    assert_eq!(claimed, media);
 }
 
 /// The grammars the extension ships load, parse a sample without an error node, and its

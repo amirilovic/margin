@@ -8,7 +8,7 @@ use gpui::{
     PromptLevel, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
-use super::{MarginWindow, TabEditor, file_name, is_unplayable_media, read_head};
+use super::{MarginWindow, TabEditor, file_name, read_head};
 use crate::editors::EditorKind;
 use crate::extensions::catalog::{CatalogEntry, human_size};
 use crate::extensions::{ExtensionHost, InstallStatus};
@@ -248,7 +248,10 @@ impl MarginWindow {
     ) -> AnyElement {
         let tab = &self.tabs[ix];
         let path = tab.path.clone().unwrap_or_default();
-        let media = tab.path.as_deref().is_some_and(is_unplayable_media);
+        let detail = tab
+            .path
+            .as_deref()
+            .and_then(|path| ExtensionHost::file_types(cx).no_editor_detail(path));
         let (checking, error) = ExtensionHost::catalog_state(cx);
         let error = error.filter(|_| ExtensionHost::catalog(cx).is_none());
         let extra = error.map(|message| {
@@ -278,7 +281,7 @@ impl MarginWindow {
                 )
                 .into_any_element()
         });
-        crate::preview::no_editor_card_with(&path, media, extra, t).into_any_element()
+        crate::preview::no_editor_card_with(&path, detail, extra, t).into_any_element()
     }
 
     /// A media preview, with the "Edit with" bar above it when a catalog extension that is not

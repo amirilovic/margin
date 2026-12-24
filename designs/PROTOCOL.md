@@ -197,6 +197,8 @@ What each extension takes:
 
 `selector` has the syntax of a file editor's. `badge` is the tab's and start screen's coloured letter (one or two characters, `#rrggbb`), and `category` is the start screen chip (`label`, `order`, and `inSentence` for the drop area's sentence). A badge that is not valid is dropped with a warning. A type without a badge has the neutral one ("F", `#6e7781`), and a type without a category is under "Other". An entry may name a type the extension does not open. It is display only and never routes a file. `designs/EXTENSIONS.md`, "File types", has the precedence when extensions disagree. An older Margin ignores the field.
 
+Three more fields belong to the media preview's types, and `designs/EXTENSIONS.md`, "File types", describes them: `media` (`image`, `video` or `audio`), `magic` (alternatives of tests on the first bytes, each `{ "offset", "hex", "mask" }` or `{ "xmlRoot" }`) and `noEditorDetail` (the no-editor card's line, which also adds "Open with default app"). An older Margin ignores them.
+
 Choosing an entry shows the macOS Save panel with `Untitled.<extension>`, writes the new file there and opens it in a new tab with its own chat. A name typed without the extension gets it. Cancel creates nothing. A tab is always a file on disk, so auto-save and history work from the first agent turn.
 
 ## Catalog

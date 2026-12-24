@@ -14,8 +14,9 @@ use std::sync::Arc;
 use gpui::SharedString;
 
 use crate::extensions::manifest::FileEditor;
+use crate::file_types::FileTypeDecl;
 
-pub use media::{MediaKind, PREVIEW_EXTENSIONS, is_unplayable_media, media_kind};
+pub use media::{MagicTest, MediaKind, magic_matches};
 pub use text::{MarkdownMode, TextEditor, TextEditorEvent};
 
 /// The text a code editor should highlight, as a gpui-component language name.
@@ -37,7 +38,8 @@ pub enum EditorKind {
     Text(TextKind),
     /// An extension editor, by its index in [`crate::extensions::ExtensionHost::editors`].
     Extension(usize),
-    /// The built-in media preview, for an image, video or audio file no installed editor opens.
+    /// The media preview, an extension whose world is `margin:ext/media-view`. The kind is the
+    /// one its manifest gives the type.
     Preview(MediaKind),
     /// No loaded editor handles this file, but the catalog has an extension that does. The
     /// spec's `id` is the extension's id, and the tab shows its install card.
@@ -89,6 +91,73 @@ struct Entry {
     /// File names matched exactly, for files without an extension.
     file_names: Vec<String>,
     kind: EditorKind,
+    /// For a preview entry, the media types it shows. An extension of the entry that is not
+    /// here is not claimed.
+    media: Vec<MediaType>,
+}
+
+/// A type of a preview entry, from `contributes.fileTypes`.
+struct MediaType {
+    extension: String,
+    kind: MediaKind,
+    magic: Vec<Vec<MagicTest>>,
+}
+
+impl Entry {
+    fn media_type(&self, extension: Option<&str>) -> Option<&MediaType> {
+        let extension = extension?;
+        self.media.iter().find(|m| m.extension == extension)
+    }
+
+    /// Whether the entry claims a file with this name and extension. A preview entry claims a
+    /// file of a type with `magic` only when `head` is known and passes. With `check_magic`
+    /// false the magic is not looked at.
+    fn claims(
+        &self,
+        file_name: &str,
+        extension: Option<&str>,
+        head: Option<&[u8]>,
+        check_magic: bool,
+    ) -> bool {
+        if matches!(self.kind, EditorKind::Preview(_)) {
+            return self.media_type(extension).is_some_and(|m| {
+                !check_magic
+                    || m.magic.is_empty()
+                    || head.is_some_and(|head| magic_matches(&m.magic, head))
+            });
+        }
+        self.file_names.iter().any(|n| n == file_name)
+            || extension.is_some_and(|ext| self.extensions.iter().any(|e| e == ext))
+    }
+}
+
+/// Whether a component editor is the media preview.
+fn is_media_view(editor: &FileEditor) -> bool {
+    editor
+        .component
+        .as_ref()
+        .is_some_and(|c| c.world.starts_with("margin:ext/media-view@"))
+}
+
+/// The media types an editor shows: the types of its extension that give a media kind, for the
+/// file extensions the editor opens.
+fn media_types(editor: &FileEditor) -> Vec<MediaType> {
+    let decls: &[FileTypeDecl] = &editor.file_types;
+    editor
+        .extensions
+        .iter()
+        .filter_map(|ext| {
+            let decl = decls
+                .iter()
+                .rev()
+                .find(|d| d.media.is_some() && d.extensions.contains(ext))?;
+            Some(MediaType {
+                extension: ext.clone(),
+                kind: decl.media?,
+                magic: decl.magic.clone(),
+            })
+        })
+        .collect()
 }
 
 /// Maps file extensions to editors. Built-in entries come first; later
@@ -125,12 +194,14 @@ impl EditorRegistry {
                     extensions: names(&["md", "markdown"]),
                     file_names: Vec::new(),
                     kind: EditorKind::Text(TextKind::Markdown),
+                    media: Vec::new(),
                 },
                 Entry {
                     id: "html".into(),
                     extensions: names(&["html", "htm"]),
                     file_names: Vec::new(),
                     kind: EditorKind::Text(TextKind::Html),
+                    media: Vec::new(),
                 },
             ],
             languages: Vec::new(),
@@ -157,6 +228,7 @@ impl EditorRegistry {
                     extensions: editor.extensions.clone(),
                     file_names: editor.file_names.clone(),
                     kind: EditorKind::Extension(*index),
+                    media: Vec::new(),
                 }),
                 // An editor of a component extension that has no module shows the text in the
                 // core's text editor, in the language of the file.
@@ -166,8 +238,21 @@ impl EditorRegistry {
                         extensions: editor.extensions.clone(),
                         file_names: editor.file_names.clone(),
                         kind: EditorKind::Text(TextKind::Code("")),
+                        media: Vec::new(),
                     })
                 }
+                // The media preview is the last resort for its types: an editor of any other
+                // extension that opens the same type comes before it, whatever loaded first.
+                ExtensionType::Component if is_media_view(editor) => self.entries.insert(
+                    0,
+                    Entry {
+                        id: editor.id.clone().into(),
+                        extensions: editor.extensions.clone(),
+                        file_names: Vec::new(),
+                        kind: EditorKind::Preview(MediaKind::Image),
+                        media: media_types(editor),
+                    },
+                ),
                 // Other component editors and the web editors get their own kinds with their
                 // runtimes. The HTML extension's page is chosen for `TextKind::Html`.
                 _ => {}
@@ -202,6 +287,17 @@ impl EditorRegistry {
                 Some(language) => EditorKind::Text(TextKind::Code(language)),
                 None => EditorKind::Text(TextKind::Plain),
             },
+            EditorKind::Preview(fallback) => {
+                let extension = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(str::to_ascii_lowercase);
+                EditorKind::Preview(
+                    entry
+                        .media_type(extension.as_deref())
+                        .map_or(fallback, |m| m.kind),
+                )
+            }
             other => other,
         };
         EditorSpec {
@@ -214,8 +310,29 @@ impl EditorRegistry {
     pub fn claims(&self) -> Vec<(SharedString, Vec<String>, EditorKind)> {
         self.entries
             .iter()
-            .map(|e| (e.id.clone(), e.extensions.clone(), e.kind))
+            .map(|e| {
+                let extensions = match e.kind {
+                    EditorKind::Preview(_) => e.media.iter().map(|m| m.extension.clone()).collect(),
+                    _ => e.extensions.clone(),
+                };
+                (e.id.clone(), extensions, e.kind)
+            })
             .collect()
+    }
+
+    /// The id of the editor that opens `path` by default, whatever the first bytes of a file
+    /// would say: the last entry that claims the type.
+    pub fn default_editor_id(&self, path: &Path) -> Option<SharedString> {
+        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let extension = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase);
+        self.entries
+            .iter()
+            .rev()
+            .find(|entry| entry.claims(file_name, extension.as_deref(), None, false))
+            .map(|entry| entry.id.clone())
     }
 
     /// [`Self::resolve_claimed`], but the entry with id `prefer` wins when it claims `path`
@@ -234,10 +351,7 @@ impl EditorRegistry {
                 .map(str::to_ascii_lowercase);
             let chosen = self.entries.iter().rev().find(|entry| {
                 same_editor(&entry.id, prefer)
-                    && (entry.file_names.iter().any(|n| n == file_name)
-                        || extension
-                            .as_deref()
-                            .is_some_and(|ext| entry.extensions.iter().any(|e| e == ext)))
+                    && entry.claims(file_name, extension.as_deref(), bytes, true)
             });
             if let Some(entry) = chosen
                 && (!matches!(entry.kind, EditorKind::Text(_)) || bytes.is_none_or(is_text))
@@ -272,12 +386,11 @@ impl EditorRegistry {
             .extension()
             .and_then(|e| e.to_str())
             .map(str::to_ascii_lowercase);
-        let hit = self.entries.iter().rev().find(|entry| {
-            entry.file_names.iter().any(|n| n == file_name)
-                || extension
-                    .as_deref()
-                    .is_some_and(|ext| entry.extensions.iter().any(|e| e == ext))
-        });
+        let hit = self
+            .entries
+            .iter()
+            .rev()
+            .find(|entry| entry.claims(file_name, extension.as_deref(), bytes, true));
         if let Some(entry) = hit {
             // A built-in text editor cannot show binary content.
             let is_text_editor = matches!(entry.kind, EditorKind::Text(_));
@@ -512,6 +625,199 @@ mod tests {
         assert!(is_text(&[b'a', 0xc3]));
     }
 
+    fn media_registry() -> EditorRegistry {
+        let editors = crate::extensions::fixture_editors(&["media"])
+            .into_iter()
+            .map(|e| (0, Arc::new(e)))
+            .collect::<Vec<_>>();
+        EditorRegistry::builtin().with_extensions(&editors)
+    }
+
+    fn preview_kind(
+        registry: &EditorRegistry,
+        name: &str,
+        head: Option<&[u8]>,
+    ) -> Option<MediaKind> {
+        match registry.resolve_claimed(Path::new(name), head)?.kind {
+            EditorKind::Preview(kind) => Some(kind),
+            _ => None,
+        }
+    }
+
+    /// The media types and heads of main's `media_kind` tests: each of today's 24 types, opened
+    /// with valid first bytes, is in the preview as the media kind it had.
+    #[test]
+    fn every_media_type_with_valid_first_bytes_opens_in_the_preview() {
+        use MediaKind::{Audio, Image, Video};
+        let registry = media_registry();
+        let mp4: &[u8] = b"\0\0\0\x20ftypisom\0\0\x02\0";
+        let cases: Vec<(&str, &[u8], MediaKind)> = vec![
+            ("a.png", b"\x89PNG\r\n\x1a\n\0\0", Image),
+            ("a.JPG", &[0xff, 0xd8, 0xff, 0xe0], Image),
+            ("a.jpeg", &[0xff, 0xd8, 0xff, 0xe0], Image),
+            ("a.gif", b"GIF89a\x01\0", Image),
+            ("a.gif", b"GIF87a\x01\0", Image),
+            ("a.webp", b"RIFF\0\0\0\0WEBPVP8 ", Image),
+            ("a.bmp", b"BM\0\0", Image),
+            ("a.tif", b"II*\0\0\0", Image),
+            ("a.tiff", b"MM\0*\0\0", Image),
+            ("a.ico", &[0, 0, 1, 0, 1, 0], Image),
+            ("a.heic", b"\0\0\0\x20ftypheic\0\0\0\0", Image),
+            ("a.heif", b"\0\0\0\x20ftypheic\0\0\0\0", Image),
+            (
+                "a.svg",
+                b"<?xml version=\"1.0\"?>\n<!-- c -->\n<!DOCTYPE svg>\n<svg xmlns",
+                Image,
+            ),
+            ("a.mp4", mp4, Video),
+            ("a.m4v", mp4, Video),
+            ("a.mov", mp4, Video),
+            ("a.mov", b"\0\0\0\x08wide\0\0", Video),
+            ("a.mov", b"\0\0\0\x08moov\0\0", Video),
+            ("a.m4a", b"\0\0\0\x1cftypM4A ", Audio),
+            ("a.mp3", b"ID3\x04\0", Audio),
+            ("a.mp3", &[0xff, 0xfb, 0x90, 0x64], Audio),
+            ("a.aac", &[0xff, 0xf1, 0x50, 0x80], Audio),
+            ("a.wav", b"RIFF\0\0\0\0WAVEfmt ", Audio),
+            ("a.aif", b"FORM\0\0\0\0AIFFCOMM", Audio),
+            ("a.aiff", b"FORM\0\0\0\0AIFFCOMM", Audio),
+            ("a.aifc", b"FORM\0\0\0\0AIFCCOMM", Audio),
+            ("a.flac", b"fLaC\0", Audio),
+            ("a.caf", b"caff\0\x01", Audio),
+        ];
+        for (name, head, kind) in cases {
+            assert_eq!(
+                preview_kind(&registry, name, Some(head)),
+                Some(kind),
+                "{name}"
+            );
+            assert_eq!(
+                registry.resolve(Path::new(name), Some(head)).id,
+                "media.viewer"
+            );
+        }
+        // The 24 types of the preview, and no more.
+        let claims = registry.claims();
+        let (_, extensions, kind) = claims.iter().find(|(id, ..)| id == "media.viewer").unwrap();
+        assert!(matches!(kind, EditorKind::Preview(_)));
+        assert_eq!(extensions.len(), 24);
+    }
+
+    /// A media extension with the wrong first bytes, or none known, is not the preview's.
+    #[test]
+    fn a_media_file_with_the_wrong_first_bytes_falls_through() {
+        let registry = media_registry();
+        let wrong: Vec<(&str, &[u8])> = vec![
+            ("a.png", b"hello"),
+            ("a.png", b""),
+            ("photo.png", b"not a picture"),
+            ("a.mp4", b"\x89PNG\r\n\x1a\n"),
+            ("clip.mp4", &[0; 64]),
+            ("a.svg", b"<html><svg"),
+            ("a.mp3", &[0xff, 0xf1, 0x50, 0x80]),
+            ("a.aac", &[0xff, 0xfb, 0x90, 0x64]),
+            ("a.webm", &[0x1a, 0x45, 0xdf, 0xa3]),
+        ];
+        for (name, head) in wrong {
+            assert_eq!(preview_kind(&registry, name, Some(head)), None, "{name}");
+        }
+        // Text falls to plain text, other bytes to no editor, as on main.
+        assert_eq!(
+            registry
+                .resolve(Path::new("photo.png"), Some(b"not a picture"))
+                .kind,
+            EditorKind::Text(TextKind::Plain)
+        );
+        assert_eq!(
+            registry.resolve(Path::new("clip.mp4"), Some(&[0; 64])).kind,
+            EditorKind::Unsupported
+        );
+        // With no head known, a type with a magic rule does not match.
+        assert_eq!(preview_kind(&registry, "a.png", None), None);
+        // Another editor of the type still opens it when the bytes are not media.
+        let other = Arc::new(FileEditor {
+            id: "photocraft.editor".into(),
+            extension: "photocraft".into(),
+            label: "Photos".into(),
+            extensions: vec!["png".into()],
+            ..Default::default()
+        });
+        let mut editors: Vec<(usize, Arc<FileEditor>)> =
+            crate::extensions::fixture_editors(&["media"])
+                .into_iter()
+                .map(|e| (0, Arc::new(e)))
+                .collect();
+        editors.push((1, other));
+        let registry = EditorRegistry::builtin().with_extensions(&editors);
+        assert_eq!(
+            registry.resolve(Path::new("a.png"), Some(b"hello")).kind,
+            EditorKind::Extension(1)
+        );
+        // It wins over the preview whatever loaded first, and the preview is the person's choice.
+        let png: &[u8] = b"\x89PNG\r\n\x1a\n";
+        assert_eq!(
+            registry.resolve(Path::new("a.png"), Some(png)).kind,
+            EditorKind::Extension(1)
+        );
+        for saved in ["preview", "media.viewer"] {
+            assert_eq!(
+                registry
+                    .resolve_preferred(Path::new("a.png"), Some(png), Some(saved))
+                    .map(|s| s.kind),
+                Some(EditorKind::Preview(MediaKind::Image)),
+                "{saved}"
+            );
+            // A choice of the preview for bytes it does not show is the default's.
+            assert_eq!(
+                registry
+                    .resolve_preferred(Path::new("a.png"), Some(b"hello"), Some(saved))
+                    .map(|s| s.kind),
+                Some(EditorKind::Extension(1))
+            );
+        }
+    }
+
+    #[test]
+    fn with_no_media_extension_a_png_opens_no_preview() {
+        let registry = registry();
+        assert_eq!(
+            registry
+                .resolve(Path::new("a.png"), Some(b"\x89PNG\r\n\x1a\n\0"))
+                .kind,
+            EditorKind::Unsupported
+        );
+        assert_eq!(
+            registry
+                .resolve_preferred(
+                    Path::new("a.png"),
+                    Some(b"\x89PNG\r\n\x1a\n"),
+                    Some("preview")
+                )
+                .map(|s| s.kind),
+            None
+        );
+    }
+
+    #[test]
+    fn the_magic_matcher_takes_masks_and_offsets() {
+        let bytes = |offset, hex: &[u8], mask: Option<&[u8]>| MagicTest::Bytes {
+            offset,
+            bytes: hex.to_vec(),
+            mask: mask.map(<[u8]>::to_vec),
+        };
+        let rule = vec![
+            vec![bytes(0, &[0xff], None), bytes(1, &[0xf0], Some(&[0xf6]))],
+            vec![bytes(4, b"ftyp", None)],
+        ];
+        assert!(magic_matches(&rule, &[0xff, 0xf1, 0, 0]));
+        assert!(magic_matches(&rule, &[0xff, 0xf9, 0, 0]));
+        assert!(!magic_matches(&rule, &[0xff, 0xfb, 0, 0]));
+        assert!(magic_matches(&rule, b"\0\0\0\x20ftyp"));
+        // A head too short for a test fails it, and no rule passes everything.
+        assert!(!magic_matches(&rule, b"\0\0\0\x20fty"));
+        assert!(magic_matches(&[], b""));
+    }
+
     /// The first bytes of a file of each type the media preview shows, so its check passes.
     fn media_head(ext: &str) -> Vec<u8> {
         match ext {
@@ -534,8 +840,7 @@ mod tests {
         }
     }
 
-    /// Which editor opens `path` and in which view, as the window picks them: the registry
-    /// first, then the media preview for an image, video or audio file, then plain text.
+    /// Which editor opens `path` and in which view, as the registry picks them.
     fn route(path: &str, registry: &EditorRegistry, cx: &gpui::App) -> String {
         use crate::extensions::ExtensionHost;
         let path = Path::new(path);
@@ -545,15 +850,7 @@ mod tests {
             .unwrap_or_default()
             .to_ascii_lowercase();
         let head = media_head(&ext);
-        let spec = registry
-            .resolve_claimed(path, Some(&head))
-            .or_else(|| {
-                media_kind(path, &head).map(|kind| EditorSpec {
-                    id: "preview".into(),
-                    kind: EditorKind::Preview(kind),
-                })
-            })
-            .unwrap_or_else(|| registry.resolve(path, Some(&head)));
+        let spec = registry.resolve(path, Some(&head));
         let view = match spec.kind {
             EditorKind::Text(TextKind::Markdown) => {
                 if ExtensionHost::blocks_editor_for(path, cx).is_some() {
@@ -576,7 +873,13 @@ mod tests {
             EditorKind::Install => "install".to_string(),
             EditorKind::Unsupported => "none".to_string(),
         };
-        format!("{} {view}", spec.id)
+        // The media preview was the built-in "preview" before it moved into its extension.
+        let id = if spec.id == "media.viewer" {
+            "preview"
+        } else {
+            spec.id.as_ref()
+        };
+        format!("{id} {view}")
     }
 
     /// For every selector of the four default extensions' fixtures, the editor that opens a

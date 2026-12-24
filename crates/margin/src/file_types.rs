@@ -15,6 +15,7 @@ use std::sync::{Arc, OnceLock};
 use gpui::SharedString;
 use serde::Deserialize;
 
+use crate::editors::{MagicTest, MediaKind};
 use crate::extensions::catalog::CatalogEntry;
 use crate::extensions::manifest::FileEditor;
 
@@ -107,6 +108,55 @@ pub struct RawFileType {
     badge: Option<RawBadge>,
     #[serde(default)]
     category: Option<RawCategory>,
+    #[serde(default)]
+    media: Option<String>,
+    #[serde(default)]
+    magic: Option<Vec<Vec<RawMagicTest>>>,
+    #[serde(default)]
+    no_editor_detail: Option<String>,
+}
+
+/// One test of a `magic` alternative as it is written.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawMagicTest {
+    #[serde(default)]
+    offset: usize,
+    #[serde(default)]
+    hex: Option<String>,
+    #[serde(default)]
+    mask: Option<String>,
+    #[serde(default)]
+    xml_root: Option<String>,
+}
+
+impl RawMagicTest {
+    fn parse(&self) -> Option<MagicTest> {
+        if let Some(root) = self.xml_root.as_deref().filter(|r| !r.is_empty()) {
+            return Some(MagicTest::XmlRoot(root.to_string()));
+        }
+        let bytes = parse_hex(self.hex.as_deref()?)?;
+        let mask = match self.mask.as_deref() {
+            Some(mask) => Some(parse_hex(mask).filter(|m| m.len() == bytes.len())?),
+            None => None,
+        };
+        Some(MagicTest::Bytes {
+            offset: self.offset,
+            bytes,
+            mask,
+        })
+    }
+}
+
+/// `"89504e47"` as bytes. Empty text and an odd number of digits are not hex.
+fn parse_hex(text: &str) -> Option<Vec<u8>> {
+    if text.is_empty() || !text.len().is_multiple_of(2) || !text.is_ascii() {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -148,6 +198,14 @@ pub struct FileTypeDecl {
     pub file_names: Vec<String>,
     pub badge: Option<(String, u32)>,
     pub category: Option<CategoryDecl>,
+    /// What the media preview shows the type as. Without it the type is not shown there.
+    pub media: Option<MediaKind>,
+    /// What the first bytes of a file of the type must look like: a list of alternatives, each a
+    /// list of tests that must all pass. Empty means no check.
+    pub magic: Vec<Vec<MagicTest>>,
+    /// The line the no-editor card shows for the type. When it is set, the card also offers
+    /// "Open with default app".
+    pub no_editor_detail: Option<String>,
 }
 
 impl From<RawFileType> for FileTypeDecl {
@@ -196,11 +254,43 @@ impl From<RawFileType> for FileTypeDecl {
                 in_sentence: c.in_sentence.filter(|s| !s.trim().is_empty()),
             })
         });
+        let mut magic = Vec::new();
+        for alternative in raw.magic.iter().flatten() {
+            let tests: Option<Vec<MagicTest>> = alternative.iter().map(|t| t.parse()).collect();
+            match tests {
+                Some(tests) if !tests.is_empty() => magic.push(tests),
+                _ => log::warn!(
+                    "fileTypes {:?}: a magic alternative is not valid; alternative left out",
+                    raw.selector
+                ),
+            }
+        }
+        let mut media = raw.media.as_deref().and_then(|text| {
+            let kind = MediaKind::parse(text);
+            if kind.is_none() {
+                log::warn!(
+                    "fileTypes {:?}: media {text:?} is not image, video or audio; left out",
+                    raw.selector
+                );
+            }
+            kind
+        });
+        // A rule with no valid alternative would let every file through.
+        if raw.magic.as_ref().is_some_and(|m| !m.is_empty()) && magic.is_empty() {
+            log::warn!(
+                "fileTypes {:?}: no magic alternative is valid; the type is not shown in the preview",
+                raw.selector
+            );
+            media = None;
+        }
         Self {
             extensions,
             file_names,
             badge,
             category,
+            media,
+            magic,
+            no_editor_detail: raw.no_editor_detail.filter(|d| !d.trim().is_empty()),
         }
     }
 }
@@ -218,6 +308,7 @@ fn parse_color(text: &str) -> Option<u32> {
 struct Slot {
     badge: Option<Badge>,
     category: Option<(FileGroup, Option<SharedString>)>,
+    no_editor_detail: Option<SharedString>,
 }
 
 impl Slot {
@@ -227,6 +318,9 @@ impl Slot {
                 letter: letter.clone().into(),
                 color: *color,
             });
+        }
+        if let Some(detail) = &decl.no_editor_detail {
+            self.no_editor_detail = Some(detail.clone().into());
         }
         if let Some(category) = &decl.category {
             self.category = Some((
@@ -376,6 +470,24 @@ impl FileTypes {
         self.slot(path)
             .and_then(|s| s.badge.clone())
             .unwrap_or_else(Badge::neutral)
+    }
+
+    /// The line the no-editor card shows for `path`, when its type declares one. Such a type
+    /// also gets "Open with default app" on the card.
+    pub fn no_editor_detail(&self, path: &Path) -> Option<SharedString> {
+        self.slot(path).and_then(|s| s.no_editor_detail.clone())
+    }
+
+    /// The line of the card for a file the preview could not play: the one the types that
+    /// macOS cannot play declare.
+    pub fn playback_failed_detail(&self) -> Option<SharedString> {
+        let mut details: Vec<&SharedString> = self
+            .by_extension
+            .values()
+            .filter_map(|s| s.no_editor_detail.as_ref())
+            .collect();
+        details.sort();
+        details.first().map(|d| (*d).clone())
     }
 
     /// The start screen chip `path` is under, "Other" when no category claims its type.
