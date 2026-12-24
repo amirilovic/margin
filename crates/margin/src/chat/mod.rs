@@ -547,6 +547,28 @@ impl ChatPanel {
         cx.notify();
     }
 
+    /// The agent's state for `margin list`: `needs_approval`, `connecting`, `running` or `idle`.
+    pub fn agent_state(&self) -> &'static str {
+        let waiting = self.items.iter().any(|item| {
+            matches!(
+                item,
+                ChatItem::Permission {
+                    state: PermissionState::Pending(_),
+                    ..
+                }
+            )
+        });
+        if waiting {
+            "needs_approval"
+        } else if self.connecting {
+            "connecting"
+        } else if self.running {
+            "running"
+        } else {
+            "idle"
+        }
+    }
+
     /// Whether a turn is running, so the window leaves disk changes to the
     /// chat until it ends.
     pub fn is_running(&self) -> bool {

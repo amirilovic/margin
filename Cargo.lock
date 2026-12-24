@@ -1023,6 +1023,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "50066ca966813ca8957ee15361752f19424a8ff620dbe9c8993d9f99d99b04b3"
 dependencies = [
  "clap_builder",
+ "clap_derive",
 ]
 
 [[package]]
@@ -1031,8 +1032,22 @@ version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a0ed97c96ef4efb3cc84e09fa388df4463e7cc3224ec38d7b1d9e45749333590"
 dependencies = [
+ "anstream",
  "anstyle",
  "clap_lex",
+ "strsim",
+]
+
+[[package]]
+name = "clap_derive"
+version = "4.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b4c174f11f949b9ca8c60580925e282b9cbd5454750e506f08648b2038080cd7"
+dependencies = [
+ "heck 0.5.0",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -4548,6 +4563,7 @@ dependencies = [
  "log",
  "margin-agent",
  "margin-blocks",
+ "margin-control",
  "margin-editor-protocol",
  "notify 8.2.2",
  "objc2 0.6.5",
@@ -4612,6 +4628,18 @@ name = "margin-blocks"
 version = "0.1.0"
 dependencies = [
  "unicode-segmentation",
+]
+
+[[package]]
+name = "margin-control"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "libc",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

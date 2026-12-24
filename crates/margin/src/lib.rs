@@ -10,6 +10,7 @@ pub mod banner;
 pub mod capture;
 pub mod chat;
 pub mod component;
+pub mod control;
 pub mod editors;
 pub mod extensions;
 pub mod file_identity;

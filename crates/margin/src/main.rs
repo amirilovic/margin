@@ -87,6 +87,15 @@ fn run_mcp_shim(socket: Option<std::ffi::OsString>) -> std::process::ExitCode {
 }
 
 fn main() -> std::process::ExitCode {
+    // `margin open|list|read|schema ...` is the command line for a running Margin.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|first| margin_control::cli::is_command(&first))
+    {
+        return std::process::ExitCode::from(margin_control::cli::run(
+            std::env::args_os().skip(1).collect(),
+        ));
+    }
     let mut args = std::env::args_os().skip(1);
     if args.next().is_some_and(|a| a == SHIM_ARG) {
         return run_mcp_shim(args.next());
@@ -101,10 +110,15 @@ fn main() -> std::process::ExitCode {
         shell_env::import_login_shell_env();
     }
 
+    // Started by the CLI for a command: no focus, and Margin does not become the front app.
+    let background = std::env::args_os().skip(1).any(|arg| arg == "--background");
     let cwd = std::env::current_dir().unwrap_or_default();
     let paths: Vec<PathBuf> = std::env::args_os()
         .skip(1)
         .filter(|arg| {
+            if arg == "--background" {
+                return false;
+            }
             // Margin takes no options yet; never open one as a new file.
             let is_option = arg.to_string_lossy().starts_with('-');
             if is_option {
@@ -117,11 +131,18 @@ fn main() -> std::process::ExitCode {
     let support_dir = session::support_dir();
 
     // Hand the files to a running Margin when there is one.
-    match ipc::send_to_running(&support_dir, &paths) {
-        Ok(true) => return std::process::ExitCode::SUCCESS,
-        Ok(false) => {}
-        Err(err) => {
-            log::warn!("a running Margin did not answer, starting a new one: {err:#}")
+    if background {
+        // A running Margin stays as it is: sending it nothing must not bring it to the front.
+        if std::os::unix::net::UnixStream::connect(ipc::socket_path(&support_dir)).is_ok() {
+            return std::process::ExitCode::SUCCESS;
+        }
+    } else {
+        match ipc::send_to_running(&support_dir, &paths) {
+            Ok(true) => return std::process::ExitCode::SUCCESS,
+            Ok(false) => {}
+            Err(err) => {
+                log::warn!("a running Margin did not answer, starting a new one: {err:#}")
+            }
         }
     }
 
@@ -129,6 +150,14 @@ fn main() -> std::process::ExitCode {
     if let Err(err) = ipc::listen(&support_dir, open_tx.clone()) {
         log::warn!("single-instance socket is off: {err:#}");
     }
+
+    let mut control_rx = match margin::control::start(&support_dir) {
+        Ok(rx) => Some(rx),
+        Err(err) => {
+            log::warn!("the control socket is off: {err}");
+            None
+        }
+    };
 
     let app = gpui_platform::application().with_assets(margin::assets::Assets);
     let url_tx = open_tx;
@@ -176,10 +205,14 @@ fn main() -> std::process::ExitCode {
             // The tabs sit in the title bar, so AppKit must not move the window when a tab is
             // dragged: Margin moves it from its own empty title bar areas (`window_drag_area`).
             app_owns_titlebar_drag: true,
+            focus: !background,
             ..Default::default()
         };
         let window = cx.open_window(options, move |window, cx| {
             let view = cx.new(|cx| MarginWindow::new(support_dir, paths, open_rx, window, cx));
+            if let Some(requests) = control_rx.take() {
+                view.update(cx, |this, cx| this.attach_control(requests, window, cx));
+            }
             #[cfg(feature = "capture")]
             if let Ok(steps) = std::env::var("MARGIN_CAPTURE") {
                 margin::capture::start(steps, view.downgrade(), window.window_handle(), cx);
@@ -192,7 +225,9 @@ fn main() -> std::process::ExitCode {
             }
         })
         .detach();
-        cx.activate(true);
+        if !background {
+            cx.activate(true);
+        }
     });
     std::process::ExitCode::SUCCESS
 }
