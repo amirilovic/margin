@@ -273,7 +273,7 @@ fn a_file_changed_on_disk_after_the_kill_shows_the_banner_and_keeps_both(cx: &mu
 
 #[gpui::test]
 fn a_file_deleted_after_the_kill_opens_with_the_text_and_save_asks(cx: &mut TestAppContext) {
-    init(cx);
+    init_with_markdown(cx);
     let f = Fixture::new();
     let notes = f.file("notes.md", b"saved\n");
     let shown = type_and_kill(cx, &f, &notes, "mine ");

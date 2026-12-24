@@ -52,7 +52,7 @@ pub fn build(args: &Args, window: &mut Window, cx: &mut App) -> Result<(AnyView,
         .cloned()
         .map(|e| (0, std::sync::Arc::new(e)))
         .collect();
-    let kind = match EditorRegistry::builtin()
+    let kind = match EditorRegistry::empty()
         .with_extensions(&registered)
         .resolve_claimed(&path, Some(&head))
         .map(|spec| spec.kind)

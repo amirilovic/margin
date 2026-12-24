@@ -168,6 +168,8 @@ What each extension takes:
 
 `binary` keeps Band's meaning: the file is binary, not text.
 
+`textStyle` (Margin's addition, optional, `"prose"` or `"code"`, `"code"` when missing) belongs to editors of text formats, which a component or web extension declares with `"text": true`. It says how the core's text editor shows the source of the editor's files: prose in a centred column with soft wrap, or code with line numbers and indent guides. An editor of a component or web extension that has a rendered view (blocks or a page) also gets Show Source in the View menu, which reads "Show <label> Source" with the editor's `label`. `designs/EXTENSIONS.md`, "Text formats", has the rules. An older Margin ignores the field.
+
 `writes` (Margin's addition, optional) lists the selectors of the formats the editor can write. A file of another type it opens is saved as `<name>.<first of these>` next to it, and the tab moves to that file. FigCraft opens `*.jam` and `*.fig` but writes only `*.figcraft`.
 
 `create` (Margin's addition, optional) lists the file types the editor creates. Each one is an entry in the "+" menu after the last tab, which ⌘N also opens:

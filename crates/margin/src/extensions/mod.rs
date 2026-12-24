@@ -387,45 +387,6 @@ impl ExtensionHost {
         cx.try_global::<Self>()?.slots.get(index)?.clone()
     }
 
-    /// The web editor loaded for files like `path`, which shows a rendered page over the text.
-    pub fn web_editor_for(path: &Path, cx: &App) -> Option<Arc<FileEditor>> {
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase)?;
-        let host = cx.try_global::<Self>()?;
-        host.slots
-            .iter()
-            .flatten()
-            .rev()
-            .find(|e| {
-                e.kind == manifest::ExtensionType::Web && e.text && e.extensions.contains(&ext)
-            })
-            .cloned()
-    }
-
-    /// The loaded component editor that parses and edits the blocks of text files like `path`:
-    /// the one whose world is `blocks-editor`.
-    pub fn blocks_editor_for(path: &Path, cx: &App) -> Option<Arc<FileEditor>> {
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase)?;
-        let host = cx.try_global::<Self>()?;
-        host.slots
-            .iter()
-            .flatten()
-            .rev()
-            .find(|e| {
-                e.kind == manifest::ExtensionType::Component
-                    && e.extensions.contains(&ext)
-                    && e.component
-                        .as_ref()
-                        .is_some_and(|c| c.world.starts_with("margin:ext/blocks-editor@"))
-            })
-            .cloned()
-    }
-
     /// The loaded component editor that lays out the controls of the media preview: the one
     /// whose world is `media-view`.
     pub fn media_editor(cx: &App) -> Option<Arc<FileEditor>> {

@@ -20,7 +20,7 @@ use super::{
     SettingsDialog, SettingsDialogEvent, dropdown_button, error_box, hint, primary_button,
     secondary_button,
 };
-use crate::editors::{EditorKind, EditorRegistry, TextKind};
+use crate::editors::{EditorKind, EditorRegistry};
 use crate::extensions::catalog::human_size;
 use crate::extensions::{ExtensionHost, InstallStatus};
 use crate::icons;
@@ -223,10 +223,10 @@ fn core_editors() -> Vec<(&'static str, &'static str, Vec<String>)> {
 }
 
 /// The file types more than one editor opens, with the editors that can and the one that does
-/// now. Built-in editors, the media preview and loaded extension editors count.
+/// now. Every loaded extension editor counts, and the core's plain text.
 pub fn opens_with_rows(cx: &App) -> Vec<OpensWithRow> {
     let host_editors = ExtensionHost::editors(cx);
-    let registry = EditorRegistry::builtin().with_extensions(&host_editors);
+    let registry = EditorRegistry::empty().with_extensions(&host_editors);
     let names: BTreeMap<String, String> = ExtensionHost::installed(cx)
         .into_iter()
         .map(|i| (i.id, i.name))
@@ -252,29 +252,17 @@ pub fn opens_with_rows(cx: &App) -> Vec<OpensWithRow> {
         }
     };
     for (id, exts, kind) in registry.claims() {
-        let label = match kind {
-            EditorKind::Text(TextKind::Markdown) => "Markdown".to_string(),
-            EditorKind::Text(TextKind::Html) => "HTML".to_string(),
-            EditorKind::Text(_) => "Code".to_string(),
-            EditorKind::Extension(index) => match ExtensionHost::editor(index, cx) {
-                Some(editor) => names
-                    .get(&editor.extension)
-                    .cloned()
-                    .unwrap_or_else(|| editor.label.clone()),
-                None => continue,
-            },
-            // The media preview is an extension editor like the others, with its manifest's name.
-            EditorKind::Preview(_) => {
-                match host_editors.iter().find(|(_, e)| e.id == id.as_ref()) {
-                    Some((_, editor)) => names
-                        .get(&editor.extension)
-                        .cloned()
-                        .unwrap_or_else(|| editor.label.clone()),
-                    None => continue,
-                }
-            }
-            _ => continue,
+        // Every editor is an extension's, so its row says the extension's name.
+        if matches!(kind, EditorKind::Install | EditorKind::Unsupported) {
+            continue;
+        }
+        let Some((_, editor)) = host_editors.iter().find(|(_, e)| e.id == id.as_ref()) else {
+            continue;
         };
+        let label = names
+            .get(&editor.extension)
+            .cloned()
+            .unwrap_or_else(|| editor.label.clone());
         for ext in exts {
             add(&ext, &id, label.clone());
         }
