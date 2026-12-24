@@ -19,6 +19,8 @@ The messages are the Rust types in `crates/margin-editor-protocol/src/protocol.r
 - New: `present { doc, on }`, presentation mode, for a slide show or a prototype. The editor sends `present { on: true }` when it starts one and `present { on: false }` when it ends. Margin puts the window into macOS full screen (unless it already is) and shows only that document's surface, filling the display: no tabs, title bar or chat. Input goes to the editor as usual, and the surface is resized to the display at its full backing scale. When the editor leaves, Margin restores the window as it was. Margin also leaves on its own, on a second Esc within 600 ms or when the window leaves full screen (the green button, Ctrl+Cmd+F), and then sends the editor `present { on: false }`. An egui editor gets this from `margin-editor`: `ViewportCommand::Fullscreen(true)` and `(false)` become `present`, and Margin's own exit calls `Editor::present_ended`.
 - `cursor` has the shape `hidden`: Margin hides the pointer until the mouse moves (a slide show hides it while the pointer is still).
 
+- New: `export { doc, id, format }` and `exported { doc, id, error?, warnings, scriptHashes }` with the bytes (capability `export`, see section 8). `crates/margin/src/export` is the core service, `margin-editor` has `Editor::export` and `script_hash`, and `crates/margin-test-editor` is a test extension that proves them. Only the surface type produces exports so far.
+
 Margin's development extensions folder is `MARGIN_EXTENSIONS_DIR`. Each folder in it with a `margin-extension.json` is an extension. Installed extensions come from the catalog (see "Catalog"); an extension in the development folder wins over an installed one with the same id.
 
 Margin hosts each file-type editor as a native child process. The protocol is Band's editor protocol (extension API 1, `band-extensions/crates/band-editor`) with Margin's additions. An editor built for Band keeps its `Editor` trait implementation and its MCP server. What changes is the transport, plus a few messages for drawing, input, history and highlighting.
@@ -142,6 +144,38 @@ What each extension takes:
 | GridCraft | Insert › Picture | None |
 | DeckCraft | Insert › Pictures, audio and video. Open and theme picks stay refused | None |
 
+### 8. Exports (capability `export`)
+
+An editor can turn its document into other formats: a PDF of a deck, a PNG of a board, a web page of a sheet. The manifest lists the formats, the editor makes the bytes, and Margin writes the file. Margin has one export service (`crates/margin/src/export`), so the File menu, the chat tools and the `margin export` command all go through the same code.
+
+| Direction | Message | Meaning |
+|---|---|---|
+| host → editor | `export { doc, id, format }` | Export the document to the manifest format `format` (an `id` from `exports`). The bytes of the format are not in the request |
+| editor → host | `exported { doc, id, error?, warnings, scriptHashes }` | The answer to `export` `id`. The exported bytes follow (`bytesLen`). With `error`, nothing follows. `warnings` and `scriptHashes` may be left out when empty |
+
+Rules:
+- Margin sends `export` only to an editor that declared `export` in `hello`, and only for a format id its manifest lists. Without the capability the export fails and no message is sent.
+- The editor exports the document as it is in memory, unsaved changes included, and changes nothing: not its dirty flag, not its undo stack, and it sends no `save`. The file on disk stays as it is.
+- `exported` may come after later messages. Margin matches it by `id`, as it matches `encoded`, so an editor can export on a worker thread.
+- `warnings` are short sentences for the person, one for each thing that could not be exported faithfully ("The font Söhne is missing, so Helvetica was used."). Margin shows them unchanged.
+- `scriptHashes` are Content-Security-Policy hashes (`sha256-<base64>`, from the text between the `<script>` tags) of the export's own inline scripts. Only an HTML export that needs a viewer script gives any.
+- Margin writes the bytes to a temporary file in the target's folder and then renames it, so a failure leaves no partial file and an existing target keeps its bytes. The target is never the document's own file.
+- The HTML rule. For a format whose `mediaType` is `text/html`, the bytes must be UTF-8. Margin inserts `<meta http-equiv="Content-Security-Policy" ...>` right after the `<head>` start tag, or right after the doctype when no `<head>` tag comes before other content. It sets `default-src 'none'`, allows `data:` images, media and fonts and inline styles, and allows scripts only by the hashes in `scriptHashes` (`'none'` without any). A browser that opens the file fetches nothing, runs no script from the document's content (inline handlers included) and runs only the editor's viewer scripts. Links still open when clicked. The editor writes no policy of its own.
+- An editor that is still working when the timeout passes (300 seconds, or the caller's) is not waited for. The export fails with `timeout`.
+
+The core's error kinds are `not_supported` (no such format, or the editor declares none), `file_exists`, `bad_path` (the target is the document's own file, or its folder does not exist), `export_failed` (the editor answered an error), `timeout` and `not_running`.
+
+A manifest entry (see "Manifest" for the field):
+
+```json
+"exports": [
+  { "id": "pdf", "label": "PDF", "extension": "pdf", "mediaType": "application/pdf" },
+  { "id": "page", "label": "Web page", "extension": "html", "mediaType": "text/html" }
+]
+```
+
+`margin-editor` does this for an egui editor. `Editor::export(&mut self, format)` returns `Exported { bytes, warnings, script_hashes }` or an error string, and the default returns an error. `export_job` takes a snapshot and returns a job that runs on a worker thread, as `encode_job` does. The library declares `export` in `hello`. `script_hash(script)` computes the hash of an inline script.
+
 ## Manifest
 
 `margin-extension.json` has the same fields as Band's `band-extension.json`, plus the executables:
@@ -169,6 +203,8 @@ What each extension takes:
 `binary` keeps Band's meaning: the file is binary, not text.
 
 `textStyle` (Margin's addition, optional, `"prose"` or `"code"`, `"code"` when missing) belongs to editors of text formats, which a component or web extension declares with `"text": true`. It says how the core's text editor shows the source of the editor's files: prose in a centred column with soft wrap, or code with line numbers and indent guides. An editor of a component or web extension that has a rendered view (blocks or a page) also gets Show Source in the View menu, which reads "Show <label> Source" with the editor's `label`. `designs/EXTENSIONS.md`, "Text formats", has the rules. An older Margin ignores the field.
+
+A `contributes.languages` entry may list `aliases`, other names a fenced code block can use for the language, such as `["shell", "console"]` for `bash`. Aliases are lowercase. A fence's name matches a language id first, then an alias, then a file extension of the language. An older Margin ignores the field.
 
 `writes` (Margin's addition, optional) lists the selectors of the formats the editor can write. A file of another type it opens is saved as `<name>.<first of these>` next to it, and the tab moves to that file. FigCraft opens `*.jam` and `*.fig` but writes only `*.figcraft`.
 

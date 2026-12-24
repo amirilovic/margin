@@ -74,6 +74,7 @@ Every extension has `margin-extension.json` at the root of its folder. Two field
 - `component` (component type) names the WebAssembly module and the interface world it implements, extra modules the core loads on demand (`modules`, each with its own world), and the memory it asks for. The core clamps `memoryMb` to its maximum (512). A component extension that only contributes languages, such as Code, has no `component` block. Deadlines are the core's and not the extension's to set.
 - `web` (web type) names the entry page, for example `{ "entry": "index.html" }`.
 - `permissions` lists capabilities beyond the type's defaults (see each type). Margin shows them on the extension's row before install.
+- `contributes.fileEditors[].exports` lists the formats an editor can export its document to. Every extension type may declare it, but only surface extensions produce exports so far. Each entry is `{ "id", "label", "extension", "mediaType" }`. `id` is lowercase letters, digits and `-`, unique in the editor, and it is what the protocol, the chat tool and `margin export --format` use. `label` is what the File menu and listings show, `extension` is the file extension without the dot and `mediaType` is required. An entry with a missing or bad field, or a duplicate id, is skipped with a warning and the others load. The protocol is in `PROTOCOL.md`, section 8. A component or web editor that lists `exports` loads with the warning "exports need a surface extension for now" and the field is ignored. The first component or web extension that exports adds its carrier behind the same export service, without changing the menu, the tool or the command.
 - `contributes.languages` declares a language contribution (see "Language contributions").
 - `contributes.fileTypes` says how the core labels a file type (see "File types").
 - `contributes.keybindings` binds keys to action ids inside the extension's own key context (see "Focus and shortcuts" under each type).
@@ -175,6 +176,7 @@ A grammar is something any extension can ship, so the HTML extension carries its
     "id": "rust",
     "label": "Rust",
     "selector": ["*.rs"],
+    "aliases": ["rs"],
     "grammar": "grammars/rust.wasm",
     "highlights": "queries/rust/highlights.scm",
     "injections": "queries/rust/injections.scm",
@@ -184,6 +186,7 @@ A grammar is something any extension can ship, so the HTML extension carries its
 }
 ```
 
+- `aliases` lists other names a fenced code block may use for the language, such as `shell` and `console` for `bash`. The blocks view looks a fence's name up by language id, then by alias, then by the language's file extensions (`rs`, `sh`, `jsx`), in any case, across the loaded extensions. A name no language answers to is shown as plain code. The core holds no list of fence names.
 - `injects` lists the ids of languages this one may contain, such as `css` in HTML. The ids resolve in the core's registry across extensions, so an injection works whichever extension ships the grammar. A language with no `grammar` is one the core's highlighter has built in (JSON), and the entry only says which files it covers.
 - `grammar` is a tree-sitter grammar compiled to WebAssembly. The core loads it through tree-sitter's own wasmtime store and registers it with gpui-component's highlighter by a parser factory (`LanguageRegistry::register_parser_factory`), a public API that needs no change to gpui-component. The spike proved this for Rust (see "Measurements").
 - A language contribution is data, not code the extension runs per keystroke. Highlighting stays in the core's text editing component, so the core can draw a keystroke at once and the highlight follows.
@@ -202,7 +205,7 @@ The moves need these in the core. Each is general, with no format named in it.
 | Capability | Why | Moves |
 |---|---|---|
 | A component runtime: wasmtime, one store per tab, a deadline per call, memory limits | Runs guests | Code, Markdown, media |
-| The block view as a core element over a document's blocks (today's `MarkdownView`, renamed in the interface to "blocks view") | Draws block documents and edits them in place | Markdown |
+| The block view as a core element over a document's blocks (today's `BlocksView`, renamed in the interface to "blocks view") | Draws block documents and edits them in place | Markdown |
 | Decorations on the text editing component (`TextDecorationCollection`, line decorations, spacers), already present in gpui-component | Draws spans from an extension | Code |
 | Language contributions loaded from `.wasm` | Highlighting for any language | Code, HTML |
 | An input transform, a call that turns an action (Enter, Backspace, a typed sign, paste) and the selection into a list of changes | Behaviours specific to a format | Markdown |
@@ -210,7 +213,7 @@ The moves need these in the core. Each is general, with no format named in it.
 | A figure element that draws SVG and offers pan and zoom | Mermaid | Markdown |
 | The media elements with commands and throttled state (see "Core media elements") | Controls in an extension | Media |
 | A web type host: custom URL scheme, sandboxed frame, frame checked bridge | Web extensions | HTML |
-| A set of core pub items that the media and block elements already have, exposed through the lib crate | The spike used them: `MediaPreview::render_stage`, `toggle_mute`, `is_muted`, `Doc::apply_splice`, `Block::shift`, `MarkdownView::set_parser` | Media, Markdown |
+| A set of core pub items that the media and block elements already have, exposed through the lib crate | The spike used them: `MediaPreview::render_stage`, `toggle_mute`, `is_muted`, `Doc::apply_splice`, `Block::shift`, `BlocksView::set_parser` | Media, Markdown |
 
 ## Component type
 
@@ -565,7 +568,7 @@ A test that waits for every diagram task, such as `s4_first_open` on this file, 
 
 ### What the core does and what the guest does
 
-The core's `MarkdownView` keeps drawing blocks and editing fields in place. The guest takes over what is Markdown: the parse of a change into blocks, and the rendering of Mermaid. The verdict from the spike is that the component type is fast enough for Markdown, and that it fits the parse and diagram parts well. It does not yet cover the interactive features, which need an `input` call and popover and panel descriptions. The spike did not build them. Nothing here needs a private shortcut. Each gap becomes a general capability in the list under "General capabilities the moves add".
+The core's `BlocksView` keeps drawing blocks and editing fields in place. The guest takes over what is Markdown: the parse of a change into blocks, and the rendering of Mermaid. The verdict from the spike is that the component type is fast enough for Markdown, and that it fits the parse and diagram parts well. It does not yet cover the interactive features, which need an `input` call and popover and panel descriptions. The spike did not build them. Nothing here needs a private shortcut. Each gap becomes a general capability in the list under "General capabilities the moves add".
 
 | Feature today | Interface pieces it uses | Status |
 |---|---|---|
@@ -604,6 +607,7 @@ When a splice does not fit the core's blocks (its first block is past the end), 
 - A pasted image is written by the core next to the document as `image-<id>.<ext>`, and the guest gets the relative path to link.
 - The table bars and the row and column shortcuts are the core's controls. Each sends a `table` action that the guest turns into one text change, so each is one undo step.
 - The diagram dialog stays in the core. It draws from the same `figure` module as the block does.
+- A fenced block draws as a figure when its language is the name of one of the extension's `component.modules` of the `margin:ext/figure` world (`mermaid` in this manifest), in any case. A fence naming a module the extension does not have shows as code. The core holds no module name.
 
 ### Mermaid
 

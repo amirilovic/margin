@@ -33,7 +33,7 @@ Build the guests with `guests/build.sh` (needs `rustup target add wasm32-wasip2`
 - Frame CPU: render start to paint end of a frame.
 - Scroll: 300 scroll events, frame CPU and the interval between frames.
 - Inputs: `large.md` (1.0 MB, Markdown with tables, code, lists and Mermaid fences), `large.rs` (444 KB, 20,018 lines of Rust), an 8,000 line Rust file (under the highlighter's 256 KB synchronous limit), a 1.17 GB H.264 video of 300 s at 1080p, a 4000 by 3000 PNG.
-- Native means the path the core has today (`TextEditor`, `MarkdownView` parsing in the core). Wasm means the same view with the guest answering. `--builtin` is the media element driven by its own controls.
+- Native means the path the core has today (`TextEditor`, `BlocksView` parsing in the core). Wasm means the same view with the guest answering. `--builtin` is the media element driven by its own controls.
 
 ## A2 results
 

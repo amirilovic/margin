@@ -1,0 +1,62 @@
+//! The producer of a surface extension's tab: asks the editor process over the control channel.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use super::{ErrorKind, ExportError, Producer};
+use crate::extensions::agent::DocLink;
+use crate::extensions::manifest::ExportFormat;
+use crate::extensions::process::{ExportError as ProcessError, Produced};
+
+/// A tab whose editor is a surface extension.
+pub struct SurfaceProducer {
+    formats: Vec<ExportFormat>,
+    link: DocLink,
+    document: Option<PathBuf>,
+}
+
+impl SurfaceProducer {
+    /// `formats` are the manifest's, `link` follows the tab's running editor and `document` is
+    /// the tab's file.
+    pub fn new(formats: Vec<ExportFormat>, link: DocLink, document: Option<PathBuf>) -> Self {
+        Self {
+            formats,
+            link,
+            document,
+        }
+    }
+}
+
+impl Producer for SurfaceProducer {
+    fn formats(&self) -> Vec<ExportFormat> {
+        self.formats.clone()
+    }
+
+    fn document_path(&self) -> Option<PathBuf> {
+        self.document.clone()
+    }
+
+    fn produce(&self, format: &ExportFormat, timeout: Duration) -> Result<Produced, ExportError> {
+        let not_running = || {
+            ExportError::new(
+                ErrorKind::NotRunning,
+                "the editor is not running; restart it from the tab",
+            )
+        };
+        let (process, doc) = self.link.get().ok_or_else(not_running)?;
+        process
+            .export(&doc, &format.id, timeout)
+            .map_err(|error| match error {
+                ProcessError::NotDeclared => ExportError::new(
+                    ErrorKind::NotSupported,
+                    "the editor did not declare the export capability",
+                ),
+                ProcessError::NotRunning => not_running(),
+                ProcessError::Timeout => ExportError::new(
+                    ErrorKind::Timeout,
+                    format!("the editor did not finish exporting within {timeout:?}"),
+                ),
+                ProcessError::Failed(message) => ExportError::new(ErrorKind::ExportFailed, message),
+            })
+    }
+}

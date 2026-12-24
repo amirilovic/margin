@@ -24,6 +24,10 @@ pub const CAP_FILES: &str = "files";
 /// (`filesHovered` and `filesDropped` input). Without it Margin opens dropped files as tabs.
 pub const CAP_FILES_DROP: &str = "files.drop";
 
+/// The capability an editor declares in `hello` to export its document to the formats its
+/// manifest lists (`export`, answered by `exported`).
+pub const CAP_EXPORT: &str = "export";
+
 /// A view size in points plus the backing scale.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct View {
@@ -223,6 +227,14 @@ pub enum HostMessage {
         doc: String,
         id: u64,
     },
+    /// Export the document as it is in memory, unsaved changes included, to the manifest's
+    /// format `format`, and send it in `exported`. Changes nothing in the editor. Sent only to
+    /// an editor that declared `export`.
+    Export {
+        doc: String,
+        id: u64,
+        format: String,
+    },
     /// One MCP JSON-RPC message, passed through unchanged.
     Mcp {
         doc: String,
@@ -313,6 +325,20 @@ pub enum EditorMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// The answer to `export`: the exported bytes follow, or `error` says why there are none.
+    /// `warnings` are short sentences for the person, one per thing that could not be exported
+    /// faithfully. `scriptHashes` are CSP hashes (`sha256-<base64>`) of the export's own inline
+    /// scripts, for an HTML export whose viewer must run.
+    Exported {
+        doc: String,
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        warnings: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        script_hashes: Vec<String>,
+    },
     /// The selection after it stayed the same for 250 ms, or `None` when nothing is selected.
     Selection {
         doc: String,
@@ -358,6 +384,7 @@ impl HostMessage {
             | Self::SaveFailed { doc, .. }
             | Self::Reload { doc }
             | Self::Encode { doc, .. }
+            | Self::Export { doc, .. }
             | Self::Mcp { doc, .. }
             | Self::Close { doc }
             | Self::Present { doc, .. }
@@ -379,6 +406,7 @@ impl EditorMessage {
             | Self::Dirty { doc, .. }
             | Self::Save { doc, .. }
             | Self::Encoded { doc, .. }
+            | Self::Exported { doc, .. }
             | Self::Selection { doc, .. }
             | Self::Mcp { doc, .. }
             | Self::FilesPick { doc, .. }
@@ -647,6 +675,56 @@ mod tests {
             }
         );
         assert_eq!(save.doc(), Some("d1"));
+        Ok(())
+    }
+
+    #[test]
+    fn export_and_its_answer_round_trip() -> anyhow::Result<()> {
+        let request = HostMessage::Export {
+            doc: "d1".into(),
+            id: 7,
+            format: "page".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&request)?,
+            serde_json::json!({"type":"export","doc":"d1","id":7,"format":"page"})
+        );
+        assert_eq!(
+            serde_json::from_value::<HostMessage>(serde_json::to_value(&request)?)?,
+            request
+        );
+        assert_eq!(request.doc(), Some("d1"));
+        let answer = EditorMessage::Exported {
+            doc: "d1".into(),
+            id: 7,
+            error: None,
+            warnings: vec!["The font Söhne is missing.".into()],
+            script_hashes: vec!["sha256-abc=".into()],
+        };
+        assert_eq!(
+            serde_json::to_value(&answer)?,
+            serde_json::json!({"type":"exported","doc":"d1","id":7,
+                "warnings":["The font Söhne is missing."],"scriptHashes":["sha256-abc="]})
+        );
+        assert_eq!(
+            serde_json::from_value::<EditorMessage>(serde_json::to_value(&answer)?)?,
+            answer
+        );
+        // Both lists may be left out, and a `bytesLen` the transport added is ignored.
+        let bare: EditorMessage = serde_json::from_str(
+            r#"{"type":"exported","doc":"d1","id":8,"error":"no","bytesLen":0}"#,
+        )?;
+        assert_eq!(
+            bare,
+            EditorMessage::Exported {
+                doc: "d1".into(),
+                id: 8,
+                error: Some("no".into()),
+                warnings: Vec::new(),
+                script_hashes: Vec::new(),
+            }
+        );
+        assert_eq!(bare.doc(), Some("d1"));
         Ok(())
     }
 

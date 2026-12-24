@@ -81,7 +81,7 @@ fn active_name(view: &Entity<MarginWindow>, cx: &mut VisualTestContext) -> Optio
 
 #[gpui::test]
 fn open_adds_a_tab_behind_the_one_in_front(cx: &mut TestAppContext) {
-    init_with_markdown(cx);
+    init_with_text_editors(cx);
     let f = Fixture::new();
     let a = f.file("a.md", b"alpha\n");
     let b = f.file("b.md", b"beta\n");
@@ -177,7 +177,7 @@ fn open_reports_a_missing_file_without_a_prompt_or_tab(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn list_shows_every_tab_with_exactly_one_active(cx: &mut TestAppContext) {
-    init_with_markdown(cx);
+    init_with_text_editors(cx);
     let f = Fixture::new();
     let a = f.file("a.md", b"alpha\n");
     let b = f.file("b.md", b"beta\n");

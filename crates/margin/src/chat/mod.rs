@@ -37,7 +37,9 @@ use margin_agent::chat_store::{
     attachments_dir,
 };
 use margin_agent::client::SteerOutcome;
-use margin_agent::events::{ModelSelector, PlanItem, SessionEvent, ToolStatus};
+use margin_agent::events::{
+    AgentCommand, ModelSelector, PlanItem, SessionEvent, ToolStatus, command_in,
+};
 use margin_agent::file_chat::{Canceller, Steerer};
 use margin_agent::history::{EntryKind, History, HistoryEntry};
 use margin_agent::policy::{Decision, canonical};
@@ -244,6 +246,9 @@ pub struct ChatPanel {
     /// Registry id of the agent this chat uses.
     agent: Option<String>,
     models: Option<ModelSelector>,
+    /// The commands and skills the current agent reported. `None` until it reports any, and
+    /// again after the chat switches agent.
+    agent_commands: Option<Vec<AgentCommand>>,
     /// A model picked while the agent may still report the old one. It wins over a `Models`
     /// update until one carries it, so a reply in flight cannot put the old model back.
     picked_model: Option<String>,
@@ -370,7 +375,7 @@ impl ChatPanel {
                 subscriptions.push(cx.observe(&state, |this: &mut Self, _, cx| {
                     this.refresh_selection(cx);
                 }));
-                // The element selected in a rendered HTML page, and Rendered or Source mode.
+                // The element selected in a rendered page, and Rendered or Source mode.
                 subscriptions.push(cx.observe(editor, |this: &mut Self, _, cx| {
                     this.refresh_selection(cx);
                 }));
@@ -398,6 +403,7 @@ impl ChatPanel {
             items: Vec::new(),
             agent: None,
             models: None,
+            agent_commands: None,
             picked_model: None,
             composer_width: Default::default(),
             running: false,
@@ -501,6 +507,7 @@ impl ChatPanel {
             }
             None => {
                 self.models = None;
+                self.agent_commands = None;
                 cx.notify();
             }
         }
@@ -526,6 +533,7 @@ impl ChatPanel {
         self.redo_turn = None;
         self.pending_turn_op = None;
         self.models = AgentHub::global(cx).and_then(|h| h.models_for(agent).cloned());
+        self.agent_commands = None;
         self.picked_model = None;
         if let Some(model) = saved_model.or(fallback_model) {
             if let Some(commands) = &self.commands {
@@ -602,6 +610,19 @@ impl ChatPanel {
 
     pub fn models(&self) -> Option<&ModelSelector> {
         self.models.as_ref()
+    }
+
+    /// The commands and skills the current agent reported. `None` means it has not reported any
+    /// yet, `Some(&[])` that it has none.
+    pub fn commands(&self) -> Option<&[AgentCommand]> {
+        self.agent_commands.as_deref()
+    }
+
+    /// Whether `text` runs one of the current agent's commands.
+    fn is_command(&self, text: &str) -> bool {
+        self.agent_commands
+            .as_deref()
+            .is_some_and(|commands| command_in(text, commands).is_some())
     }
 
     pub fn history_open(&self) -> bool {
@@ -840,7 +861,7 @@ impl ChatPanel {
             BufferOp::RenderPage(reply) => {
                 let snapshot = editor
                     .read(cx)
-                    .html()
+                    .page()
                     .cloned()
                     .and_then(|html| html.update(cx, |html, cx| html.snapshot(cx)));
                 match snapshot {
@@ -1128,6 +1149,7 @@ impl ChatPanel {
                 Some(ChatItem::Plan { entries: last }) => *last = entries,
                 _ => self.items.push(ChatItem::Plan { entries }),
             },
+            SessionEvent::Commands { commands } => self.agent_commands = Some(commands),
             SessionEvent::Models { models } => {
                 if let Some(agent) = self.agent.clone() {
                     self.set_models(&agent, models, cx);
@@ -1628,6 +1650,15 @@ impl ChatPanel {
             Some(quote) => Some(PromptContext::with_quote(context, &quote)),
             None => context,
         };
+        // A command goes out as the one text block `/name args`: the agent runs it as a command
+        // only then. The selection, quote and attachments stay in the composer for the next
+        // message.
+        let is_command = self.is_command(&text);
+        let (context, attachments) = if is_command {
+            (None, Vec::new())
+        } else {
+            (context, self.attachments.clone())
+        };
         self.next_message_id += 1;
         let message = QueuedMessage {
             id: self.next_message_id,
@@ -1637,14 +1668,16 @@ impl ChatPanel {
                 .map(|c| c.label.clone())
                 .filter(|l| !l.is_empty()),
             context,
-            attachments: self.attachments.clone(),
+            attachments,
         };
         if self.send_message(message, cx).is_none() {
             // The composer keeps the message.
             return;
         }
-        self.attachments.clear();
-        self.quote = None;
+        if !is_command {
+            self.attachments.clear();
+            self.quote = None;
+        }
         self.composer
             .update(cx, |composer, cx| composer.clean(window, cx));
         cx.notify();
@@ -1728,6 +1761,10 @@ impl ChatPanel {
         let Some(message) = self.queue.front().cloned() else {
             return;
         };
+        // A command runs only as a prompt of its own, so it waits for the turn to end.
+        if self.is_command(&message.text) {
+            return;
+        }
         let Some(hub) = AgentHub::global(cx) else {
             return;
         };
@@ -2172,7 +2209,7 @@ impl Drop for ChatPanel {
     }
 }
 
-/// What the agent gets for an element selected in a rendered HTML page: its selector, and its
+/// What the agent gets for an element selected in a rendered page: its selector, and its
 /// source lines when the source has it (an element a script made has none).
 fn element_context(
     file_name: &str,

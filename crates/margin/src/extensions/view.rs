@@ -664,7 +664,8 @@ impl ExtensionView {
             // Routed to the agent core by the process, or not about a document.
             EditorMessage::Hello { .. }
             | EditorMessage::Mcp { .. }
-            | EditorMessage::Encoded { .. } => {}
+            | EditorMessage::Encoded { .. }
+            | EditorMessage::Exported { .. } => {}
         }
     }
 

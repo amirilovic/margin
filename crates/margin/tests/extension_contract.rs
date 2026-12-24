@@ -525,7 +525,7 @@ mod markdown {
     use gpui::{Context, IntoElement, Render, VisualTestContext, Window, div};
     use gpui::{ParentElement as _, Styled as _};
     use gpui_component::input::{self, EditorState};
-    use margin::editors::markdown::{BlocksEnv, MarkdownView, doc::Kind};
+    use margin::editors::blocks::{BlocksEnv, BlocksView, doc::Kind};
 
     /// How long a test waits for the guest or a diagram. Long, because a slow CI machine
     /// runs many tests at once. The modules are compiled before the first test starts.
@@ -539,7 +539,7 @@ mod markdown {
     /// holds them, so undo reaches the editor's history.
     struct Host {
         state: gpui::Entity<EditorState>,
-        md: Option<gpui::Entity<MarkdownView>>,
+        md: Option<gpui::Entity<BlocksView>>,
     }
 
     impl Render for Host {
@@ -584,17 +584,16 @@ mod markdown {
         });
         // One renderer for the whole run: compiling the 22 MB module takes a while in a debug
         // build, and each test would do it again.
-        static FIGURE: std::sync::OnceLock<
-            Option<std::sync::Arc<margin::component::figure::Figure>>,
-        > = std::sync::OnceLock::new();
-        env.figure = FIGURE.get_or_init(|| env.figure.clone()).clone();
+        type Figures = Vec<(String, std::sync::Arc<margin::component::figure::Figure>)>;
+        static FIGURES: std::sync::OnceLock<Figures> = std::sync::OnceLock::new();
+        env.figures = FIGURES.get_or_init(|| env.figures.clone()).clone();
         env
     }
 
     fn open<'a>(
         text: &str,
         cx: &'a mut TestAppContext,
-    ) -> (gpui::Entity<MarkdownView>, &'a mut VisualTestContext) {
+    ) -> (gpui::Entity<BlocksView>, &'a mut VisualTestContext) {
         let (_, md, cx) = open_host(text, cx);
         (md, cx)
     }
@@ -604,7 +603,7 @@ mod markdown {
         cx: &'a mut TestAppContext,
     ) -> (
         gpui::Entity<Host>,
-        gpui::Entity<MarkdownView>,
+        gpui::Entity<BlocksView>,
         &'a mut VisualTestContext,
     ) {
         // The worker is a thread, so the test waits on it in real time.
@@ -612,13 +611,13 @@ mod markdown {
         cx.update(|cx| {
             gpui_component::init(cx);
             theme::apply(theme::Appearance::Light, cx);
-            margin::editors::markdown::bind_keys(cx);
+            margin::editors::blocks::bind_keys(cx);
         });
         let (text, env) = (text.to_string(), env());
         let (host, cx) = cx.add_window_view(move |window, cx| {
             let state = cx.new(|cx| EditorState::new(window, cx).default_value(text));
             let md = cx.new(|cx| {
-                let mut md = MarkdownView::new(state.clone(), None, window, cx);
+                let mut md = BlocksView::new(state.clone(), None, window, cx);
                 md.set_guest(env, window, cx);
                 md
             });
@@ -633,7 +632,7 @@ mod markdown {
     }
 
     /// Waits for the guest to read the text and answer every change.
-    fn settle(md: &gpui::Entity<MarkdownView>, cx: &mut VisualTestContext) {
+    fn settle(md: &gpui::Entity<BlocksView>, cx: &mut VisualTestContext) {
         let start = Instant::now();
         while start.elapsed() < LIMIT {
             cx.run_until_parked();
@@ -648,11 +647,11 @@ mod markdown {
         panic!("the Markdown guest did not answer");
     }
 
-    fn source(md: &gpui::Entity<MarkdownView>, cx: &mut VisualTestContext) -> String {
+    fn source(md: &gpui::Entity<BlocksView>, cx: &mut VisualTestContext) -> String {
         md.read_with(cx, |md, _| md.doc().src.clone())
     }
 
-    fn state_text(md: &gpui::Entity<MarkdownView>, cx: &mut VisualTestContext) -> String {
+    fn state_text(md: &gpui::Entity<BlocksView>, cx: &mut VisualTestContext) -> String {
         let text = source(md, cx);
         md.read_with(cx, |md, cx| {
             assert_eq!(md.editor_text(cx), text, "the view and the editor differ");
@@ -662,7 +661,7 @@ mod markdown {
 
     /// Types one character at a time and waits for the guest after each, as a person types:
     /// keys come tens of milliseconds apart and the guest answers in a few.
-    fn type_text(md: &gpui::Entity<MarkdownView>, text: &str, cx: &mut VisualTestContext) {
+    fn type_text(md: &gpui::Entity<BlocksView>, text: &str, cx: &mut VisualTestContext) {
         for ch in text.chars() {
             md.update_in(cx, |md, window, cx| {
                 md.type_for_capture(&ch.to_string(), window, cx)
@@ -671,11 +670,11 @@ mod markdown {
         }
     }
 
-    fn select(md: &gpui::Entity<MarkdownView>, at: usize, cx: &mut VisualTestContext) {
+    fn select(md: &gpui::Entity<BlocksView>, at: usize, cx: &mut VisualTestContext) {
         md.update_in(cx, |md, window, cx| md.select_source(at, at, window, cx));
     }
 
-    fn undo(md: &gpui::Entity<MarkdownView>, cx: &mut VisualTestContext) {
+    fn undo(md: &gpui::Entity<BlocksView>, cx: &mut VisualTestContext) {
         dispatch(input::Undo, cx);
         settle(md, cx);
     }
@@ -685,12 +684,12 @@ mod markdown {
         cx.run_until_parked();
     }
 
-    fn keys(md: &gpui::Entity<MarkdownView>, keys: &str, cx: &mut VisualTestContext) {
+    fn keys(md: &gpui::Entity<BlocksView>, keys: &str, cx: &mut VisualTestContext) {
         cx.simulate_keystrokes(keys);
         settle(md, cx);
     }
 
-    fn kinds(md: &gpui::Entity<MarkdownView>, cx: &mut VisualTestContext) -> Vec<Kind> {
+    fn kinds(md: &gpui::Entity<BlocksView>, cx: &mut VisualTestContext) -> Vec<Kind> {
         md.read_with(cx, |md, _| {
             md.doc().blocks.iter().map(|b| b.kind.clone()).collect()
         })
@@ -792,7 +791,7 @@ mod markdown {
 
     const SRC: &str = "Intro\n\n| a | b |\n|---|---|\n| 1 | 2 |\n";
 
-    fn table_ix(md: &gpui::Entity<MarkdownView>, cx: &mut VisualTestContext) -> usize {
+    fn table_ix(md: &gpui::Entity<BlocksView>, cx: &mut VisualTestContext) -> usize {
         md.read_with(cx, |md, _| {
             md.doc()
                 .blocks
@@ -802,7 +801,7 @@ mod markdown {
         })
     }
 
-    fn caret_cell(md: &gpui::Entity<MarkdownView>, cx: &mut VisualTestContext) -> (usize, usize) {
+    fn caret_cell(md: &gpui::Entity<BlocksView>, cx: &mut VisualTestContext) -> (usize, usize) {
         md.read_with(cx, |md, _| {
             md.caret_cell().expect("the caret is in a table")
         })
@@ -858,7 +857,7 @@ mod markdown {
         if !is_markdown() {
             return;
         }
-        use margin::editors::markdown::view::AlignColumnCenter;
+        use margin::editors::blocks::view::AlignColumnCenter;
         let (md, cx) = open(SRC, cx);
         select(&md, SRC.find("1 |").unwrap(), cx);
         // ⌘↩: a row below, the caret in it in the same column.
@@ -996,19 +995,21 @@ mod markdown {
 
     // Mermaid, in the extension's second module.
 
-    const ER: &str = include_str!("../src/editors/markdown/fixtures/mermaid-er.mmd");
+    const ER: &str = include_str!("../src/editors/blocks/fixtures/mermaid-er.mmd");
 
-    fn theme_for(dark: bool) -> margin::editors::markdown::diagram::DiagramTheme {
+    fn theme_for(dark: bool) -> margin::editors::blocks::diagram::DiagramTheme {
         let tokens = if dark {
             margin::theme::Tokens::dark()
         } else {
             margin::theme::Tokens::light()
         };
-        margin::editors::markdown::diagram::DiagramTheme::from_tokens(&tokens, tokens.bg_panel)
+        margin::editors::blocks::diagram::DiagramTheme::from_tokens(&tokens, tokens.bg_panel)
     }
 
     fn figure() -> std::sync::Arc<margin::component::figure::Figure> {
-        env().figure.expect("the extension has a mermaid module")
+        env()
+            .figure_for("mermaid")
+            .expect("the extension has a mermaid module")
     }
 
     #[test]
@@ -1019,7 +1020,7 @@ mod markdown {
         let figure = figure();
         for dark in [false, true] {
             let svg =
-                margin::editors::markdown::diagram::render_svg(&figure, ER, &theme_for(dark), None)
+                margin::editors::blocks::diagram::render_svg(&figure, ER, &theme_for(dark), None)
                     .unwrap_or_else(|e| panic!("the ER fixture failed: {e:?}"));
             for table in [
                 "sources",
@@ -1051,7 +1052,7 @@ mod markdown {
         if !is_markdown() {
             return;
         }
-        use margin::editors::markdown::diagram::{is_supported, render_svg};
+        use margin::editors::blocks::diagram::{is_supported, render_svg};
         let figure = figure();
         let theme = theme_for(false);
         assert!(render_svg(&figure, "erDiagram\n  a ||--o{ : broken", &theme, None).is_err());
@@ -1079,14 +1080,14 @@ mod markdown {
 
     /// Waits for the diagram of block `ix`, which renders on a thread of its own.
     fn diagram(
-        md: &gpui::Entity<MarkdownView>,
+        md: &gpui::Entity<BlocksView>,
         ix: usize,
         cx: &mut VisualTestContext,
-    ) -> margin::editors::markdown::diagram::Outcome {
+    ) -> margin::editors::blocks::diagram::Outcome {
         let start = Instant::now();
         while start.elapsed() < LIMIT {
             cx.executor()
-                .advance_clock(margin::editors::markdown::diagram::DEBOUNCE * 2);
+                .advance_clock(margin::editors::blocks::diagram::DEBOUNCE * 2);
             cx.run_until_parked();
             cx.update(|window, _| window.refresh());
             cx.run_until_parked();
@@ -1103,7 +1104,7 @@ mod markdown {
         if !is_markdown() {
             return;
         }
-        use margin::editors::markdown::diagram::Outcome;
+        use margin::editors::blocks::diagram::Outcome;
         let original = format!("Intro.\n\n```mermaid\n{ER}```\n\nAfter.\n");
         let (md, cx) = open(&original, cx);
         assert!(matches!(diagram(&md, 1, cx), Outcome::Drawn(_)));
@@ -1125,7 +1126,7 @@ mod markdown {
         type_text(&md, "a ||--o{ : broken", cx);
         assert!(matches!(diagram(&md, 1, cx), Outcome::Error(_)));
         // Esc hides the source and selects the whole block.
-        dispatch(margin::editors::markdown::view::Escape, cx);
+        dispatch(margin::editors::blocks::view::Escape, cx);
         settle(&md, cx);
         assert_eq!(md.read_with(cx, |md, _| md.open_diagram_block()), None);
         // Undo takes the error back: the exact bytes come back.
@@ -1142,7 +1143,7 @@ mod markdown {
     }
 
     /// Draws frames until block `ix`'s pixels are in the view's cache.
-    fn wait_for_pixels(md: &gpui::Entity<MarkdownView>, cx: &mut VisualTestContext) {
+    fn wait_for_pixels(md: &gpui::Entity<BlocksView>, cx: &mut VisualTestContext) {
         let start = Instant::now();
         while start.elapsed() < LIMIT {
             cx.run_until_parked();
@@ -1161,7 +1162,7 @@ mod markdown {
         if !is_markdown() {
             return;
         }
-        use margin::editors::markdown::diagram::Outcome;
+        use margin::editors::blocks::diagram::Outcome;
         let (host, md, cx) = open_host(&format!("Intro.\n\n```mermaid\n{ER}```\n"), cx);
         assert!(matches!(diagram(&md, 1, cx), Outcome::Drawn(_)));
         wait_for_pixels(&md, cx);
@@ -1188,7 +1189,7 @@ mod markdown {
         if !is_markdown() {
             return;
         }
-        use margin::editors::markdown::diagram::Outcome;
+        use margin::editors::blocks::diagram::Outcome;
         let (md, cx) = open(&format!("Intro.\n\n```mermaid\n{ER}```\n\nAfter.\n"), cx);
         assert!(matches!(diagram(&md, 1, cx), Outcome::Drawn(_)));
         wait_for_pixels(&md, cx);
@@ -1221,7 +1222,7 @@ mod markdown {
         if !is_markdown() {
             return;
         }
-        use margin::editors::markdown::diagram::Outcome;
+        use margin::editors::blocks::diagram::Outcome;
         let (md, cx) = open(&format!("Intro.\n\n```mermaid\n{ER}```\n"), cx);
         assert!(matches!(diagram(&md, 1, cx), Outcome::Drawn(_)));
         wait_for_pixels(&md, cx);
@@ -1247,7 +1248,7 @@ mod markdown {
         if !is_markdown() {
             return;
         }
-        use margin::editors::markdown::diagram::{Outcome, RASTER_CAP};
+        use margin::editors::blocks::diagram::{Outcome, RASTER_CAP};
         let (md, cx) = open(&format!("Intro.\n\n```mermaid\n{ER}```\n\nAfter.\n"), cx);
         assert!(matches!(diagram(&md, 1, cx), Outcome::Drawn(_)));
         md.update_in(cx, |md, window, cx| md.toggle_diagram_code(1, window, cx));
@@ -1286,7 +1287,7 @@ mod markdown {
         if !is_markdown() {
             return;
         }
-        use margin::editors::markdown::diagram::Outcome;
+        use margin::editors::blocks::diagram::Outcome;
         let (md, cx) = open(&format!("Intro.\n\n```mermaid\n{ER}```\n"), cx);
         assert!(matches!(diagram(&md, 1, cx), Outcome::Drawn(_)));
         md.update_in(cx, |md, window, cx| md.expand_diagram(1, window, cx));

@@ -126,10 +126,10 @@ fn code_and_html_source_edits_come_back_too(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn an_untitled_text_tab_comes_back_untitled_dirty_and_asks_before_closing(cx: &mut TestAppContext) {
-    init_with_markdown(cx);
+    init_with_text_editors(cx);
     let f = Fixture::new();
     let (view, vcx, _tx) = open(cx, &f.home, vec![]);
-    view.update_in(vcx, |this, window, cx| this.new_markdown_file(window, cx));
+    view.update_in(vcx, |this, window, cx| this.new_default_file(window, cx));
     vcx.run_until_parked();
     type_text(&view, "# Draft\n", vcx);
     settle(vcx);
@@ -156,14 +156,14 @@ fn an_untitled_text_tab_comes_back_untitled_dirty_and_asks_before_closing(cx: &m
 
 #[gpui::test]
 fn four_tabs_come_back_in_order_with_the_same_one_active(cx: &mut TestAppContext) {
-    init_with_markdown(cx);
+    init_with_text_editors(cx);
     let f = Fixture::new();
     let clean = f.file("a-clean.md", b"clean\n");
     let notes = f.file("b-notes.md", b"notes\n");
     let code = f.file("d-code.rs", b"fn a() {}\n");
     let (view, vcx, _tx) = open(cx, &f.home, vec![clean.clone(), notes.clone()]);
     type_text(&view, "edited ", vcx);
-    view.update_in(vcx, |this, window, cx| this.new_markdown_file(window, cx));
+    view.update_in(vcx, |this, window, cx| this.new_default_file(window, cx));
     vcx.run_until_parked();
     type_text(&view, "untitled text", vcx);
     view.update_in(vcx, |this, window, cx| {
@@ -273,7 +273,7 @@ fn a_file_changed_on_disk_after_the_kill_shows_the_banner_and_keeps_both(cx: &mu
 
 #[gpui::test]
 fn a_file_deleted_after_the_kill_opens_with_the_text_and_save_asks(cx: &mut TestAppContext) {
-    init_with_markdown(cx);
+    init_with_text_editors(cx);
     let f = Fixture::new();
     let notes = f.file("notes.md", b"saved\n");
     let shown = type_and_kill(cx, &f, &notes, "mine ");
@@ -404,11 +404,11 @@ fn undoing_back_to_the_saved_text_deletes_the_copy(cx: &mut TestAppContext) {
 fn a_normal_quit_leaves_no_copy_and_a_quit_that_does_not_ask_keeps_them_current(
     cx: &mut TestAppContext,
 ) {
-    init_with_markdown(cx);
+    init_with_text_editors(cx);
     let f = Fixture::new();
     let notes = f.file("notes.md", b"saved\n");
     let (view, vcx, _tx) = open(cx, &f.home, vec![notes.clone()]);
-    view.update_in(vcx, |this, window, cx| this.new_markdown_file(window, cx));
+    view.update_in(vcx, |this, window, cx| this.new_default_file(window, cx));
     vcx.run_until_parked();
     type_text(&view, "draft", vcx);
     view.update_in(vcx, |this, window, cx| this.activate(0, window, cx));
@@ -497,12 +497,12 @@ fn bad_entries_do_not_stop_the_start_and_stay_on_disk(cx: &mut TestAppContext) {
 #[cfg(unix)]
 #[gpui::test]
 fn copies_are_private_to_the_user(cx: &mut TestAppContext) {
-    init_with_markdown(cx);
+    init_with_text_editors(cx);
     let f = Fixture::new();
     let notes = f.file("notes.md", b"saved\n");
     let (view, vcx, _tx) = open(cx, &f.home, vec![notes]);
     type_text(&view, "x", vcx);
-    view.update_in(vcx, |this, window, cx| this.new_markdown_file(window, cx));
+    view.update_in(vcx, |this, window, cx| this.new_default_file(window, cx));
     vcx.run_until_parked();
     type_text(&view, "draft", vcx);
     settle(vcx);

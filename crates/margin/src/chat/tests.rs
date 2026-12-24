@@ -76,6 +76,15 @@ impl Fixture {
     }
 
     fn with_env(extra: &[(&str, &str)]) -> Self {
+        Self::with_agent_env(extra, &[], &[])
+    }
+
+    /// [`Fixture::with_env`], plus variables only `fake` gets and variables only `fake2` gets.
+    fn with_agent_env(
+        extra: &[(&str, &str)],
+        only_fake: &[(&str, &str)],
+        only_fake2: &[(&str, &str)],
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -84,6 +93,13 @@ impl Fixture {
         let mut env = serde_json::json!({ "MARGIN_FAKE_AGENT_STATE": state });
         for (key, value) in extra {
             env[*key] = (*value).into();
+        }
+        let mut env2 = env.clone();
+        for (key, value) in only_fake {
+            env[*key] = (*value).into();
+        }
+        for (key, value) in only_fake2 {
+            env2[*key] = (*value).into();
         }
         let agents = serde_json::json!([
             {
@@ -96,7 +112,7 @@ impl Fixture {
                 "id": "fake2",
                 "name": "Second fake",
                 "command": fake,
-                "env": env,
+                "env": env2,
             },
         ]);
         std::fs::write(
@@ -269,6 +285,7 @@ fn edited_entry(chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> Option<
 }
 
 mod ask;
+mod commands;
 mod control;
 // Pi setup is Unix only: its tests use shell-script stand-ins for Pi.
 #[cfg(unix)]
@@ -2269,7 +2286,7 @@ fn an_untitled_tab_has_a_chat_that_follows_it_on_the_first_save(cx: &mut TestApp
 }
 
 /// Opens a new untitled Markdown tab and returns its draft folder.
-fn new_markdown_draft(view: &Entity<MarginWindow>, cx: &mut VisualTestContext) -> PathBuf {
+fn new_default_draft(view: &Entity<MarginWindow>, cx: &mut VisualTestContext) -> PathBuf {
     let markdown = cx.update(|_, cx| {
         workspace::new_file_types(cx)
             .into_iter()
@@ -2337,7 +2354,7 @@ fn the_agent_saves_an_untitled_draft_and_its_session_goes_on(cx: &mut TestAppCon
     let target = folder.join("Weekly notes.md");
     let session = {
         let (view, cx) = open_window(cx, &f.home, vec![]);
-        let draft_dir = new_markdown_draft(&view, cx);
+        let draft_dir = new_default_draft(&view, cx);
         let draft = canonical(&draft_dir.join("Untitled.md"));
         let chat = chat(&view, cx);
         send(&chat, "echo before the save", cx);
@@ -2459,7 +2476,7 @@ fn a_turn_that_saves_and_then_edits_keeps_its_edits_history_and_queue(cx: &mut T
     let folder = f.dir.path().join("Notes");
     let target = folder.join("Summary.md");
     let (view, cx) = open_window(cx, &f.home, vec![]);
-    let draft_dir = new_markdown_draft(&view, cx);
+    let draft_dir = new_default_draft(&view, cx);
     let chat = chat(&view, cx);
     type_into_editor(&view, NOTES, cx);
 
@@ -2523,7 +2540,7 @@ fn a_target_that_exists_leaves_the_draft_as_it_was(cx: &mut TestAppContext) {
     init(cx, &f.home);
     let taken = f.file("taken.md", "Somebody else's notes\n");
     let (view, cx) = open_window(cx, &f.home, vec![]);
-    let draft_dir = new_markdown_draft(&view, cx);
+    let draft_dir = new_default_draft(&view, cx);
     let chat = chat(&view, cx);
     type_into_editor(&view, NOTES, cx);
     let before = tree(f.dir.path());

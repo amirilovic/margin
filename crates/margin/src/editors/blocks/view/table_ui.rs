@@ -1,6 +1,6 @@
 //! Tables in the rendered view: the cells with their context menu, the `+` bars that add a
 //! row or a column at the end, and Tab and Return between cells. The source edits are in
-//! [`crate::editors::markdown::table`].
+//! [`crate::editors::blocks::table`].
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
@@ -9,17 +9,17 @@ use gpui::{
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 
-use super::MarkdownView;
+use super::BlocksView;
 use crate::component::blocks::wit;
-use crate::editors::markdown::doc::{Align, Block, Kind, Spot};
-use crate::editors::markdown::edit::Caret;
-use crate::editors::markdown::table;
+use crate::editors::blocks::doc::{Align, Block, Kind, Spot};
+use crate::editors::blocks::edit::Caret;
+use crate::editors::blocks::table;
 
 use super::link::Intent;
 use crate::theme::Tokens;
 
 actions!(
-    markdown_tables,
+    blocks_tables,
     [
         InsertRowBelow,
         InsertRowAbove,
@@ -33,7 +33,7 @@ actions!(
     ]
 );
 
-/// The table keys, in the Markdown view's key context. ⌘↩ and ⇧⌘⌫ are Typora's keys for a
+/// The table keys, in the blocks view's key context. ⌘↩ and ⇧⌘⌫ are Typora's keys for a
 /// row below and deleting a row; the others follow from them.
 pub(super) fn bind_keys(cx: &mut App) {
     let c = Some(super::KEY_CONTEXT);
@@ -60,7 +60,7 @@ enum Command {
 }
 
 /// Registers the table actions on the view's root element.
-pub(super) fn on_actions<E: InteractiveElement>(el: E, cx: &mut Context<MarkdownView>) -> E {
+pub(super) fn on_actions<E: InteractiveElement>(el: E, cx: &mut Context<BlocksView>) -> E {
     el.on_action(cx.listener(|this, _: &InsertRowBelow, window, cx| {
         this.table_command(Command::RowBelow, window, cx)
     }))
@@ -90,7 +90,7 @@ pub(super) fn on_actions<E: InteractiveElement>(el: E, cx: &mut Context<Markdown
     }))
 }
 
-impl MarkdownView {
+impl BlocksView {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_table(
         &self,

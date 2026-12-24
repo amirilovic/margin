@@ -1,7 +1,7 @@
 {
   "id": "code",
   "name": "Code",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "type": "component",
   "marginApi": 2,
   "bundled": true,
@@ -315,6 +315,7 @@
       {
         "id": "bash",
         "label": "Shell",
+        "aliases": ["shell", "console"],
         "selector": [
           "*.sh",
           "*.bash",

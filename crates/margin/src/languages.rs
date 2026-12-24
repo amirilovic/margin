@@ -96,21 +96,55 @@ pub fn register(language: &manifest::Language) -> Result<()> {
     Ok(())
 }
 
+/// What a fence may call a language: its id, its aliases and its file extensions.
+pub struct Names {
+    id: String,
+    aliases: Vec<String>,
+    extensions: Vec<String>,
+}
+
+struct LanguageNames(Vec<Names>);
+
+impl gpui::Global for LanguageNames {}
+
+/// The id of the language a name in a fenced code block's info string means: a language id,
+/// else an alias, else a file extension (`rs`, `sh`). Case does not matter. `None` when no
+/// loaded extension contributes the language.
+pub fn resolve(name: &str, cx: &App) -> Option<String> {
+    let name = name.trim().to_ascii_lowercase();
+    if name.is_empty() {
+        return None;
+    }
+    let table = &cx.try_global::<LanguageNames>()?.0;
+    let by =
+        |matches: &dyn Fn(&Names) -> bool| table.iter().find(|n| matches(n)).map(|n| n.id.clone());
+    by(&|n| n.id.eq_ignore_ascii_case(&name))
+        .or_else(|| by(&|n| n.aliases.contains(&name)))
+        .or_else(|| by(&|n| n.extensions.contains(&name)))
+}
+
 /// Registers the languages of every loaded extension. For a language more than one extension
 /// contributes, the first one loaded wins (the highest version). Call it again after an
 /// extension is installed, updated or removed.
-pub fn sync(cx: &App) {
+pub fn sync(cx: &mut App) {
     let mut seen = HashSet::new();
+    let mut table = Vec::new();
     for (_, editor) in ExtensionHost::editors(cx) {
         for language in &editor.languages {
             if !seen.insert(language.id.clone()) {
                 continue;
             }
+            table.push(Names {
+                id: language.id.clone(),
+                aliases: language.aliases.clone(),
+                extensions: language.extensions.clone(),
+            });
             if let Err(err) = register(language) {
                 log::warn!("language {} of {}: {err:#}", language.id, editor.extension);
             }
         }
     }
+    cx.set_global(LanguageNames(table));
 }
 
 /// A language id as a `&'static str`, which [`crate::editors::TextKind`] holds. Each id is kept
@@ -129,6 +163,53 @@ pub fn intern(id: &str) -> &'static str {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
+    use gpui::TestAppContext;
+
+    use super::resolve;
+    use crate::extensions::init_fixtures;
+
+    /// Every name a fence used for a language before the lists moved into manifests, with the
+    /// language it highlighted as.
+    #[gpui::test]
+    fn a_fence_names_a_language_by_id_alias_or_extension(cx: &mut TestAppContext) {
+        cx.update(|cx| init_fixtures(&["code", "html", "markdown"], cx));
+        let table = [
+            ("rust", "rust"),
+            ("rs", "rust"),
+            ("RS", "rust"),
+            ("toml", "toml"),
+            ("json", "json"),
+            ("jsonc", "json"),
+            ("javascript", "javascript"),
+            ("js", "javascript"),
+            ("jsx", "javascript"),
+            ("mjs", "javascript"),
+            ("typescript", "typescript"),
+            ("ts", "typescript"),
+            ("tsx", "tsx"),
+            ("python", "python"),
+            ("py", "python"),
+            ("bash", "bash"),
+            ("sh", "bash"),
+            ("shell", "bash"),
+            ("zsh", "bash"),
+            ("console", "bash"),
+            ("markdown", "markdown"),
+            ("md", "markdown"),
+        ];
+        for (name, language) in table {
+            let found = cx.update(|cx| resolve(name, cx));
+            assert_eq!(found.as_deref(), Some(language), "{name}");
+        }
+        for name in ["", "klingon", "mermaid"] {
+            assert_eq!(cx.update(|cx| resolve(name, cx)), None, "{name}");
+        }
+    }
+
+    #[gpui::test]
+    fn no_language_is_known_before_an_extension_loads(cx: &mut TestAppContext) {
+        assert_eq!(cx.update(|cx| resolve("rust", cx)), None);
+    }
 
     /// Every grammar is an extension's, so the core's manifest lists no `tree-sitter-<language>`
     /// feature or dependency. The highlighter's own JSON grammar comes with gpui-component's
