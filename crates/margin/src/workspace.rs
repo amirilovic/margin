@@ -4562,7 +4562,7 @@ mod tests {
         // The first save keeps the same page, now with the folder of the new file.
         let target = f.dir.path().join("page.html");
         let chosen = target.clone();
-        cx.simulate_keystrokes("cmd-s");
+        cx.simulate_keystrokes("secondary-s");
         cx.simulate_new_path_selection(move |_| Some(chosen));
         cx.run_until_parked();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), typed);
