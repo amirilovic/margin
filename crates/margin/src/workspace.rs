@@ -36,6 +36,7 @@ use crate::theme::{self, CHAT_MAX, CHAT_MIN, CHAT_WIDTH, TITLEBAR_HEIGHT, Tokens
 use crate::watcher::FileWatcher;
 
 mod control;
+mod control_chat;
 mod install;
 mod new_file;
 mod recovery;

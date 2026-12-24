@@ -30,6 +30,10 @@ pub enum TranscriptItem {
         /// Files and images the person attached. Older transcripts have none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<Attachment>,
+        /// Who sent the message when it came from outside the window, for example `claude`
+        /// through the CLI. Messages the person types have none, and neither do older transcripts.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sender: Option<String>,
     },
     Agent {
         text: String,
@@ -182,11 +186,24 @@ impl AgentChat {
         quote: Option<&str>,
         attachments: &[Attachment],
     ) {
+        self.push_user_from(text, context, quote, attachments, None);
+    }
+
+    /// Add a prompt with the name of the outside sender that wrote it, if any.
+    pub fn push_user_from(
+        &mut self,
+        text: &str,
+        context: Option<&str>,
+        quote: Option<&str>,
+        attachments: &[Attachment],
+        sender: Option<&str>,
+    ) {
         self.items.push(TranscriptItem::User {
             text: text.into(),
             context: context.map(str::to_string),
             quote: quote.map(str::to_string),
             attachments: attachments.to_vec(),
+            sender: sender.map(str::to_string),
         });
     }
 
@@ -199,11 +216,13 @@ impl AgentChat {
                 context,
                 quote,
                 attachments,
-            } => self.push_user_with_attachments(
+                sender,
+            } => self.push_user_from(
                 text,
                 context.as_deref(),
                 quote.as_deref(),
                 attachments,
+                sender.as_deref(),
             ),
             SessionEvent::AgentMessage { text } => {
                 if let Some(TranscriptItem::Agent { text: last }) = self.items.last_mut() {
@@ -685,6 +704,7 @@ mod tests {
             context: Some("Line 2".into()),
             quote: None,
             attachments: Vec::new(),
+            sender: None,
         });
         rec.apply(&SessionEvent::AgentMessage { text: "Two".into() });
         assert!(matches!(&rec.items[1], TranscriptItem::Agent { text } if text == "One"));
@@ -717,7 +737,24 @@ mod tests {
             context: None,
             quote: None,
             attachments: Vec::new(),
+            sender: None,
         }
+    }
+
+    #[test]
+    fn an_old_chat_has_no_sender_and_a_sender_round_trips() {
+        let old: TranscriptItem =
+            serde_json::from_str(r#"{"type":"user","text":"hi","attachments":[]}"#).unwrap();
+        assert!(matches!(old, TranscriptItem::User { sender: None, .. }));
+        // A message the person typed writes no `sender` key.
+        let typed = serde_json::to_string(&user("hi")).unwrap();
+        assert!(!typed.contains("sender"));
+        let mut chat = AgentChat::default();
+        chat.push_user_from("shorten", None, None, &[], Some("claude"));
+        let json = serde_json::to_string(&chat.items[0]).unwrap();
+        assert!(json.contains(r#""sender":"claude""#));
+        let back: TranscriptItem = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, chat.items[0]);
     }
 
     #[test]

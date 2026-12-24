@@ -23,17 +23,29 @@ fn attach(
 
 /// Sends one request line through the channel and returns the window's answer.
 fn call(tx: &UnboundedSender<ControlRequest>, cx: &mut VisualTestContext, request: Value) -> Reply {
+    call_waiting(tx, cx, request).0
+}
+
+/// [`call`], and the waiter a command that waits or follows handed over.
+fn call_waiting(
+    tx: &UnboundedSender<ControlRequest>,
+    cx: &mut VisualTestContext,
+    request: Value,
+) -> (Reply, Option<crate::chat::control::Waiter>) {
     let prepared = prepare(&request.to_string()).unwrap();
     let (reply, answer) = std::sync::mpsc::channel();
+    let (wait, waiter) = std::sync::mpsc::channel();
     let peer = Peer { uid: 0, pid: None };
     tx.unbounded_send(ControlRequest {
         prepared,
         peer,
         reply,
+        wait,
     })
     .unwrap();
     cx.run_until_parked();
-    answer.recv_timeout(Duration::from_secs(5)).unwrap()
+    let answered = answer.recv_timeout(Duration::from_secs(5)).unwrap();
+    (answered, waiter.try_recv().ok())
 }
 
 fn ok(reply: Reply) -> Value {

@@ -120,6 +120,9 @@ pub enum SessionEvent {
         quote: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<crate::chat_store::Attachment>,
+        /// Who sent it, when it came from outside the window.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sender: Option<String>,
     },
     /// A chunk of the agent's reply.
     AgentMessage { text: String },

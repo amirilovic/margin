@@ -99,6 +99,9 @@ pub struct PromptContext {
     pub text: String,
     /// The part of an earlier message the question is about. The transcript keeps it.
     pub quote: Option<String>,
+    /// Who sent the message when it came from outside the window. The transcript keeps it. A
+    /// context with only a sender has no label and no text, and sends no extra block.
+    pub sender: Option<String>,
 }
 
 impl PromptContext {
@@ -120,6 +123,7 @@ impl PromptContext {
             label: context.label,
             text,
             quote: Some(quote.to_string()),
+            sender: context.sender,
         }
     }
 
@@ -154,6 +158,7 @@ impl PromptContext {
             ),
             quote: None,
             label,
+            sender: None,
         })
     }
 }
@@ -222,6 +227,7 @@ pub struct SteeredMessage {
     context: Option<String>,
     quote: Option<String>,
     attachments: Vec<Attachment>,
+    sender: Option<String>,
 }
 
 /// Sends messages into the running turn of a chat from another task. Unlike a prompt, a steered
@@ -260,7 +266,7 @@ impl Steerer {
         let document = lock(&self.document).clone();
         let blocks = self.conn.prompt_blocks(
             text,
-            context.map(|c| c.text.as_str()),
+            context.map(|c| c.text.as_str()).filter(|t| !t.is_empty()),
             attachments,
             Some(&document),
         );
@@ -272,6 +278,7 @@ impl Steerer {
             context: context.map(|c| c.label.clone()).filter(|l| !l.is_empty()),
             quote: context.and_then(|c| c.quote.clone()),
             attachments: attachments.to_vec(),
+            sender: context.and_then(|c| c.sender.clone()),
         };
         async move {
             // The guard lowers the count when this future ends or is dropped, after the
@@ -626,6 +633,7 @@ impl FileChat {
             context,
             quote,
             attachments,
+            sender,
         } = message;
         self.emit(
             SessionEvent::UserSteered {
@@ -633,6 +641,7 @@ impl FileChat {
                 context,
                 quote,
                 attachments,
+                sender,
             },
             on_event,
         );
@@ -838,20 +847,19 @@ impl FileChat {
         // The agent saved the untitled draft during this turn: the chat moved with it.
         let mut relocated = false;
 
-        self.record
-            .chat_mut(self.conn.agent_id())
-            .push_user_with_attachments(
-                text,
-                context.map(|c| c.label.as_str()).filter(|l| !l.is_empty()),
-                context.and_then(|c| c.quote.as_deref()),
-                attachments,
-            );
+        self.record.chat_mut(self.conn.agent_id()).push_user_from(
+            text,
+            context.map(|c| c.label.as_str()).filter(|l| !l.is_empty()),
+            context.and_then(|c| c.quote.as_deref()),
+            attachments,
+            context.and_then(|c| c.sender.as_deref()),
+        );
         self.store.save(&self.record)?;
 
         let conn = self.conn.clone();
         let session_id = self.session_id.clone();
         let prompt_text = text.to_string();
-        let context_text = context.map(|c| c.text.clone());
+        let context_text = context.map(|c| c.text.clone()).filter(|t| !t.is_empty());
         let document = self.path.clone();
         let attachments = attachments.to_vec();
         let mut prompt = tokio::spawn(async move {
