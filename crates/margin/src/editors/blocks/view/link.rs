@@ -1,7 +1,7 @@
 //! The view's link to the extension that knows the document's format.
 //!
 //! The view keeps the text and draws the blocks. Everything the person does goes through
-//! [`MarkdownView::submit`]: the view applies a default edit at once, draws it, and sends the
+//! [`BlocksView::submit`]: the view applies a default edit at once, draws it, and sends the
 //! action to the tab's worker. The worker answers on its own thread. An answer is applied only
 //! when the text is still at the version it was made for, in the same undo step as the default.
 //! Nothing here calls the guest.
@@ -14,11 +14,11 @@ use futures::StreamExt;
 use futures::channel::mpsc::unbounded;
 use gpui::{Context, Task, Window};
 
-use super::{MarkdownView, MarkdownViewEvent};
+use super::{BlocksView, BlocksViewEvent};
 use crate::component::blocks::{self, BlocksGuest, Change, Env, Item, Step, wit};
 use crate::component::{Deadlines, Runtime, Update, Worker};
-use crate::editors::markdown::doc::{Doc, Kind, Spot, WrapKind};
-use crate::editors::markdown::edit::{self, Edit};
+use crate::editors::blocks::doc::{Doc, Kind, Spot, WrapKind};
+use crate::editors::blocks::edit::{self, Edit};
 
 /// What the view needs to start a guest.
 #[derive(Clone)]
@@ -29,11 +29,20 @@ pub struct BlocksEnv {
     /// Typed characters that end the typing run's undo step before they apply, from the
     /// manifest.
     pub breaks: String,
-    /// The diagram renderer, from the extension's `mermaid` module, if it has one.
-    pub figure: Option<Arc<crate::component::figure::Figure>>,
+    /// The extension's modules of the figure world, by module name. A fence whose language is
+    /// the name of one draws through it.
+    pub figures: Vec<(String, Arc<crate::component::figure::Figure>)>,
 }
 
 impl BlocksEnv {
+    /// The figure module a fence language names, in any case.
+    pub fn figure_for(&self, lang: &str) -> Option<Arc<crate::component::figure::Figure>> {
+        self.figures
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(lang))
+            .map(|(_, f)| f.clone())
+    }
+
     /// What starts the guest of the component editor `editor`, which has a module.
     pub fn from_editor(editor: &crate::extensions::manifest::FileEditor) -> Option<Self> {
         let spec = editor.component.as_ref()?;
@@ -44,19 +53,21 @@ impl BlocksEnv {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let figure = spec
+        let figures = spec
             .modules
             .iter()
-            .find(|(name, m)| name == "mermaid" && m.world.starts_with("margin:ext/figure@"))
-            .map(|(_, m)| {
-                shared_figure(
+            .filter(|(_, m)| m.world.starts_with("margin:ext/figure@"))
+            .map(|(name, m)| {
+                let figure = shared_figure(
                     &runtime,
                     &editor.extension,
                     &version,
                     editor.folder.join(&m.module),
                     spec.memory_mb,
-                )
-            });
+                );
+                (name.clone(), figure)
+            })
+            .collect();
         Some(Self {
             runtime,
             env: Env {
@@ -66,13 +77,13 @@ impl BlocksEnv {
             },
             memory_mb: spec.memory_mb,
             breaks: spec.breaks.clone(),
-            figure,
+            figures,
         })
     }
 }
 
 /// The renderer for one extension, version and module path, shared by every tab through a weak
-/// reference, so a second tab does not load the 22 MB Mermaid module again. It goes when the
+/// reference, so a second tab does not load a 22 MB figure module again. It goes when the
 /// last tab using it closes.
 fn shared_figure(
     runtime: &Arc<Runtime>,
@@ -233,7 +244,7 @@ fn wit_wrap(kind: WrapKind) -> wit::WrapKind {
     }
 }
 
-impl MarkdownView {
+impl BlocksView {
     /// Starts the guest on the text as it is. Without an extension the view only draws and
     /// moves; the text editor shows the source instead.
     pub fn start_guest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -345,7 +356,7 @@ impl MarkdownView {
         self.link.misfit = false;
         let text = self.state.read(cx).text().to_string();
         log::warn!(
-            "the Markdown view's blocks do not fit its text ({} bytes in the view, {} in the editor); reading again",
+            "the blocks view's blocks do not fit its text ({} bytes in the view, {} in the editor); reading again",
             self.doc.src.len(),
             text.len()
         );
@@ -677,7 +688,7 @@ impl MarkdownView {
     ) {
         match update {
             Update::Stopped(err) => {
-                log::warn!("the Markdown extension stopped: {err}");
+                log::warn!("the blocks extension stopped: {err}");
                 self.link.stopped = Some(err.to_string());
                 self.link.worker = None;
                 self.link.in_flight = None;
@@ -690,7 +701,7 @@ impl MarkdownView {
                         self.default_edit(at, &text, true, window, cx);
                     }
                 }
-                cx.emit(MarkdownViewEvent::Stopped(err.to_string()));
+                cx.emit(BlocksViewEvent::Stopped(err.to_string()));
                 cx.notify();
             }
             Update::Answer { version, answer } => {
@@ -891,7 +902,7 @@ struct Clip {
     image: Option<String>,
 }
 
-fn clipboard(cx: &mut Context<MarkdownView>, base: Option<&std::path::Path>) -> Clip {
+fn clipboard(cx: &mut Context<BlocksView>, base: Option<&std::path::Path>) -> Clip {
     let item = cx.read_from_clipboard();
     let plain = item.as_ref().and_then(|i| i.text());
     let image = if plain.is_none() {
@@ -962,7 +973,7 @@ mod tests {
 
     struct Host {
         state: gpui::Entity<EditorState>,
-        md: gpui::Entity<MarkdownView>,
+        md: gpui::Entity<BlocksView>,
     }
 
     impl gpui::Render for Host {
@@ -984,7 +995,7 @@ mod tests {
     fn open<'a>(
         text: &str,
         cx: &'a mut TestAppContext,
-    ) -> (gpui::Entity<MarkdownView>, &'a mut VisualTestContext) {
+    ) -> (gpui::Entity<BlocksView>, &'a mut VisualTestContext) {
         let (md, cx) = open_unsettled(text, cx);
         settle(&md, cx, |md| md.link.opened);
         (md, cx)
@@ -994,7 +1005,7 @@ mod tests {
     fn open_unsettled<'a>(
         text: &str,
         cx: &'a mut TestAppContext,
-    ) -> (gpui::Entity<MarkdownView>, &'a mut VisualTestContext) {
+    ) -> (gpui::Entity<BlocksView>, &'a mut VisualTestContext) {
         cx.executor().allow_parking();
         cx.update(|cx| {
             gpui_component::init(cx);
@@ -1005,14 +1016,14 @@ mod tests {
         let (host, cx) = cx.add_window_view(move |window, cx| {
             let state = cx.new(|cx| EditorState::new(window, cx).default_value(text));
             let md = cx.new(|cx| {
-                let mut md = MarkdownView::new(state.clone(), None, window, cx);
+                let mut md = BlocksView::new(state.clone(), None, window, cx);
                 md.set_guest(
                     BlocksEnv {
                         runtime: crate::component::shared().unwrap(),
                         env: fake::env(),
                         memory_mb: None,
                         breaks: "*".into(),
-                        figure: None,
+                        figures: Vec::new(),
                     },
                     window,
                     cx,
@@ -1027,9 +1038,9 @@ mod tests {
 
     /// Lets the worker thread answer, until `done` holds.
     fn settle(
-        md: &gpui::Entity<MarkdownView>,
+        md: &gpui::Entity<BlocksView>,
         cx: &mut VisualTestContext,
-        done: impl Fn(&MarkdownView) -> bool,
+        done: impl Fn(&BlocksView) -> bool,
     ) {
         let deadline = std::time::Instant::now() + Duration::from_secs(120);
         while std::time::Instant::now() < deadline {
@@ -1042,22 +1053,22 @@ mod tests {
         panic!("the guest did not answer within 120 s");
     }
 
-    fn quiet(md: &gpui::Entity<MarkdownView>, cx: &mut VisualTestContext) {
+    fn quiet(md: &gpui::Entity<BlocksView>, cx: &mut VisualTestContext) {
         let sent = md.read_with(cx, |md, _| md.link.version);
         settle(md, cx, move |md| {
             md.link.log.is_empty() || md.link.applied.last().is_some_and(|v| *v >= sent)
         });
     }
 
-    fn source(md: &gpui::Entity<MarkdownView>, cx: &mut VisualTestContext) -> String {
+    fn source(md: &gpui::Entity<BlocksView>, cx: &mut VisualTestContext) -> String {
         md.read_with(cx, |md, _| md.doc().src.clone())
     }
 
-    fn state_text(md: &gpui::Entity<MarkdownView>, cx: &mut VisualTestContext) -> String {
+    fn state_text(md: &gpui::Entity<BlocksView>, cx: &mut VisualTestContext) -> String {
         md.read_with(cx, |md, cx| md.state.read(cx).text().to_string())
     }
 
-    fn type_text(md: &gpui::Entity<MarkdownView>, text: &str, cx: &mut VisualTestContext) {
+    fn type_text(md: &gpui::Entity<BlocksView>, text: &str, cx: &mut VisualTestContext) {
         md.update_in(cx, |md, window, cx| md.type_for_capture(text, window, cx));
     }
 
@@ -1082,12 +1093,49 @@ mod tests {
     }
 
     /// Types `text` as the keyboard does: one insertion per character.
-    fn key_presses(md: &gpui::Entity<MarkdownView>, text: &str, cx: &mut VisualTestContext) {
+    fn key_presses(md: &gpui::Entity<BlocksView>, text: &str, cx: &mut VisualTestContext) {
         for ch in text.chars() {
             md.update_in(cx, |md, window, cx| {
                 md.replace_text_in_range(None, &ch.to_string(), window, cx)
             });
         }
+    }
+
+    /// A fence names a figure module of the extension (`mermaid` in the Markdown manifest fixture) and
+    /// draws through it. A fence naming a module the extension does not have stays code.
+    #[gpui::test]
+    fn a_fence_draws_as_a_figure_only_when_it_names_a_figure_module(cx: &mut TestAppContext) {
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        fake::script(|_| fake::nothing());
+        let editor = crate::extensions::fixture_editors(&["markdown"])
+            .into_iter()
+            .next()
+            .unwrap();
+        let env = BlocksEnv::from_editor(&editor).unwrap();
+        assert_eq!(
+            env.figures
+                .iter()
+                .map(|(n, _)| n.as_str())
+                .collect::<Vec<_>>(),
+            ["mermaid"]
+        );
+        let (md, cx) = open("a\n", cx);
+        md.update(cx, |md, _| {
+            md.link.setup.as_mut().unwrap().figures = env.figures.clone();
+            let field = md.doc.blocks[0].fields[0].clone();
+            md.doc.blocks[0].fields = vec![field.clone(), field];
+            md.doc.blocks[0].fields[1].text = "graph LR;A-->B".into();
+            for (lang, figure) in [("mermaid", true), ("Mermaid", true), ("graphviz", false)] {
+                md.doc.blocks[0].kind = Kind::Code {
+                    fenced: true,
+                    lang: lang.into(),
+                };
+                assert_eq!(md.is_diagram(0), figure, "{lang}");
+            }
+            // With no figure module loaded, no fence draws as a figure.
+            md.link.setup.as_mut().unwrap().figures.clear();
+            assert!(!md.is_diagram(0));
+        });
     }
 
     #[gpui::test]

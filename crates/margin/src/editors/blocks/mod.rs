@@ -1,4 +1,4 @@
-//! The rendered Markdown editor: blocks shown formatted and edited in place.
+//! The blocks editor: blocks shown formatted and edited in place.
 
 pub mod diagram;
 pub mod diagram_dialog;
@@ -20,4 +20,4 @@ pub mod table {
     pub use margin_blocks::table::*;
 }
 
-pub use view::{BlocksEnv, MarkdownView, MarkdownViewEvent, bind_keys};
+pub use view::{BlocksEnv, BlocksView, BlocksViewEvent, bind_keys};

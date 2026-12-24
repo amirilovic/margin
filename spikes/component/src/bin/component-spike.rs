@@ -32,7 +32,7 @@ use gpui::{
 };
 use gpui_component::Root;
 use gpui_component::input::{Editor, EditorState, TabSize};
-use margin::editors::markdown::bind_keys as bind_markdown_keys;
+use margin::editors::blocks::bind_keys as bind_blocks_keys;
 use margin::editors::{TextEditor, TextKind};
 use margin::theme;
 use serde_json::{Value, json};
@@ -133,7 +133,7 @@ fn main() -> Result<()> {
         .run(move |cx: &mut App| {
             gpui_component::init(cx);
             theme::apply_for_window(cx.window_appearance(), cx);
-            bind_markdown_keys(cx);
+            bind_blocks_keys(cx);
             cx.bind_keys(margin::preview::key_bindings());
             let (tx, rx) = unbounded::<Frame>();
             let started = Rc::new(Cell::new(None));
@@ -529,7 +529,7 @@ async fn drive(
             build_time,
         } => {
             let view = cx
-                .update(|cx| editor.read(cx).markdown_view().cloned())
+                .update(|cx| editor.read(cx).blocks_view().cloned())
                 .context("no Markdown view")?;
             // The extension opens the document on a thread of its own. Wait for its answer and
             // for the diagrams to draw, so the memory at open is the memory of an open file.

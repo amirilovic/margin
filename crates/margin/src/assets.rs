@@ -16,9 +16,9 @@ pub const CHEVRON_RIGHT: &str = "icons/chevron-right.svg";
 /// Lucide `chevron-down`.
 pub const CHEVRON_DOWN: &str = "icons/chevron-down.svg";
 
-/// Lucide `text`: lines of text, for the rendered Markdown view.
+/// Lucide `text`: lines of text, for the rendered view.
 pub const RENDERED: &str = "icons/text.svg";
-/// Lucide `code-xml`, for the Markdown source.
+/// Lucide `code-xml`, for the source.
 pub const SOURCE: &str = "icons/code-xml.svg";
 
 /// Lucide `check`, at the path gpui-component's `IconName::Check` loads, for the check

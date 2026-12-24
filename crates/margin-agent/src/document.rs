@@ -66,7 +66,7 @@ pub trait TextBuffer: Send + Sync {
     fn save_failed(&self, _error: &str) {}
 
     /// Whether the editor shows the document as a rendered page that
-    /// [`TextBuffer::render_page`] can capture: the HTML editor.
+    /// [`TextBuffer::render_page`] can capture: a page editor.
     fn renders_page(&self) -> bool {
         false
     }

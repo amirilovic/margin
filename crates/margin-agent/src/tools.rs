@@ -255,7 +255,7 @@ fn strip_doc_args(mut tool: Value) -> Value {
     tool
 }
 
-/// Tools for the built-in text editors (Markdown, code, plain text).
+/// Tools for the built-in text editors (blocks, code, plain text).
 pub struct TextDocumentTools {
     doc: Arc<dyn TextBuffer>,
     file_name: String,
@@ -560,7 +560,7 @@ mod tests {
         );
     }
 
-    /// A document whose editor shows a rendered page, as the HTML editor does.
+    /// A document whose editor shows a rendered page, as a page editor does.
     struct Page(MemoryDocument);
 
     impl TextBuffer for Page {

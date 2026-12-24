@@ -1,4 +1,4 @@
-//! The rendered Markdown view: each block formatted, edited in place.
+//! The blocks view: each block formatted, edited in place.
 //!
 //! The code editor's text stays the document. This view parses it into blocks, draws them,
 //! and turns every key, click and menu command into byte-range replacements of that text, made
@@ -39,13 +39,13 @@ pub use link::BlocksEnv;
 use link::{GuestLink, Intent, Slash};
 pub use table_ui::AlignColumnCenter;
 
-pub const KEY_CONTEXT: &str = "MarkdownBlocks";
+pub const KEY_CONTEXT: &str = "BlocksView";
 
 /// A code block's syntax colours, by byte range.
 type Highlights = Vec<(Range<usize>, gpui::HighlightStyle)>;
 
 actions!(
-    markdown_blocks,
+    blocks_view_keys,
     [
         Left,
         Right,
@@ -191,14 +191,14 @@ impl Render for DraggedBlock {
     }
 }
 
-pub enum MarkdownViewEvent {
+pub enum BlocksViewEvent {
     /// The person asked for the source (a click in a block only the source can edit).
     ShowSource,
     /// The extension stopped. The text is safe in the editor, which shows it as source.
     Stopped(String),
 }
 
-pub struct MarkdownView {
+pub struct BlocksView {
     state: Entity<EditorState>,
     doc: Doc,
     /// The extension that parses the text and answers what the person does.
@@ -226,7 +226,7 @@ pub struct MarkdownView {
     /// Counts parses, so work that waited (the link bar, the Open panel) can tell the text
     /// changed under it.
     generation: u64,
-    /// Rendered Mermaid diagrams by source and theme.
+    /// Rendered figures by source and theme.
     diagrams: diagram::Cache<diagram::Outcome>,
     /// The diagram block whose source shows below it for editing.
     diagram_open: Option<usize>,
@@ -249,9 +249,9 @@ pub struct MarkdownView {
     _subscriptions: Vec<Subscription>,
 }
 
-impl EventEmitter<MarkdownViewEvent> for MarkdownView {}
+impl EventEmitter<BlocksViewEvent> for BlocksView {}
 
-impl MarkdownView {
+impl BlocksView {
     pub fn new(
         state: Entity<EditorState>,
         base_dir: Option<PathBuf>,
@@ -1390,10 +1390,13 @@ impl MarkdownView {
         code: &str,
         cx: &App,
     ) -> Vec<(Range<usize>, gpui::HighlightStyle)> {
-        let lang = language_name(lang);
-        if lang.is_empty() || code.is_empty() {
+        let Some(lang) = crate::languages::resolve(lang, cx) else {
+            return Vec::new();
+        };
+        if code.is_empty() {
             return Vec::new();
         }
+        let lang = lang.as_str();
         let key = (lang.to_string(), code.to_string());
         if let Some(hit) = self.highlights.borrow().get(&key) {
             return hit.clone();
@@ -1975,12 +1978,24 @@ impl MarkdownView {
     }
 }
 
-/// Whether `head`, the text before the caret in its block, is a Markdown sign that a space
-/// turns into a block.
-/// Mermaid diagram blocks (Plan T17).
-impl MarkdownView {
-    /// Whether block `ix` shows as a diagram: a `mermaid` fence of a type the diagram module draws, or the
-    /// one whose source is open, whatever its text says now.
+/// Figure blocks (Plan T17).
+impl BlocksView {
+    /// The figure module a fence language names: one of the extension's modules of the figure
+    /// world, called the same as the language.
+    fn figure_for(&self, lang: &str) -> Option<std::sync::Arc<crate::component::figure::Figure>> {
+        self.link.setup.as_ref()?.figure_for(lang)
+    }
+
+    /// The fence language of block `ix`, empty when it is not a fenced block.
+    fn fence_lang(&self, ix: usize) -> String {
+        match self.doc.blocks.get(ix).map(|b| &b.kind) {
+            Some(Kind::Code { fenced: true, lang }) => lang.clone(),
+            _ => String::new(),
+        }
+    }
+
+    /// Whether block `ix` shows as a diagram: a fence naming a figure module, of a type the
+    /// module draws, or the one whose source is open, whatever its text says now.
     fn is_diagram(&self, ix: usize) -> bool {
         let Some(block) = self.doc.blocks.get(ix) else {
             return false;
@@ -1988,7 +2003,7 @@ impl MarkdownView {
         let Kind::Code { fenced: true, lang } = &block.kind else {
             return false;
         };
-        if !diagram::is_mermaid(lang) {
+        if self.figure_for(lang).is_none() {
             return false;
         }
         self.diagram_open == Some(ix)
@@ -1998,15 +2013,13 @@ impl MarkdownView {
                 .unwrap_or(false)
     }
 
-    /// The diagram type of a `mermaid` block that the diagram module does not draw.
+    /// The diagram type of a figure block that the diagram module does not draw.
     fn unsupported_diagram(&self, ix: usize) -> Option<String> {
         let block = self.doc.blocks.get(ix)?;
         let Kind::Code { fenced: true, lang } = &block.kind else {
             return None;
         };
-        if !diagram::is_mermaid(lang) {
-            return None;
-        }
+        self.figure_for(lang)?;
         let code = &block.code_field()?.text;
         match diagram::is_supported(code) {
             Some(false) => diagram::diagram_type(code).map(str::to_string),
@@ -2120,6 +2133,7 @@ impl MarkdownView {
     pub fn expand_diagram(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let theme = theme::tokens(cx).clone();
         let key = diagram::Key {
+            lang: self.fence_lang(ix),
             source: self
                 .doc
                 .blocks
@@ -2183,6 +2197,7 @@ impl MarkdownView {
         let t = theme::tokens(cx).clone();
         let theme = diagram::DiagramTheme::from_tokens(&t, code_surface(&t));
         let key = diagram::Key {
+            lang: self.fence_lang(ix),
             source: code,
             theme: theme.key(),
         };
@@ -2305,6 +2320,7 @@ impl MarkdownView {
         let code = self.doc.blocks.get(ix)?.code_field()?;
         let t = theme::tokens(cx);
         let key = diagram::Key {
+            lang: self.fence_lang(ix),
             source: code.text.clone(),
             theme: diagram::DiagramTheme::from_tokens(t, code_surface(t)).key(),
         };
@@ -2388,7 +2404,7 @@ impl MarkdownView {
         }
         let svg = cx.svg_renderer();
         let source = key.source.clone();
-        let figure = self.link.setup.as_ref().and_then(|s| s.figure.clone());
+        let figure = self.figure_for(&key.lang);
         let work = cx.background_spawn(async move {
             let started = std::time::Instant::now();
             let outcome = match &figure {
@@ -2397,7 +2413,7 @@ impl MarkdownView {
             };
             diagram::release_freed_memory_soon();
             log::info!(
-                "markdown: rendered a {} diagram in {:.1} ms",
+                "blocks: rendered a {} diagram in {:.1} ms",
                 diagram::diagram_type(&source).unwrap_or("empty"),
                 started.elapsed().as_secs_f64() * 1000.
             );
@@ -2435,6 +2451,7 @@ impl MarkdownView {
         let theme = diagram::DiagramTheme::from_tokens(t, code_surface(t));
         let open = self.diagram_open == Some(ix);
         let key = diagram::Key {
+            lang: self.fence_lang(ix),
             source: code.text.clone(),
             theme: theme.key(),
         };
@@ -2777,22 +2794,6 @@ fn code_runs(
     runs
 }
 
-/// gpui-component's name for a fence's language.
-fn language_name(lang: &str) -> &'static str {
-    match lang.to_ascii_lowercase().as_str() {
-        "rust" | "rs" => "rust",
-        "toml" => "toml",
-        "json" | "jsonc" => "json",
-        "javascript" | "js" | "jsx" | "mjs" => "javascript",
-        "typescript" | "ts" => "typescript",
-        "tsx" => "tsx",
-        "python" | "py" => "python",
-        "bash" | "sh" | "shell" | "zsh" | "console" => "bash",
-        "markdown" | "md" => "markdown",
-        _ => "",
-    }
-}
-
 /// An image path from the file, made absolute against the file's folder. Web addresses show
 /// their alt text instead.
 fn resolve_image(src: &str, base: Option<&Path>) -> Option<PathBuf> {
@@ -2817,13 +2818,13 @@ pub fn relative_path(path: &Path, base: Option<&Path>) -> String {
     }
 }
 
-impl Focusable for MarkdownView {
+impl Focusable for BlocksView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
 }
 
-impl Drop for MarkdownView {
+impl Drop for BlocksView {
     fn drop(&mut self) {
         // The diagrams' pixels go with the view. The allocator gets the memory back a second
         // later, once the fields are gone.
@@ -2831,7 +2832,7 @@ impl Drop for MarkdownView {
     }
 }
 
-impl Render for MarkdownView {
+impl Render for BlocksView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::tokens(cx).clone();
         let entity = cx.entity();
@@ -2863,7 +2864,7 @@ impl Render for MarkdownView {
             self.list.reset(self.doc.blocks.len());
         }
         div()
-            .id("markdown-blocks")
+            .id("blocks-view")
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .relative()
@@ -3032,7 +3033,7 @@ impl Render for MarkdownView {
                     move |bounds, _, window, cx| {
                         if let Some(created) = first_frame {
                             log::info!(
-                                "markdown: first frame {:.1} ms after the view was made",
+                                "blocks: first frame {:.1} ms after the view was made",
                                 created.elapsed().as_secs_f64() * 1000.
                             );
                         }
@@ -3048,7 +3049,7 @@ impl Render for MarkdownView {
     }
 }
 
-impl EntityInputHandler for MarkdownView {
+impl EntityInputHandler for BlocksView {
     fn text_for_range(
         &mut self,
         range: Range<usize>,
@@ -3210,7 +3211,7 @@ mod tests {
 }
 
 thread_local! {
-    /// One syntax highlighter per language, shared by every Markdown tab (see `highlight`).
+    /// One syntax highlighter per language, shared by every blocks tab (see `highlight`).
     static HIGHLIGHTERS: RefCell<HashMap<String, SyntaxHighlighter>> = RefCell::default();
 }
 

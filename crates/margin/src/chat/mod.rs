@@ -370,7 +370,7 @@ impl ChatPanel {
                 subscriptions.push(cx.observe(&state, |this: &mut Self, _, cx| {
                     this.refresh_selection(cx);
                 }));
-                // The element selected in a rendered HTML page, and Rendered or Source mode.
+                // The element selected in a rendered page, and Rendered or Source mode.
                 subscriptions.push(cx.observe(editor, |this: &mut Self, _, cx| {
                     this.refresh_selection(cx);
                 }));
@@ -840,7 +840,7 @@ impl ChatPanel {
             BufferOp::RenderPage(reply) => {
                 let snapshot = editor
                     .read(cx)
-                    .html()
+                    .page()
                     .cloned()
                     .and_then(|html| html.update(cx, |html, cx| html.snapshot(cx)));
                 match snapshot {
@@ -2172,7 +2172,7 @@ impl Drop for ChatPanel {
     }
 }
 
-/// What the agent gets for an element selected in a rendered HTML page: its selector, and its
+/// What the agent gets for an element selected in a rendered page: its selector, and its
 /// source lines when the source has it (an element a script made has none).
 fn element_context(
     file_name: &str,

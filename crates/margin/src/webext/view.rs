@@ -29,7 +29,7 @@ use crate::theme;
 use crate::webview::{EXT_SCHEME, SchemeHandler, WebEvent, WebView, WebViewConfig, path_from_url};
 
 /// The key context of the rendered page, where ⌘Z and ⇧⌘Z undo the page's own edits.
-pub const KEY_CONTEXT: &str = "HtmlRendered";
+pub const KEY_CONTEXT: &str = "PageView";
 
 /// The bridge as the page sees it: `margin.post(message)` and `margin.receive`. It is the only
 /// script Margin adds to the page, and it runs in the main frame only.

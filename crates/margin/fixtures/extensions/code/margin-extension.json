@@ -300,6 +300,7 @@
       {
         "id": "bash",
         "label": "Shell",
+        "aliases": ["shell", "console"],
         "selector": [
           "*.sh",
           "*.bash",

@@ -115,6 +115,9 @@ pub struct Language {
     /// The ids of languages this one may contain, such as `css` in HTML, which the highlighter
     /// parses inside the injections.
     pub injects: Vec<String>,
+    /// Other names a fenced code block may use for the language, lowercase, such as `shell`
+    /// for `bash`. The file extensions in `extensions` also name it.
+    pub aliases: Vec<String>,
 }
 
 /// One file editor an extension contributes, ready to start.
@@ -270,6 +273,8 @@ struct ManifestLanguage {
     locals: Option<String>,
     #[serde(default)]
     injects: Vec<String>,
+    #[serde(default)]
+    aliases: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -477,6 +482,7 @@ pub fn load_extension(folder: &Path) -> Result<Vec<FileEditor>> {
                 injections: l.injections.map(|g| folder.join(g)),
                 locals: l.locals.map(|g| folder.join(g)),
                 injects: l.injects,
+                aliases: l.aliases.iter().map(|a| a.to_ascii_lowercase()).collect(),
             }
         })
         .collect();
@@ -711,7 +717,7 @@ mod tests {
               "limits":{"memoryMb":128}},
             "contributes":{"fileEditors":[{"id":"editor","label":"Code","selector":["*.rs","Makefile"],
               "default":true,"text":true}],
-              "languages":[{"id":"rust","label":"Rust","selector":["*.rs"],
+              "languages":[{"id":"rust","label":"Rust","selector":["*.rs"],"aliases":["RS","Rustlang"],
                 "grammar":"grammars/rust.wasm","highlights":"queries/rust/highlights.scm"}]}}"#,
         )
         .unwrap();
@@ -723,6 +729,7 @@ mod tests {
         assert_eq!(component.memory_mb, Some(128));
         assert_eq!(component.modules[0].0, "mermaid");
         assert_eq!(editor.languages[0].extensions, ["rs"]);
+        assert_eq!(editor.languages[0].aliases, ["rs", "rustlang"]);
         assert!(
             editor.languages[0]
                 .grammar

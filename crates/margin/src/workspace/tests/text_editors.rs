@@ -34,8 +34,8 @@ fn a_component_editor_for_a_made_up_format_opens_in_the_text_editor_with_blocks(
     let (view, cx, _tx) = open(cx, &f.home, vec![issue]);
     let editor = active_editor(&view, cx);
     editor.read_with(cx, |e, _| {
-        assert!(e.markdown_view().is_some(), "the blocks view");
-        assert!(e.html().is_none());
+        assert!(e.blocks_view().is_some(), "the blocks view");
+        assert!(e.page().is_none());
         assert_eq!(e.view_mode(), Some(ViewMode::Rendered));
         assert_eq!(e.rendered_label(), Some("Zine"));
         // The fixture asks for no `textStyle`, so the source is code.
@@ -63,8 +63,8 @@ fn a_web_editor_for_a_made_up_format_opens_in_the_text_editor_with_its_page(
     let editor = active_editor(&view, cx);
     // The test platform has no system web view, so the page is attached but cannot show.
     editor.read_with(cx, |e, _| {
-        assert!(e.html().is_some(), "the page view");
-        assert!(e.markdown_view().is_none());
+        assert!(e.page().is_some(), "the page view");
+        assert!(e.blocks_view().is_none());
         assert_eq!(e.rendered_label(), Some("Web doc"));
         assert_eq!(e.view_mode(), None);
     });
@@ -89,7 +89,7 @@ fn with_no_extension_loaded_markdown_is_plain_text_and_binary_has_no_editor(
             };
             let editor = editor.read(cx);
             assert_eq!(editor.kind(), TextKind::Plain);
-            assert!(editor.markdown_view().is_none() && editor.html().is_none());
+            assert!(editor.blocks_view().is_none() && editor.page().is_none());
             assert_eq!(editor.view_mode(), None);
         }
         assert!(matches!(this.tabs[2].editor, TabEditor::Unsupported));
