@@ -56,7 +56,7 @@ fn pending(chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> Option<usize
 fn work_after_the_prompt_shows_with_dots_and_is_saved_before_the_next_message(
     cx: &mut TestAppContext,
 ) {
-    let f = Fixture::new();
+    let f = Fixture::with_later_gate();
     init(cx, &f.home);
     let md = f.file("notes.md", NOTES);
     let (view, cx) = open_window(cx, &f.home, vec![md.clone()]);
@@ -64,6 +64,7 @@ fn work_after_the_prompt_shows_with_dots_and_is_saved_before_the_next_message(
     send(&chat, "later please", cx);
     wait_idle(&chat, cx);
     assert!(!chat.read_with(cx, |chat, _| chat.working_dots_visible()));
+    f.release_later();
 
     // The agent's text and tool call arrive with no prompt open, and the dots show.
     wait_for(cx, "the tool call", |cx| has_tool(&chat, cx));
@@ -137,7 +138,7 @@ fn chat_of(
 
 #[gpui::test]
 fn the_agents_own_edit_is_its_own_history_entry_saved_once_and_undone(cx: &mut TestAppContext) {
-    let f = Fixture::new();
+    let f = Fixture::with_later_gate();
     init(cx, &f.home);
     let md = f.file("notes.md", NOTES);
     let (view, cx) = open_window(cx, &f.home, vec![md.clone()]);
@@ -145,6 +146,7 @@ fn the_agents_own_edit_is_its_own_history_entry_saved_once_and_undone(cx: &mut T
     send(&chat, "later edit please", cx);
     wait_idle(&chat, cx);
     assert!(edited_entry(&chat, cx).is_none());
+    f.release_later();
     wait_for(cx, "the edit", |cx| {
         editor_text(&view, cx).contains("## Summary")
     });

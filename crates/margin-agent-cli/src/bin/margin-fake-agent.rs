@@ -54,6 +54,9 @@
 //! during `session/load`. Unset, it reports nothing. `MARGIN_FAKE_AGENT_COMMANDS_DELAY_MS`
 //! sends the list that many milliseconds later instead.
 //!
+//! `MARGIN_FAKE_AGENT_LATER_GATE` holds a path. A `later` prompt's own work waits until that file
+//! exists, instead of the fixed 300 ms, and fails after 60 s.
+//!
 //! `MARGIN_FAKE_AGENT_STEERING` decides what the agent does with `_session/steering`. Unset, it
 //! does not advertise steering. The other values advertise `_meta.steering.supported`:
 //!
@@ -1204,6 +1207,22 @@ async fn export_turn(
     })
 }
 
+/// The pause before a `later` prompt's work. See `MARGIN_FAKE_AGENT_LATER_GATE` in the header.
+async fn wait_for_later_gate() -> anyhow::Result<()> {
+    let Some(gate) = std::env::var_os("MARGIN_FAKE_AGENT_LATER_GATE") else {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        return Ok(());
+    };
+    let give_up = std::time::Instant::now() + Duration::from_secs(60);
+    while !std::path::Path::new(&gate).exists() {
+        if std::time::Instant::now() >= give_up {
+            anyhow::bail!("the later gate {gate:?} was not released within 60 s");
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Ok(())
+}
+
 /// The work of a `later` prompt, sent after the prompt response.
 async fn work_later(
     cx: &ConnectionTo<Client>,
@@ -1213,7 +1232,7 @@ async fn work_later(
 ) -> anyhow::Result<()> {
     use std::sync::atomic::Ordering::SeqCst;
     live.cancelled.store(false, SeqCst);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    wait_for_later_gate().await?;
     if lower.contains("slow") {
         let give_up = std::time::Instant::now() + Duration::from_secs(10);
         while std::time::Instant::now() < give_up && !live.cancelled.load(SeqCst) {
