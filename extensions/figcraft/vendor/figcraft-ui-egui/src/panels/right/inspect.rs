@@ -77,8 +77,9 @@ pub(crate) fn prop_row(app: &mut FigApp, ui: &mut Ui, p: &figcraft_engine::devin
         if matches!(p.label.as_str(), "Font" | "Style" | "Font style" | "Content") { p.value.clone() } else { crate::i18n::local_numbers(&p.value) };
     painter.with_clip_rect(value_r).text(pos2(x, r.center().y), Align2::LEFT_CENTER, shown, regular(11.0), t.text);
     if resp.clicked() {
-        app.clipboard_set_text(&p.value);
-        app.toast(trf("Copied {value}", &[("value", &label.to_lowercase())]));
+        if app.clipboard_set_text(&p.value) {
+            app.toast(trf("Copied {value}", &[("value", &label.to_lowercase())]));
+        }
     }
 }
 
@@ -382,8 +383,9 @@ pub(super) fn inspect(app: &mut FigApp, ui: &mut Ui) {
         }
     });
     if copy_clicked {
-        app.clipboard_set_text(&code);
-        app.toast(trf("Copied {value}", &[("value", &label)]));
+        if app.clipboard_set_text(&code) {
+            app.toast(trf("Copied {value}", &[("value", &label)]));
+        }
     }
     if export_clicked {
         export_uno(app, first);

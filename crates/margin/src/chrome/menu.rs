@@ -570,6 +570,25 @@ mod tests {
         assert!(window.contains(&"a.md".to_string()));
     }
 
+    #[test]
+    fn the_windows_menu_lists_the_export_formats_under_a_heading() {
+        let none = |_: &dyn Action| None;
+        let all = menus::app_menus(&MenuState {
+            exports: vec![
+                ("text".into(), "Plain text".into()),
+                ("page".into(), "Web page".into()),
+            ],
+            ..MenuState::default()
+        });
+        let file = labels(&rows(&all[1], &none));
+        let at = file
+            .iter()
+            .position(|l| l == "# Export")
+            .expect("an Export heading");
+        assert_eq!(file[at + 1], "Plain text…");
+        assert_eq!(file[at + 2], "Web page…");
+    }
+
     /// A title bar like the window's: the menu button at the left, 100 px in, the bar 38 px high.
     struct Bar {
         menu: gpui::Entity<AppMenu>,

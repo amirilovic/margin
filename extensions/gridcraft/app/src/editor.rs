@@ -15,6 +15,7 @@ use std::sync::Arc;
 use gridcraft_engine::Session;
 use gridcraft_engine::model::Workbook;
 use gridcraft_ui_egui::{Chrome, Services, SheetApp};
+use margin_editor::clipboard::Pasteboard;
 use margin_editor::{Editor, FileInfo, MarginFiles, Rect, Selection};
 use serde_json::{Value, json};
 
@@ -107,6 +108,15 @@ pub struct GridcraftEditor {
 
 impl GridcraftEditor {
     pub fn new(ctx: &egui::Context, files: MarginFiles) -> Self {
+        Self::with_pasteboard(ctx, files, margin_editor::clipboard::system())
+    }
+
+    /// An editor whose ribbon Paste reads `pasteboard`.
+    pub fn with_pasteboard(
+        ctx: &egui::Context,
+        files: MarginFiles,
+        pasteboard: Box<dyn Pasteboard>,
+    ) -> Self {
         let picks = Picks::new(files);
         // The UI runtime GridCraft's egui UI is hosted by. Margin owns the window, so there is none.
         gridcraft_ui_egui::framework::install_headless(ctx);
@@ -118,7 +128,10 @@ impl GridcraftEditor {
         }
         drop(contexts);
         let want_save = Rc::new(Cell::new(false));
-        let mut app = SheetApp::new(Session::new(), services(want_save.clone(), &picks));
+        let mut app = SheetApp::new(
+            Session::new(),
+            services(want_save.clone(), &picks, pasteboard.into()),
+        );
         // Light or dark follows Margin, which arrives as egui's system theme.
         app.ui.system_theme = true;
         // Margin draws the tabs and owns the file: no title bar, no File tab or Backstage view.
@@ -284,10 +297,17 @@ impl GridcraftEditor {
 
 /// GridCraft's platform services inside Margin. Margin owns the file: GridCraft's own Save
 /// (⌘S, the Quick Access Save) becomes a save request to Margin, and nothing is written anywhere
-/// else. Insert › Picture picks with Margin's panel (`files.rs`). The other pickers, URLs and
-/// printing keep GridCraft's defaults, which do nothing.
-fn services(want_save: Rc<Cell<bool>>, picks: &Picks) -> Services {
+/// else. Insert › Picture picks with Margin's panel (`files.rs`). The ribbon and menu Paste read the
+/// pasteboard's text, or its picture when it has no text, as Cmd+V does. The other pickers, URLs
+/// and printing keep GridCraft's defaults, which do nothing.
+fn services(want_save: Rc<Cell<bool>>, picks: &Picks, pasteboard: Rc<dyn Pasteboard>) -> Services {
+    let for_picture = pasteboard.clone();
     Services {
+        paste_text: Some(Box::new(move || pasteboard.read_text())),
+        paste_image: Some(Box::new(move || {
+            let image = for_picture.read_image()?;
+            image::RgbaImage::from_raw(image.width, image.height, image.rgba)
+        })),
         pick_picture_async: Some(picks.pick_picture()),
         download: Some(Box::new(move |name: &str, _bytes: &[u8]| {
             let lower = name.to_ascii_lowercase();
@@ -520,6 +540,11 @@ fn tsv(read: &Value) -> String {
         })
         .unwrap_or_default()
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+#[path = "editor_clipboard_tests.rs"]
+mod clipboard_tests;
 
 #[cfg(test)]
 mod tests {

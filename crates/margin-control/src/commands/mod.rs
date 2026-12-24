@@ -5,6 +5,7 @@
 //! so tasks that add commands touch different files.
 
 pub mod chat;
+pub mod export;
 pub mod files;
 pub mod schema;
 
@@ -52,6 +53,7 @@ pub enum Call {
     Revert {
         path: PathBuf,
     },
+    Export(export::ExportCall),
 }
 
 /// What a command takes and gives, for `margin schema` and the parser.
@@ -95,7 +97,7 @@ pub(crate) fn schema_of<T: JsonSchema>() -> Value {
 
 /// Every command, in the order `margin schema` lists them.
 pub fn all() -> &'static [CommandDef] {
-    static ALL: [CommandDef; 14] = [
+    static ALL: [CommandDef; 15] = [
         files::OPEN,
         files::LIST,
         files::READ,
@@ -109,6 +111,7 @@ pub fn all() -> &'static [CommandDef] {
         files::SAVE,
         files::CLOSE,
         files::REVERT,
+        export::EXPORT,
         schema::SCHEMA,
     ];
     &ALL
@@ -160,7 +163,11 @@ pub fn parse_call(name: &str, input: Value, ctx: &ParseContext) -> Result<Call, 
         Some(call) => return call,
         None => input,
     };
-    match chat::parse(name, input, ctx) {
+    let input = match chat::parse(name, input.clone(), ctx) {
+        Some(call) => return call,
+        None => input,
+    };
+    match export::parse(name, input, ctx) {
         Some(call) => call,
         None => Err(unknown_command(name)),
     }

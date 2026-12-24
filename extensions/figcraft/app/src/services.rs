@@ -2,8 +2,10 @@
 //! becomes a save request to Margin. File panels are Margin's (`margin_editor::MarginFiles`):
 //! Place image and the other one-file tools open through them, and an export (FigCraft hands it
 //! over as a download) asks where to write it with Margin's Save panel. Panels that would open,
-//! save as or add other documents are refused quietly. URLs and the clipboard keep FigCraft's
-//! defaults, which do nothing.
+//! save as or add other documents are refused quietly. The clipboard is Margin's pasteboard
+//! (`margin_editor::clipboard`): text, pictures, HTML and a copied image file go through it, and a
+//! refused write is reported so FigCraft can say so. URLs keep FigCraft's defaults, which do
+//! nothing.
 
 use std::cell::Cell;
 use std::future::poll_fn;
@@ -12,6 +14,7 @@ use std::rc::Rc;
 use std::task::Poll;
 
 use figcraft_ui_egui::{DialogFuture, ManyFuture, Services};
+use margin_editor::clipboard::{Image, Pasteboard};
 use margin_editor::{FileFilter, MarginFiles, PickKind, PickRequest, Picked};
 
 /// The file types FigCraft opens as documents: a panel for one of these would open another file.
@@ -33,15 +36,33 @@ pub struct MarginServices {
     want_save: Rc<Cell<bool>>,
     dark: Rc<Cell<bool>>,
     files: MarginFiles,
+    pasteboard: Box<dyn Pasteboard>,
+    /// Why the last clipboard write failed, until FigCraft asks.
+    write_failed: Option<String>,
 }
 
+/// The raster formats FigCraft reads from a copied file.
+const PICTURES: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"];
+
 impl MarginServices {
-    pub fn new(want_save: Rc<Cell<bool>>, dark: Rc<Cell<bool>>, files: MarginFiles) -> Self {
+    pub fn new(
+        want_save: Rc<Cell<bool>>,
+        dark: Rc<Cell<bool>>,
+        files: MarginFiles,
+        pasteboard: Box<dyn Pasteboard>,
+    ) -> Self {
         Self {
             want_save,
             dark,
             files,
+            pasteboard,
+            write_failed: None,
         }
+    }
+
+    /// Remembers whether the write just made worked.
+    fn written(&mut self, result: Result<(), String>) {
+        self.write_failed = result.err();
     }
 
     fn request(kind: PickKind, title: &str, exts: &[&str]) -> PickRequest {
@@ -146,11 +167,59 @@ impl Services for MarginServices {
     fn system_dark(&self) -> Option<bool> {
         Some(self.dark.get())
     }
+
+    fn clipboard_set_text(&mut self, text: &str) {
+        let result = self.pasteboard.write_text(text);
+        self.written(result);
+    }
+
+    fn clipboard_set_png(&mut self, width: u32, height: u32, rgba: &[u8]) {
+        let image = Image {
+            width,
+            height,
+            rgba: rgba.to_vec(),
+        };
+        let result = self.pasteboard.write_image(&image);
+        self.written(result);
+    }
+
+    fn clipboard_write_failed(&mut self) -> Option<String> {
+        self.write_failed.take()
+    }
+
+    fn clipboard_get_text(&mut self) -> Option<String> {
+        self.pasteboard.read_text()
+    }
+
+    fn clipboard_get_html(&mut self) -> Option<String> {
+        self.pasteboard.read_html()
+    }
+
+    fn clipboard_get_image(&mut self) -> Option<(u32, u32, Vec<u8>)> {
+        let image = self.pasteboard.read_image()?;
+        Some((image.width, image.height, image.rgba))
+    }
+
+    /// The one picture file a Finder copy holds. Several files, or one that is not a raster
+    /// picture, are not a picture paste.
+    fn clipboard_image_file(&mut self) -> Option<PathBuf> {
+        let mut files = self.pasteboard.read_files();
+        if files.len() != 1 {
+            return None;
+        }
+        let file = files.pop()?;
+        let ext = file.extension().and_then(|e| e.to_str())?;
+        PICTURES
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(ext))
+            .then_some(file)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use margin_editor::clipboard::MemoryPasteboard;
 
     #[test]
     fn documents_are_refused_and_pictures_are_not() {
@@ -171,6 +240,7 @@ mod tests {
             Rc::new(Cell::new(false)),
             Rc::new(Cell::new(false)),
             files.clone(),
+            Box::new(MemoryPasteboard::new()),
         );
         drop(services.pick_open("Add library", &["figcraft"]));
         assert!(!files.pending(), "no panel for a document");

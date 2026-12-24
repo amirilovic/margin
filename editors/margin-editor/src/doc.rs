@@ -11,6 +11,7 @@ use margin_editor_protocol::protocol::{
     CursorShape, EditorMessage, FileInfo, HostMessage, InputEvent, Rect, Selection, ThemeMode, View,
 };
 
+use crate::clipboard::{self, Image, Pasteboard};
 use crate::files::{DroppedPath, MarginFiles};
 use crate::gpu::{FORMAT, Gpu, Target};
 use crate::input::InputState;
@@ -34,6 +35,7 @@ pub(crate) struct Doc {
     editor: Box<dyn Editor>,
     renderer: egui_wgpu::Renderer,
     input: InputState,
+    pasteboard: Box<dyn Pasteboard>,
     view: View,
     theme: ThemeMode,
     slots: Vec<Slot>,
@@ -89,7 +91,8 @@ impl Doc {
             ctx,
             editor,
             renderer,
-            input: InputState::default(),
+            input: InputState::new(clipboard::system()),
+            pasteboard: clipboard::system(),
             view,
             theme,
             slots: Vec::new(),
@@ -477,11 +480,7 @@ impl Doc {
         }
         let editor = &mut self.editor;
         let output = self.ctx.run_ui(raw, |ui| editor.ui(ui));
-        for command in &output.platform_output.commands {
-            if let egui::OutputCommand::CopyText(text) = command {
-                crate::clipboard::write_text(text);
-            }
-        }
+        write_copies(self.pasteboard.as_ref(), &output.platform_output.commands);
 
         let primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
         let device = &host.gpu.device;
@@ -640,6 +639,23 @@ fn load_cjk_font(ctx: &egui::Context) {
     }
 }
 
+/// Writes the copies an editor's frame asked for to the pasteboard. A write that fails is logged:
+/// egui has no way to hear about it.
+fn write_copies(pasteboard: &dyn Pasteboard, commands: &[egui::OutputCommand]) {
+    for command in commands {
+        let written = match command {
+            egui::OutputCommand::CopyText(text) => pasteboard.write_text(text),
+            egui::OutputCommand::CopyImage(image) => {
+                pasteboard.write_image(&Image::from_color_image(image))
+            }
+            _ => continue,
+        };
+        if let Err(why) = written {
+            log::warn!("copy failed: {why}");
+        }
+    }
+}
+
 fn cursor_shape(icon: egui::CursorIcon) -> CursorShape {
     use egui::CursorIcon as I;
     match icon {
@@ -655,5 +671,34 @@ fn cursor_shape(icon: egui::CursorIcon) -> CursorShape {
         I::NotAllowed | I::NoDrop => CursorShape::NotAllowed,
         I::None => CursorShape::Hidden,
         _ => CursorShape::Default,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::clipboard::MemoryPasteboard;
+
+    #[test]
+    fn copy_commands_reach_the_pasteboard() {
+        let board = MemoryPasteboard::new();
+        write_copies(&board, &[egui::OutputCommand::CopyText("hi".into())]);
+        assert_eq!(board.read_text().as_deref(), Some("hi"));
+        let pixels = [egui::Color32::from_rgb(10, 20, 30); 4];
+        let image = egui::ColorImage::new([2, 2], pixels.to_vec());
+        write_copies(&board, &[egui::OutputCommand::CopyImage(image)]);
+        let copied = board.read_image().unwrap();
+        assert_eq!((copied.width, copied.height), (2, 2));
+        assert_eq!(&copied.rgba[..4], &[10, 20, 30, 255]);
+        assert_eq!(board.read_text(), None);
+    }
+
+    #[test]
+    fn a_refused_copy_does_not_stop_the_next() {
+        let board = MemoryPasteboard::new();
+        board.set_fail_writes(true);
+        write_copies(&board, &[egui::OutputCommand::CopyText("hi".into())]);
+        assert_eq!(board.writes(), 0);
     }
 }

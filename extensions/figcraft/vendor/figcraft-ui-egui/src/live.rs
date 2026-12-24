@@ -1339,12 +1339,14 @@ fn share_ui(app: &mut FigApp, ui: &mut Ui, t: &Tokens, share: &Share) {
             });
             ui.horizontal(|ui| {
                 if widgets::button(ui, tr("Copy code"), true, true).clicked() {
-                    app.clipboard_set_text(&code);
-                    app.toast(tr("Join code copied"));
+                    if app.clipboard_set_text(&code) {
+                        app.toast(tr("Join code copied"));
+                    }
                 }
                 if widgets::button(ui, tr("Copy link"), false, true).on_hover_text(tr("An invite link that opens FigCraft and joins")).clicked() {
-                    app.clipboard_set_text(&link);
-                    app.toast(tr("Invite link copied"));
+                    if app.clipboard_set_text(&link) {
+                        app.toast(tr("Invite link copied"));
+                    }
                 }
             });
         }
@@ -1410,8 +1412,9 @@ fn embed_ui(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
             json!({"target": target}),
             Box::new(|app, _, v| {
                 if let Some(code) = v["code"].as_str() {
-                    app.clipboard_set_text(code);
-                    app.toast(tr("Embed code copied"));
+                    if app.clipboard_set_text(code) {
+                        app.toast(tr("Embed code copied"));
+                    }
                 }
             }),
         );
@@ -1558,8 +1561,9 @@ fn link_rows(app: &mut FigApp, ui: &mut Ui, rows: &[(&str, &String, &str)]) {
                 ui.label(egui::RichText::new(widgets::elide(ui, value, w)).font(regular(10.5)).monospace());
             });
             if widgets::button(ui, tr("Copy"), false, true).on_hover_text(trf("Copy the {label}", &[("label", &label.to_lowercase())])).clicked() {
-                app.clipboard_set_text(value);
-                app.toast(*what);
+                if app.clipboard_set_text(value) {
+                    app.toast(*what);
+                }
             }
         });
     }

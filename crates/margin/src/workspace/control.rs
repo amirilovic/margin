@@ -83,6 +83,7 @@ impl MarginWindow {
                 let result = self.control_revert(&path, dry_run, window, cx);
                 answer(&reply, result);
             }
+            Call::Export(call) => self.control_export(call, dry_run, reply, wait, window, cx),
         }
     }
 

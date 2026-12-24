@@ -5,7 +5,8 @@
 //! models through a config option, and acts on keywords in the prompt:
 //!
 //! - default: adds a `## Summary` heading through Margin's MCP tools
-//!   (`read_document`, then `insert_text`).
+//!   (`read_document`, then `insert_text`). A `session/cancel` that arrives after the prompt, by
+//!   the time the document is read, skips the edit and ends the turn with `cancelled`.
 //! - `fs-write`: reads the document with `fs/read_text_file` and writes it
 //!   twice with `fs/write_text_file`, checking the disk between writes.
 //! - `shell`: appends a line to the file directly on disk, the way a shell
@@ -28,6 +29,10 @@
 //!   answered. With ` then edit` after the path, it makes the default edit afterwards, in the
 //!   same turn.
 //!
+//! - `export <format> to <path>`: calls Margin's `export_document` tool with the format and the
+//!   path, and says what the tool answered. With ` overwrite` after the path, it passes
+//!   `overwrite: true`.
+//!
 //! - `explode`: fails the turn with an error after 700 ms.
 //! - `later`: answers "Working on it in the background." and ends the prompt. About 300 ms
 //!   later, outside any prompt, it sends a message chunk "Background work done." and a tool call
@@ -48,6 +53,9 @@
 //! reports it with `available_commands_update` right after `session/new`, before its answer, and
 //! during `session/load`. Unset, it reports nothing. `MARGIN_FAKE_AGENT_COMMANDS_DELAY_MS`
 //! sends the list that many milliseconds later instead.
+//!
+//! `MARGIN_FAKE_AGENT_LATER_GATE` holds a path. A `later` prompt's own work waits until that file
+//! exists, instead of the fixed 300 ms, and fails after 60 s.
 //!
 //! `MARGIN_FAKE_AGENT_STEERING` decides what the agent does with `_session/steering`. Unset, it
 //! does not advertise steering. The other values advertise `_meta.steering.supported`:
@@ -536,6 +544,12 @@ async fn main() -> agent_client_protocol::Result<()> {
             async move |req: PromptRequest, responder, cx| {
                 let state = prompt_state.clone();
                 let task_cx = cx.clone();
+                // Reset here, in wire order: a cancel after this prompt must survive, and one
+                // before it does not count, as in ACP.
+                if let Some(live) = lock(&state.sessions).get(req.session_id.0.as_ref()) {
+                    live.cancelled
+                        .store(false, std::sync::atomic::Ordering::SeqCst);
+                }
                 // Turns call back into the client, so run them off the dispatch loop.
                 cx.spawn(async move {
                     let stop = run_turn(&task_cx, &state, &req).await;
@@ -671,8 +685,6 @@ async fn run_turn(
         .get(&id)
         .cloned()
         .ok_or_else(|| anyhow::anyhow!("unknown session {id}"))?;
-    live.cancelled
-        .store(false, std::sync::atomic::Ordering::SeqCst);
     let Parsed {
         prompt,
         texts,
@@ -742,6 +754,8 @@ async fn run_turn(
             None => (rest, false),
         };
         save_draft_turn(cx, session, &live, path.trim(), then_edit).await?
+    } else if let Some(rest) = prompt.strip_prefix("export ") {
+        export_turn(cx, session, &live, rest).await?
     } else if lower.contains("echo") {
         let mut reply = format!("You sent: {}", texts.join(" | "));
         if !attached.is_empty() {
@@ -1050,10 +1064,15 @@ async fn run_turn(
     } else if lower.contains("probe") {
         let (tools, first_line) = with_mcp(&live.mcp, async |client| {
             let tools = client.list_all_tools().await?;
-            let read = client
+            // An extension editor has no `read_document`; the listing still counts.
+            let first_line = match client
                 .call_tool(CallToolRequestParams::new("read_document"))
-                .await?;
-            Ok((tools, result_text(&read.content)))
+                .await
+            {
+                Ok(read) => result_text(&read.content),
+                Err(_) => String::new(),
+            };
+            Ok((tools, first_line))
         })
         .await?;
         let names: Vec<String> = tools.iter().map(|t| t.name.to_string()).collect();
@@ -1069,9 +1088,11 @@ async fn run_turn(
             names.join(", "),
             first_line.lines().next().unwrap_or("")
         )
-    } else {
-        default_edit(cx, session, &live).await?;
+    } else if default_edit(cx, session, &live).await? {
         "Added a summary heading.".into()
+    } else {
+        stop = StopReason::Cancelled;
+        String::new()
     };
 
     // A message that arrived while the last step ran still joins the turn.
@@ -1143,6 +1164,65 @@ async fn save_draft_turn(
     Ok(format!("Saved. {text}"))
 }
 
+/// A turn that exports the document through Margin's `export_document` tool. `rest` is
+/// `<format> to <path>`, with ` overwrite` after the path to replace an existing file.
+async fn export_turn(
+    cx: &ConnectionTo<Client>,
+    session: &SessionId,
+    live: &LiveSession,
+    rest: &str,
+) -> anyhow::Result<String> {
+    let (format, path) = rest.split_once(" to ").unwrap_or((rest, ""));
+    let (path, overwrite) = match path.strip_suffix(" overwrite") {
+        Some(path) => (path, true),
+        None => (path, false),
+    };
+    let input = json!({ "format": format.trim(), "path": path.trim(), "overwrite": overwrite });
+    tool_call_with(
+        cx,
+        session,
+        "export-1",
+        "mcp__margin__export_document",
+        ToolKind::Other,
+        input.clone(),
+    );
+    let (failed, text) = with_mcp(&live.mcp, async |client| {
+        let args = input.as_object().cloned().unwrap_or_default();
+        let result = client
+            .call_tool(CallToolRequestParams::new("export_document").with_arguments(args))
+            .await?;
+        Ok((result.is_error == Some(true), result_text(&result.content)))
+    })
+    .await?;
+    let status = if failed {
+        ToolCallStatus::Failed
+    } else {
+        ToolCallStatus::Completed
+    };
+    tool_result(cx, session, "export-1", status, &text);
+    Ok(if failed {
+        format!("Could not export: {text}")
+    } else {
+        format!("Exported. {text}")
+    })
+}
+
+/// The pause before a `later` prompt's work. See `MARGIN_FAKE_AGENT_LATER_GATE` in the header.
+async fn wait_for_later_gate() -> anyhow::Result<()> {
+    let Some(gate) = std::env::var_os("MARGIN_FAKE_AGENT_LATER_GATE") else {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        return Ok(());
+    };
+    let give_up = std::time::Instant::now() + Duration::from_secs(60);
+    while !std::path::Path::new(&gate).exists() {
+        if std::time::Instant::now() >= give_up {
+            anyhow::bail!("the later gate {gate:?} was not released within 60 s");
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Ok(())
+}
+
 /// The work of a `later` prompt, sent after the prompt response.
 async fn work_later(
     cx: &ConnectionTo<Client>,
@@ -1152,7 +1232,7 @@ async fn work_later(
 ) -> anyhow::Result<()> {
     use std::sync::atomic::Ordering::SeqCst;
     live.cancelled.store(false, SeqCst);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    wait_for_later_gate().await?;
     if lower.contains("slow") {
         let give_up = std::time::Instant::now() + Duration::from_secs(10);
         while std::time::Instant::now() < give_up && !live.cancelled.load(SeqCst) {
@@ -1214,12 +1294,13 @@ async fn work_later(
     Ok(())
 }
 
-/// The default turn: a plan, then a `## Summary` heading through Margin's MCP tools.
+/// The default turn: a plan, then a `## Summary` heading through Margin's MCP tools. A cancel that
+/// arrives while it reads the document skips the edit. Returns whether the edit was made.
 async fn default_edit(
     cx: &ConnectionTo<Client>,
     session: &SessionId,
     live: &LiveSession,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     say(
         cx,
         session,
@@ -1243,10 +1324,13 @@ async fn default_edit(
         "mcp__margin__insert_text",
         ToolKind::Edit,
     );
-    with_mcp(&live.mcp, async |client| {
+    let edited = with_mcp(&live.mcp, async |client| {
         client
             .call_tool(CallToolRequestParams::new("read_document"))
             .await?;
+        if live.cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(false);
+        }
         let mut args = serde_json::Map::new();
         args.insert("line".into(), json!(2));
         args.insert("text".into(), json!("\n## Summary\n\nA short summary.\n\n"));
@@ -1256,11 +1340,13 @@ async fn default_edit(
         if result.is_error == Some(true) {
             anyhow::bail!("insert_text failed: {}", result_text(&result.content));
         }
-        Ok(())
+        Ok(true)
     })
     .await?;
-    tool_done(cx, session, "mcp-1");
-    Ok(())
+    if edited {
+        tool_done(cx, session, "mcp-1");
+    }
+    Ok(edited)
 }
 
 fn tool_call(

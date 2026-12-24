@@ -12,7 +12,7 @@
 //!    history entry that points at the mark.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -344,6 +344,8 @@ pub struct FileChat {
     /// Paths the agent saved the untitled draft at, through `save_draft`. The turn moves the chat
     /// there.
     relocated: mpsc::UnboundedReceiver<PathBuf>,
+    /// The person's Stop flag. A running turn cancels the session while it is set.
+    stop: Option<Arc<AtomicBool>>,
 }
 
 impl FileChat {
@@ -579,7 +581,13 @@ impl FileChat {
             steered,
             steerer,
             relocated,
+            stop: None,
         })
+    }
+
+    /// Cancel the running turn whenever `stop` is set, however early the person pressed Stop.
+    pub fn set_stop(&mut self, stop: Arc<AtomicBool>) {
+        self.stop = Some(stop);
     }
 
     pub fn path(&self) -> &Path {
@@ -892,26 +900,34 @@ impl FileChat {
         );
         self.store.save(&self.record)?;
 
-        let conn = self.conn.clone();
-        let session_id = self.session_id.clone();
-        let prompt_text = text.to_string();
-        let context_text = context.map(|c| c.text.clone()).filter(|t| !t.is_empty());
-        let document = self.path.clone();
-        let attachments = attachments.to_vec();
-        let mut prompt = tokio::spawn(async move {
-            if is_command {
-                conn.prompt_command(&session_id, &prompt_text).await
-            } else {
-                conn.prompt_with_attachments(
-                    &session_id,
-                    &prompt_text,
-                    context_text.as_deref(),
-                    &attachments,
-                    Some(&document),
-                )
-                .await
+        // The prompt is on the connection's queue before anything below can cancel it.
+        let blocks = if is_command {
+            AgentConnection::command_blocks(text)
+        } else {
+            self.conn.prompt_blocks(
+                text,
+                context.map(|c| c.text.as_str()).filter(|t| !t.is_empty()),
+                attachments,
+                Some(&self.path),
+            )
+        };
+        let sent = match self.conn.start_prompt(&self.session_id, blocks) {
+            Ok(sent) => sent,
+            Err(e) => {
+                self.finish_turn(
+                    text,
+                    &mark,
+                    disk_before.as_deref(),
+                    relocated,
+                    &mut on_event,
+                )?;
+                self.store.save(&self.record)?;
+                return Err(e);
             }
-        });
+        };
+        let mut prompt = tokio::spawn(sent);
+        let mut stop_check = tokio::time::interval(Duration::from_millis(20));
+        let mut cancel_sent = false;
         let response = loop {
             tokio::select! {
                 biased;
@@ -926,6 +942,14 @@ impl FileChat {
                     if self.relocate(path) {
                         disk_before = self.known_disk.clone();
                         relocated = true;
+                    }
+                }
+                _ = stop_check.tick(), if !cancel_sent => {
+                    if self.stop.as_ref().is_some_and(|stop| stop.load(Ordering::SeqCst)) {
+                        cancel_sent = true;
+                        if let Err(err) = self.conn.cancel(&self.session_id) {
+                            log::warn!("cannot cancel the turn: {err:#}");
+                        }
                     }
                 }
                 result = &mut prompt => break result,

@@ -16,6 +16,7 @@ use serde_json::Value;
 use crate::commands::chat::{
     AnswerInput, ChatInput, DEFAULT_TIMEOUT, SendInput, StopInput, WaitInput, exit_code_for,
 };
+use crate::commands::export::{self, ExportInput};
 use crate::commands::files::{
     CloseInput, ListInput, NewInput, OpenInput, ReadInput, RevertInput, SaveInput,
 };
@@ -157,6 +158,15 @@ enum Cmd {
     Revert {
         #[command(flatten)]
         input: RevertInput,
+        #[command(flatten)]
+        dry: DryRun,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// List the export formats of a file, or export it as one, as File > Export does
+    Export {
+        #[command(flatten)]
+        input: ExportInput,
         #[command(flatten)]
         dry: DryRun,
         #[command(flatten)]
@@ -393,6 +403,13 @@ fn parse(argv: &[OsString]) -> Result<Parsed, ParseFailure> {
             fields: common.fields,
             sender: common.sender,
         },
+        Cmd::Export { input, dry, common } => Parsed {
+            command: "export",
+            input: to_value(&input)?,
+            dry_run: dry.dry_run,
+            fields: common.fields,
+            sender: common.sender,
+        },
         Cmd::Schema { input, common } => Parsed {
             command: "schema",
             input: to_value(&input)?,
@@ -539,6 +556,9 @@ fn reply_timeout(parsed: &Parsed) -> Option<Duration> {
         }
         "chat" if parsed.input["follow"] == true => {
             seconds.map(|s| Duration::from_secs(s) + margin)
+        }
+        "export" if parsed.input["list"] != true => {
+            Some(Duration::from_secs(seconds.unwrap_or(export::DEFAULT_TIMEOUT)) + margin)
         }
         _ => Some(REPLY_TIMEOUT),
     }
@@ -772,6 +792,29 @@ fn print_result(command: &str, result: &Value, json: bool) {
         "open" | "stop" | "new" | "save" | "close" | "revert" => {
             writeln!(out, "{}", result["message"].as_str().unwrap_or("Done."))
         }
+        "export" => {
+            if let Some(formats) = result["formats"].as_array() {
+                if formats.is_empty() {
+                    let _ = writeln!(out, "This file's editor exports to no format.");
+                }
+                for format in formats {
+                    let _ = writeln!(
+                        out,
+                        "{}  {} (.{}, {})",
+                        format["id"].as_str().unwrap_or_default(),
+                        format["label"].as_str().unwrap_or_default(),
+                        format["extension"].as_str().unwrap_or_default(),
+                        format["media_type"].as_str().unwrap_or_default(),
+                    );
+                }
+                return;
+            }
+            let _ = writeln!(out, "{}", result["message"].as_str().unwrap_or("Done."));
+            for warning in result["warnings"].as_array().into_iter().flatten() {
+                let _ = writeln!(out, "Warning: {}", warning.as_str().unwrap_or_default());
+            }
+            Ok(())
+        }
         "send" | "wait" => {
             if let Some(message) = result["message"].as_str() {
                 let _ = writeln!(out, "{message}");
@@ -990,6 +1033,46 @@ mod tests {
         let follow = parse_ok(&["chat", "n.md", "--last", "10", "--follow"]);
         assert_eq!(follow.input["last"], 10);
         assert_eq!(follow.input["follow"], true);
+    }
+
+    #[test]
+    fn export_options_become_the_input_object() {
+        let list = parse_ok(&["export", "f.xtest", "--list", "--json"]);
+        assert_eq!(list.command, "export");
+        assert_eq!(
+            list.input,
+            json!({"file": "f.xtest", "list": true, "format": null, "out": null, "overwrite": false, "timeout": null})
+        );
+        let run = parse_ok(&[
+            "export",
+            "f.xtest",
+            "--format",
+            "page",
+            "--out",
+            "o.html",
+            "--force",
+            "--timeout",
+            "9",
+            "--dry-run",
+        ]);
+        assert_eq!(
+            run.input,
+            json!({
+                "file": "f.xtest", "list": false, "format": "page", "out": "o.html",
+                "overwrite": true, "timeout": 9
+            })
+        );
+        assert!(run.dry_run);
+        assert_eq!(
+            reply_timeout(&run),
+            Some(Duration::from_secs(9) + Duration::from_secs(30))
+        );
+        assert_eq!(reply_timeout(&list), Some(REPLY_TIMEOUT));
+        let bare = parse_ok(&["export", "f.xtest", "--format", "page"]);
+        assert_eq!(
+            reply_timeout(&bare),
+            Some(Duration::from_secs(commands::export::DEFAULT_TIMEOUT + 30))
+        );
     }
 
     #[test]

@@ -1,0 +1,284 @@
+//! File › Export against the test extension, a real editor process that opens `.xtest` files.
+//! It needs the Mach check-in, so the tests that start it run on macOS.
+
+#![allow(clippy::panic)]
+#![cfg(target_os = "macos")]
+
+use std::rc::Rc;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use margin_editor_protocol::protocol::PickKind;
+use serde_json::json;
+
+use super::*;
+use crate::extensions::manifest::load_extension;
+use crate::extensions::panels;
+use crate::extensions::tests::StubPanels;
+use crate::menus::ExportAs;
+
+/// The test editor's binary, built once.
+fn test_editor() -> &'static PathBuf {
+    static BIN: OnceLock<PathBuf> = OnceLock::new();
+    BIN.get_or_init(|| {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        let status = std::process::Command::new(cargo)
+            .args(["build", "-p", "margin-test-editor"])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .status()
+            .unwrap();
+        assert!(status.success(), "building margin-test-editor failed");
+        let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug");
+        let exe = std::env::current_exe().unwrap();
+        exe.ancestors()
+            .chain(std::iter::once(own.as_path()))
+            .map(|dir| dir.join("margin-test-editor"))
+            .find(|candidate| candidate.is_file())
+            .expect("margin-test-editor was built")
+    })
+}
+
+pub(super) struct Open {
+    pub(super) f: Fixture,
+    pub(super) view: Entity<MarginWindow>,
+    panels: Rc<StubPanels>,
+    pub(super) file: PathBuf,
+}
+
+/// The window with `note.xtest` open, holding `text`, and the stub panels in place.
+pub(super) fn open_xtest<'a>(
+    cx: &'a mut TestAppContext,
+    text: &str,
+) -> (Open, &'a mut VisualTestContext) {
+    init(cx);
+    cx.executor().allow_parking();
+    let f = Fixture::new();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../margin-test-editor/extension");
+    let extension = f.dir.path().join("extensions/xtest");
+    std::fs::create_dir_all(extension.join("bin")).unwrap();
+    for name in ["margin-extension.json", "tools.json"] {
+        std::fs::copy(source.join(name), extension.join(name)).unwrap();
+    }
+    std::fs::copy(test_editor(), extension.join("bin/margin-test-editor")).unwrap();
+    let editor = load_extension(&extension).unwrap();
+    cx.update(|cx| ExtensionHost::init_with(editor, cx));
+    let panels = Rc::new(StubPanels::default());
+    let stub = panels.clone();
+    cx.update(|cx| panels::set_panels(stub, cx));
+    let file = f.file("note.xtest", text.as_bytes());
+    let (view, cx, _tx) = open(cx, &f.home, vec![file.clone()]);
+    let open = Open {
+        f,
+        view,
+        panels,
+        file,
+    };
+    open.wait_until(cx, |view, cx| {
+        view.active_extension_view()
+            .is_some_and(|v| *v.read(cx).status() == Status::Running)
+    });
+    (open, cx)
+}
+
+impl Open {
+    /// Lets the window and the editor process run until `done`.
+    pub(super) fn wait_until(
+        &self,
+        cx: &mut VisualTestContext,
+        done: impl Fn(&MarginWindow, &gpui::App) -> bool,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            cx.run_until_parked();
+            if self.view.read_with(cx, |this, cx| done(this, cx)) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "timed out");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Changes the text in the editor's memory, so the tab is dirty.
+    pub(super) fn append(&self, text: &str, cx: &mut VisualTestContext) {
+        let link = self
+            .view
+            .read_with(cx, |this, _| this.active_extension_view())
+            .unwrap()
+            .read_with(cx, |v, _| v.link());
+        let (process, doc) = link.get().unwrap();
+        let reply = process
+            .mcp(
+                &doc,
+                json!({"jsonrpc":"2.0","id":0,"method":"tools/call",
+                    "params":{"name":"append_text","arguments":{"text":text}}}),
+                Duration::from_secs(10),
+            )
+            .unwrap();
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        self.wait_until(cx, |this, cx| this.tabs[0].is_dirty(cx));
+    }
+
+    fn choose(&self, format: &str, cx: &mut VisualTestContext) {
+        let action = ExportAs {
+            format: format.into(),
+        };
+        cx.update(|window, cx| window.dispatch_action(Box::new(action), cx));
+        cx.run_until_parked();
+    }
+
+    fn state(&self, cx: &mut VisualTestContext) -> crate::menus::MenuState {
+        cx.update(|window, cx| self.view.read(cx).menu_state(window, cx))
+    }
+
+    /// The folder's file names, sorted.
+    pub(super) fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(self.f.dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n != "home" && n != "extensions")
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+/// Runs the window until an alert is open.
+fn wait_for_prompt(cx: &mut VisualTestContext) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        cx.run_until_parked();
+        if cx.has_pending_prompt() {
+            return;
+        }
+        assert!(Instant::now() < deadline, "no alert came");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[gpui::test]
+fn the_menu_lists_the_formats_and_the_sheet_writes_the_chosen_file(cx: &mut TestAppContext) {
+    let (o, cx) = open_xtest(cx, "hello");
+    let state = o.state(cx);
+    assert_eq!(
+        state.exports,
+        [
+            ("text".to_string(), "Plain text".to_string()),
+            ("page".to_string(), "Web page".to_string())
+        ]
+    );
+    assert!(available(
+        &ExportAs {
+            format: "page".into()
+        },
+        cx
+    ));
+    o.choose("page", cx);
+    let asked = o.panels.asked.borrow().clone();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].kind, PickKind::Save);
+    assert_eq!(asked[0].file_name.as_deref(), Some("note.html"));
+    assert_eq!(asked[0].directory.as_deref(), o.file.parent());
+    let target = o.f.dir.path().join("out.html");
+    o.panels.answer(Some(vec![target.clone()]));
+    o.wait_until(cx, |this, _| this.exporting.is_empty() && target.exists());
+    let html = std::fs::read_to_string(&target).unwrap();
+    assert!(html.contains("hello"), "{html}");
+    assert!(!cx.has_pending_prompt(), "no warnings, nothing shown");
+}
+
+#[gpui::test]
+fn without_formats_or_a_tab_export_is_unavailable(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| crate::extensions::init_fixtures(&["markdown"], cx));
+    let f = Fixture::new();
+    let (view, cx, _tx) = open(cx, &f.home, Vec::new());
+    let action = ExportAs {
+        format: "page".into(),
+    };
+    assert!(!available(&action, cx), "no tab");
+    let state = cx.update(|window, cx| view.read(cx).menu_state(window, cx));
+    assert!(state.exports.is_empty());
+    let note = f.file("note.md", b"# Hi\n");
+    let (view, cx, _tx) = open(cx, &f.home, vec![note]);
+    assert!(!available(&action, cx), "a Markdown tab");
+    let state = cx.update(|window, cx| view.read(cx).menu_state(window, cx));
+    assert!(state.exports.is_empty());
+}
+
+#[gpui::test]
+fn exporting_uses_the_unsaved_text_and_changes_nothing(cx: &mut TestAppContext) {
+    let (o, cx) = open_xtest(cx, "saved");
+    o.append(" and more", cx);
+    let target = o.f.dir.path().join("out.txt");
+    o.choose("text", cx);
+    o.panels.answer(Some(vec![target.clone()]));
+    o.wait_until(cx, |this, _| this.exporting.is_empty() && target.exists());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "saved and more");
+    assert!(o.view.read_with(cx, |this, cx| this.tabs[0].is_dirty(cx)));
+    assert_eq!(std::fs::read_to_string(&o.file).unwrap(), "saved");
+}
+
+#[gpui::test]
+fn cancelling_the_save_panel_writes_and_shows_nothing(cx: &mut TestAppContext) {
+    let (o, cx) = open_xtest(cx, "hello");
+    o.choose("text", cx);
+    o.panels.answer(None);
+    o.wait_until(cx, |this, _| this.exporting.is_empty());
+    assert_eq!(o.names(), ["note.xtest"]);
+    assert!(!cx.has_pending_prompt());
+}
+
+#[gpui::test]
+fn warnings_are_shown_in_one_info_alert(cx: &mut TestAppContext) {
+    let (o, cx) = open_xtest(cx, "hi\n#warn The font Zapfino is missing.\n");
+    o.choose("page", cx);
+    o.panels.answer(Some(vec![o.f.dir.path().join("out.html")]));
+    wait_for_prompt(cx);
+    let (message, detail) = cx.pending_prompt().expect("an alert");
+    assert_eq!(message, "Exported \"note.xtest\".");
+    assert_eq!(detail, "The font Zapfino is missing.");
+}
+
+#[gpui::test]
+fn a_failed_export_shows_a_warning_and_leaves_no_file(cx: &mut TestAppContext) {
+    let (o, cx) = open_xtest(cx, "#fail broken\n");
+    o.choose("page", cx);
+    o.panels.answer(Some(vec![o.f.dir.path().join("out.html")]));
+    wait_for_prompt(cx);
+    let (message, detail) = cx.pending_prompt().expect("an alert");
+    assert_eq!(message, "Couldn't export \"note.xtest\" as Web page.");
+    assert!(detail.contains("broken"), "{detail}");
+    assert_eq!(o.names(), ["note.xtest"]);
+}
+
+#[gpui::test]
+fn while_an_export_runs_the_tab_cannot_start_another(cx: &mut TestAppContext) {
+    // The editor never answers; the window gives up after 2 seconds instead of 300.
+    struct ResetTimeout;
+    impl Drop for ResetTimeout {
+        fn drop(&mut self) {
+            super::super::export::TEST_TIMEOUT_MS.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    let _reset = ResetTimeout;
+    super::super::export::TEST_TIMEOUT_MS.store(2000, std::sync::atomic::Ordering::Relaxed);
+    let (o, cx) = open_xtest(cx, "#hang\n");
+    let text = ExportAs {
+        format: "text".into(),
+    };
+    o.choose("text", cx);
+    // From the choice on, the Export items are disabled, the Save panel and the export included.
+    assert!(o.state(cx).exporting);
+    assert!(!available(&text, cx));
+    o.panels.answer(Some(vec![o.f.dir.path().join("out.txt")]));
+    assert!(o.state(cx).exporting);
+    assert_eq!(o.panels.asked.borrow().len(), 1);
+    // The test dispatcher runs the blocked export inline, so this returns once it timed out.
+    wait_for_prompt(cx);
+    let (message, _) = cx.pending_prompt().expect("the timeout is shown");
+    assert_eq!(message, "Couldn't export \"note.xtest\" as Plain text.");
+    cx.simulate_prompt_answer("OK");
+    assert!(!o.state(cx).exporting);
+    assert!(available(&text, cx));
+    assert_eq!(o.names(), ["note.xtest"]);
+}

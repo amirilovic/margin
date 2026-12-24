@@ -56,6 +56,7 @@
 //!   add; `sheetwait` waits until the check ended (at most 20 s).
 //! - `menufilter:<text>` types into the agent menu's model filter.
 //! - `draft:<text>` puts text in the active chat's composer and focuses it.
+//! - `slash:<query>` puts `/<query>` in the composer and focuses it, which opens the `/` menu.
 //! - `resize:<width>,<height>` resizes the window's content to that many points.
 //! - `filter:<text>` sets the start screen's recent files filter, as typing in it does.
 //! - `zoom:<percent>` sets the window zoom, as ⌘+ and ⌘− do, and draws the frames that apply it.
@@ -1282,6 +1283,23 @@ async fn run(
             }
             "quit" => {
                 cx.update(|cx| cx.quit());
+            }
+            "slash" => {
+                // Types `/<query>` into the composer, which opens the `/` menu.
+                let text = format!("/{arg}");
+                let view = view.clone();
+                cx.update_window(window, move |_, window, cx| {
+                    let chat = view
+                        .read_with(cx, |this, _| this.active_chat())
+                        .ok()
+                        .flatten();
+                    if let Some(chat) = chat {
+                        chat.update(cx, |chat, cx| {
+                            chat.set_draft(&text, window, cx);
+                            chat.focus_composer(window, cx);
+                        });
+                    }
+                })?;
             }
             other => return Err(anyhow!("unknown capture step {other}")),
         }

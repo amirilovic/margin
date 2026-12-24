@@ -4203,6 +4203,7 @@ name = "margin-editor"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "arboard",
  "egui",
  "egui-wgpu",
  "futures",
