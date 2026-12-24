@@ -267,6 +267,8 @@ fn edited_entry(chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> Option<
 }
 
 mod ask;
+// Pi setup is Unix only: its tests use shell-script stand-ins for Pi.
+#[cfg(unix)]
 mod pi_setup;
 mod picker;
 mod scroll;
@@ -2089,6 +2091,7 @@ fn a_chat_without_an_agent_points_to_settings_and_starts_once_one_is_added(
     assert!(!agent_text(&chat, cx).is_empty());
 }
 
+#[cfg(unix)]
 #[gpui::test]
 fn a_chat_without_an_agent_switches_to_pi_when_pi_is_connected(cx: &mut TestAppContext) {
     use crate::pi_setup::{KeyChoice, PiSetup, PiState, Secret};

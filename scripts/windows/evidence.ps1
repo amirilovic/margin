@@ -8,7 +8,9 @@
 # through a scheduled task in the logged-in session, so windows and screenshots are real.
 param(
     [Parameter(Mandatory)][string]$Root,
-    [Parameter(Mandatory)][string]$Out
+    [Parameter(Mandatory)][string]$Out,
+    # A comma separated list of scenarios (S1, S2, S3, S4, S5, S7, S10) to run. Empty runs all of them.
+    [string]$Only = ''
 )
 $ErrorActionPreference = 'Stop'
 # A failure in one scenario is written down and the run goes on with the next.
@@ -34,6 +36,7 @@ function Fail($id, $note) { $Results[$id] = [ordered]@{ result = 'fail'; note = 
 # The ids of the margin.exe processes this script started. It stops only those, never one by its
 # name: a person may have Margin open in this session.
 $Started = New-Object System.Collections.Generic.List[int]
+function Want($name) { return (-not $Only) -or (($Only -split ',') -contains $name) }
 function Track($process) { $Started.Add($process.Id); return $process }
 
 function Stop-Margin {
@@ -105,6 +108,7 @@ function Crlf-Only($path) {
     return $true
 }
 
+if (Want 'S1') {
 # --- S1: the app starts in the logged-in session ---
 Stop-Margin
 if (Test-Path $Log) { Remove-Item $Log }
@@ -144,7 +148,9 @@ if ($null -ne $window -and -not $p.HasExited) {
     }
 } else { Fail 'S6' 'S1 did not leave a running window' }
 Stop-Margin
+}
 
+if (Want 'S2') {
 # --- S2: CRLF text files and a PNG ---
 $files = @{
     md   = Join-Path $Work 'a.md'
@@ -179,15 +185,20 @@ else {
     if (-not (Test-Path (Join-Path $Out 's2-png.png')) -or (Colours (Join-Path $Out 's2-png.png')) -lt 4) { $bad += 'png shot blank' }
     if ($bad.Count) { Fail 'S2' ($bad -join '; ') } else { Pass 'S2' 'md, rs and html saved with CRLF; png drew' }
 }
+}
 
+if (Want 'S3') {
 # --- S3: a Mermaid diagram ---
 $mm = Join-Path $Work 'diagram.md'
 [System.IO.File]::WriteAllText($mm, "# Flow`r`n`r`n``````mermaid`r`nflowchart LR`r`n  A[Start] --> B{Choice}`r`n  B --> C[One]`r`n  B --> D[Two]`r`n``````r`n")
-$steps = "open:$($mm.Replace('\','/'))", 'wait:6000', "shot:$(Shot 's3-mermaid')", 'quit'
+$steps = "open:$($mm.Replace('\','/'))", 'wait:20000', "shot:$(Shot 's3-mermaid')", 'quit'
 if (-not (Run-Capture 's3' $steps)) { Fail 'S3' 'the capture run did not finish' }
+elseif (Select-String -Path (Join-Path $Out 's3.log') -Pattern 'a diagram took longer than|diagram module failed' -Quiet) { Fail 'S3' 'the diagram did not draw in time (see s3.log)' }
 elseif ((Colours (Shot 's3-mermaid').Replace('/', '\')) -lt 6) { Fail 'S3' 'the shot looks blank' }
 else { Pass 'S3' 'rendered view shot taken; the diagram needs a look in s3-mermaid.png' }
+}
 
+if (Want 'S4') {
 # --- S4: the fake agent through a .cmd shim ---
 $shim = Join-Path $Work 'shim'
 New-Item -ItemType Directory -Force $shim | Out-Null
@@ -203,7 +214,9 @@ $env:PATH = $oldPath
 if (-not $ok) { Fail 'S4' 'the capture run did not finish in 300 s' }
 elseif ((Get-Content $doc -Raw) -notmatch '## Summary') { Fail 'S4' 'the agent edit did not land in the file' }
 else { Pass 'S4' 'the reply streamed (see s4-agent.png) and the edit landed in the file' }
+}
 
+if (Want 'S5') {
 # --- S5: the five surface extensions ---
 $catalog = Join-Path $Root 'Margin\catalog'
 $samples = [ordered]@{
@@ -216,13 +229,46 @@ foreach ($id in $samples.Keys) {
     New-Item -ItemType Directory -Force $dir | Out-Null
     & "$env:SystemRoot\System32\tar.exe" -xzf $archive.FullName -C $dir
     $template = Get-ChildItem (Join-Path $dir 'templates') -File -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $template) { Fail "S5-$id" 'the archive has no template to use as a sample'; continue }
-    $sample = Join-Path $Work $template.Name
-    Copy-Item $template.FullName $sample -Force
+    if ($template) {
+        $sample = Join-Path $Work $template.Name
+        Copy-Item $template.FullName $sample -Force
+    } elseif ($id -eq 'pdfcraft') {
+        # PdfCraft ships no template. A one page PDF with a line of text.
+        $sample = Join-Path $Work 'sample.pdf'
+        $objs = @(
+            '<< /Type /Catalog /Pages 2 0 R >>',
+            '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+            $null,
+            '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
+        $stream = "BT /F1 24 Tf 72 700 Td (Margin PDF sample) Tj ET"
+        $objs[3] = "<< /Length $($stream.Length) >>`nstream`n$stream`nendstream"
+        $pdf = New-Object System.Text.StringBuilder
+        [void]$pdf.Append("%PDF-1.4`n")
+        $offsets = @()
+        for ($n = 0; $n -lt $objs.Count; $n++) {
+            $offsets += $pdf.Length
+            [void]$pdf.Append("$($n + 1) 0 obj`n$($objs[$n])`nendobj`n")
+        }
+        $xref = $pdf.Length
+        [void]$pdf.Append("xref`n0 $($objs.Count + 1)`n0000000000 65535 f `n")
+        foreach ($o in $offsets) { [void]$pdf.Append(('{0:D10} 00000 n ' -f $o) + "`n") }
+        [void]$pdf.Append("trailer`n<< /Size $($objs.Count + 1) /Root 1 0 R >>`nstartxref`n$xref`n%%EOF`n")
+        [System.IO.File]::WriteAllText($sample, $pdf.ToString(), (New-Object System.Text.ASCIIEncoding))
+    } else { Fail "S5-$id" 'the archive has no template to use as a sample'; continue }
     $hash0 = (Get-FileHash $sample).Hash
     $f = $sample.Replace('\', '/')
     $catalogUrl = 'file:///' + (Join-Path $catalog 'index.json').Replace('\', '/')
-    $steps = "catalog:$catalogUrl", 'wait:1500', "install:$id", 'iwait', "open:$f", 'bwait', "shot:$(Shot "s5-$id-1")", 'click:300,300', 'key:a', 'wait:1500', "shot:$(Shot "s5-$id-2")", 'resize:1100,700', 'wait:2000', 'frame', "shot:$(Shot "s5-$id-3")", 'action:save', 'wait:3000', 'quit'
+    # Click points are relative to the extension's view, not the window. What a person does in each editor: a click where the content is, then a key. A deck gets a new slide from
+    # its ribbon (a capture key has no text, so typing is not an edit); a PDF is read, so the click zooms the page in and the
+    # file, and the saved file only has to stay a PDF.
+    $edit = switch ($id) {
+        'deckcraft' { 'click:187,95', 'wait:800' }
+        'pdfcraft' { 'wait:2000', 'click:1014,697', 'wait:700', 'click:1014,697' }
+        default { 'click:500,300', 'key:a' }
+    }
+    $steps = @("catalog:$catalogUrl", 'wait:1500', "install:$id", 'iwait', "open:$f", 'bwait', "shot:$(Shot "s5-$id-1")") + $edit +
+        @('wait:1500', "shot:$(Shot "s5-$id-2")", 'resize:1100,700', 'wait:2000', 'frame', "shot:$(Shot "s5-$id-3")", 'action:save', 'wait:3000', 'quit')
     if (-not (Run-Capture "s5-$id" $steps 420)) { Fail "S5-$id" 'the capture run did not finish in 420 s'; continue }
     $h = 1..3 | ForEach-Object { $s = Join-Path $Out "s5-$id-$_.png"; if (Test-Path $s) { Pixel-Hash $s } else { "missing$_" } }
     $problems = @()
@@ -232,10 +278,14 @@ foreach ($id in $samples.Keys) {
         if ($h[0] -eq $h[1]) { $problems += 'a key and click changed nothing' }
         if ($h[1] -eq $h[2]) { $problems += 'the resize changed nothing' }
     }
-    if ((Get-FileHash $sample).Hash -eq $hash0) { $problems += 'the file was not saved with a change' }
+    if ($id -eq 'pdfcraft') {
+        if ([System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($sample), 0, 5) -ne '%PDF-') { $problems += 'the saved file is no longer a PDF' }
+    } elseif ((Get-FileHash $sample).Hash -eq $hash0) { $problems += 'the file was not saved with a change' }
     if ($problems.Count) { Fail "S5-$id" ($problems -join '; ') } else { Pass "S5-$id" 'drew, took a key and click, redrew after resize, saved' }
 }
+}
 
+if (Want 'S7') {
 # --- S7: unsaved text offered again after a forced stop ---
 $rec = Join-Path $Work 'recover.md'
 [System.IO.File]::WriteAllText($rec, "# Recover`r`n")
@@ -251,17 +301,20 @@ $null = Run-Capture 's7' @('wait:6000', "shot:$(Shot 's7-restart')", 'quit') 120
 if ((Get-Content $rec -Raw) -match 'UNSAVED') { Fail 'S7' 'the text was saved to the file before the stop; nothing to recover' }
 elseif (-not (Test-Path (Join-Path $Out 's7-restart.png'))) { Fail 'S7' 'no shot after the restart' }
 else { Pass 'S7' 'restarted after Stop-Process -Force; the offer needs a look in s7-restart.png' }
+}
 
+if (Want 'S10') {
 # --- S10: zoom ---
 $z = Join-Path $Work 'zoom.md'
 [System.IO.File]::WriteAllText($z, "# Zoom`r`n`r`nSome text to scale.`r`n")
-$steps = "open:$($z.Replace('\','/'))", 'wait:2500', 'zoom:100', "shot:$(Shot 's10-100')", 'zoom:150', "shot:$(Shot 's10-150')", 'zoom:100', 'key:ctrl-=', 'frame', "shot:$(Shot 's10-ctrl-plus')", 'quit'
+$steps = "open:$($z.Replace('\','/'))", 'wait:2500', 'zoom:100', "shot:$(Shot 's10-100')", 'zoom:150', "shot:$(Shot 's10-150')", 'zoom:100', 'wait:100', 'key:ctrl-=', 'wait:100', 'frame', "shot:$(Shot 's10-ctrl-plus')", 'quit'
 if (-not (Run-Capture 's10' $steps)) { Fail 'S10' 'the capture run did not finish' }
 else {
     $a = Pixel-Hash (Join-Path $Out 's10-100.png'); $b = Pixel-Hash (Join-Path $Out 's10-150.png'); $c = Pixel-Hash (Join-Path $Out 's10-ctrl-plus.png')
     if ($a -eq $b) { Fail 'S10' 'zoom 150 looks like zoom 100' }
     elseif ($a -eq $c) { Fail 'S10' 'Ctrl+= changed nothing' }
     else { Pass 'S10' 'zoom 100 and 150 differ and Ctrl+= zooms in' }
+}
 }
 
 Stop-Margin

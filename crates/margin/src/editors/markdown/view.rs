@@ -2451,7 +2451,10 @@ impl MarkdownView {
             }
             Some(diagram::Outcome::TooSlow) => (
                 last,
-                Some("This diagram took longer than 2 seconds to draw.".to_string()),
+                Some(format!(
+                    "This diagram took longer than {} seconds to draw.",
+                    diagram::DEADLINE.as_secs()
+                )),
             ),
             None => (last, None),
         };

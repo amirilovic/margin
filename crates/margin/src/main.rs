@@ -166,6 +166,8 @@ fn main() -> std::process::ExitCode {
         margin::settings::init(&settings_dir, cx);
         match hub {
             Ok(hub) => {
+                // Pi setup needs a pseudo-terminal for its sign-in, so Windows does not offer it.
+                #[cfg(unix)]
                 margin::pi_setup::PiSetup::init(&support_dir, hub.shim(), cx);
                 hub.install(cx);
             }
