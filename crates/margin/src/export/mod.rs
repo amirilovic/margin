@@ -13,6 +13,7 @@ use std::time::Duration;
 use crate::extensions::manifest::ExportFormat;
 use crate::extensions::process::Produced;
 
+pub mod agent;
 pub mod html;
 pub mod surface;
 pub mod write;

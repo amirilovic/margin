@@ -711,6 +711,7 @@ impl ChatPanel {
                 let spec = view.editor().clone();
                 let tools: Arc<dyn margin_agent::tools::EditorTools> =
                     Arc::new(ExtensionTools::new(spec.tools.clone(), link.clone()));
+                let tools = crate::export::agent::wrap(tools, &spec, &link, &path, &self.untitled);
                 (
                     Arc::new(ExtensionBuffer::new(link, &spec.label)),
                     Some(tools),

@@ -28,6 +28,10 @@
 //!   answered. With ` then edit` after the path, it makes the default edit afterwards, in the
 //!   same turn.
 //!
+//! - `export <format> to <path>`: calls Margin's `export_document` tool with the format and the
+//!   path, and says what the tool answered. With ` overwrite` after the path, it passes
+//!   `overwrite: true`.
+//!
 //! - `explode`: fails the turn with an error after 700 ms.
 //! - `later`: answers "Working on it in the background." and ends the prompt. About 300 ms
 //!   later, outside any prompt, it sends a message chunk "Background work done." and a tool call
@@ -645,6 +649,8 @@ async fn run_turn(
             None => (rest, false),
         };
         save_draft_turn(cx, session, &live, path.trim(), then_edit).await?
+    } else if let Some(rest) = prompt.strip_prefix("export ") {
+        export_turn(cx, session, &live, rest).await?
     } else if lower.contains("echo") {
         let mut reply = format!("You sent: {}", texts.join(" | "));
         if !attached.is_empty() {
@@ -953,10 +959,15 @@ async fn run_turn(
     } else if lower.contains("probe") {
         let (tools, first_line) = with_mcp(&live.mcp, async |client| {
             let tools = client.list_all_tools().await?;
-            let read = client
+            // An extension editor has no `read_document`; the listing still counts.
+            let first_line = match client
                 .call_tool(CallToolRequestParams::new("read_document"))
-                .await?;
-            Ok((tools, result_text(&read.content)))
+                .await
+            {
+                Ok(read) => result_text(&read.content),
+                Err(_) => String::new(),
+            };
+            Ok((tools, first_line))
         })
         .await?;
         let names: Vec<String> = tools.iter().map(|t| t.name.to_string()).collect();
@@ -1044,6 +1055,49 @@ async fn save_draft_turn(
         default_edit(cx, session, live).await?;
     }
     Ok(format!("Saved. {text}"))
+}
+
+/// A turn that exports the document through Margin's `export_document` tool. `rest` is
+/// `<format> to <path>`, with ` overwrite` after the path to replace an existing file.
+async fn export_turn(
+    cx: &ConnectionTo<Client>,
+    session: &SessionId,
+    live: &LiveSession,
+    rest: &str,
+) -> anyhow::Result<String> {
+    let (format, path) = rest.split_once(" to ").unwrap_or((rest, ""));
+    let (path, overwrite) = match path.strip_suffix(" overwrite") {
+        Some(path) => (path, true),
+        None => (path, false),
+    };
+    let input = json!({ "format": format.trim(), "path": path.trim(), "overwrite": overwrite });
+    tool_call_with(
+        cx,
+        session,
+        "export-1",
+        "mcp__margin__export_document",
+        ToolKind::Other,
+        input.clone(),
+    );
+    let (failed, text) = with_mcp(&live.mcp, async |client| {
+        let args = input.as_object().cloned().unwrap_or_default();
+        let result = client
+            .call_tool(CallToolRequestParams::new("export_document").with_arguments(args))
+            .await?;
+        Ok((result.is_error == Some(true), result_text(&result.content)))
+    })
+    .await?;
+    let status = if failed {
+        ToolCallStatus::Failed
+    } else {
+        ToolCallStatus::Completed
+    };
+    tool_result(cx, session, "export-1", status, &text);
+    Ok(if failed {
+        format!("Could not export: {text}")
+    } else {
+        format!("Exported. {text}")
+    })
 }
 
 /// The work of a `later` prompt, sent after the prompt response.
