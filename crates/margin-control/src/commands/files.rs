@@ -1,4 +1,4 @@
-//! `open`, `list` and `read`: the files that are open in Margin.
+//! `open`, `list`, `read`, `new`, `save`, `close` and `revert`: the files that are open in Margin.
 
 use std::path::PathBuf;
 
@@ -51,6 +51,115 @@ pub const READ: CommandDef = CommandDef {
     input: schema_of::<ReadInput>,
     output: schema_of::<ReadOutput>,
 };
+
+pub const NEW: CommandDef = CommandDef {
+    name: "new",
+    summary: "Create a file with the starting bytes of the New file menu and open it in a tab behind the tab in front.",
+    dry_run: true,
+    local: false,
+    path_fields: &["file"],
+    errors: &[
+        ErrorCode::BadPath,
+        ErrorCode::FileExists,
+        ErrorCode::NotFound,
+    ],
+    input: schema_of::<NewInput>,
+    output: schema_of::<FileActionOutput>,
+};
+
+pub const SAVE: CommandDef = CommandDef {
+    name: "save",
+    summary: "Save an open file as the Save menu item does.",
+    dry_run: true,
+    local: false,
+    path_fields: &["file"],
+    errors: &[
+        ErrorCode::BadPath,
+        ErrorCode::NotOpen,
+        ErrorCode::NotSupported,
+    ],
+    input: schema_of::<SaveInput>,
+    output: schema_of::<FileActionOutput>,
+};
+
+pub const CLOSE: CommandDef = CommandDef {
+    name: "close",
+    summary: "Close the tab of a file that has no unsaved changes.",
+    dry_run: true,
+    local: false,
+    path_fields: &["file"],
+    errors: &[
+        ErrorCode::BadPath,
+        ErrorCode::NotOpen,
+        ErrorCode::UnsavedChanges,
+    ],
+    input: schema_of::<CloseInput>,
+    output: schema_of::<FileActionOutput>,
+};
+
+pub const REVERT: CommandDef = CommandDef {
+    name: "revert",
+    summary: "Throw away unsaved changes and show the file as it is on disk.",
+    dry_run: true,
+    local: false,
+    path_fields: &["file"],
+    errors: &[
+        ErrorCode::BadPath,
+        ErrorCode::NotOpen,
+        ErrorCode::NotFound,
+        ErrorCode::NotSupported,
+    ],
+    input: schema_of::<RevertInput>,
+    output: schema_of::<FileActionOutput>,
+};
+
+/// Input of `new`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+#[serde(deny_unknown_fields)]
+pub struct NewInput {
+    /// The file to create. Its extension picks the starting bytes. A relative path is taken
+    /// against the current folder.
+    pub file: String,
+}
+
+/// Input of `save`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+#[serde(deny_unknown_fields)]
+pub struct SaveInput {
+    /// The open file to save. A relative path is taken against the current folder.
+    pub file: String,
+}
+
+/// Input of `close`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+#[serde(deny_unknown_fields)]
+pub struct CloseInput {
+    /// The open file whose tab to close. A relative path is taken against the current folder.
+    pub file: String,
+}
+
+/// Input of `revert`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+#[serde(deny_unknown_fields)]
+pub struct RevertInput {
+    /// The open file to reload from disk. A relative path is taken against the current folder.
+    pub file: String,
+}
+
+/// Result of `new`, `save`, `close` and `revert`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct FileActionOutput {
+    /// The absolute path.
+    pub path: String,
+    pub name: String,
+    /// `created`, `saved`, `closed` or `reverted`; with `--dry-run` `would_create`, `would_save`,
+    /// `would_close` or `would_revert`.
+    pub action: String,
+    /// Nothing changed: the request was only checked.
+    pub dry_run: bool,
+    /// What happened or would happen.
+    pub message: String,
+}
 
 /// Input of `open`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
@@ -244,6 +353,26 @@ pub(super) fn parse(
                 lines: i.lines.as_deref().map(LineRange::parse).transpose()?,
             })
         }),
+        "new" => from_input::<NewInput>(input).and_then(|i| {
+            Ok(Call::New {
+                path: path_of(&i.file, ctx)?,
+            })
+        }),
+        "save" => from_input::<SaveInput>(input).and_then(|i| {
+            Ok(Call::Save {
+                path: path_of(&i.file, ctx)?,
+            })
+        }),
+        "close" => from_input::<CloseInput>(input).and_then(|i| {
+            Ok(Call::Close {
+                path: path_of(&i.file, ctx)?,
+            })
+        }),
+        "revert" => from_input::<RevertInput>(input).and_then(|i| {
+            Ok(Call::Revert {
+                path: path_of(&i.file, ctx)?,
+            })
+        }),
         _ => return None,
     })
 }
@@ -303,6 +432,65 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn file_commands_resolve_paths_and_refuse_extra_fields() {
+        let ctx = ParseContext {
+            cwd: Some(crate::abs("work")),
+        };
+        for (name, call) in [
+            (
+                "new",
+                Call::New {
+                    path: crate::abs("work/n.md"),
+                },
+            ),
+            (
+                "save",
+                Call::Save {
+                    path: crate::abs("work/n.md"),
+                },
+            ),
+            (
+                "close",
+                Call::Close {
+                    path: crate::abs("work/n.md"),
+                },
+            ),
+            (
+                "revert",
+                Call::Revert {
+                    path: crate::abs("work/n.md"),
+                },
+            ),
+        ] {
+            let parsed = parse(name, serde_json::json!({"file": "n.md"}), &ctx);
+            assert_eq!(parsed.unwrap().unwrap(), call, "{name}");
+            let extra = parse(
+                name,
+                serde_json::json!({"file": "n.md", "force": true}),
+                &ctx,
+            );
+            assert_eq!(extra.unwrap().unwrap_err().code, ErrorCode::UnknownField);
+            let bad = parse(name, serde_json::json!({"file": "a\nb.md"}), &ctx);
+            assert_eq!(bad.unwrap().unwrap_err().code, ErrorCode::BadPath, "{name}");
+        }
+    }
+
+    #[test]
+    fn close_lists_unsaved_changes_among_its_errors() {
+        let def = crate::commands::find("close").unwrap();
+        assert!(def.errors.contains(&ErrorCode::UnsavedChanges));
+        assert!(def.dry_run);
+        let described = crate::commands::schema::describe(Some("close")).unwrap();
+        let codes: Vec<&str> = described["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["code"].as_str())
+            .collect();
+        assert!(codes.contains(&"unsaved_changes"), "{codes:?}");
     }
 
     #[test]

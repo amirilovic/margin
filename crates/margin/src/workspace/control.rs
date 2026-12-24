@@ -9,13 +9,14 @@ use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{AppContext as _, Context, Window};
 use margin_control::commands::files::{
-    LineRange, ListOutput, OpenOutput, ReadOutput, TabInfo, slice_lines,
+    FileActionOutput, LineRange, ListOutput, OpenOutput, ReadOutput, TabInfo, slice_lines,
 };
 use margin_control::{Call, ControlError, ErrorCode, Reply};
 use serde::Serialize;
 use serde_json::Value;
 
-use super::{MarginWindow, Tab, TabEditor, file_name};
+use super::new_file::new_file_types;
+use super::{MarginWindow, Tab, TabEditor, file_name, write_atomically};
 use crate::control::ControlRequest;
 use crate::editors::TextKind;
 
@@ -69,6 +70,19 @@ impl MarginWindow {
             Call::Wait { path, timeout } => self.control_wait(path, timeout, reply, wait, cx),
             Call::Stop { path } => self.control_stop(path, dry_run, reply, window, cx),
             Call::Chat(call) => self.control_chat(call, reply, wait, cx),
+            Call::New { path } => {
+                let result = self.control_new(&path, dry_run, window, cx);
+                answer(&reply, result);
+            }
+            Call::Save { path } => self.control_save(&path, dry_run, reply, window, cx),
+            Call::Close { path } => {
+                let result = self.control_close(&path, dry_run, window, cx);
+                answer(&reply, result);
+            }
+            Call::Revert { path } => {
+                let result = self.control_revert(&path, dry_run, window, cx);
+                answer(&reply, result);
+            }
         }
     }
 
@@ -180,6 +194,195 @@ impl MarginWindow {
         }
         self.save_session();
         cx.notify();
+    }
+
+    /// Creates `path` with the bytes the New file menu gives its type, then opens it in a tab
+    /// behind the one in front.
+    fn control_new(
+        &mut self,
+        path: &Path,
+        dry_run: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Value, ControlError> {
+        let name = file_name(path);
+        if self.tab_for_path(path).is_some() || path.symlink_metadata().is_ok() {
+            return Err(ControlError::new(
+                ErrorCode::FileExists,
+                format!("{} exists already.", path.display()),
+            ));
+        }
+        let folder = path.parent().filter(|p| !p.as_os_str().is_empty());
+        if let Some(folder) = folder
+            && !folder.is_dir()
+        {
+            return Err(ControlError::new(
+                ErrorCode::NotFound,
+                format!("The folder {} does not exist.", folder.display()),
+            ));
+        }
+        if dry_run {
+            let message =
+                format!("{name} would be created and open in a tab behind the tab in front.");
+            return file_output(path, "would_create", true, message);
+        }
+        let extension = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        // An unknown type, or one whose extension is not installed, starts empty.
+        let bytes = match new_file_types(cx)
+            .into_iter()
+            .find(|kind| kind.install.is_none() && kind.extension == extension)
+        {
+            Some(kind) => kind
+                .initial_bytes()
+                .map_err(|err| ControlError::internal(format!("{err:#}")))?,
+            None => Vec::new(),
+        };
+        write_atomically(path, &bytes)
+            .map_err(|err| ControlError::internal(format!("{}: {err}", path.display())))?;
+        let activate = self.active.is_none();
+        if let Err(err) = self.open_file_tab(path, activate, window, cx) {
+            return Err(ControlError::internal(format!(
+                "{name} was created, but its tab did not open: {err:#}"
+            )));
+        }
+        file_output(
+            path,
+            "created",
+            false,
+            format!("Created {name} and opened it."),
+        )
+    }
+
+    /// Saves the tab's file through the window's own save, which also handles extension editors,
+    /// recovery copies and the file's history. The answer comes when the save is done.
+    fn control_save(
+        &mut self,
+        path: &Path,
+        dry_run: bool,
+        reply: Sender<Reply>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = file_name(path);
+        let Some(ix) = self.tab_for_file(path) else {
+            return answer(&reply, Err(not_open(path)));
+        };
+        if dry_run {
+            let message = format!("{name} would be saved.");
+            return answer(&reply, file_output(path, "would_save", true, message));
+        }
+        let id = self.tabs[ix].id;
+        // `save_tab` would ask first about a file that is gone from disk. The request is the
+        // answer: save it again.
+        let save = self.save_tab_now(id, false, window, cx);
+        let path = path.to_path_buf();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = match save.await {
+                Ok(true) => {
+                    // The window's `save_tab` clears the banner for a file that was gone.
+                    this.update(cx, |this, cx| {
+                        if let Some(ix) = this.index_of(id) {
+                            this.tabs[ix].missing = false;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                    file_output(&path, "saved", false, format!("Saved {name}."))
+                }
+                Ok(false) => Err(ControlError::new(
+                    ErrorCode::NotSupported,
+                    format!("{name} was not saved. The tab has nothing to save, or its agent is running a turn and Margin saves the file when it ends."),
+                )),
+                Err(err) => Err(ControlError::internal(format!("{err:#}"))),
+            };
+            answer(&reply, result);
+        })
+        .detach();
+    }
+
+    /// Closes the tab when it has nothing unsaved. Never asks: the window's close button does.
+    fn control_close(
+        &mut self,
+        path: &Path,
+        dry_run: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Value, ControlError> {
+        let name = file_name(path);
+        let ix = self.tab_for_file(path).ok_or_else(|| not_open(path))?;
+        if self.tabs[ix].has_changes(cx) {
+            return Err(ControlError::new(
+                ErrorCode::UnsavedChanges,
+                format!("{name} has unsaved changes, so its tab stays open."),
+            ));
+        }
+        if dry_run {
+            let message = format!("{name} would be closed.");
+            return file_output(path, "would_close", true, message);
+        }
+        let id = self.tabs[ix].id;
+        self.remove_tab(id, window, cx);
+        file_output(path, "closed", false, format!("Closed {name}."))
+    }
+
+    /// Reloads the tab from disk, dropping unsaved changes, as Revert to saved does.
+    fn control_revert(
+        &mut self,
+        path: &Path,
+        dry_run: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Value, ControlError> {
+        let name = file_name(path);
+        let ix = self.tab_for_file(path).ok_or_else(|| not_open(path))?;
+        if matches!(
+            self.tabs[ix].editor,
+            TabEditor::Preview(_) | TabEditor::Install(_) | TabEditor::Unsupported
+        ) {
+            return Err(ControlError::new(
+                ErrorCode::NotSupported,
+                format!("{name} has no editor to revert."),
+            ));
+        }
+        if !path.is_file() {
+            return Err(ControlError::new(
+                ErrorCode::NotFound,
+                format!(
+                    "{} is not on disk, so there is nothing to revert to.",
+                    path.display()
+                ),
+            ));
+        }
+        // `reload_from_disk` only logs a failed read, so a file the tab cannot show (for example
+        // text that is not UTF-8) would answer "reverted" with the old text still in place.
+        if matches!(self.tabs[ix].editor, TabEditor::Text(_))
+            && let Err(err) = std::fs::read_to_string(path)
+        {
+            return Err(ControlError::internal(format!(
+                "{name} could not be read from disk: {err}"
+            )));
+        }
+        if dry_run {
+            let message = format!("{name} would show the file as it is on disk.");
+            return file_output(path, "would_revert", true, message);
+        }
+        let id = self.tabs[ix].id;
+        self.reload_from_disk(id, window, cx);
+        file_output(
+            path,
+            "reverted",
+            false,
+            format!("Reverted {name} to the file on disk."),
+        )
+    }
+
+    /// The tab for a person's file. An untitled tab shows a draft file, which is not `path`.
+    fn tab_for_file(&self, path: &Path) -> Option<usize> {
+        self.tab_for_path(path)
+            .filter(|&ix| self.tabs[ix].file_path().is_some())
     }
 
     fn control_list(&self, cx: &Context<Self>) -> Value {
@@ -300,6 +503,28 @@ fn editor_id(tab: &Tab, cx: &gpui::App) -> String {
         TabEditor::Install(id) => id.clone(),
         TabEditor::Unsupported => "none".to_string(),
     }
+}
+
+fn not_open(path: &Path) -> ControlError {
+    ControlError::new(
+        ErrorCode::NotOpen,
+        format!("{} has no tab.", path.display()),
+    )
+}
+
+fn file_output(
+    path: &Path,
+    action: &str,
+    dry_run: bool,
+    message: String,
+) -> Result<Value, ControlError> {
+    to_value(FileActionOutput {
+        path: path.to_string_lossy().into_owned(),
+        name: file_name(path),
+        action: action.to_string(),
+        dry_run,
+        message,
+    })
 }
 
 fn to_value<T: Serialize>(value: T) -> Result<Value, ControlError> {
