@@ -175,11 +175,16 @@ impl Rig {
     }
 }
 
+/// The sha256 of exactly the bytes `stub` serves. Building the archive again would give other
+/// bytes whenever the two builds fall in different seconds, because tar stores file mtimes.
+fn sha256_of(rig: &Rig, bytes: &[u8]) -> String {
+    let path = rig.dir.path().join("served.tar.gz");
+    std::fs::write(&path, bytes).unwrap();
+    sha256_file(&path).unwrap()
+}
+
 fn fixture_services(rig: &Rig, stub: Arc<Stub>) -> Services {
-    let sha = {
-        let (_, sha) = fixture_archive(&rig.dir.path().join("fx"));
-        sha
-    };
+    let sha = sha256_of(rig, &stub.bytes);
     let bytes = stub.bytes.len() as u64;
     rig.services(
         stub,
@@ -284,6 +289,27 @@ fn a_wrong_checksum_runs_and_unpacks_nothing(cx: &mut TestAppContext) {
         }
     );
     assert!(files_in(rig.home().root()).is_empty());
+}
+
+fn unix_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+#[test]
+fn the_archive_description_matches_the_served_bytes_across_a_second_boundary() {
+    let rig = Rig::new();
+    let stub = fixture_stub(&rig);
+    // tar stores file mtimes with one second resolution, so a rebuild in a later second differs.
+    let started = unix_seconds();
+    while unix_seconds() == started {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let services = fixture_services(&rig, stub.clone());
+    assert_eq!(services.archive.bytes, Some(stub.bytes.len() as u64));
+    assert_eq!(services.archive.sha256, sha256_of(&rig, &stub.bytes));
 }
 
 #[gpui::test]
