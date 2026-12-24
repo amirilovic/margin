@@ -88,10 +88,11 @@ pub enum ErrorCode {
     StartFailed,
     Timeout,
     UnsupportedPlatform,
+    ExportFailed,
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 18] = [
+    pub const ALL: [ErrorCode; 19] = [
         ErrorCode::Internal,
         ErrorCode::BadInput,
         ErrorCode::UnknownField,
@@ -110,6 +111,7 @@ impl ErrorCode {
         ErrorCode::StartFailed,
         ErrorCode::Timeout,
         ErrorCode::UnsupportedPlatform,
+        ErrorCode::ExportFailed,
     ];
 
     /// The code as it appears in JSON.
@@ -133,6 +135,7 @@ impl ErrorCode {
             ErrorCode::StartFailed => "start_failed",
             ErrorCode::Timeout => "timeout",
             ErrorCode::UnsupportedPlatform => "unsupported_platform",
+            ErrorCode::ExportFailed => "export_failed",
         }
     }
 
@@ -153,7 +156,8 @@ impl ErrorCode {
             | ErrorCode::FileExists
             | ErrorCode::InsideAgent
             | ErrorCode::NoAgent
-            | ErrorCode::NotSupported => 4,
+            | ErrorCode::NotSupported
+            | ErrorCode::ExportFailed => 4,
             ErrorCode::StartFailed | ErrorCode::Timeout | ErrorCode::UnsupportedPlatform => 5,
         }
     }
@@ -183,6 +187,7 @@ impl ErrorCode {
             ErrorCode::UnsupportedPlatform => {
                 "The control connection does not exist on this system."
             }
+            ErrorCode::ExportFailed => "The file's editor could not export the file.",
         }
     }
 
@@ -210,6 +215,9 @@ impl ErrorCode {
             ErrorCode::Timeout => "Run the command again, or raise `--timeout`.",
             ErrorCode::UnsupportedPlatform => {
                 "Use a Mac: the control connection needs a Unix socket."
+            }
+            ErrorCode::ExportFailed => {
+                "Read the message. Fix the file, or try another format with `margin export <file> --list`."
             }
         }
     }
@@ -358,6 +366,7 @@ mod tests {
             (ErrorCode::StartFailed, 5),
             (ErrorCode::Timeout, 5),
             (ErrorCode::UnsupportedPlatform, 5),
+            (ErrorCode::ExportFailed, 4),
         ];
         assert_eq!(table.len(), ErrorCode::ALL.len());
         for (code, exit) in table {

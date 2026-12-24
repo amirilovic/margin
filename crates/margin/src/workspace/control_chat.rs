@@ -435,7 +435,7 @@ fn read_saved(
     })
 }
 
-fn require_file(path: &std::path::Path) -> Result<(), ControlError> {
+pub(super) fn require_file(path: &std::path::Path) -> Result<(), ControlError> {
     match std::fs::metadata(path) {
         Ok(meta) if meta.is_file() => Ok(()),
         Ok(_) => Err(ControlError::new(
