@@ -1109,8 +1109,9 @@ pub fn thread(app: &mut FigApp, ctx: &egui::Context, id: u64, anchor: Pos2, boun
         }
         Some(Act::CopyLink) => {
             if let Some(link) = app.run("comment.link", json!({"id": id})).and_then(|v| v.get("link").and_then(Value::as_str).map(str::to_string)) {
-                app.clipboard_set_text(&link);
-                app.toast(tr("Link copied"));
+                if app.clipboard_set_text(&link) {
+                    app.toast(tr("Link copied"));
+                }
             }
         }
         Some(Act::CopyForAi) => copy_for_ai(app, Some(id)),
@@ -1197,8 +1198,9 @@ pub(crate) fn copy_for_ai(app: &mut FigApp, id: Option<u64>) {
         return;
     }
     if let Some(text) = r.get("text").and_then(Value::as_str) {
-        app.clipboard_set_text(text);
-        app.toast(tr("Copied comments for AI"));
+        if app.clipboard_set_text(text) {
+            app.toast(tr("Copied comments for AI"));
+        }
     }
 }
 

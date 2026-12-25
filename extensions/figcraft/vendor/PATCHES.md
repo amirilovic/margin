@@ -12,6 +12,8 @@ It adds an embedded editor option, `FigApp::set_embedded(true)`, for a host appl
 - The built-in agent is off: its settings are never read, ⌘⇧M does nothing, the canvas context menu has no Agent entries, `vector.generate` and `object.renameFromContent` are refused, and the session reports no agent model, so nothing calls a provider.
 - The update check is off (`disable_updates`).
 
+Separately from the embedded option, it lets a host say that a clipboard write failed. `Services::clipboard_write_failed` returns why the last text, SVG or image write failed, once, and the default returns `None`. `FigApp::clipboard_set_text`, `clipboard_set_svg` and `clipboard_set_png` ask for it after each write and toast "Couldn't copy to the clipboard." on a failure. They return whether the copy happened, and a write skipped on purpose for control-channel input counts as done, so no failure is reported for it. The copy commands (Copy as SVG, CSS, SwiftUI, Compose, PNG and text, Copy link, Copy file ID) and the other places that toast after a write ("Join code copied", "Copied comments for AI" and the like) toast their success line only when the write worked.
+
 The host still opens its file through the control channel (`engine.execute` with `file.close` and `file.open`), which the option does not check. The board's timer and voting stay: both are popovers on the pill and need no panel.
 
 ## Vendoring notes
@@ -171,6 +173,61 @@ The host still opens its file through the control channel (`engine.execute` with
              // Where the navigation bar was: on the right in a mirrored window.
              let x = if mirrored { ctx.content_rect().max.x - 40.0 } else { ctx.content_rect().min.x + ruler + 8.0 };
              self.expand_button(&ctx, egui::pos2(x, rows.min + ruler + 8.0));
+--- a/crates/ui-egui/src/app/clipboard.rs
++++ b/crates/ui-egui/src/app/clipboard.rs
+@@ -1,27 +1,44 @@
+ use super::FigApp;
++use crate::i18n::tr;
+ 
+ impl FigApp {
+     /// Put `text` on the system clipboard. Input injected through the control channel never
+-    /// replaces what the user copied: this also applies to images and named SVG below.
+-    pub(crate) fn clipboard_set_text(&mut self, text: &str) {
++    /// replaces what the user copied: this also applies to images and named SVG below. Returns
++    /// whether the copy happened or was left out on purpose, so a caller may say "copied"; a write
++    /// the clipboard refused is told to the user here and returns false.
++    pub(crate) fn clipboard_set_text(&mut self, text: &str) -> bool {
+         if self.control_synthetic {
+-            return;
++            return true;
+         }
+         self.services.clipboard_set_text(text);
++        self.clipboard_written()
+     }
+ 
+     /// Mirror a design selection with its suggested file name.
+-    pub(crate) fn clipboard_set_svg(&mut self, svg: &str, name: &str) {
+-        if !self.control_synthetic {
+-            self.services.clipboard_set_svg(svg, name);
++    pub(crate) fn clipboard_set_svg(&mut self, svg: &str, name: &str) -> bool {
++        if self.control_synthetic {
++            return true;
+         }
++        self.services.clipboard_set_svg(svg, name);
++        self.clipboard_written()
+     }
+ 
+     /// [`Self::clipboard_set_text`] for an image (straight RGBA).
+-    pub(crate) fn clipboard_set_png(&mut self, width: u32, height: u32, rgba: &[u8]) {
++    pub(crate) fn clipboard_set_png(&mut self, width: u32, height: u32, rgba: &[u8]) -> bool {
+         if self.control_synthetic {
+-            return;
++            return true;
+         }
+         self.services.clipboard_set_png(width, height, rgba);
++        self.clipboard_written()
+     }
++
++    /// Asks the services whether the write just made failed, and says so if it did.
++    fn clipboard_written(&mut self) -> bool {
++        let Some(why) = self.services.clipboard_write_failed() else {
++            return true;
++        };
++        log::warn!("clipboard write failed: {why}");
++        self.toast(tr("Couldn't copy to the clipboard."));
++        false
++    }
+ }
 --- a/crates/ui-egui/src/app/commands.rs
 +++ b/crates/ui-egui/src/app/commands.rs
 @@ -31,10 +31,19 @@
@@ -215,6 +272,32 @@ The host still opens its file through the control channel (`engine.execute` with
                              ui.add_space(4.0);
                              ui.separator();
                              ui.add_space(4.0);
+--- a/crates/ui-egui/src/canvas/comments.rs
++++ b/crates/ui-egui/src/canvas/comments.rs
+@@ -1109,8 +1109,9 @@
+         }
+         Some(Act::CopyLink) => {
+             if let Some(link) = app.run("comment.link", json!({"id": id})).and_then(|v| v.get("link").and_then(Value::as_str).map(str::to_string)) {
+-                app.clipboard_set_text(&link);
+-                app.toast(tr("Link copied"));
++                if app.clipboard_set_text(&link) {
++                    app.toast(tr("Link copied"));
++                }
+             }
+         }
+         Some(Act::CopyForAi) => copy_for_ai(app, Some(id)),
+@@ -1197,8 +1198,9 @@
+         return;
+     }
+     if let Some(text) = r.get("text").and_then(Value::as_str) {
+-        app.clipboard_set_text(text);
+-        app.toast(tr("Copied comments for AI"));
++        if app.clipboard_set_text(text) {
++            app.toast(tr("Copied comments for AI"));
++        }
+     }
+ }
+ 
 --- a/crates/ui-egui/src/canvas/input.rs
 +++ b/crates/ui-egui/src/canvas/input.rs
 @@ -129,7 +129,12 @@
@@ -242,6 +325,50 @@ The host still opens its file through the control channel (`engine.execute` with
      Arc::new(builder.build())
  }
  
+--- a/crates/ui-egui/src/home/online.rs
++++ b/crates/ui-egui/src/home/online.rs
+@@ -217,15 +217,17 @@
+         if let Some(code) = shared.and_then(|s| s.edit.code.as_deref())
+             && item(ui, tr("Copy code"), true)
+         {
+-            app.clipboard_set_text(&figcraft_engine::figcraft_collab::code::grouped(code));
+-            app.toast(tr("Join code copied"));
++            if app.clipboard_set_text(&figcraft_engine::figcraft_collab::code::grouped(code)) {
++                app.toast(tr("Join code copied"));
++            }
+             ui.close();
+         }
+         if let Some(s) = shared
+             && item(ui, tr("Copy link"), true)
+         {
+-            app.clipboard_set_text(&s.edit.link);
+-            app.toast(tr("Invite link copied"));
++            if app.clipboard_set_text(&s.edit.link) {
++                app.toast(tr("Invite link copied"));
++            }
+             ui.close();
+         }
+         widgets::separator(ui);
+@@ -321,13 +323,15 @@
+             ui.close();
+         }
+         if crate::right::menu_item(ui, tr("Copy link"), "") {
+-            app.clipboard_set_text(&team_link(server, &f.file));
+-            app.toast(tr("Link copied: it opens the file in FigCraft"));
++            if app.clipboard_set_text(&team_link(server, &f.file)) {
++                app.toast(tr("Link copied: it opens the file in FigCraft"));
++            }
+             ui.close();
+         }
+         if !web.is_empty() && crate::right::menu_item(ui, tr("Copy browser link"), "") {
+-            app.clipboard_set_text(&web_link(web, server, &f.file));
+-            app.toast(tr("Link copied: it opens the file in the browser"));
++            if app.clipboard_set_text(&web_link(web, server, &f.file)) {
++                app.toast(tr("Link copied: it opens the file in the browser"));
++            }
+             ui.close();
+         }
+     });
 --- a/crates/ui-egui/src/lib.rs
 +++ b/crates/ui-egui/src/lib.rs
 @@ -9,7 +9,7 @@
@@ -273,9 +400,76 @@ The host still opens its file through the control channel (`engine.execute` with
      pub ui: UiState,
      pub canvas: canvas::CanvasState,
      pub services: Box<dyn Services>,
+--- a/crates/ui-egui/src/live.rs
++++ b/crates/ui-egui/src/live.rs
+@@ -1339,12 +1339,14 @@
+             });
+             ui.horizontal(|ui| {
+                 if widgets::button(ui, tr("Copy code"), true, true).clicked() {
+-                    app.clipboard_set_text(&code);
+-                    app.toast(tr("Join code copied"));
++                    if app.clipboard_set_text(&code) {
++                        app.toast(tr("Join code copied"));
++                    }
+                 }
+                 if widgets::button(ui, tr("Copy link"), false, true).on_hover_text(tr("An invite link that opens FigCraft and joins")).clicked() {
+-                    app.clipboard_set_text(&link);
+-                    app.toast(tr("Invite link copied"));
++                    if app.clipboard_set_text(&link) {
++                        app.toast(tr("Invite link copied"));
++                    }
+                 }
+             });
+         }
+@@ -1410,8 +1412,9 @@
+             json!({"target": target}),
+             Box::new(|app, _, v| {
+                 if let Some(code) = v["code"].as_str() {
+-                    app.clipboard_set_text(code);
+-                    app.toast(tr("Embed code copied"));
++                    if app.clipboard_set_text(code) {
++                        app.toast(tr("Embed code copied"));
++                    }
+                 }
+             }),
+         );
+@@ -1558,8 +1561,9 @@
+                 ui.label(egui::RichText::new(widgets::elide(ui, value, w)).font(regular(10.5)).monospace());
+             });
+             if widgets::button(ui, tr("Copy"), false, true).on_hover_text(trf("Copy the {label}", &[("label", &label.to_lowercase())])).clicked() {
+-                app.clipboard_set_text(value);
+-                app.toast(*what);
++                if app.clipboard_set_text(value) {
++                    app.toast(*what);
++                }
+             }
+         });
+     }
 --- a/crates/ui-egui/src/menus.rs
 +++ b/crates/ui-egui/src/menus.rs
-@@ -102,6 +102,12 @@
+@@ -85,15 +85,17 @@
+ /// control-channel fence (`clipboard_set_text`): a synthetic gesture never replaces the user's
+ /// clipboard.
+ pub(crate) fn copy_link(app: &mut FigApp, id: figcraft_doc::NodeId) {
+-    app.clipboard_set_text(&id.link());
+-    app.toast(tr("Link copied"));
++    if app.clipboard_set_text(&id.link()) {
++        app.toast(tr("Link copied"));
++    }
+ }
+ 
+ /// Put open file `uid`'s link ([`figcraft_engine::Session::file_link`]), which an agent's call
+ /// takes as its `document`, on the clipboard and say so (File ▸ Copy file ID, a file tab's menu).
+ pub(crate) fn copy_file_id(app: &mut FigApp, uid: u64) {
+-    app.clipboard_set_text(&figcraft_engine::Session::file_link(uid));
+-    app.toast(tr("File ID copied"));
++    if app.clipboard_set_text(&figcraft_engine::Session::file_link(uid)) {
++        app.toast(tr("File ID copied"));
++    }
+ }
+ 
+ /// Run a menu, shortcut or palette action by id: actions that need the UI (dialogs, panels, the
+@@ -102,6 +104,12 @@
      if dev_mode_refuses(app, id) {
          return;
      }
@@ -288,7 +482,55 @@ The host still opens its file through the control channel (`engine.execute` with
      match id {
          // Edit ▸ Delete (and the Delete binding) with an interaction open in the Prototype tab
          // removes that interaction, not the layer (#767).
-@@ -245,7 +251,11 @@
+@@ -177,8 +185,9 @@
+             let ids = app.session.selection();
+             if let (Some(first), Ok(doc)) = (ids.first(), app.session.doc()) {
+                 let code = figcraft_engine::codegen::code_for(doc, *first, lang);
+-                app.clipboard_set_text(&code);
+-                app.toast(done);
++                if app.clipboard_set_text(&code) {
++                    app.toast(done);
++                }
+             }
+         }
+         "edit.copyAsSvg" => {
+@@ -187,8 +196,9 @@
+                 && let Some(svg) = copy_svg(doc, &ids)
+             {
+                 let name = clipboard_selection_name(doc, &ids).to_owned();
+-                app.clipboard_set_svg(&svg, &name);
+-                app.toast(tr("Copied as SVG"));
++                if app.clipboard_set_svg(&svg, &name) {
++                    app.toast(tr("Copied as SVG"));
++                }
+             }
+         }
+         "edit.copyAsPng" => {
+@@ -199,8 +209,9 @@
+                 // Clipboard images are read as sRGB.
+                 figcraft_render::to_srgb(&mut pix, profile);
+                 let rgba = figcraft_render::to_rgba8(&pix);
+-                app.clipboard_set_png(pix.width(), pix.height(), &rgba);
+-                app.toast(tr("Copied as PNG"));
++                if app.clipboard_set_png(pix.width(), pix.height(), &rgba) {
++                    app.toast(tr("Copied as PNG"));
++                }
+             }
+         }
+         "edit.copyAsText" => {
+@@ -211,8 +222,9 @@
+                 .iter()
+                 .filter_map(|i| doc.and_then(|d| d.node(*i)).and_then(|n| n.kind.text().map(|t| t.characters.clone())))
+                 .collect();
+-            app.clipboard_set_text(&text.join("\n"));
+-            app.toast(tr("Copied as text"));
++            if app.clipboard_set_text(&text.join("\n")) {
++                app.toast(tr("Copied as text"));
++            }
+         }
+         "edit.copyLink" => {
+             // The selected layer's link, else the page's (#2507).
+@@ -245,7 +257,11 @@
          "motion.fromStates" => app.ui.menu_input = Some(crate::dialogs::MenuInput::MotionFromStates),
          // The description is typed in the Agent tab's composer.
          #[cfg(not(target_arch = "wasm32"))]
@@ -301,7 +543,7 @@ The host still opens its file through the control channel (`engine.execute` with
          "object.batchRename" => {
              let ids = app.session.selection();
              if !ids.is_empty() {
-@@ -777,7 +787,7 @@
+@@ -777,7 +793,7 @@
                  let has_sel = !ids.is_empty();
                  // The agent, first for a selection: ask about it, or one of the quick requests.
                  #[cfg(not(target_arch = "wasm32"))]
@@ -350,6 +592,81 @@ The host still opens its file through the control channel (`engine.execute` with
      if presp.clicked() {
          app.run("proto.present", json!({}));
      }
+--- a/crates/ui-egui/src/panels/right/inspect.rs
++++ b/crates/ui-egui/src/panels/right/inspect.rs
+@@ -77,8 +77,9 @@
+         if matches!(p.label.as_str(), "Font" | "Style" | "Font style" | "Content") { p.value.clone() } else { crate::i18n::local_numbers(&p.value) };
+     painter.with_clip_rect(value_r).text(pos2(x, r.center().y), Align2::LEFT_CENTER, shown, regular(11.0), t.text);
+     if resp.clicked() {
+-        app.clipboard_set_text(&p.value);
+-        app.toast(trf("Copied {value}", &[("value", &label.to_lowercase())]));
++        if app.clipboard_set_text(&p.value) {
++            app.toast(trf("Copied {value}", &[("value", &label.to_lowercase())]));
++        }
+     }
+ }
+ 
+@@ -382,8 +383,9 @@
+         }
+     });
+     if copy_clicked {
+-        app.clipboard_set_text(&code);
+-        app.toast(trf("Copied {value}", &[("value", &label)]));
++        if app.clipboard_set_text(&code) {
++            app.toast(trf("Copied {value}", &[("value", &label)]));
++        }
+     }
+     if export_clicked {
+         export_uno(app, first);
+--- a/crates/ui-egui/src/present/chrome.rs
++++ b/crates/ui-egui/src/present/chrome.rs
+@@ -244,8 +244,9 @@
+     }
+     // Cmd/Ctrl+L copies a link to the prototype from the frame on screen.
+     if !typing && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::L)) {
+-        app.clipboard_set_text(&figcraft_engine::cmd::proto::present_link(pres.current));
+-        app.toast(tr("Link copied"));
++        if app.clipboard_set_text(&figcraft_engine::cmd::proto::present_link(pres.current)) {
++            app.toast(tr("Link copied"));
++        }
+     }
+     // The comment mode shows the comments sidebar: the threads on the flow's screens. Picking one
+     // on another screen goes there first. The prototype keeps out of its room. A tab lists the
+@@ -951,12 +952,13 @@
+             });
+     }
+     if let Some(shown) = copy_link {
+-        app.clipboard_set_text(&figcraft_engine::cmd::proto::present_link(shown));
+-        if windowed {
+-            // Shown in the preview's window; the notices keep it, as they keep every toast.
+-            app.ui.notices.push(tr("Link copied"), figcraft_engine::cmd::comment::now_secs());
+-        } else {
+-            app.toast(tr("Link copied"));
++        if app.clipboard_set_text(&figcraft_engine::cmd::proto::present_link(shown)) {
++            if windowed {
++                // Shown in the preview's window; the notices keep it, as they keep every toast.
++                app.ui.notices.push(tr("Link copied"), figcraft_engine::cmd::comment::now_secs());
++            } else {
++                app.toast(tr("Link copied"));
++            }
+         }
+     }
+     finish(app, ctx, &mut pane.player);
+--- a/crates/ui-egui/src/services.rs
++++ b/crates/ui-egui/src/services.rs
+@@ -72,6 +72,12 @@
+         Box::pin(std::future::ready(None))
+     }
+     fn clipboard_set_text(&mut self, _s: &str) {}
++    /// Why the last clipboard write (text, SVG or image) failed, once, or `None` when it worked.
++    /// The app asks right after each write and tells the user. Services that cannot fail keep
++    /// the default.
++    fn clipboard_write_failed(&mut self) -> Option<String> {
++        None
++    }
+     /// A layer copy. A desktop may offer a named SVG file alongside the same inline markup.
+     fn clipboard_set_svg(&mut self, svg: &str, _name: &str) {
+         self.clipboard_set_text(svg);
 --- a/crates/ui-egui/src/theme.rs
 +++ b/crates/ui-egui/src/theme.rs
 @@ -821,7 +821,7 @@

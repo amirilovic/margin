@@ -7,7 +7,7 @@ use gpui::{
     svg,
 };
 use gpui_base::SelectableText;
-use gpui_component::input::Textarea;
+use gpui_component::input::{Enter, IndentInline, MoveDown, MoveUp, Textarea};
 use gpui_component::text::TextView;
 use margin_agent::chat_store::Attachment;
 
@@ -644,6 +644,160 @@ impl ChatPanel {
         )
     }
 
+    /// The `/` menu above the composer: the agent's commands, or one loading row.
+    fn render_slash(&self, t: &Tokens, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.slash.as_ref()?;
+        let width = match self.composer_width.get() {
+            w if w > 0. => w,
+            _ => 376.,
+        };
+        let list = self.agent_commands.as_deref().unwrap_or_default();
+        let loading = menu.loading_since.is_some();
+        let selected = menu.selected;
+        let rows: Vec<AnyElement> = self
+            .slash_rows()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(row, ix)| Some((row, list.get(ix)?)))
+            .map(|(row, command)| {
+                div()
+                    .id(("slash-command", row))
+                    .debug_selector(move || format!("slash-row-{row}"))
+                    .h(px(28.))
+                    .flex_none()
+                    .px(px(8.))
+                    .rounded(px(5.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .cursor_pointer()
+                    .when(row == selected, |this| this.bg(t.selection))
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family(t.mono_font.clone())
+                            .child(format!("/{}", command.name)),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(t.text_2)
+                            .child(command.description.clone()),
+                    )
+                    .when_some(command.hint.clone(), |this, hint| {
+                        this.child(
+                            div()
+                                .flex_none()
+                                .max_w(px(width * 0.35))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .font_family(t.mono_font.clone())
+                                .text_size(px(11.))
+                                .text_color(t.text_3)
+                                .child(hint),
+                        )
+                    })
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                        if let Some(menu) = &mut this.slash
+                            && menu.selected != row
+                        {
+                            menu.selected = row;
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.slash_choose(row, window, cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        let footer = div()
+            .flex_none()
+            .px(px(12.))
+            .py(px(6.))
+            .border_t_1()
+            .border_color(t.border)
+            .flex()
+            .gap(px(12.))
+            .text_size(px(11.))
+            .text_color(t.text_3)
+            .child("\u{2191}\u{2193} to choose")
+            .child("\u{21a9} to insert")
+            .child("esc to close");
+        let body = if loading {
+            div()
+                .p(px(4.))
+                .child(
+                    div()
+                        .h(px(28.))
+                        .px(px(8.))
+                        .flex()
+                        .items_center()
+                        .text_color(t.text_3)
+                        .child("Loading commands\u{2026}"),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    div()
+                        .id("slash-list")
+                        .debug_selector(|| "slash-list".into())
+                        .size_full()
+                        .p(px(4.))
+                        .flex()
+                        .flex_col()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.slash_scroll)
+                        .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+                        .children(rows),
+                )
+                .child(super::picker::scrollbar(
+                    self.slash_scroll.clone(),
+                    t.text_3,
+                ))
+                .into_any_element()
+        };
+        let panel = div()
+            .id("slash-menu")
+            .debug_selector(|| "slash-menu".into())
+            .occlude()
+            .w(px(width))
+            .max_h(px(288.))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(t.bg_elevated)
+            .border_1()
+            .border_color(t.border_strong)
+            .rounded(px(8.))
+            .shadow(theme::popover_shadow(t))
+            .text_size(px(13.))
+            .line_height(px(18.))
+            .text_color(t.text)
+            .font_family(t.ui_font.clone())
+            .child(body)
+            .child(footer);
+        Some(
+            gpui::deferred(
+                gpui::anchored()
+                    .anchor(gpui::Anchor::BottomLeft)
+                    .child(panel),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        )
+    }
+
     fn render_composer(
         &self,
         window: &mut Window,
@@ -662,6 +816,9 @@ impl ChatPanel {
             )
         });
         let quote = self.render_quote_chip(t, cx);
+        let command_hint = self
+            .slash_hint(cx)
+            .map(|(name, hint)| command_hint_chip(&name, hint, t));
         let (glyph, color) = self
             .agent
             .as_deref()
@@ -829,6 +986,29 @@ impl ChatPanel {
                     .child(
                         div()
                             .debug_selector(|| "composer-box".into())
+                            // While the `/` menu is open its keys come before the input's own
+                            // actions: Enter and Tab choose, Up and Down move.
+                            .capture_action(cx.listener(|this, action: &Enter, window, cx| {
+                                // Shift+Enter stays the input's newline.
+                                if !action.shift && this.slash_choose_selected(window, cx) {
+                                    cx.stop_propagation();
+                                }
+                            }))
+                            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                                if this.slash_choose_selected(window, cx) {
+                                    cx.stop_propagation();
+                                }
+                            }))
+                            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                                if this.slash_move(false, cx) {
+                                    cx.stop_propagation();
+                                }
+                            }))
+                            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                                if this.slash_move(true, cx) {
+                                    cx.stop_propagation();
+                                }
+                            }))
                             .rounded(px(8.))
                             .border_1()
                             .border_color(if focused { t.accent } else { t.border_strong })
@@ -852,7 +1032,10 @@ impl ChatPanel {
                             .gap(px(4.))
                             // The chat always refers to the tab's file, so only a selection gets a chip.
                             .when(
-                                selection.is_some() || quote.is_some() || !chips.is_empty(),
+                                selection.is_some()
+                                    || quote.is_some()
+                                    || command_hint.is_some()
+                                    || !chips.is_empty(),
                                 |this| {
                                     this.child(
                                         div()
@@ -861,6 +1044,7 @@ impl ChatPanel {
                                             .flex_wrap()
                                             .gap(px(6.))
                                             .when_some(selection, |this, chip| this.child(chip))
+                                            .children(command_hint)
                                             .children(quote)
                                             .children(chips),
                                     )
@@ -902,7 +1086,13 @@ impl ChatPanel {
                                 .size_0()
                                 .child(self.render_picker(window, cx)),
                         )
-                    }),
+                    })
+                    // The `/` menu opens the same way.
+                    .children(
+                        self.render_slash(t, cx).map(|menu| {
+                            div().absolute().top(px(-6.)).left_0().size_0().child(menu)
+                        }),
+                    ),
             )
             .into_any_element()
     }
@@ -912,6 +1102,8 @@ impl Render for ChatPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::tokens(cx).clone();
         self.drop_stale_selection_ask(window, cx);
+        // The caret moved with the arrow keys or the mouse: the open rule reads the text before it.
+        self.sync_slash(cx);
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut ix = 0;
         while ix < self.items.len() {
@@ -1050,6 +1242,9 @@ impl Render for ChatPanel {
                 // the picker's filter, then closes it.
                 if this.picker.is_some() {
                     this.picker_escape(window, cx);
+                } else if this.slash.is_some() {
+                    // The text stays, and so does a running turn.
+                    this.close_slash(cx);
                 } else if this.running {
                     this.stop(window, cx);
                 } else {
@@ -1110,6 +1305,29 @@ fn context_chip(label: String, t: &Tokens) -> gpui::Div {
         .text_color(t.context_line)
         .child("¶")
         .child(label)
+}
+
+/// The line above the input after a command with an input hint was chosen: `/name`, then
+/// what the agent expects after it.
+fn command_hint_chip(name: &str, hint: String, t: &Tokens) -> gpui::Div {
+    div()
+        .h(px(20.))
+        .px(px(6.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .rounded(px(4.))
+        .bg(t.fill)
+        .border_1()
+        .border_color(t.border)
+        .text_size(px(12.))
+        .child(
+            div()
+                .font_family(t.mono_font.clone())
+                .text_color(t.text)
+                .child(format!("/{name}")),
+        )
+        .child(div().text_color(t.text_3).child(hint))
 }
 
 /// A composer chip for an attachment: a thumbnail for an image, then its

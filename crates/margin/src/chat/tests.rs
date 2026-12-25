@@ -63,6 +63,9 @@ struct Fixture {
     home: PathBuf,
 }
 
+/// The file whose existence releases the fake agents' `later` work.
+const LATER_GATE_FILE: &str = "later-go";
+
 impl Fixture {
     /// A support folder with two fake agents, `fake` (the default) and
     /// `fake2`.
@@ -75,6 +78,19 @@ impl Fixture {
         Self::with_env(&[("MARGIN_FAKE_AGENT_STEERING", mode)])
     }
 
+    /// [`Fixture::new`] with the fake agents' `later` work held until [`Fixture::release_later`].
+    fn with_later_gate() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let gate = dir.path().join(LATER_GATE_FILE);
+        let gate = gate.to_str().unwrap().to_string();
+        Self::in_dir(dir, &[("MARGIN_FAKE_AGENT_LATER_GATE", &gate)], &[], &[])
+    }
+
+    /// Lets the held `later` work of the fake agents start.
+    fn release_later(&self) {
+        std::fs::write(self.dir.path().join(LATER_GATE_FILE), "").unwrap();
+    }
+
     fn with_env(extra: &[(&str, &str)]) -> Self {
         Self::with_agent_env(extra, &[], &[])
     }
@@ -85,7 +101,15 @@ impl Fixture {
         only_fake: &[(&str, &str)],
         only_fake2: &[(&str, &str)],
     ) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        Self::in_dir(tempfile::tempdir().unwrap(), extra, only_fake, only_fake2)
+    }
+
+    fn in_dir(
+        dir: tempfile::TempDir,
+        extra: &[(&str, &str)],
+        only_fake: &[(&str, &str)],
+        only_fake2: &[(&str, &str)],
+    ) -> Self {
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
         let (fake, _) = agent_bins();
@@ -145,6 +169,8 @@ fn init(cx: &mut TestAppContext, home: &Path) {
     cx.executor().allow_parking();
     // The agent's own turns end after a second of quiet instead of five.
     super::actor::UNPROMPTED_QUIET_MS.store(1000, std::sync::atomic::Ordering::SeqCst);
+    // The `/` menu's loading row waits 1.5 s for the commands instead of five.
+    super::SLASH_WAIT_MS.store(1500, std::sync::atomic::Ordering::SeqCst);
     cx.update(|cx| {
         gpui_component::init(cx);
         crate::settings::init(&home, cx);
@@ -294,6 +320,7 @@ mod export;
 mod pi_setup;
 mod picker;
 mod scroll;
+mod slash_menu;
 mod steering;
 mod unprompted;
 

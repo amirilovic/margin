@@ -217,15 +217,17 @@ fn row(app: &mut FigApp, ui: &mut Ui, t: &Tokens, f: &OnlineFile, busy: bool) {
         if let Some(code) = shared.and_then(|s| s.edit.code.as_deref())
             && item(ui, tr("Copy code"), true)
         {
-            app.clipboard_set_text(&figcraft_engine::figcraft_collab::code::grouped(code));
-            app.toast(tr("Join code copied"));
+            if app.clipboard_set_text(&figcraft_engine::figcraft_collab::code::grouped(code)) {
+                app.toast(tr("Join code copied"));
+            }
             ui.close();
         }
         if let Some(s) = shared
             && item(ui, tr("Copy link"), true)
         {
-            app.clipboard_set_text(&s.edit.link);
-            app.toast(tr("Invite link copied"));
+            if app.clipboard_set_text(&s.edit.link) {
+                app.toast(tr("Invite link copied"));
+            }
             ui.close();
         }
         widgets::separator(ui);
@@ -321,13 +323,15 @@ fn team_row(app: &mut FigApp, ui: &mut Ui, t: &Tokens, server: &str, web: &str, 
             ui.close();
         }
         if crate::right::menu_item(ui, tr("Copy link"), "") {
-            app.clipboard_set_text(&team_link(server, &f.file));
-            app.toast(tr("Link copied: it opens the file in FigCraft"));
+            if app.clipboard_set_text(&team_link(server, &f.file)) {
+                app.toast(tr("Link copied: it opens the file in FigCraft"));
+            }
             ui.close();
         }
         if !web.is_empty() && crate::right::menu_item(ui, tr("Copy browser link"), "") {
-            app.clipboard_set_text(&web_link(web, server, &f.file));
-            app.toast(tr("Link copied: it opens the file in the browser"));
+            if app.clipboard_set_text(&web_link(web, server, &f.file)) {
+                app.toast(tr("Link copied: it opens the file in the browser"));
+            }
             ui.close();
         }
     });

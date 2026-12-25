@@ -6,6 +6,7 @@
 
 pub mod actor;
 pub mod buffer;
+mod commands;
 pub mod control;
 mod history;
 mod links;
@@ -16,6 +17,8 @@ pub use quote::SelectionAsk;
 mod tools;
 mod view;
 
+pub use commands::SLASH_WAIT_MS;
+use commands::SlashMenu;
 pub use tools::CallClass;
 
 use std::collections::{HashSet, VecDeque};
@@ -292,6 +295,18 @@ pub struct ChatPanel {
     /// A selection whose chip the person removed.
     dismissed: Option<SelectionChip>,
     picker: Option<PickerState>,
+    /// The `/` menu above the composer, while it is open.
+    slash: Option<SlashMenu>,
+    /// The query the person closed the menu on with Esc. It stays closed until the query changes.
+    slash_dismissed: Option<String>,
+    /// The agent did not report commands in time, or did not start: the loading row is over.
+    slash_gave_up: bool,
+    /// The menu already asked the agent to start for this chat.
+    slash_connect_asked: bool,
+    slash_timer: Option<Task<()>>,
+    /// When the agent's session opened, which the loading row's wait counts from.
+    slash_opened_at: Option<Instant>,
+    slash_scroll: ScrollHandle,
     history_open: bool,
     /// A short message in the history popover, such as an undo refusal.
     history_message: Option<String>,
@@ -364,7 +379,10 @@ impl ChatPanel {
                 match event {
                     InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
                     // The send button greys out while there is nothing to send.
-                    InputEvent::Change => cx.notify(),
+                    InputEvent::Change => {
+                        this.sync_slash(cx);
+                        cx.notify()
+                    }
                     _ => {}
                 }
             },
@@ -428,6 +446,13 @@ impl ChatPanel {
             pressed_row: None,
             dismissed: None,
             picker: None,
+            slash: None,
+            slash_dismissed: None,
+            slash_gave_up: false,
+            slash_connect_asked: false,
+            slash_timer: None,
+            slash_opened_at: None,
+            slash_scroll: ScrollHandle::new(),
             history_open: false,
             history_message: None,
             undo_turn: None,
@@ -508,6 +533,7 @@ impl ChatPanel {
             None => {
                 self.models = None;
                 self.agent_commands = None;
+                self.reset_slash();
                 cx.notify();
             }
         }
@@ -534,6 +560,7 @@ impl ChatPanel {
         self.pending_turn_op = None;
         self.models = AgentHub::global(cx).and_then(|h| h.models_for(agent).cloned());
         self.agent_commands = None;
+        self.reset_slash();
         self.picked_model = None;
         if let Some(model) = saved_model.or(fallback_model) {
             if let Some(commands) = &self.commands {
@@ -653,6 +680,7 @@ impl ChatPanel {
         self.items.clear();
         self.attachments.clear();
         self.open_groups.clear();
+        self.reset_slash();
         self.last_text_at = None;
         self.quiet_timer = None;
         self._tasks.clear();
@@ -911,6 +939,7 @@ impl ChatPanel {
                 }
                 self.canceller = Some(canceller);
                 self.steerer = Some(steerer);
+                self.start_slash_wait(cx);
                 self.set_models(&agent, models, cx);
                 // The turn that opened the session may already have messages waiting.
                 self.steer_next(cx);
@@ -920,6 +949,7 @@ impl ChatPanel {
             }
             Update::ConnectFailed(err) => {
                 self.connecting = false;
+                self.slash_connect_failed(cx);
                 self.items.push(ChatItem::Error {
                     text: self.plain_error(&err, cx),
                 });
@@ -1150,7 +1180,10 @@ impl ChatPanel {
                 Some(ChatItem::Plan { entries: last }) => *last = entries,
                 _ => self.items.push(ChatItem::Plan { entries }),
             },
-            SessionEvent::Commands { commands } => self.agent_commands = Some(commands),
+            SessionEvent::Commands { commands } => {
+                self.agent_commands = Some(commands);
+                self.update_slash(cx);
+            }
             SessionEvent::Models { models } => {
                 if let Some(agent) = self.agent.clone() {
                     self.set_models(&agent, models, cx);
@@ -1574,9 +1607,19 @@ impl ChatPanel {
 
     /// Puts `text` in the composer, as if the person typed it.
     pub fn set_draft(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let text = text.to_string();
-        self.composer
-            .update(cx, |composer, cx| composer.set_value(text, window, cx));
+        self.set_composer_text(text.to_string(), window, cx);
+    }
+
+    /// Replaces the composer's text without typing, with the caret at the end, and checks the
+    /// `/` menu's open rule, which only typing would otherwise do.
+    fn set_composer_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let end = text.len();
+        self.composer.update(cx, |composer, cx| {
+            composer.set_value(text, window, cx);
+            composer.set_selected_range(end..end, cx);
+        });
+        self.update_slash(cx);
+        cx.notify();
     }
 
     pub fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1683,6 +1726,8 @@ impl ChatPanel {
         }
         self.composer
             .update(cx, |composer, cx| composer.clean(window, cx));
+        self.slash = None;
+        self.slash_dismissed = None;
         cx.notify();
     }
 
@@ -1928,8 +1973,7 @@ impl ChatPanel {
             }
         }
         let text = parts.join("\n\n");
-        self.composer
-            .update(cx, |composer, cx| composer.set_value(text, window, cx));
+        self.set_composer_text(text, window, cx);
     }
 
     /// Writes the queue to its file, so a restart brings it back. An empty queue deletes it.

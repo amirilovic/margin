@@ -106,6 +106,13 @@ pub enum Status {
     Stopped(String),
 }
 
+/// The size a tab opened in the background gets until it is shown.
+const BACKGROUND_SIZE: PixelSize = PixelSize {
+    width: 1600,
+    height: 1000,
+    scale: 2.0,
+};
+
 /// A surface size in device pixels plus the scale it was made for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct PixelSize {
@@ -145,6 +152,9 @@ pub struct ExtensionView {
     resize_in_flight: bool,
     /// The tab is not shown, so the editor is suspended.
     hidden: bool,
+    /// Open the document at [`BACKGROUND_SIZE`] although the view is hidden and has no layout.
+    /// For a tab opened behind the front one, whose export or tools need the editor running.
+    open_when_hidden: bool,
     cursor: CursorShape,
     caret: Option<Rect>,
     caret_moved: bool,
@@ -225,6 +235,7 @@ impl ExtensionView {
             sent: None,
             resize_in_flight: false,
             hidden: false,
+            open_when_hidden: false,
             cursor: CursorShape::Default,
             caret: None,
             caret_moved: false,
@@ -447,6 +458,21 @@ impl ExtensionView {
                 bytes,
             );
         }
+    }
+
+    /// Starts the editor on the document without a layout, for a tab opened behind the front one.
+    /// A surface editor opens its document only once it has a size, so without this a tab that
+    /// never comes to the front never runs, and nothing can export it. When the tab is shown,
+    /// its real size replaces this one.
+    pub fn open_in_background(&mut self, cx: &mut Context<Self>) {
+        if self.sent.is_some() {
+            return;
+        }
+        self.open_when_hidden = true;
+        if self.wanted.is_none() {
+            self.wanted = Some(BACKGROUND_SIZE);
+        }
+        self.sync_size(cx);
     }
 
     /// The tab was hidden or shown. A hidden editor releases its GPU memory and draws nothing;
@@ -761,7 +787,12 @@ impl ExtensionView {
         let Some(process) = self.process.clone() else {
             return;
         };
-        if !self.ready || self.resize_in_flight || self.sent == Some(wanted) || self.hidden {
+        let first_in_background = self.open_when_hidden && self.sent.is_none();
+        if !self.ready
+            || self.resize_in_flight
+            || self.sent == Some(wanted)
+            || (self.hidden && !first_in_background)
+        {
             return;
         }
         if matches!(self.status, Status::Stopped(_)) {

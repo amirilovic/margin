@@ -149,10 +149,41 @@ check "rename counts both sides" '{"core":true,"editor":false,"extensions":[]}' 
 # GITHUB_OUTPUT lines.
 out=$TMP/gh-output
 GITHUB_OUTPUT=$out git_affected --before "$BASE" --after "$AFTER" > /dev/null
-check "GITHUB_OUTPUT" $'core=true\neditor=false\nextensions=["figcraft"]\nwindows_extensions=["figcraft"]\nany=true' "$(cat "$out")"
+check "GITHUB_OUTPUT" $'core=true\neditor=false\nextensions=["figcraft"]\ncore_extensions=[]\nsurface_extensions=["figcraft"]\nwindows_extensions=["figcraft"]\nany=true' "$(cat "$out")"
 : > "$out"
 printf 'designs/a.md\n' | GITHUB_OUTPUT=$out "$AFFECTED" --paths > /dev/null
-check "GITHUB_OUTPUT none" $'core=false\neditor=false\nextensions=[]\nwindows_extensions=[]\nany=false' "$(cat "$out")"
+check "GITHUB_OUTPUT none" $'core=false\neditor=false\nextensions=[]\ncore_extensions=[]\nsurface_extensions=[]\nwindows_extensions=[]\nany=false' "$(cat "$out")"
+
+# The lists that split the extensions by job (S1, S2, S5 of part 3). Run in the real repo.
+gh_lines() { # path... ; prints the core_extensions= and surface_extensions= lines
+  : > "$out"
+  printf '%s\n' "$@" | GITHUB_OUTPUT=$out "$AFFECTED" --paths > /dev/null
+  grep -E '^(core|core_extensions|surface_extensions)=' "$out"
+}
+ALL_SURFACE='["deckcraft","figcraft","gridcraft","pdfcraft","wordcraft"]'
+check "S1 a full round is core plus five extension jobs" \
+  $'core=true\ncore_extensions=["code","html","markdown","media"]\nsurface_extensions='"$ALL_SURFACE" \
+  "$(gh_lines .github/workflows/ci.yml)"
+for pair in code:extensions/code/queries/rust/highlights.scm markdown:extensions/markdown/src/session.rs \
+  html:extensions/html/page.js media:extensions/media/src/lib.rs; do
+  check "S2 only ${pair%%:*}" $'core=false\ncore_extensions=["'"${pair%%:*}"$'"]\nsurface_extensions=[]' \
+    "$(gh_lines "${pair#*:}")"
+done
+check "S5 the editor library runs the figcraft job" \
+  $'core=false\ncore_extensions=["code","html","markdown","media"]\nsurface_extensions='"$ALL_SURFACE" \
+  "$(gh_lines editors/margin-editor/src/lib.rs)"
+check "S5 the editor output" "true" "$(grep -x 'editor=true' "$out" | head -1 | sed 's/editor=//')"
+
+# S6: the editor checks run in the figcraft job, so the editor with no figcraft is an error.
+"${G[@]}" rm -rq extensions/figcraft && "${G[@]}" commit -qm nofig
+mkdir -p "$TMP/editors/margin-editor"
+echo x > "$TMP/editors/margin-editor/x.rs" && "${G[@]}" add -A && "${G[@]}" commit -qm editor
+err=$(git_affected --base "$BASE" --head "$("${G[@]}" rev-parse HEAD)" 2>&1 >/dev/null) && rc=0 || rc=$?
+check "S6 editor without figcraft exits non-zero" 1 "$rc"
+case $err in
+  *"editor checks have no job"*) pass=$((pass + 1)) ;;
+  *) fail=$((fail + 1)); echo "FAIL: S6 message: $err" ;;
+esac
 
 # S9: the Windows jobs. Only surface extensions (no "type" in the manifest) have a Windows build.
 win_case() { # name expected path...

@@ -37,6 +37,7 @@ use crate::watcher::FileWatcher;
 
 mod control;
 mod control_chat;
+mod control_export;
 mod export;
 mod install;
 mod new_file;
@@ -3151,6 +3152,7 @@ mod tests {
     use crate::editors::{TextDocument, TextKind};
 
     mod control;
+    mod control_export;
     mod export;
     mod install_card;
     mod recovery;

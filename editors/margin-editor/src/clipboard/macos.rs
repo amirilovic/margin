@@ -14,7 +14,7 @@ pub fn read_text() -> Option<String> {
 }
 
 /// Puts `text` on the general pasteboard in place of what it held.
-pub fn write_text(text: &str) {
+pub fn write_text(text: &str) -> Result<(), String> {
     use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
     use objc2_foundation::NSString;
     let pasteboard = NSPasteboard::generalPasteboard();
@@ -22,7 +22,9 @@ pub fn write_text(text: &str) {
     // SAFETY: NSPasteboardTypeString is a constant AppKit string.
     let written =
         pasteboard.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
-    if !written {
-        log::warn!("the pasteboard did not take the copied text");
+    if written {
+        Ok(())
+    } else {
+        Err("the pasteboard did not take the copied text".into())
     }
 }

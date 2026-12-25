@@ -20,6 +20,10 @@ futures = "0.3"
 # The wgpu egui-wgpu 0.37 uses, with the one backend of each system.
 wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "parking_lot"] }
 
+# Pictures, HTML and file lists on the clipboard. Text uses the code in src/clipboard.
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+arboard = "=3.7.0"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 wgpu = { version = "30", default-features = false, features = ["std", "metal", "wgsl", "parking_lot"] }
 objc2-core-foundation = "0.3"
