@@ -1,7 +1,7 @@
 {
   "id": "pdfcraft",
   "name": "PdfCraft",
-  "version": "0.23.5",
+  "version": "0.23.6",
   "description": "PDFs: read, comment, fill forms, organise pages and edit text.",
   "marginApi": 1,
   "contributes": {
