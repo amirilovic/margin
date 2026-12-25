@@ -1,5 +1,5 @@
 //! Updates: Margin reads a signed manifest that names the newest release, says when it is newer
-//! than the running version, and on macOS downloads, verifies and installs it.
+//! than the running version, and on macOS and Windows downloads, verifies and installs it.
 //!
 //! The manifest is one file, `margin-update.json`, uploaded last by the release workflow. It
 //! holds the inner manifest as a string and an Ed25519 signature over that string's bytes
@@ -17,6 +17,8 @@ pub mod keys;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod manifest;
+#[cfg(windows)]
+pub mod windows;
 
 pub use check::{BannerKind, Config, Outcome, State, Updates};
 pub use download::{Install, Staged, Tools};
@@ -28,7 +30,11 @@ pub fn install_here(support_dir: &std::path::Path) -> Option<Install> {
     {
         macos::install_here(support_dir)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        windows::install_here(support_dir)
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = support_dir;
         None
@@ -41,7 +47,11 @@ pub fn run_helper(args: &[OsString]) -> ExitCode {
     {
         macos::run_helper(args)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        windows::run_helper(args)
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = args;
         eprintln!("margin {}: not supported here", apply::APPLY_ARG);

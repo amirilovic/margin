@@ -153,30 +153,10 @@ impl Host for System {
     }
 }
 
-/// `margin --apply-update ...`: the arguments after the flag. Logs to
-/// `<support>/updates/apply.log`.
+/// `margin --apply-update ...`: the arguments after the flag.
 pub fn run_helper(args: &[OsString]) -> ExitCode {
-    let plan = match Plan::parse(args) {
-        Ok(plan) => plan,
-        Err(err) => {
-            eprintln!("margin {}: {err:#}", apply::APPLY_ARG);
-            return ExitCode::from(2);
-        }
-    };
     let host = System {
         started: Instant::now(),
     };
-    let result = apply::run(&plan, env!("CARGO_PKG_VERSION"), &host);
-    let line = match &result {
-        Ok(done) => format!("{} -> {}: {done:?}", plan.from, plan.version),
-        Err(err) => format!("{} -> {}: failed: {err:#}", plan.from, plan.version),
-    };
-    let log = plan.support.join("updates/apply.log");
-    let _ = std::fs::create_dir_all(plan.support.join("updates"));
-    let _ = std::fs::write(log, format!("{line}\n"));
-    if result.is_ok() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }
+    apply::run_helper(args, &host)
 }

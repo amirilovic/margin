@@ -267,7 +267,7 @@ mod install {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
         let apps = root.join("apps");
-        std::fs::create_dir_all(apps.join("Margin.app")).unwrap();
+        std::fs::create_dir_all(apps.join(crate::update::apply::APP_DIR)).unwrap();
         let zip = root.join("Margin.zip");
         std::fs::write(&zip, b"pretend zip bytes").unwrap();
         let mut asset = serde_json::json!({
@@ -300,7 +300,7 @@ mod install {
         let install = Install {
             tools: tools.clone(),
             support_dir: f.home.clone(),
-            bundle: apps.join("Margin.app"),
+            bundle: apps.join(crate::update::apply::APP_DIR),
         };
         Release {
             tools,

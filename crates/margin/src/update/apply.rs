@@ -2,7 +2,8 @@
 //! that does both after Margin quits.
 //!
 //! The helper is the new app's own binary, started as `<staged app>/Contents/MacOS/margin
-//! --apply-update <args>` ([`Plan`]). It waits for the old process to exit, swaps the apps, and
+//! --apply-update <args>` on macOS, and as a copy of the staged `margin.exe` on Windows
+//! ([`Plan`]). It waits for the old process to exit, swaps the apps, and
 //! for a restart opens the new one and waits for its started marker. Everything here takes its
 //! file operations and its clock from a [`Host`], so the tests run on temp folders with
 //! injected failures.
@@ -21,6 +22,23 @@ pub const APPLY_ARG: &str = "--apply-update";
 /// How long the helper waits for the old process to exit, and then for the new version's window.
 pub const WAIT: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(250);
+/// How long a rename that hits a busy file is retried: a surface extension process still ending,
+/// or an antivirus scan.
+const RENAME_RETRY: Duration = Duration::from_secs(30);
+const RENAME_POLL: Duration = Duration::from_millis(500);
+
+/// The installed app: the `Margin.app` bundle on macOS, the `Margin` folder of the zip on Windows.
+pub const APP_DIR: &str = if cfg!(windows) {
+    "Margin"
+} else {
+    "Margin.app"
+};
+/// The end of the name of the hidden copy the old app waits in.
+const PREVIOUS_END: &str = if cfg!(windows) {
+    "-previous"
+} else {
+    "-previous.app"
+};
 
 /// Everything the helper needs, as command line arguments.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,7 +144,7 @@ impl Plan {
 /// Where the installed app waits: next to it, hidden, named by the version it holds.
 pub fn previous_path(target: &Path, version: &str) -> PathBuf {
     let parent = target.parent().unwrap_or_else(|| Path::new("."));
-    parent.join(format!(".Margin-{version}-previous.app"))
+    parent.join(format!(".Margin-{version}{PREVIOUS_END}"))
 }
 
 /// The folder next to the app where version `version` is unpacked.
@@ -180,7 +198,7 @@ pub fn cleanup_leftovers(parent: &Path, support: &Path, keep_marker_for: &str) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
             let ours = name.starts_with(".Margin-")
-                && (name.ends_with("-update") || name.ends_with("-previous.app"));
+                && (name.ends_with("-update") || name.ends_with(PREVIOUS_END));
             if ours {
                 let _ = std::fs::remove_dir_all(entry.path());
             }
@@ -240,6 +258,55 @@ fn wait_for(host: &dyn Host, what: &mut dyn FnMut() -> bool) -> bool {
     }
 }
 
+/// Whether `err` says a file is in use, which can pass: `ERROR_SHARING_VIOLATION` and
+/// `ERROR_ACCESS_DENIED` on Windows (a folder with an open file cannot be renamed), `EBUSY`
+/// elsewhere.
+fn is_busy(err: &io::Error) -> bool {
+    if cfg!(windows) {
+        matches!(err.raw_os_error(), Some(5 | 32))
+    } else {
+        err.kind() == io::ErrorKind::ResourceBusy
+    }
+}
+
+/// `host.rename`, tried again for up to [`RENAME_RETRY`] while the file is busy.
+fn rename_retrying(host: &dyn Host, from: &Path, to: &Path) -> io::Result<()> {
+    let start = host.now();
+    loop {
+        match host.rename(from, to) {
+            Err(err) if is_busy(&err) && host.now().saturating_sub(start) < RENAME_RETRY => {
+                host.sleep(RENAME_POLL);
+            }
+            result => return result,
+        }
+    }
+}
+
+/// `margin --apply-update ...` on any system: runs the plan in `args` (which follow the flag)
+/// against `host`. Logs to `<support>/updates/apply.log`.
+pub fn run_helper(args: &[OsString], host: &dyn Host) -> std::process::ExitCode {
+    let plan = match Plan::parse(args) {
+        Ok(plan) => plan,
+        Err(err) => {
+            eprintln!("margin {APPLY_ARG}: {err:#}");
+            return std::process::ExitCode::from(2);
+        }
+    };
+    let result = run(&plan, env!("CARGO_PKG_VERSION"), host);
+    let line = match &result {
+        Ok(done) => format!("{} -> {}: {done:?}", plan.from, plan.version),
+        Err(err) => format!("{} -> {}: failed: {err:#}", plan.from, plan.version),
+    };
+    let log = plan.support.join("updates/apply.log");
+    let _ = std::fs::create_dir_all(plan.support.join("updates"));
+    let _ = std::fs::write(log, format!("{line}\n"));
+    if result.is_ok() {
+        std::process::ExitCode::SUCCESS
+    } else {
+        std::process::ExitCode::FAILURE
+    }
+}
+
 /// The helper: `this_version` is the version of the binary running it.
 pub fn run(plan: &Plan, this_version: &str, host: &dyn Host) -> Result<Done> {
     let from = Version::parse(&plan.from).context("the running version is not a version")?;
@@ -258,7 +325,7 @@ pub fn run(plan: &Plan, this_version: &str, host: &dyn Host) -> Result<Done> {
     }
     let _ = std::fs::remove_file(plan.marker());
     let swapped = swap(&plan.target, &plan.staged, &plan.previous, &mut |a, b| {
-        host.rename(a, b)
+        rename_retrying(host, a, b)
     });
     if let Err(err) = swapped {
         if plan.restart {
@@ -280,10 +347,8 @@ pub fn run(plan: &Plan, this_version: &str, host: &dyn Host) -> Result<Done> {
     }
     // The new version never showed a window: put the old one back.
     host.stop(&plan.target);
-    host.rename(&plan.target, &plan.staged)
-        .context("moving the new app aside")?;
-    host.rename(&plan.previous, &plan.target)
-        .context("putting the old app back")?;
+    rename_retrying(host, &plan.target, &plan.staged).context("moving the new app aside")?;
+    rename_retrying(host, &plan.previous, &plan.target).context("putting the old app back")?;
     host.open(&plan.target)?;
     if let Some(dir) = plan.staged.parent() {
         let _ = std::fs::remove_dir_all(dir);
@@ -317,7 +382,7 @@ mod tests {
     fn layout() -> Layout {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
-        let target = root.join("Margin.app");
+        let target = root.join(APP_DIR);
         let staged = staging_dir(&root, "2.0.0").join("Margin.app");
         let previous = previous_path(&target, "1.0.0");
         app(&target, "old");
@@ -395,6 +460,18 @@ mod tests {
         assert!(!l.support.join("updates/2.0.0").exists());
     }
 
+    #[test]
+    fn a_folder_that_does_not_take_a_new_file_is_not_writable() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(can_write(dir.path()));
+        assert!(!can_write(&dir.path().join("missing")));
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            0,
+            "no test file stays"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_folder_the_user_cannot_write_is_not_writable() {
@@ -429,6 +506,8 @@ mod tests {
         /// Time at which the new version writes its marker; `None` never.
         marker_at: Option<(Duration, PathBuf)>,
         fail_rename: Cell<Option<usize>>,
+        /// Renames from this path hit a busy file this many more times.
+        busy: RefCell<Option<(PathBuf, usize)>>,
         renames: Cell<usize>,
         log: RefCell<Vec<String>>,
     }
@@ -440,6 +519,7 @@ mod tests {
                 exits_at: exits_at.map(Duration::from_secs),
                 marker_at: marker_at.map(|(s, p)| (Duration::from_secs(s), p)),
                 fail_rename: Cell::new(None),
+                busy: RefCell::new(None),
                 renames: Cell::new(0),
                 log: RefCell::default(),
             }
@@ -474,7 +554,22 @@ mod tests {
             if self.fail_rename.get() == Some(self.renames.get()) {
                 return Err(io::Error::other("injected"));
             }
+            if let Some((path, times)) = &mut *self.busy.borrow_mut()
+                && path == from
+                && *times > 0
+            {
+                *times -= 1;
+                return Err(busy_error());
+            }
             std::fs::rename(from, to)
+        }
+    }
+
+    fn busy_error() -> io::Error {
+        if cfg!(windows) {
+            io::Error::from_raw_os_error(32)
+        } else {
+            io::Error::from(io::ErrorKind::ResourceBusy)
         }
     }
 
@@ -546,5 +641,44 @@ mod tests {
         assert!(run(&p, "2.0.0", &host).is_err());
         assert!(run(&plan(&l, true), "1.5.0", &host).is_err());
         assert_eq!(label(&l.target), "old");
+    }
+
+    #[test]
+    fn a_busy_folder_is_renamed_once_it_is_free() {
+        let l = layout();
+        let host = Fake::new(Some(0), None);
+        *host.busy.borrow_mut() = Some((l.target.clone(), 5));
+        assert_eq!(
+            run(&plan(&l, false), "2.0.0", &host).unwrap(),
+            Done::Installed
+        );
+        assert_eq!(label(&l.target), "new");
+        assert_eq!(label(&l.previous), "old");
+    }
+
+    #[test]
+    fn a_folder_that_stays_busy_for_thirty_seconds_leaves_the_old_app_and_reopens_it() {
+        let l = layout();
+        let host = Fake::new(Some(0), None);
+        *host.busy.borrow_mut() = Some((l.target.clone(), usize::MAX));
+        let err = run(&plan(&l, true), "2.0.0", &host).unwrap_err();
+        assert!(format!("{err:#}").contains(" aside"));
+        assert_eq!(label(&l.target), "old");
+        assert_eq!(label(&l.staged), "new");
+        assert!(!l.previous.exists());
+        assert!(host.now.get() >= RENAME_RETRY && host.now.get() < RENAME_RETRY * 2);
+        assert_eq!(*host.log.borrow(), ["open old"]);
+    }
+
+    #[test]
+    fn a_busy_new_app_rolls_the_old_folder_back() {
+        let l = layout();
+        let host = Fake::new(Some(0), None);
+        *host.busy.borrow_mut() = Some((l.staged.clone(), usize::MAX));
+        let err = run(&plan(&l, false), "2.0.0", &host).unwrap_err();
+        assert!(format!("{err:#}").contains("moving the new app into place"));
+        assert_eq!(label(&l.target), "old", "the old version still opens");
+        assert_eq!(label(&l.staged), "new");
+        assert!(!l.previous.exists());
     }
 }

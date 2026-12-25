@@ -19,7 +19,8 @@ use crate::extensions::catalog::{Curl, Progress, download, sha256_file};
 pub trait Tools: Send + Sync + Debug {
     /// Unpacks the zip `archive` into the existing folder `into`.
     fn unpack(&self, archive: &Path, into: &Path) -> Result<()>;
-    /// The `CFBundleShortVersionString` of the app.
+    /// The version of the app: its `CFBundleShortVersionString`, or what `margin.exe --version`
+    /// prints.
     fn app_version(&self, app: &Path) -> Result<String>;
     /// Fails when the app's signature is broken. No requirement is checked, so builds signed
     /// ad hoc pass.
@@ -33,7 +34,7 @@ pub trait Tools: Send + Sync + Debug {
 pub struct Install {
     pub tools: Arc<dyn Tools>,
     pub support_dir: PathBuf,
-    /// The installed app: `<x>.app`.
+    /// The installed app: `<x>.app`, or the `Margin` folder.
     pub bundle: PathBuf,
 }
 
@@ -141,7 +142,19 @@ fn stage_into(
     })
 }
 
+/// The `Margin` folder of the zip in `dir`.
+#[cfg(windows)]
+fn single_app(dir: &Path) -> Result<PathBuf> {
+    let app = dir.join(apply::APP_DIR);
+    if app.is_dir() {
+        Ok(app)
+    } else {
+        bail!("the update archive holds no {} folder", apply::APP_DIR)
+    }
+}
+
 /// The one `*.app` in `dir`.
+#[cfg(not(windows))]
 fn single_app(dir: &Path) -> Result<PathBuf> {
     let mut apps = std::fs::read_dir(dir)
         .with_context(|| format!("reading {}", dir.display()))?
@@ -191,7 +204,7 @@ pub(crate) mod tests {
 
     impl Tools for FakeTools {
         fn unpack(&self, _: &Path, into: &Path) -> Result<()> {
-            let app = into.join("Margin.app/Contents");
+            let app = into.join(apply::APP_DIR).join("Contents");
             std::fs::create_dir_all(&app)?;
             std::fs::write(app.join("version"), &self.version_in_app)?;
             Ok(())
@@ -223,7 +236,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
         let apps = root.join("apps");
-        std::fs::create_dir_all(apps.join("Margin.app")).unwrap();
+        std::fs::create_dir_all(apps.join(apply::APP_DIR)).unwrap();
         let zip = root.join("Margin.zip");
         std::fs::write(&zip, b"pretend zip bytes").unwrap();
         let mut asset = Asset {
@@ -242,7 +255,7 @@ pub(crate) mod tests {
             install: Install {
                 tools,
                 support_dir: root.join("support"),
-                bundle: apps.join("Margin.app"),
+                bundle: apps.join(apply::APP_DIR),
             },
             _dir: dir,
             manifest,
@@ -269,7 +282,7 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(
             names,
-            ["Margin.app"],
+            [apply::APP_DIR],
             "nothing was unpacked next to the app"
         );
         assert!(
@@ -293,7 +306,10 @@ pub(crate) mod tests {
         assert_eq!(staged.version, "2.0.0");
         assert_eq!(
             staged.app,
-            s.install.parent().join(".Margin-2.0.0-update/Margin.app")
+            s.install
+                .parent()
+                .join(".Margin-2.0.0-update")
+                .join(apply::APP_DIR)
         );
         assert!(!s.install.support_dir.join("updates/2.0.0").exists());
     }
