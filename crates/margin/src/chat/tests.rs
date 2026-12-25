@@ -316,6 +316,8 @@ mod control;
 mod document;
 #[cfg(target_os = "macos")]
 mod export;
+#[cfg(target_os = "macos")]
+mod export_pdfcraft;
 mod export_text;
 #[cfg(target_os = "macos")]
 mod export_wordcraft;

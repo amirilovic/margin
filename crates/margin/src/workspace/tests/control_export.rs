@@ -11,7 +11,7 @@ use margin_control::Reply;
 use margin_control::transport::{Peer, prepare};
 use serde_json::{Value, json};
 
-use super::export::{Open, open_xtest};
+use super::export::{Open, open_xtest, open_xtest_with};
 use super::*;
 use crate::chat::control::run_waiter;
 use crate::control::ControlRequest;
@@ -328,4 +328,39 @@ fn a_dry_run_opens_and_writes_nothing_and_says_what_would_happen(cx: &mut TestAp
         request(&o.file, json!({"format": "page"}), true),
     ));
     assert_eq!(err.code.as_str(), "file_exists");
+}
+
+#[gpui::test]
+fn a_format_with_the_documents_extension_gets_its_id_in_the_default_name(cx: &mut TestAppContext) {
+    // The format "text" has the document's own extension here.
+    let (o, cx) = open_xtest_with(cx, "front", &[("text", "xtest")]);
+    let tx = attach(&o, cx);
+    let result = ok(call(
+        &tx,
+        cx,
+        request(&o.file, json!({"format": "text"}), false),
+    ));
+    let out = o.f.dir.path().join("note-text.xtest");
+    assert_eq!(result["out"], out.to_string_lossy().as_ref());
+    assert!(out.is_file());
+    // The document is unchanged.
+    assert_eq!(std::fs::read(&o.file).unwrap(), b"front");
+    // Other formats keep the plain default.
+    let result = ok(call(
+        &tx,
+        cx,
+        request(&o.file, json!({"format": "page"}), false),
+    ));
+    assert_eq!(
+        result["out"],
+        o.f.dir.path().join("note.html").to_string_lossy().as_ref()
+    );
+    // The document's own file is still refused when named.
+    let err = error(call(
+        &tx,
+        cx,
+        request(&o.file, json!({"format": "text", "out": o.file}), false),
+    ));
+    assert_eq!(err.code.as_str(), "bad_path");
+    assert_eq!(std::fs::read(&o.file).unwrap(), b"front");
 }

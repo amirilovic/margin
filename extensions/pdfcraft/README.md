@@ -47,11 +47,32 @@ cargo test --target-dir ../../target -p pdfcraft-margin
 
 - `--inspect <file> [--password <pw>]` opens a PDF as PdfCraft does and prints, as JSON, each page's size and first line of text, its comments, and its form fields' values.
 - `--protect <in.pdf> <out.pdf> <password>` writes a copy that needs the password to open.
+- `--forbid-copying <in.pdf> <out.pdf>` writes a copy that opens without a password but whose owner forbids copying, for the export refusal test.
+
+## Exports
+
+File > Export, the chat tool `export_document` and `margin export` offer these formats, chosen by id:
+
+| id | gives |
+|---|---|
+| `png`, `png-300` | one PNG of the current page, at 150 or 300 dpi |
+| `png-selected`, `png-selected-300` | a ZIP with one PNG per page picked in the Pages sidebar or the page grid, named `<name>_page_<n>.png` |
+| `png-all`, `png-all-300` | the same ZIP for every page |
+| `txt` | plain text in reading order, UTF-8, pages separated by a form feed |
+| `flattened` | a new PDF in which comments and form field values are page content |
+
+- A page too large to draw at the chosen resolution is drawn at the largest one the renderer allows, and the export says so in a warning. A page without text is empty in the text export and gets a warning. A PDF with no text at all fails.
+- `png-selected` fails when no page is selected. It uses the page picks only, not the text selection.
+- The flattened PDF is a full rewrite of the document as it is in the tab, unsaved edits included. It keeps the original's encryption. A signed PDF is written as an update instead, with a warning that viewers will show the signatures as no longer valid.
+- Text typed into a form field whose focus has not left yet is not in the document, so it is not in the export.
+- A PDF whose owner forbids copying cannot be exported in any format.
+- An export reads the document and changes nothing: the dirty flag, the undo history and the file stay as they are. Only a snapshot is taken on the editor thread. Rendering, zipping, text extraction and flattening run on a worker thread.
 
 ## What the files do
 
 - `app/src/editor.rs` implements `margin_editor::Editor` for one PDF: one embedded `PdfCraftApp` per document. Opening goes through the app's own open, so the password prompt and the document's initial view work as in PdfCraft. Saving writes what PdfCraft's Save writes, an incremental update of the file, after typing in a field is committed. `encode` gives the document's bytes without save side effects, cached by edit generation, so an unchanged document encodes to the file's own bytes. Light and dark follow Margin.
 - The selection label is `Page 3 · Highlight` for a selected comment, `Page 3 · "first words…"` for selected text, and `Page 3` (or `Pages 2 to 4`) for pages picked in the page grid or clicked in the Page thumbnails panel. The address is what the tools take: `{"page", "index"}` for `comment_*`, `{"page", "find"}` for text, `{"pages"}` for page tools.
+- `app/src/export.rs` runs the exports on a snapshot of the document that `editor.rs` takes.
 - `app/src/mcp.rs` answers MCP with PdfCraft's own tool table (`pdfcraft-automation`, the tools behind `pdfcraft-cli mcp`). For each call the app's engine session is swapped into the tools, so the agent's edits show at once and share PdfCraft's undo history. It fills `doc` with the tab's document, and refuses the tools that open, save, close, list, combine, split, export, print, sign, compare, print or rename files, or reach printers, fonts or key stores; tools where a file is optional are listed without that argument, and a call passing one is refused. `command_run` and `command_batch` steps are checked the same way.
 - `app/src/tools_json.rs` prints `tools.json`: 217 tools, every one with `readOnlyHint`; 56 are `"agent": false`, the rest `"agent": true`, so Margin's name rules keep tools such as `text_lines`.
 

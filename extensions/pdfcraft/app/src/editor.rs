@@ -182,6 +182,65 @@ impl Editor for PdfcraftEditor {
         Ok(bytes)
     }
 
+    /// Only the snapshot is taken here: the displayed bytes, the working bytes, the page list and
+    /// the permission check. The rendering, zipping, text extraction and flattening run in the job
+    /// on a worker thread. Nothing is saved, so the dirty flag, the undo stack and the file stay
+    /// as they were.
+    fn export_job(&mut self, format: &str) -> Option<Result<margin_editor::ExportJob, String>> {
+        let Some(kind) = crate::export::Format::parse(format) else {
+            return Some(Err(format!("PdfCraft cannot export to {format}")));
+        };
+        let app = match self.app.try_borrow() {
+            Ok(app) => app,
+            Err(_) => return Some(Err("PdfCraft is busy".to_string())),
+        };
+        let Some(id) = app.host_document().filter(|_| !self.broken) else {
+            return Some(Err(self.not_open()));
+        };
+        let Some(doc) = app.session.get(id) else {
+            return Some(Err(self.not_open()));
+        };
+        if !doc.allows_copying() {
+            return Some(Err(crate::export::NO_COPYING.to_string()));
+        }
+        let src = doc.export_source();
+        let Some(view) = app.views.first() else {
+            return Some(Err(self.not_open()));
+        };
+        let pages =
+            match crate::export::pages_for(kind, view.current(), &view.selected.items, src.pages) {
+                Ok(pages) => pages,
+                Err(e) => return Some(Err(e)),
+            };
+        // Only a flattened PDF starts from the working file.
+        let bytes = if kind == crate::export::Format::Flattened {
+            match app.host_snapshot_bytes() {
+                Ok(bytes) => bytes,
+                Err(e) => return Some(Err(crate::export::sentence(&e))),
+            }
+        } else {
+            Arc::default()
+        };
+        let snapshot = crate::export::Snapshot {
+            src,
+            pages,
+            stem: std::path::Path::new(&self.name)
+                .file_stem()
+                .map_or_else(|| self.name.clone(), |s| s.to_string_lossy().into_owned()),
+            bytes,
+            password: doc.password.clone(),
+            name: self.name.clone(),
+        };
+        Some(Ok(Box::new(move || crate::export::run(kind, snapshot))))
+    }
+
+    fn export(&mut self, format: &str) -> Result<margin_editor::Exported, String> {
+        match self.export_job(format) {
+            Some(job) => job?(),
+            None => Err(format!("PdfCraft cannot export to {format}")),
+        }
+    }
+
     fn selection(&mut self, ctx: &egui::Context) -> Option<Selection> {
         let selected = self.app.try_borrow().ok()?.host_selection(ctx)?;
         let zoom = ctx.zoom_factor();
@@ -242,3 +301,8 @@ impl Editor for PdfcraftEditor {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "editor_export_tests.rs"]
+mod export_tests;

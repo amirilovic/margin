@@ -271,3 +271,41 @@ fn a_new_file_is_readable_by_others_and_a_replaced_one_keeps_its_mode() {
     export(&fake, "text", &old, true, T).unwrap();
     assert_eq!(mode(&old), 0o600);
 }
+
+#[test]
+fn the_default_target_is_the_document_with_the_formats_extension() {
+    let document = Path::new("/work/contract.pdf");
+    assert_eq!(
+        write::default_target(document, "txt", "txt"),
+        Path::new("/work/contract.txt")
+    );
+    assert_eq!(
+        write::default_target(document, "png-all", "zip"),
+        Path::new("/work/contract.zip")
+    );
+    // The format has the document's own extension: the id keeps the file apart.
+    assert_eq!(
+        write::default_target(document, "flattened", "pdf"),
+        Path::new("/work/contract-flattened.pdf")
+    );
+    // A bare name stays in the current folder, and a name with dots keeps them.
+    assert_eq!(
+        write::default_target(Path::new("a.b.pdf"), "flattened", "pdf"),
+        Path::new("a.b-flattened.pdf")
+    );
+    assert_eq!(
+        write::default_target(Path::new("a.b.pdf"), "txt", "txt"),
+        Path::new("a.b.txt")
+    );
+}
+
+#[test]
+fn the_default_target_never_names_the_document_and_check_target_still_refuses_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let document = dir.path().join("contract.pdf");
+    std::fs::write(&document, b"original").unwrap();
+    let target = write::default_target(&document, "flattened", "pdf");
+    assert_eq!(target, dir.path().join("contract-flattened.pdf"));
+    assert!(write::check_target(&target, Some(&document), false).is_ok());
+    assert!(write::check_target(&document, Some(&document), true).is_err());
+}
