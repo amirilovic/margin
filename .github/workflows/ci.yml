@@ -127,15 +127,41 @@ jobs:
         if: ${{ !github.event.repository.private }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
+          # PDFCraft keeps its downloads in the saved build below, so here it saves the tree-sitter binary only.
           path: |
-            ${{ env.CI_ROOT }}/cargo-home/registry/index
-            ${{ env.CI_ROOT }}/cargo-home/registry/cache
-            ${{ env.CI_ROOT }}/cargo-home/git/db
+            ${{ matrix.name != 'pdfcraft' && format('{0}/cargo-home/registry/index', env.CI_ROOT) || '' }}
+            ${{ matrix.name != 'pdfcraft' && format('{0}/cargo-home/registry/cache', env.CI_ROOT) || '' }}
+            ${{ matrix.name != 'pdfcraft' && format('{0}/cargo-home/git/db', env.CI_ROOT) || '' }}
             ~/.local/bin/tree-sitter
-          key: cargo-ext-${{ matrix.name }}-${{ hashFiles(format('extensions/{0}/Cargo.lock', matrix.name)) }}
+          key: cargo-ext-${{ matrix.name }}-${{ matrix.name == 'pdfcraft' && format('tools-{0}', hashFiles('scripts/ci/setup-hosted.sh')) || hashFiles(format('extensions/{0}/Cargo.lock', matrix.name)) }}
       - name: Set up hosted runner
         if: ${{ !github.event.repository.private }}
         run: scripts/ci/setup-hosted.sh
+      # PDFCraft's compiled dependencies. rust-cache joins its target path onto the workspace root,
+      # so an absolute path would be appended, not used as is. The step hands it a relative one.
+      - name: PDFCraft build paths
+        id: pdfcraft-paths
+        if: ${{ !github.event.repository.private && matrix.name == 'pdfcraft' }}
+        run: |
+          {
+            echo "CARGO_HOME=$CI_ROOT/cargo-home"
+            echo "CARGO_TARGET_DIR=$CI_ROOT/target/ext-pdfcraft"
+            echo "CARGO_INCREMENTAL=0"
+          } >> "$GITHUB_ENV"
+          target=$(python3 -c 'import os, sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$CI_ROOT/target/ext-pdfcraft" "$PWD/extensions/pdfcraft")
+          echo "target=$target" >> "$GITHUB_OUTPUT"
+      # Saves the dependencies compiled for extensions/pdfcraft/Cargo.lock, the Cargo downloads and
+      # nothing of the workspace's own crate. It saves in its post step, after the job succeeded,
+      # and only when the exact key missed.
+      - name: PDFCraft saved build
+        if: ${{ !github.event.repository.private && matrix.name == 'pdfcraft' }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: extensions/pdfcraft -> ${{ steps.pdfcraft-paths.outputs.target }}
+          key: pdfcraft
+          cache-bin: false
+          cache-on-failure: false
+          save-if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
       - run: scripts/ci/extension.sh "${{ matrix.name }}"
       - name: margin-editor checks
         if: matrix.name == 'figcraft' && needs.changes.outputs.editor == 'true'
@@ -144,12 +170,13 @@ jobs:
         if: ${{ !github.event.repository.private && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
+          # PDFCraft keeps its downloads in the saved build below, so here it saves the tree-sitter binary only.
           path: |
-            ${{ env.CI_ROOT }}/cargo-home/registry/index
-            ${{ env.CI_ROOT }}/cargo-home/registry/cache
-            ${{ env.CI_ROOT }}/cargo-home/git/db
+            ${{ matrix.name != 'pdfcraft' && format('{0}/cargo-home/registry/index', env.CI_ROOT) || '' }}
+            ${{ matrix.name != 'pdfcraft' && format('{0}/cargo-home/registry/cache', env.CI_ROOT) || '' }}
+            ${{ matrix.name != 'pdfcraft' && format('{0}/cargo-home/git/db', env.CI_ROOT) || '' }}
             ~/.local/bin/tree-sitter
-          key: cargo-ext-${{ matrix.name }}-${{ hashFiles(format('extensions/{0}/Cargo.lock', matrix.name)) }}
+          key: cargo-ext-${{ matrix.name }}-${{ matrix.name == 'pdfcraft' && format('tools-{0}', hashFiles('scripts/ci/setup-hosted.sh')) || hashFiles(format('extensions/{0}/Cargo.lock', matrix.name)) }}
       - name: Trim caches
         if: ${{ always() && github.event.repository.private }}
         run: |
