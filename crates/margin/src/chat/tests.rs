@@ -341,6 +341,39 @@ impl Drop for Timing {
     }
 }
 
+/// Whether the process `pid` is still running. The background-start tests use it to check that
+/// a dropped start ends its agent process and a kept one does not.
+#[cfg(unix)]
+fn alive(pid: i32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Whether the process `pid` is still running: its handle is not yet signalled. A process that
+/// exited but whose handle is still open elsewhere counts as ended.
+#[cfg(windows)]
+fn alive(pid: i32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+    let Ok(pid) = u32::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: OpenProcess with the least access a wait needs; the handle is closed before return.
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else {
+            return false;
+        };
+        let running = WaitForSingleObject(handle, 0) == WAIT_TIMEOUT;
+        let _ = CloseHandle(handle);
+        running
+    }
+}
+
 mod ask;
 mod commands;
 mod control;

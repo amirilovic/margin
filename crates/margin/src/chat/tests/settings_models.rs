@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use margin_agent::agent_lists::AgentLists;
 
-use super::{Fixture, NOTES, Timing, chat, init, open_window, settings_dialog, wait_for};
+use super::{Fixture, NOTES, Timing, alive, chat, init, open_window, settings_dialog, wait_for};
 use crate::agents::{AgentHub, StartState};
 use crate::settings::Settings;
 use crate::settings_view::{Section, SettingsDialog};
@@ -80,20 +80,6 @@ fn pids(log: &str) -> Vec<i32> {
         .lines()
         .filter_map(|l| l.trim().parse().ok())
         .collect()
-}
-
-#[cfg(unix)]
-fn alive(pid: i32) -> bool {
-    std::process::Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-}
-
-#[cfg(not(unix))]
-fn alive(_pid: i32) -> bool {
-    false
 }
 
 fn pooled(cx: &mut VisualTestContext) -> usize {
