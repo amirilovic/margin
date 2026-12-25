@@ -17,7 +17,19 @@ FigCraft's built-in AI agent is off: no Agent panel, no ⌘⇧M, no context menu
 
 FigCraft's crates are git dependencies pinned at the v0.21.0 release, rev `8484515ecdaa`. Band's FigCraft extension pins an older rev (FigCraft 0.15) that has no Mermaid to board, so this one uses v0.21.0.
 
-One crate is patched: `vendor/figcraft-ui-egui` adds an embedded editor option, so a board tab shows one file with only the canvas and the board toolbar, and FigCraft's tabs, panels, Share and built-in agent are gone. `vendor/PATCHES.md` describes it and has the diff for upstream.
+Two crates are patched. `vendor/figcraft-ui-egui` adds an embedded editor option, so a board tab shows one file with only the canvas and the board toolbar, and FigCraft's tabs, panels, Share and built-in agent are gone. `vendor/figcraft-svg` draws angular and diamond gradients and colour emoji as embedded pictures in an exported SVG. `vendor/PATCHES.md` describes both and has the diffs for upstream.
+
+## Exports
+
+File > Export, the chat's `export_formats` and `margin export <file> --list` offer three formats, from the manifest's `exports`: `png` (PNG image), `svg` (SVG) and `pdf` (PDF). They go through Margin's shared export, so the menu, the agent and the CLI get the same file and warnings. Each format exports the selected layers, or with nothing selected the top-level layers of the current page. It exports the document as it is in memory, so unsaved edits are in it. It does not save, mark the file dirty or touch the undo stack.
+
+- PNG is rendered at 2x, FigCraft's Copy as PNG scale. When 2x would pass 16384 pixels on the longest side, the scale is cut, rounded down to two decimals, and the export has one warning that names the scale used.
+- SVG has text as outlines, so it looks the same without the fonts. Angular and diamond gradients and text with a colour emoji are embedded as 2x pictures at their place in the layer order, so they go soft when zoomed far in. Every other layer is vector.
+- PDF has vector layers. In a design file, when the exported layers are all frames, each frame is one PDF page. Anything else, and every board page, is one PDF page.
+- A text layer in a font family that is not installed on this Mac adds a warning that names the family, in every format. Text in that family is laid out with a fallback font.
+- With nothing visible to export, the export fails with "nothing to export".
+
+The render runs on a worker thread from a snapshot of the document, so a large board does not stall frames. It first waits for the system font scan that `main.rs` starts, so text does not lay out with fallback fonts. `app/src/export.rs` has the scale, the font check and the export, and `app/src/editor_export_tests.rs` has the tests.
 
 ## Build and run
 
@@ -86,7 +98,8 @@ WordCraft, GridCraft and DeckCraft reuse three things from this task, all generi
 - `app/src/mcp.rs` answers MCP with FigCraft's own server (`figcraft-mcp`), ported from Band's `mcp.rs`. It refuses `save_file`, `open_file`, `export` with a `path`, a window `screenshot`, and `run_command` or `batch` steps that save, open, close, create or revert files or pass a `path` to a `file.*` command.
 - `app/src/services.rs` is FigCraft's platform services: its own File > Save asks Margin to save, and nothing is written anywhere else.
 - `app/src/tools_json.rs` prints `tools.json`, FigCraft's `tools/list` with `"agent": false` on `open_file` and `save_file`. Every tool sets `readOnlyHint`.
-- `vendor/figcraft-ui-egui` is FigCraft's egui UI with the embedded editor option. `vendor/PATCHES.md` has the change and its diff, and `vendor/gen-patches.sh` regenerates the diff.
+- `app/src/export.rs` picks the PNG scale, finds missing fonts and runs the export on a snapshot. `Editor::export_job` in `editor.rs` hands it to a worker thread. See "Exports".
+- `vendor/figcraft-ui-egui` is FigCraft's egui UI with the embedded editor option, and `vendor/figcraft-svg` is its SVG writer with the two raster cases. `vendor/PATCHES.md` has the changes and their diffs, and `vendor/gen-patches.sh` regenerates the diffs.
 - `templates/` holds the files the "+" menu copies.
 - `app/src/main.rs` scans the system fonts on a background thread, as FigCraft's desktop app does, so board text lays out with real fonts.
 

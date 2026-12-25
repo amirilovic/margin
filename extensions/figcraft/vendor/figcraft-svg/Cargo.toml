@@ -1,0 +1,28 @@
+# Vendored from FigCraft v0.21.0 (rev 8484515ecdaa), crates/svg, with the export change Margin
+# needs. See ../PATCHES.md. The workspace dependencies of FigCraft's root Cargo.toml are written
+# out here, at the same versions and revisions, so the rest of FigCraft resolves as before.
+[package]
+name = "figcraft-svg"
+version = "0.21.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "FigCraft SVG export (shapes, gradients, images, strokes, effects as filters, text as outlines) and import (via usvg)"
+
+[dependencies]
+craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "6086036ba1adcaca4dc460da2810a870b02a837a", default-features = false, features = ["webp"] }
+craft-xml = { git = "https://github.com/storytold/craft-libs", rev = "6086036ba1adcaca4dc460da2810a870b02a837a" }
+craft-svg = { git = "https://github.com/storytold/craft-libs", rev = "6086036ba1adcaca4dc460da2810a870b02a837a", default-features = false, features = ["tree"] }
+figcraft-geom = { git = "https://github.com/storytold/figcraft.git", rev = "8484515ecdaaeb1da86e4a452cad52b4d9bd5857" }
+figcraft-color = { git = "https://github.com/storytold/figcraft.git", rev = "8484515ecdaaeb1da86e4a452cad52b4d9bd5857" }
+figcraft-doc = { git = "https://github.com/storytold/figcraft.git", rev = "8484515ecdaaeb1da86e4a452cad52b4d9bd5857" }
+figcraft-render = { git = "https://github.com/storytold/figcraft.git", rev = "8484515ecdaaeb1da86e4a452cad52b4d9bd5857" }
+figcraft-text = { git = "https://github.com/storytold/figcraft.git", rev = "8484515ecdaaeb1da86e4a452cad52b4d9bd5857" }
+figcraft-pathops = { git = "https://github.com/storytold/figcraft.git", rev = "8484515ecdaaeb1da86e4a452cad52b4d9bd5857" }
+usvg = "0.48"
+base64 = "0.22"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+thiserror = "2"
+
+[dev-dependencies]
+figcraft-doc = { git = "https://github.com/storytold/figcraft.git", rev = "8484515ecdaaeb1da86e4a452cad52b4d9bd5857", features = ["test-support"] }
