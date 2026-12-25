@@ -2,7 +2,7 @@
 //! draws into and GPUI paints.
 //!
 //! `macos.rs` makes IOSurfaces and shows them through `CVPixelBuffer`s. `windows.rs` makes shared
-//! D3D11 textures and shows them through the vendored `gpui` surface.
+//! D3D11 textures and shows them through the vendored `gpui` surface. `linux.rs` has none yet.
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -12,6 +12,10 @@ use macos as system;
 mod windows;
 #[cfg(windows)]
 use windows as system;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as system;
 
 use anyhow::Result;
 use gpui::AnyElement;

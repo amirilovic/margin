@@ -111,6 +111,11 @@ impl Chrome {
         area.window_control_area(WindowControlArea::Drag)
     }
 
+    /// No resize strips: the system draws the frame.
+    pub fn edges(&self, _: &Window) -> Vec<AnyElement> {
+        Vec::new()
+    }
+
     /// Tells the menu what the window shows now.
     pub fn sync_menus<V: 'static>(&self, state: &MenuState, cx: &mut Context<V>) {
         self.menu

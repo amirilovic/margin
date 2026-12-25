@@ -12,6 +12,7 @@ Margin is early and changing. Expect rough edges and breaking changes.
 
 - macOS on Apple silicon is supported.
 - Windows 11 on x64 is supported. The Windows app is not signed.
+- Linux on x64 is in progress. There is no download yet. The core (editing, chat, agents, Settings) builds and runs on Wayland and X11, checked only in headless sessions with software rendering. Audio and video, the HTML rendered view, web extensions and surface extensions say they are not available on Linux yet. Not tried on a real desktop: a real GPU driver, GNOME or KDE, fractional scaling, input methods and screen readers.
 
 ## Download
 

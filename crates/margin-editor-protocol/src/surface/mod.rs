@@ -2,7 +2,7 @@
 //!
 //! `macos.rs` makes IOSurfaces, which travel to the editor as Mach ports (see [`crate::mach`]).
 //! `windows.rs` makes D3D11 textures with NT shared handles, which travel as duplicated handle
-//! values in a [`crate::HostMessage::Surfaces`] message.
+//! values in a [`crate::HostMessage::Surfaces`] message. `linux.rs` has none yet and says so.
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -13,3 +13,8 @@ pub use macos::*;
 mod windows;
 #[cfg(windows)]
 pub use windows::*;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::*;

@@ -17,6 +17,10 @@ use macos as platform;
 mod windows;
 #[cfg(windows)]
 use windows as platform;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as platform;
 
 /// Title bar and tab height.
 pub const TITLEBAR_HEIGHT: Pixels = px(38.);
@@ -249,7 +253,7 @@ pub enum Accent {
 
 impl Accent {
     /// Every accent.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     pub const ALL: [Accent; 8] = [
         Accent::Blue,
         Accent::Purple,

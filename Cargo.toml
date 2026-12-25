@@ -14,6 +14,7 @@ gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit"] }
 gpui_platform_macos = "=0.3.0"
 gpui_platform_windows = "=0.3.0"
+gpui_platform_linux = { version = "=0.3.0", default-features = false }
 gpui-component = "1.1.0"
 gpui-base = "1.1.0"
 agent-client-protocol = "5.9.0"
@@ -52,6 +53,7 @@ panic = "deny"
 # - gpui_platform_apple: single-plane BGRA surfaces (a port of zed PR #61291). See
 #   spikes/surface/README.md.
 # - gpui_platform_macos: window zoom (Plan T13), see its src/zoom.rs.
+# - gpui_platform_linux: window zoom on Wayland and X11, see its PATCHES.md.
 # - gpui_platform_windows, gpui, gpui_renderer_d3d11: window zoom and shared Direct3D surfaces
 #   on Windows, every change behind cfg(target_os = "windows").
 # - gpui-component: a pool for the parsers of injected languages and caches for their grammar and
@@ -60,6 +62,7 @@ panic = "deny"
 gpui_platform_apple = { path = "vendor/gpui_platform_apple" }
 gpui_platform_macos = { path = "vendor/gpui_platform_macos" }
 gpui_platform_windows = { path = "vendor/gpui_platform_windows" }
+gpui_platform_linux = { path = "vendor/gpui_platform_linux" }
 gpui = { path = "vendor/gpui" }
 gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
 gpui-component = { path = "vendor/gpui-component" }

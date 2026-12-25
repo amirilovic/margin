@@ -392,7 +392,12 @@ fn open_in_browser(url: &str) {
     if !url.starts_with("https://") {
         return;
     }
-    if let Err(err) = Command::new("/usr/bin/open").arg("--").arg(url).status() {
+    let program = if cfg!(target_os = "linux") {
+        "xdg-open"
+    } else {
+        "/usr/bin/open"
+    };
+    if let Err(err) = Command::new(program).arg("--").arg(url).status() {
         log::warn!("could not open the browser: {err}");
     }
 }
@@ -1127,6 +1132,7 @@ fn spawn_in_pty(
 ) -> Result<(std::process::Child, std::fs::File)> {
     let mut master = -1;
     let mut slave = -1;
+    #[allow(unused_mut)]
     let mut size = libc::winsize {
         ws_row: 24,
         ws_col: 240,
@@ -1141,6 +1147,9 @@ fn spawn_in_pty(
             &mut slave,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
+            #[cfg(target_os = "linux")]
+            &size,
+            #[cfg(not(target_os = "linux"))]
             &mut size,
         ) != 0
         {

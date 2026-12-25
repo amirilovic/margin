@@ -6,8 +6,8 @@ use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
 /// The system's data folder for Margin (`~/Library/Application Support/Margin` on macOS,
-/// `%APPDATA%\Margin` on Windows), or `$MARGIN_HOME` when set (used
-/// by tests and screenshots to run an isolated instance).
+/// `%APPDATA%\Margin` on Windows, `$XDG_DATA_HOME/margin` or `~/.local/share/margin` on Linux),
+/// or `$MARGIN_HOME` when set (used by tests and screenshots to run an isolated instance).
 pub fn support_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("MARGIN_HOME") {
         return PathBuf::from(dir);

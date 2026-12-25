@@ -41,9 +41,9 @@ pub fn keystroke(cx: &App, keystrokes: &str) -> gpui::Keystroke {
 }
 
 /// A shortcut label as the system writes it. The labels in the interface are Mac glyphs
-/// (`⌘N`); on Windows the same shortcut is Ctrl+N. A label with no entry is shown as it is.
+/// (`⌘N`); elsewhere the same shortcut is Ctrl+N. A label with no entry is shown as it is.
 pub fn hint(label: &'static str) -> &'static str {
-    if !cfg!(windows) {
+    if cfg!(target_os = "macos") {
         return label;
     }
     match label {

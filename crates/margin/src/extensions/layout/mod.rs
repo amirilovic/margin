@@ -1,6 +1,6 @@
 //! Where things sit next to the running program, and the system tools Margin runs.
 //!
-//! `macos.rs` knows the `Margin.app` bundle. `windows.rs` knows the `Margin` folder of the zip.
+//! `macos.rs` knows the `Margin.app` bundle. `windows.rs` knows the `Margin` folder of the zip. `linux.rs` knows the folder of the executable.
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -10,3 +10,7 @@ pub use macos::*;
 mod windows;
 #[cfg(windows)]
 pub use windows::*;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::*;

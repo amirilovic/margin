@@ -30,7 +30,8 @@ const USAGE: &str = "usage:
   margin-agent-cli mcp-shim SOCKET
 
 Without a prompt, the CLI opens (and resumes) each file's chat and prints its transcript.
-Data lives in $MARGIN_DATA_DIR, default ~/Library/Application Support/Margin.";
+Data lives in $MARGIN_DATA_DIR, default ~/Library/Application Support/Margin
+(on Linux $XDG_DATA_HOME/margin, default ~/.local/share/margin).";
 
 #[derive(Debug, Default)]
 struct Args {

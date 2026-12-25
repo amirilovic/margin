@@ -33,7 +33,8 @@ pub const SKILL: &str = include_str!("../SKILL.md"); // core-names: allow the gu
 pub const SOCKET_NAME: &str = "control.sock";
 
 /// Margin's support folder: `$MARGIN_HOME` when set, otherwise
-/// `~/Library/Application Support/Margin`. The app's `session::support_dir` returns the same.
+/// `~/Library/Application Support/Margin` (on Linux `$XDG_DATA_HOME/margin`, default
+/// `~/.local/share/margin`). The app's `session::support_dir` returns the same.
 pub fn support_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("MARGIN_HOME") {
         return PathBuf::from(dir);
@@ -41,5 +42,44 @@ pub fn support_dir() -> PathBuf {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default();
-    home.join("Library/Application Support/Margin")
+    #[cfg(target_os = "linux")]
+    {
+        linux_support_dir(std::env::var_os("XDG_DATA_HOME"), home)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        home.join("Library/Application Support/Margin")
+    }
+}
+
+/// `$XDG_DATA_HOME/margin` when that is an absolute path, otherwise `<home>/.local/share/margin`.
+#[cfg(any(target_os = "linux", test))]
+fn linux_support_dir(xdg_data_home: Option<std::ffi::OsString>, home: PathBuf) -> PathBuf {
+    if let Some(dir) = xdg_data_home.map(PathBuf::from)
+        && dir.is_absolute()
+    {
+        return dir.join("margin");
+    }
+    home.join(".local/share/margin")
+}
+
+#[cfg(test)]
+mod support_dir_tests {
+    use super::*;
+
+    #[test]
+    fn linux_support_dir_follows_xdg_data_home() {
+        assert_eq!(
+            linux_support_dir(Some("/data".into()), PathBuf::from("/home/a")),
+            PathBuf::from("/data/margin")
+        );
+        assert_eq!(
+            linux_support_dir(None, PathBuf::from("/home/a")),
+            PathBuf::from("/home/a/.local/share/margin")
+        );
+        assert_eq!(
+            linux_support_dir(Some("rel".into()), PathBuf::from("/home/a")),
+            PathBuf::from("/home/a/.local/share/margin")
+        );
+    }
 }

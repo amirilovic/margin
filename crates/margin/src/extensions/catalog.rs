@@ -1266,7 +1266,7 @@ mod tests {
     fn the_default_addresses_depend_on_where_margin_runs() {
         let github = vec![GITHUB_CATALOG_URL.to_string()];
         let source = Path::new("/src/margin/dist/catalog/index.json");
-        let bundled = Path::new(if cfg!(windows) {
+        let bundled = Path::new(if cfg!(any(windows, target_os = "linux")) {
             "/dist/Margin/margin.exe"
         } else {
             "/dist/Margin.app/Contents/MacOS/margin"

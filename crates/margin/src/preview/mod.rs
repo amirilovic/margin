@@ -486,6 +486,14 @@ impl Render for MediaView {
             let detail = ExtensionHost::file_types(cx)
                 .no_editor_detail(&self.path)
                 .or_else(|| ExtensionHost::file_types(cx).playback_failed_detail());
+            // Linux has no decoder yet: say so instead of the file type's own line.
+            #[cfg(target_os = "linux")]
+            let detail = match self.status() {
+                Status::Failed(message) if message == av::UNAVAILABLE => {
+                    Some(SharedString::from(av::UNAVAILABLE))
+                }
+                _ => detail,
+            };
             return root.child(no_editor_card(&self.path, detail, &t));
         }
         match &self.content {

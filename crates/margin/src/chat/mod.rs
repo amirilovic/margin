@@ -1915,7 +1915,9 @@ impl ChatPanel {
             prompt: None,
         });
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = picked.await {
+            let result = picked.await;
+            crate::dialogs::log_failure(&result);
+            if let Ok(Ok(Some(paths))) = result {
                 this.update(cx, |this, cx| this.attach_paths(paths, cx))
                     .ok();
             }

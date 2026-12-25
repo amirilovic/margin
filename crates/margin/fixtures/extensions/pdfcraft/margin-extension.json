@@ -16,7 +16,8 @@
         "binary": true,
         "executable": {
           "macos-arm64": "bin/pdfcraft-margin",
-          "windows-x64": "bin/pdfcraft-margin.exe"
+          "windows-x64": "bin/pdfcraft-margin.exe",
+          "linux-x64": "bin/pdfcraft-margin"
         }
       }
     ],

@@ -1,6 +1,6 @@
 //! The audio and video player and the picture decoder behind the media view.
 //!
-//! `macos.rs` wraps `AVPlayer` and ImageIO. `windows.rs` wraps Media Foundation and WIC. Both
+//! `macos.rs` wraps `AVPlayer` and ImageIO. `windows.rs` wraps Media Foundation and WIC. `linux.rs` has no decoder yet. Each
 //! give the same names: a [`Player`] that reports its status and time and hands out video frames,
 //! a [`Frame`] GPUI can paint, and [`image_upright_tiff`] for pictures GPUI cannot read.
 
@@ -12,6 +12,12 @@ use macos as system;
 mod windows;
 #[cfg(windows)]
 use windows as system;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as system;
+#[cfg(target_os = "linux")]
+pub use linux::UNAVAILABLE;
 
 pub use system::{Frame, Player, frame_element, frame_rgba, image_upright_tiff};
 

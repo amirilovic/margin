@@ -1,5 +1,5 @@
 //! The child side of the control channel, as `editors/margin-editor/src/channel` has it: file
-//! descriptor 3 and the Mach check-in on macOS, the two inherited pipes on Windows.
+//! descriptor 3 and the Mach check-in on macOS (descriptor 3 alone on Linux), the two inherited pipes on Windows.
 
 #[cfg(target_os = "macos")]
 mod imp {
@@ -27,6 +27,31 @@ mod imp {
         let service = std::env::var(RENDEZVOUS_ENV)
             .with_context(|| format!("{RENDEZVOUS_ENV} is not set; Margin starts this editor"))?;
         SurfaceInbox::check_in(&service).context("Mach rendezvous")
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod imp {
+    use std::os::fd::FromRawFd as _;
+    use std::os::unix::net::UnixStream;
+
+    use anyhow::Result;
+    use margin_editor_protocol::protocol::CONTROL_FD;
+
+    pub type Reader = UnixStream;
+    pub type Writer = UnixStream;
+
+    /// The two ends of the control channel.
+    pub fn open_control() -> Result<(Reader, Writer)> {
+        // SAFETY: Margin passes the control socket as fd 3, and nothing else in this process owns it.
+        let stream = unsafe { UnixStream::from_raw_fd(CONTROL_FD) };
+        let reader = stream.try_clone()?;
+        Ok((reader, stream))
+    }
+
+    /// Surfaces are not available on Linux yet, so there is nothing to check in with.
+    pub fn check_in() -> Result<()> {
+        Ok(())
     }
 }
 

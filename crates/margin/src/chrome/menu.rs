@@ -338,8 +338,7 @@ impl Render for AppMenu {
             .hover(move |s| s.bg(fill_strong))
             .font_family(super::ICON_FONT)
             .text_size(px(16.))
-            // GlobalNavButton
-            .child("\u{E700}")
+            .child(super::MENU_GLYPH)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {

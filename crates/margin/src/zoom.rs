@@ -160,6 +160,8 @@ fn set_default(percent: u32) {
     gpui_platform_macos::set_default_zoom(percent as f32 / 100.0);
     #[cfg(windows)]
     gpui_platform_windows::set_default_zoom(percent as f32 / 100.0);
+    #[cfg(target_os = "linux")]
+    gpui_platform_linux::set_default_zoom(percent as f32 / 100.0);
 }
 
 /// Applies the app's level to `window`, or 100% when `actual` is set (a presentation fills the
@@ -193,6 +195,29 @@ pub fn sync_window(window: &Window, actual: bool, cx: &App) {
             unsafe { gpui_platform_windows::set_window_zoom(win32.hwnd.get(), zoom) };
         }
     }
+    #[cfg(target_os = "linux")]
+    if let Some(key) = window_key(window) {
+        gpui_platform_linux::set_window_zoom(key, zoom);
+    }
+}
+
+/// The key the Linux platform layer knows `window` by: its `wl_surface` pointer on Wayland and
+/// its window id on X11.
+#[cfg(target_os = "linux")]
+fn window_key(window: &Window) -> Option<usize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    match handle.as_raw() {
+        RawWindowHandle::Wayland(wayland) => Some(wayland.surface.as_ptr() as usize),
+        RawWindowHandle::Xcb(xcb) => Some(xcb.window.get() as usize),
+        _ => None,
+    }
+}
+
+/// The zoom the platform layer applies to `window`, 1 when it applies none.
+#[cfg(target_os = "linux")]
+pub fn window_zoom(window: &Window) -> f32 {
+    window_key(window).map_or(1.0, gpui_platform_linux::window_zoom)
 }
 
 /// The zoom the platform layer applies to `window`, 1 when it applies none.

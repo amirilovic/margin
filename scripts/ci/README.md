@@ -10,7 +10,15 @@ A full round runs six Mac build jobs. `core` checks the root workspace and the f
 
 `windows-core` and `windows-extension` run on GitHub-hosted `windows-2025` runners, on pull requests only. `windows-core` runs when the core is affected. `windows-extension` runs once for each affected surface extension, from the `windows_extensions` output of the `changes` job. It is in the `ci` job's `needs`, so a failure blocks the merge, and a skipped job passes. `windows-cache.yml` saves `windows-core`'s cache entry on a push to main, in its own workflow, so a slow or failed build there never delays or stops `publish-extensions`. Publishing waits only for `ci` and `publish-windows-extensions`, which runs on a push to main for the catalog (see below). Hosted minutes go to the Windows jobs only. If a hosted job is refused, fails on billing or waits more than 30 minutes, stop pushing and report. Do not enable paid usage.
 
+## Linux job
+
+`linux-core` runs on a GitHub-hosted `ubuntu-22.04` runner, on pull requests only, when the core is affected (the same `core` output as `windows-core`). It installs the build packages and the headless session tools (`linux-core.sh deps`), and no GTK, WebKitGTK or GStreamer, because the core links none of them. It builds the product `margin` and uploads it as `margin-linux-x64-product`, checks its `ldd` output for those libraries, builds the capture `margin` and the fake agent (`margin-linux-x64`), then runs clippy with `-D warnings` and every test inside `scripts/linux/session.sh x11`. It is in the `ci` job's `needs`, so a failure blocks the merge. A push to main skips it, which `verdict.sh` accepts, so the main queue (group `ci-push-main`) never waits for it. `linux-cache.yml` saves the `linux-core` cache entry on main in its own workflow and concurrency group, so a failed cache job stays out of `ci`. Measure the entry before relying on it: the repository cache is at its 10 GB limit, and a Linux entry that does not fit evicts others.
+
+Scratch builds of a branch go through `linux-dev.yml` (push to `linux-ci/<name>`), which runs `scripts/linux/dev.sh`. The `core` step there runs `linux-core.sh` and the capture evidence.
+
 ## Scripts
+
+- `linux-core.sh deps|product|check-product|build|check|warm` is the Linux core job for `x86_64-unknown-linux-gnu`, without the three macOS-only spikes. `check-product` fails when `ldd target/release/margin` lists GTK, WebKitGTK, libsoup or GStreamer. `check` runs the tests under Xvfb through `session.sh x11`. `warm` runs the same clippy, then compiles every test and runs none (`linux-cache.yml`).
 
 - `affected.sh` prints `{"core":bool,"editor":bool,"extensions":[...]}` for a change. It takes `--base <sha> --head <sha>`, `--before <sha> --after <sha>` for a push, or `--paths` with one path per line on stdin. With `GITHUB_OUTPUT` set it also writes `core=`, `editor=`, `extensions=` and `any=` lines, and `core_extensions=` (the affected extensions with a `type`, which the `core` job checks), `surface_extensions=` (the affected extensions without one, one `extension` job each) and `windows_extensions=`. It exits 1 when the editor is affected and `extensions/figcraft/margin-extension.json` does not exist, because the editor checks run in the figcraft job.
 - `push-base.sh --after <sha>` prints the base of a push run: the `head_sha` of the newest successful `ci.yml` push run on `main` that is a proper ancestor of `<sha>`, from the `gh api` runs list. On any failure or no match it prints nothing, says why on stderr and exits 0, so `affected.sh --before ""` runs everything. `PUSH_BASE_RUNS` replaces the API call in the tests.
@@ -191,6 +199,10 @@ A pull request can restore cache entries from its own ref and from main, never f
 - `windows-core`, saved by `windows-cache.yml` on a push to main (about 2.7 GB). The `windows-core` job in `ci.yml` has `shared-key: windows-core` and `save-if: false`, so it restores that entry and saves nothing. `windows-cache.yml` is a separate workflow so that publishing and the main run queue never wait for the build, and `push-base.sh` reads `ci.yml` runs only.
 - `windows-extension` has no cache. Its pull request runs compile from scratch every time.
 - `windows-publish-deps-<name>`, saved by `publish-windows-extensions` with `cache-targets: false`: the Cargo registry only, an estimated 0.4 GB each until the first version bump measures it. The key changed from `windows-publish-<name>` because `cache-targets` is not part of the key, so the old key would keep restoring a full release target.
+
+### Linux cache
+
+- `linux-core`, saved by `linux-cache.yml` on a push to main. The `linux-core` job in `ci.yml` has `shared-key: linux-core` and `save-if: false`. The size is not measured yet: read it in the log of the first save on main, and trim the `warm` step if it is above 3 GB.
 
 ### Saved PDFCraft build
 

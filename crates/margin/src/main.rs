@@ -240,6 +240,9 @@ fn main() -> std::process::ExitCode {
             // leaves that to the app.
             app_owns_titlebar_drag: margin::chrome::APP_OWNS_TITLEBAR_DRAG,
             focus: !background,
+            // Margin draws the frame itself, as on Windows.
+            #[cfg(target_os = "linux")]
+            window_decorations: Some(margin::chrome::DECORATIONS),
             ..Default::default()
         };
         let window = cx.open_window(options, move |window, cx| {
