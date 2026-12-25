@@ -258,6 +258,15 @@ enum TurnOp {
     Redo { after: String },
 }
 
+/// A left press on a link in an agent row, waiting for its release.
+struct LinkPress {
+    ix: usize,
+    href: gpui::SharedString,
+    at: gpui::Point<gpui::Pixels>,
+    /// The library's own click handler already opened the link.
+    opened: bool,
+}
+
 pub struct ChatPanel {
     path: Option<PathBuf>,
     file_name: SharedString,
@@ -316,6 +325,12 @@ pub struct ChatPanel {
     selection_ask: Option<SelectionAsk>,
     /// The message row the mouse went down in, for the selection it starts.
     pressed_row: Option<usize>,
+    /// The row and href of the link under the pointer. gpui-base 1.1.0 skips a link on release
+    /// whenever a press left a selection, even an empty one, so a click that moves a little
+    /// would not open. The row opens the link itself from this and `link_press`.
+    hovered_link: Option<(usize, gpui::SharedString)>,
+    /// The press that started on a link. See `hovered_link`.
+    link_press: Option<LinkPress>,
     /// A selection whose chip the person removed.
     dismissed: Option<SelectionChip>,
     picker: Option<PickerState>,
@@ -470,6 +485,8 @@ impl ChatPanel {
             quote: None,
             selection_ask: None,
             pressed_row: None,
+            hovered_link: None,
+            link_press: None,
             dismissed: None,
             picker: None,
             slash: None,

@@ -17,6 +17,10 @@ use super::{ChatItem, ChatPanel, ChatPanelEvent, PanelEditor, PermissionState, l
 use crate::agents::{AgentHub, badge_for};
 use crate::theme::{self, Tokens};
 use gpui::SharedString;
+use gpui_base::TextSelection;
+
+/// How far, in pixels, the pointer may move between press and release for a click on a link.
+const LINK_CLICK_SLOP: f32 = 4.;
 
 /// Opens a link from the agent's text: files in a tab, folders in Finder,
 /// anything else with the system.
@@ -162,11 +166,25 @@ impl ChatPanel {
                     ChatItem::Agent { text } => text.clone(),
                     _ => String::new(),
                 };
+                let hover = chat.clone();
+                let release_base = base.clone();
                 let row = div().line_height(t.chat_line_height).child(
                     // core-names: allow the markdown view of agent text in gpui_component
                     TextView::markdown(("agent-text", ix), text)
                         // core-names: end
                         .selectable(true)
+                        .on_link_hover(move |href, _, cx| {
+                            hover
+                                .update(cx, |this, _| match href {
+                                    Some(href) => this.hovered_link = Some((ix, href.clone())),
+                                    None => {
+                                        if this.hovered_link.as_ref().is_some_and(|h| h.0 == ix) {
+                                            this.hovered_link = None;
+                                        }
+                                    }
+                                })
+                                .ok();
+                        })
                         .on_link_click(move |href, event, window, cx| {
                             // The view hands every button to the handler; only a left click opens.
                             if let gpui::ClickEvent::Mouse(click) = event
@@ -174,9 +192,61 @@ impl ChatPanel {
                             {
                                 return;
                             }
+                            chat.update(cx, |this, _| {
+                                if let Some(press) = this.link_press.as_mut() {
+                                    press.opened = true;
+                                }
+                            })
+                            .ok();
                             open_link(&chat, href, base.as_deref(), window, cx)
                         }),
                 );
+                let row = row
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, _| {
+                            this.link_press = match &this.hovered_link {
+                                Some((hovered, href))
+                                    if *hovered == ix && event.click_count == 1 =>
+                                {
+                                    Some(super::LinkPress {
+                                        ix,
+                                        href: href.clone(),
+                                        at: event.position,
+                                        opened: false,
+                                    })
+                                }
+                                _ => None,
+                            };
+                        }),
+                    )
+                    .on_mouse_up(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |this, event: &gpui::MouseUpEvent, window, cx| {
+                            let Some(press) = this.link_press.take() else {
+                                return;
+                            };
+                            let (dx, dy) = (
+                                f32::from(event.position.x - press.at.x),
+                                f32::from(event.position.y - press.at.y),
+                            );
+                            if press.ix != ix
+                                || press.opened
+                                || press.href.starts_with('#')
+                                || dx.hypot(dy) > LINK_CLICK_SLOP
+                            {
+                                return;
+                            }
+                            let chat = cx.entity().downgrade();
+                            let base = release_base.clone();
+                            // After the selection layer has handled this release, and outside
+                            // this update, which `open_link` would re-enter.
+                            window.defer(cx, move |window, cx| {
+                                open_link(&chat, &press.href, base.as_deref(), window, cx);
+                                TextSelection::clear(window, cx);
+                            });
+                        }),
+                    );
                 self.message_row(ix, &whole, row, cx)
             }
             ChatItem::Thought { text, open } => {
