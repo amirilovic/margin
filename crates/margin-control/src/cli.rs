@@ -16,6 +16,7 @@ use serde_json::Value;
 use crate::commands::chat::{
     AnswerInput, ChatInput, DEFAULT_TIMEOUT, SendInput, StopInput, WaitInput, exit_code_for,
 };
+use crate::commands::document::{HistoryInput, ScreenshotInput, SelectionInput, UndoInput};
 use crate::commands::export::{self, ExportInput};
 use crate::commands::files::{
     CloseInput, ListInput, NewInput, OpenInput, ReadInput, RevertInput, SaveInput,
@@ -168,6 +169,38 @@ enum Cmd {
     Export {
         #[command(flatten)]
         input: ExportInput,
+        #[command(flatten)]
+        dry: DryRun,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Return what the person selected in a file's tab
+    Selection {
+        #[command(flatten)]
+        input: SelectionInput,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Write a PNG of a file's tab to a file inside the current folder
+    Screenshot {
+        #[command(flatten)]
+        input: ScreenshotInput,
+        #[command(flatten)]
+        dry: DryRun,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// List a file's history, newest first
+    History {
+        #[command(flatten)]
+        input: HistoryInput,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Undo an agent step of a file, as the Edited card's Undo does
+    Undo {
+        #[command(flatten)]
+        input: UndoInput,
         #[command(flatten)]
         dry: DryRun,
         #[command(flatten)]
@@ -406,6 +439,34 @@ fn parse(argv: &[OsString]) -> Result<Parsed, ParseFailure> {
         },
         Cmd::Export { input, dry, common } => Parsed {
             command: "export",
+            input: to_value(&input)?,
+            dry_run: dry.dry_run,
+            fields: common.fields,
+            sender: common.sender,
+        },
+        Cmd::Selection { input, common } => Parsed {
+            command: "selection",
+            input: to_value(&input)?,
+            dry_run: false,
+            fields: common.fields,
+            sender: common.sender,
+        },
+        Cmd::Screenshot { input, dry, common } => Parsed {
+            command: "screenshot",
+            input: to_value(&input)?,
+            dry_run: dry.dry_run,
+            fields: common.fields,
+            sender: common.sender,
+        },
+        Cmd::History { input, common } => Parsed {
+            command: "history",
+            input: to_value(&input)?,
+            dry_run: false,
+            fields: common.fields,
+            sender: common.sender,
+        },
+        Cmd::Undo { input, dry, common } => Parsed {
+            command: "undo",
             input: to_value(&input)?,
             dry_run: dry.dry_run,
             fields: common.fields,
@@ -790,6 +851,58 @@ fn print_result(command: &str, result: &Value, json: bool) {
                 Ok(())
             }
         }
+        "screenshot" | "undo" => {
+            writeln!(out, "{}", result["message"].as_str().unwrap_or("Done."))
+        }
+        "selection" => match result["selection"].as_object() {
+            None => writeln!(out, "Nothing is selected."),
+            Some(selection) => {
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    selection
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                );
+                if let Some(address) = selection.get("address").and_then(Value::as_str) {
+                    let _ = writeln!(out, "address: {address}");
+                }
+                if let Some(text) = selection.get("text").and_then(Value::as_str) {
+                    let _ = writeln!(out, "{text}");
+                }
+                Ok(())
+            }
+        },
+        "history" => {
+            let entries = result["entries"].as_array().cloned().unwrap_or_default();
+            if entries.is_empty() {
+                return {
+                    let _ = writeln!(out, "No history yet.");
+                };
+            }
+            for entry in entries {
+                let _ = writeln!(
+                    out,
+                    "{}  {}  {}{}{}  {}",
+                    entry["id"].as_str().unwrap_or_default(),
+                    entry["when"].as_str().unwrap_or_default(),
+                    entry["kind"].as_str().unwrap_or_default(),
+                    if entry["undone"] == true {
+                        " (undone)"
+                    } else {
+                        ""
+                    },
+                    if entry["can_undo"] == true {
+                        " (can undo)"
+                    } else {
+                        ""
+                    },
+                    entry["summary"].as_str().unwrap_or_default(),
+                );
+            }
+            Ok(())
+        }
         "open" | "stop" | "new" | "save" | "close" | "revert" => {
             writeln!(out, "{}", result["message"].as_str().unwrap_or("Done."))
         }
@@ -1074,6 +1187,30 @@ mod tests {
             reply_timeout(&bare),
             Some(Duration::from_secs(commands::export::DEFAULT_TIMEOUT + 30))
         );
+    }
+
+    #[test]
+    fn document_commands_become_the_input_object() {
+        let shot = parse_ok(&[
+            "screenshot",
+            "f.md",
+            "-o",
+            "out.png",
+            "--focus",
+            "--dry-run",
+        ]);
+        assert_eq!(shot.command, "screenshot");
+        assert_eq!(
+            shot.input,
+            json!({"file": "f.md", "out": "out.png", "focus": true})
+        );
+        assert!(shot.dry_run);
+        let undo = parse_ok(&["undo", "f.md", "s4"]);
+        assert_eq!(undo.input, json!({"file": "f.md", "step": "s4"}));
+        let selection = parse_ok(&["selection", "f.md"]);
+        assert_eq!(selection.input, json!({"file": "f.md"}));
+        let history = parse_ok(&["history", "f.md", "--json"]);
+        assert_eq!(history.command, "history");
     }
 
     #[test]

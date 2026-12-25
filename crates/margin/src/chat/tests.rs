@@ -313,6 +313,7 @@ fn edited_entry(chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> Option<
 mod ask;
 mod commands;
 mod control;
+mod document;
 #[cfg(target_os = "macos")]
 mod export;
 // Pi setup is Unix only: its tests use shell-script stand-ins for Pi.

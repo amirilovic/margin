@@ -17,7 +17,13 @@ use margin_control::commands::chat::{ChatItemOut, RequestInfo};
 use margin_control::{ControlError, ErrorCode, Reply};
 use serde_json::{Value, json};
 
+use margin_agent::file_chat::selection_lines;
+use margin_agent::history::{History, HistoryEntry};
+use margin_agent::policy::canonical;
+use margin_control::commands::document::{ByteRange, SelectionInfo};
+
 use super::{ChatItem, ChatPanel, PanelEditor, PermissionState, QueuedMessage};
+use crate::agents::AgentHub;
 
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
 
@@ -734,6 +740,59 @@ pub fn run_waiter(waiter: Waiter, emit: &mut dyn FnMut(Value) -> bool) -> Reply 
                 }
             }
         }
+    }
+}
+
+/// The saved history of a file that has no chat open, newest first. Reads the same index as
+/// [`ChatPanel::history_entries`], so the two lists match.
+pub fn saved_history_entries(path: &std::path::Path, cx: &App) -> Vec<HistoryEntry> {
+    let Some(hub) = AgentHub::global(cx) else {
+        return Vec::new();
+    };
+    History::open(hub.data(), &canonical(path))
+        .map(|h| h.entries().iter().rev().cloned().collect())
+        .unwrap_or_default()
+}
+
+impl ChatPanel {
+    /// What the selection chip stands for, with the selected text: what `margin selection`
+    /// returns. `None` when the chip is not there, also after the person removed it.
+    pub fn selection_info(&self, cx: &App) -> Option<SelectionInfo> {
+        let chip = self.selection_chip()?;
+        match self.editor.as_ref()? {
+            PanelEditor::Text(editor) => {
+                let text = editor.read(cx).text(cx);
+                let selected = (chip.range.start < chip.range.end)
+                    .then(|| text.get(chip.range.clone()))
+                    .flatten();
+                let lines = selected.map(|_| selection_lines(&text, &chip.range));
+                Some(SelectionInfo {
+                    label: chip.label.clone(),
+                    range: selected.map(|_| ByteRange {
+                        start: chip.range.start,
+                        end: chip.range.end,
+                    }),
+                    first_line: lines.map(|(first, _)| first),
+                    last_line: lines.map(|(_, last)| last),
+                    address: chip.address.clone(),
+                    text: selected.map(str::to_string),
+                })
+            }
+            PanelEditor::Extension(_) => Some(SelectionInfo {
+                label: chip.label.clone(),
+                range: None,
+                first_line: None,
+                last_line: None,
+                address: chip.address.clone(),
+                text: None,
+            }),
+            PanelEditor::Preview(_) => None,
+        }
+    }
+
+    /// Whether the chat can run history commands such as undo: it has a file and an editor.
+    pub fn can_edit_history(&self) -> bool {
+        self.commands.is_some()
     }
 }
 
