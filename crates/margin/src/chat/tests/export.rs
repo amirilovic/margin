@@ -196,3 +196,61 @@ fn the_chat_tool_exports_a_figcraft_board_with_the_same_bytes_and_warnings_as_th
         assert_eq!(reply["warnings"], json!(done.warnings), "{format}");
     }
 }
+
+#[gpui::test]
+fn a_message_to_a_never_shown_tab_starts_its_editor_for_the_agent_and_the_front_tab_stays(
+    cx: &mut TestAppContext,
+) {
+    use margin_control::transport::{Peer, prepare};
+
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let editor = install(f.dir.path());
+    cx.update(|cx| ExtensionHost::init_with(vec![editor.clone()], cx));
+    let front = f.file("front.xtest", "front\n");
+    let back = f.file("back.xtest", "back\n");
+    let (view, cx) = open_window(cx, &f.home, vec![front]);
+    let (tx, rx) = futures::channel::mpsc::unbounded();
+    cx.update(|window, cx| view.update(cx, |this, cx| this.attach_control(rx, window, cx)));
+    let line = json!({
+        "v": 1, "command": "send",
+        "input": {"file": back.to_string_lossy(), "text": "export page to out.html"},
+        "client": {"sender": "claude"},
+    });
+    let (reply, answer) = std::sync::mpsc::channel();
+    let (wait, _waiter) = std::sync::mpsc::channel();
+    tx.unbounded_send(crate::control::ControlRequest {
+        prepared: prepare(&line.to_string()).unwrap(),
+        peer: Peer { uid: 0, pid: None },
+        reply,
+        wait,
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let sent = answer.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(sent, margin_control::Reply::Ok(_)));
+
+    assert_eq!(view.read_with(cx, |this, _| this.active_index()), Some(0));
+    let chat = view.read_with(cx, |this, _| this.chat_of(&back)).unwrap();
+    wait_idle(&chat, cx);
+    wait_for(cx, "the agent's answer", |cx| {
+        !agent_text(&chat, cx).is_empty()
+    });
+    let said = agent_text(&chat, cx);
+    assert!(said.contains("Exported."), "{said}");
+    let written = std::fs::read_to_string(f.dir.path().join("out.html")).unwrap();
+    assert!(written.contains("back"), "{written}");
+    assert_eq!(view.read_with(cx, |this, _| this.active_index()), Some(0));
+
+    // The fake agent cannot name a tool of the editor from a message, so the editor's own tool
+    // goes through the same tool stack the chat builds, after the message started the editor.
+    let ext = view
+        .read_with(cx, |this, _| this.extension_view_at(1))
+        .unwrap();
+    let link = ext.read_with(cx, |view, _| view.link());
+    let tools = crate::extensions::agent::ExtensionTools::new(editor.tools.clone(), link);
+    let reply =
+        margin_agent::tools::EditorTools::call(&tools, "append_text", json!({"text": "more"}));
+    assert!(reply.is_ok(), "{reply:?}");
+    assert_eq!(view.read_with(cx, |this, _| this.active_index()), Some(0));
+}

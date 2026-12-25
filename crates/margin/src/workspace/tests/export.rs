@@ -50,7 +50,7 @@ pub(super) fn open_xtest<'a>(
     cx: &'a mut TestAppContext,
     text: &str,
 ) -> (Open, &'a mut VisualTestContext) {
-    open_xtest_with(cx, text, &[])
+    open_xtest_setup(cx, text, &[], true)
 }
 
 /// [`open_xtest`] with the manifest's extension changed for each `(format id, extension)` in
@@ -59,6 +59,23 @@ pub(super) fn open_xtest_with<'a>(
     cx: &'a mut TestAppContext,
     text: &str,
     extensions: &[(&str, &str)],
+) -> (Open, &'a mut VisualTestContext) {
+    open_xtest_setup(cx, text, extensions, true)
+}
+
+/// The same window with no tab: `note.xtest` exists in the folder but is not open.
+pub(super) fn open_empty_xtest<'a>(
+    cx: &'a mut TestAppContext,
+    text: &str,
+) -> (Open, &'a mut VisualTestContext) {
+    open_xtest_setup(cx, text, &[], false)
+}
+
+fn open_xtest_setup<'a>(
+    cx: &'a mut TestAppContext,
+    text: &str,
+    extensions: &[(&str, &str)],
+    with_tab: bool,
 ) -> (Open, &'a mut VisualTestContext) {
     init(cx);
     cx.executor().allow_parking();
@@ -91,17 +108,20 @@ pub(super) fn open_xtest_with<'a>(
     let stub = panels.clone();
     cx.update(|cx| panels::set_panels(stub, cx));
     let file = f.file("note.xtest", text.as_bytes());
-    let (view, cx, _tx) = open(cx, &f.home, vec![file.clone()]);
+    let paths = if with_tab { vec![file.clone()] } else { vec![] };
+    let (view, cx, _tx) = open(cx, &f.home, paths);
     let open = Open {
         f,
         view,
         panels,
         file,
     };
-    open.wait_until(cx, |view, cx| {
-        view.active_extension_view()
-            .is_some_and(|v| *v.read(cx).status() == Status::Running)
-    });
+    if with_tab {
+        open.wait_until(cx, |view, cx| {
+            view.active_extension_view()
+                .is_some_and(|v| *v.read(cx).status() == Status::Running)
+        });
+    }
     (open, cx)
 }
 

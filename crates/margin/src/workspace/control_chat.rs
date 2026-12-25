@@ -150,6 +150,8 @@ impl MarginWindow {
                 (ix, true)
             }
         };
+        // The agent's tools and exports need the editor running, also for a tab nobody shows.
+        self.start_editor(ix, cx);
         let chat = self.tabs[ix].chat.clone();
         if let Some(agent) = &call.agent {
             chat.update(cx, |chat, cx| chat.switch_agent_outside(agent, cx))?;

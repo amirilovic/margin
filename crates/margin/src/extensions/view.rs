@@ -305,6 +305,7 @@ impl ExtensionView {
             Ok(bytes) => self.initial = Some(bytes),
             Err(err) => {
                 self.status = Status::Stopped(format!("Margin can't read the file: {err}"));
+                self.sync_opening();
                 cx.notify();
                 return;
             }
@@ -313,6 +314,7 @@ impl ExtensionView {
             Ok(process) => process,
             Err(err) => {
                 self.status = Status::Stopped(format!("{err:#}"));
+                self.sync_opening();
                 cx.notify();
                 return;
             }
@@ -333,7 +335,19 @@ impl ExtensionView {
                 }
             }
         }));
+        self.sync_opening();
         cx.notify();
+    }
+
+    /// Tells the link whether this editor is starting and will open its document by itself: it
+    /// has a process that has not sent `ready` for the document, and the tab is shown or was
+    /// told to open behind the front tab. Callers that need the running editor wait only while
+    /// this is true. It is derived from the state, so call it after any change to that state.
+    fn sync_opening(&self) {
+        let opening = self.process.is_some()
+            && matches!(self.status, Status::Starting)
+            && (self.sent.is_some() || !self.hidden || self.open_when_hidden);
+        self.link.set_opening(opening);
     }
 
     /// Lets the editor forget the current document.
@@ -343,6 +357,7 @@ impl ExtensionView {
             process.close(&self.doc);
             ExtensionHost::release_if_idle(&self.editor.id, cx);
         }
+        self.sync_opening();
     }
 
     pub fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -460,9 +475,10 @@ impl ExtensionView {
         }
     }
 
-    /// Starts the editor on the document without a layout, for a tab opened behind the front one.
-    /// A surface editor opens its document only once it has a size, so without this a tab that
-    /// never comes to the front never runs, and nothing can export it. When the tab is shown,
+    /// Starts the editor on the document without a layout, for a tab that gets no frame: one
+    /// behind the front tab, or the front tab of a window that draws none. A surface editor opens
+    /// its document only once it has a size, so without this such a tab never runs, and nothing
+    /// can export it. When the tab is shown,
     /// its real size replaces this one.
     pub fn open_in_background(&mut self, cx: &mut Context<Self>) {
         if self.sent.is_some() {
@@ -472,6 +488,7 @@ impl ExtensionView {
         if self.wanted.is_none() {
             self.wanted = Some(BACKGROUND_SIZE);
         }
+        self.sync_opening();
         self.sync_size(cx);
     }
 
@@ -482,6 +499,7 @@ impl ExtensionView {
             return;
         }
         self.hidden = hidden;
+        self.sync_opening();
         if !matches!(self.status, Status::Running | Status::Failed(_)) || self.sent.is_none() {
             return;
         }
@@ -577,6 +595,7 @@ impl ExtensionView {
         self.ready = false;
         self.dirty = false;
         self.status = Status::Stopped(reason);
+        self.sync_opening();
         cx.emit(ExtensionViewEvent::StatusChanged);
         cx.emit(ExtensionViewEvent::DirtyChanged(false));
         cx.notify();
@@ -610,6 +629,7 @@ impl ExtensionView {
                 self.ready = false;
                 self.dirty = false;
                 self.status = Status::Stopped(status);
+                self.sync_opening();
                 self.cursor = CursorShape::Default;
                 self.caret = None;
                 self.marked_text = None;
@@ -644,6 +664,7 @@ impl ExtensionView {
                         }
                     }
                 }
+                self.sync_opening();
                 cx.emit(ExtensionViewEvent::StatusChanged);
             }
             EditorMessage::Frame { surface, .. } => self.on_frame(surface, window, cx),
@@ -871,6 +892,7 @@ impl ExtensionView {
         }
         self.current_pair = Some(ids);
         self.sent = Some(wanted);
+        self.sync_opening();
         self.resize_in_flight = true;
     }
 

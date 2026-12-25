@@ -201,6 +201,18 @@ impl MarginWindow {
         Ok(self.tabs.len() - 1)
     }
 
+    /// Starts the editor of an extension tab that has not opened its document. An editor opens
+    /// its document only once it has a size, and a size comes from a frame that lays the tab
+    /// out. A tab behind the front tab gets no frame, and neither does the front tab of a
+    /// window that draws none (covered, or hidden). A command that needs the running editor
+    /// calls this first. Safe to call again: it does nothing once the editor has its size, and a
+    /// tab that has drawn keeps its real size.
+    pub(super) fn start_editor(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(view) = self.extension_view_at(ix) {
+            view.update(cx, |view, cx| view.open_in_background(cx));
+        }
+    }
+
     /// A tab added without activating it: its extension view stays hidden and a preview pauses,
     /// as `activate` does for every tab that is not in front.
     pub(super) fn settle_background_tab(&mut self, ix: usize, cx: &mut Context<Self>) {

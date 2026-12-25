@@ -201,6 +201,9 @@ pub fn wrap(
     let producer: ProducerFactory = {
         let formats = formats.clone();
         Arc::new(move |document| {
+            // The factory runs on the agent's own thread, so a tab whose editor is still
+            // opening its document can be waited for.
+            link.wait_running(crate::extensions::agent::START_WAIT);
             Some(Box::new(SurfaceProducer::new(
                 formats.clone(),
                 link.clone(),

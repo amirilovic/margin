@@ -60,6 +60,8 @@ fn call(
         }
         assert!(std::time::Instant::now() < deadline, "no answer");
         std::thread::sleep(Duration::from_millis(5));
+        // The test clock stands still, and a picture of a tab that never showed waits on a timer.
+        cx.executor().advance_clock(Duration::from_millis(5));
     }
 }
 
@@ -113,8 +115,8 @@ fn behind(
 
 #[gpui::test]
 fn an_extension_tab_behind_that_has_drawn_nothing_says_so(cx: &mut TestAppContext) {
-    // The test window lays nothing out, so the editor has no frame yet. The frame itself is
-    // checked against the built app, which has a window server.
+    // The test window lays nothing out, so the editor has no frame, and it is not starting
+    // either, so waiting would not help. The frame itself is checked against the built app.
     let (o, cx, tx, _other) = behind(cx);
     let err = error(call(
         &o,
@@ -125,9 +127,70 @@ fn an_extension_tab_behind_that_has_drawn_nothing_says_so(cx: &mut TestAppContex
         false,
     ));
     assert_eq!(err.code.as_str(), "not_supported");
-    assert!(err.to_value()["hint"].as_str().unwrap().contains("--focus"));
+    let hint = err.to_value()["hint"].as_str().unwrap().to_string();
+    assert!(hint.contains("--focus"), "{hint}");
+    assert!(!hint.contains("wait for it to start"), "{hint}");
     assert_eq!(active(&o, cx).as_deref(), Some("other.md"));
     assert!(!o.f.dir.path().join("frame.png").exists());
+}
+
+#[gpui::test]
+fn the_commands_that_read_a_never_shown_extension_tab_answer_within_five_seconds(
+    cx: &mut TestAppContext,
+) {
+    let (o, cx) = open_xtest(cx, "front");
+    let tx = attach(&o, cx);
+    let file = o.f.file("back.xtest", b"never shown");
+    cx.update(|window, cx| {
+        o.view.update(cx, |this, cx| {
+            let ix = this.open_file_tab(&file, false, window, cx).unwrap();
+            this.settle_background_tab(ix, cx);
+        })
+    });
+    cx.run_until_parked();
+    let started = std::time::Instant::now();
+    let read = ok(call(
+        &o,
+        &tx,
+        cx,
+        "read",
+        json!({"file": file.to_string_lossy()}),
+        false,
+    ));
+    assert_eq!(read["text"], "never shown");
+    let selection = ok(call(
+        &o,
+        &tx,
+        cx,
+        "selection",
+        json!({"file": file.to_string_lossy()}),
+        false,
+    ));
+    assert!(selection["selection"].is_null(), "{selection}");
+    let shot_reply = call(
+        &o,
+        &tx,
+        cx,
+        "screenshot",
+        shot(&file, "back.png", false),
+        false,
+    );
+    // The test editor draws no frames, so the picture itself is checked against the built app.
+    // Here the editor started behind the front tab and the hint says so.
+    match shot_reply {
+        Reply::Ok(_) => assert!(o.f.dir.path().join("back.png").exists()),
+        Reply::Err(err) => {
+            let hint = err.to_value()["hint"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            assert!(hint.contains("started its editor behind"), "{hint}");
+            assert!(hint.contains("--focus"), "{hint}");
+            assert!(!hint.contains("wait for it to start"), "{hint}");
+        }
+    }
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(active(&o, cx).as_deref(), Some("note.xtest"));
 }
 
 #[gpui::test]
