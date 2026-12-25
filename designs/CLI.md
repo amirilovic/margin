@@ -8,6 +8,8 @@ The code lives in `crates/margin-control` (no GPUI dependency) and, on the app s
 
 `margin` runs the CLI when its first argument is a command name: `open`, `list`, `read`, `send`, `wait`, `stop`, `chat`, `approve`, `deny`, `new`, `save`, `close`, `revert`, `export`, `schema` or `help`. Any other first argument keeps the old behaviour, so `margin notes.md other.md` opens both files as tabs. To open a file that is named like a command, write `margin open list` or `margin ./list`.
 
+`margin --help`, `-h`, `--version` and `-V` print the help or the version on stdout and exit 0 without starting Margin, also after a file name. The top-level help says that `margin <file>...` opens files. An unknown option prints `margin: unknown option '<option>'. Run margin --help to see the commands.` on stderr and exits 2. `--` ends the options, so `margin -- -odd.md` opens a file named `-odd.md`.
+
 Output is JSON when `--json` is given or stdout is not a terminal, and short text otherwise. In JSON mode stdout is exactly one JSON document, also for errors, so `margin list | jq .` and `margin read missing.md | jq .error.code` work.
 
 Options every command takes:
@@ -25,7 +27,7 @@ A shortened answer has `"truncated": true` and the full count (`total_lines`).
 
 When nothing answers on the control socket, the CLI starts Margin in the background and retries for up to 20 seconds. Inside a `.app` bundle it runs `open -g -a <bundle> --args --background`, passing `MARGIN_HOME` when it is set. Otherwise it spawns its own executable with `--background`, detached with `setsid` and null stdio, with the same environment.
 
-`--background` is the only app option. Margin then opens its window without focus, does not call `activate`, and does not become the front app. A Margin that already runs is left alone. If Margin does not open its socket in time the error is `start_failed`.
+`--background` is the only app option. An argument starting with `-psn_`, which older LaunchServices passes, is ignored. Margin then opens its window without focus, does not call `activate`, and does not become the front app. A Margin that already runs is left alone. If Margin does not open its socket in time the error is `start_failed`.
 
 ## Connection
 
