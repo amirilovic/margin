@@ -26,7 +26,8 @@ NAMES="code deckcraft figcraft gridcraft html markdown media pdfcraft wordcraft"
 #                                   every request answers 500 and logs "CUT <line>" (a cancelled run).
 #   FAKE_PATCH_FAILS                the first n renames to index.json answer 500.
 # After every rename to index.json the fake checks that each url in the new index names an
-# uploaded asset, and writes $STATE/bad-index when one does not.
+# uploaded asset, and writes $STATE/bad-index when one does not. It writes $STATE/bad-archive when a
+# request deletes an uploaded archive or uploads over the name of one.
 cat > "$TMP/fake-http.sh" <<'FAKE'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -63,6 +64,9 @@ handle() {
       cp "$S/release.json" "$out"; echo 201 ;;
     "POST releases/7/assets?name="*)
       name=${path#*name=}
+      if jq -e --arg n "$name" '.assets[] | select(.name == $n and .state == "uploaded")' "$S/release.json" >/dev/null && [[ $name == *.tar.gz ]]; then
+        echo "upload over the uploaded archive $name" >> "$S/bad-archive"
+      fi
       if jq -e --arg n "$name" '.assets[] | select(.name == $n)' "$S/release.json" >/dev/null; then
         reply 422 '{"message":"already_exists"}'; return 0
       fi
@@ -75,6 +79,9 @@ handle() {
       reply 201 "{\"id\":$id,\"name\":\"$name\"}" ;;
     "DELETE releases/assets/"*)
       id=${path##*/}
+      if jq -e --argjson id "$id" '.assets[] | select(.id == $id and .state == "uploaded" and (.name | endswith(".tar.gz")))' "$S/release.json" >/dev/null; then
+        echo "delete of the uploaded archive $(asset_name "$id")" >> "$S/bad-archive"
+      fi
       jq --argjson id "$id" '.assets |= map(select(.id != $id))' "$S/release.json" > "$S/release.tmp"
       mv "$S/release.tmp" "$S/release.json"
       reply 204 '' ;;
@@ -176,7 +183,9 @@ publish() {
   RUNS=$((RUNS + 1))
   # S4: at every rename the fake checked that the index names only uploaded assets.
   check "run $RUNS: index.json never names a missing asset" "" "$(cat "$STATE/bad-index" 2>/dev/null || true)"
-  # S5: a delete of index.json is followed directly by its replacement.
+  # S5: no run deletes an uploaded archive or uploads over one.
+  check "run $RUNS: no uploaded archive is deleted or replaced" "" "$(cat "$STATE/bad-archive" 2>/dev/null || true)"
+  # A delete of index.json is followed directly by its replacement.
   check "run $RUNS: delete of index.json is followed by its rename" 0 "$(awk '
     prev == "DELETE asset index.json" && $0 !~ /^(CUT )?PATCH asset index.json.new -> index.json$/ { bad++ }
     { prev = $0 }
@@ -245,28 +254,49 @@ check "S2 other entries unchanged" "$(jq -c '[.extensions[] | select(.id != "gri
   "$(published_index | jq -c '[.extensions[] | select(.id != "gridcraft")]')"
 check "S2 gridcraft entry" 1.1.0 "$(published_index | jq -r '.extensions[] | select(.id == "gridcraft") | .version')"
 
-# S3: files changed, version not.
+# S3: files changed, version not. The failed one writes nothing, and a run with nothing else to
+# publish writes nothing at all.
 echo "changed" >> "$REPO/extensions/html/main.rs"
 commit "change html"
 publish
 check "S3 exit status" 1 "$RC"
-check "S3 names the extension" "publish-extensions: html 1.0.0 changed since it was published; raise its version" "$ERR"
+check "S3 names the extension" 1 "$(grep -c '^publish-extensions: html 1.0.0 changed since it was published; raise its version$' <<< "$ERR")"
+check "S3 summary line" "publish-extensions: needs a new version: html" "$(tail -n 1 <<< "$ERR")"
 check "S3 no writes" "" "$(writes)"
 check "S3 the packager was never called" "" "$(cat "$STATE/package.log" 2>/dev/null || true)"
-# A version bump elsewhere in the same run does not hide the failure.
-printf '{"id":"media","version":"1.0.1"}\n' > "$REPO/extensions/media/margin-extension.json"
+# S1: the dry run names it too, exits 1 and writes nothing.
+publish --dry-run
+check "S1 dry run exit status" 1 "$RC"
+check "S1 dry run names the extension" 1 "$(grep -c '^publish-extensions: html 1.0.0 changed since it was published; raise its version$' <<< "$ERR")"
+check "S1 dry run writes nothing" "" "$(writes)"
+# A version bump elsewhere in the same run is published, and the failure stays red.
+printf '{"id":"media","type":"component","version":"1.0.1"}\n' > "$REPO/extensions/media/margin-extension.json"
 commit "bump media"
+index_before=$(published_index)
 publish
-check "S3 still fails with a bump elsewhere" 1 "$RC"
-check "S3 still no writes" "" "$(writes)"
-check "S3 still no build" "" "$(cat "$STATE/package.log" 2>/dev/null || true)"
-# A version below the published one fails too.
-git -C "$REPO" reset -q --hard HEAD~2
-printf '{"id":"code","version":"0.9.0"}\n' > "$REPO/extensions/code/margin-extension.json"
-commit "downgrade code"
+check "S3 with a bump elsewhere: exit status" 1 "$RC"
+check "S3 with a bump elsewhere: names html" 1 "$(grep -c '^publish-extensions: html 1.0.0 changed since it was published; raise its version$' <<< "$ERR")"
+check "S3 media is built, html is not" "media" "$(cat "$STATE/package.log")"
+check "S3 media archive is uploaded" "POST upload media-1.0.1-macos-arm64.tar.gz" "$(grep '^POST upload .*tar.gz' <<< "$LOG")"
+check "S3 media is in the index" 1.0.1 "$(published_index | jq -r '.extensions[] | select(.id == "media") | .version')"
+check "S3 the html entry is byte for byte the old one" "$(jq -c '.extensions[] | select(.id == "html")' <<< "$index_before")" \
+  "$(published_index | jq -c '.extensions[] | select(.id == "html")')"
+check "S3 the other entries are unchanged" "$(jq -c '[.extensions[] | select(.id != "media")]' <<< "$index_before")" \
+  "$(published_index | jq -c '[.extensions[] | select(.id != "media")]')"
+
+# S4: a version below the published one. The others still go out.
+new_fixture s4
 publish
-check "lower version fails" 1 "$RC"
-check "lower version names it" "publish-extensions: code 0.9.0 is below the published 1.0.0; raise its version" "$ERR"
+printf '{"id":"code","type":"component","version":"0.9.0"}\n' > "$REPO/extensions/code/margin-extension.json"
+printf '{"id":"media","type":"component","version":"1.0.1"}\n' > "$REPO/extensions/media/margin-extension.json"
+commit "downgrade code, bump media"
+publish
+check "S4 lower version: exit status" 1 "$RC"
+check "S4 lower version names it" 1 "$(grep -c '^publish-extensions: code 0.9.0 is below the published 1.0.0; raise its version$' <<< "$ERR")"
+check "S4 summary line" "publish-extensions: needs a new version: code" "$(tail -n 1 <<< "$ERR")"
+check "S4 media goes out" "POST upload media-1.0.1-macos-arm64.tar.gz" "$(grep '^POST upload .*tar.gz' <<< "$LOG")"
+check "S4 code is not built" "media" "$(cat "$STATE/package.log")"
+check "S4 code stays at 1.0.0" 1.0.0 "$(published_index | jq -r '.extensions[] | select(.id == "code") | .version')"
 
 # S5: an archive already uploaded for a version that is not in index.json yet.
 new_fixture s5
@@ -318,6 +348,19 @@ check "S7 names figcraft" 1 "$(grep -c '^publish-extensions: figcraft failed to 
 check "S7 names media" 1 "$(grep -c '^publish-extensions: media failed to build$' <<< "$ERR")"
 check "S7 the other seven are published" "code deckcraft gridcraft html markdown pdfcraft wordcraft" "$(index_names)"
 
+# S7b: one extension needs a new version and another fails to build. The rest are published and both are named.
+new_fixture s7b
+publish
+echo "changed" >> "$REPO/extensions/html/main.rs"
+printf '{"id":"code","type":"component","version":"1.0.1"}\n' > "$REPO/extensions/code/margin-extension.json"
+printf '{"id":"media","type":"component","version":"1.0.1"}\n' > "$REPO/extensions/media/margin-extension.json"
+commit "change html, bump code and media"
+FAKE_FAIL_BUILD=media publish
+check "S7b exit status" 1 "$RC"
+check "S7b names the extension that needs a version" 1 "$(grep -c '^publish-extensions: html 1.0.0 changed since it was published; raise its version$' <<< "$ERR")"
+check "S7b names the build failure" 1 "$(grep -c '^publish-extensions: media failed to build$' <<< "$ERR")"
+check "S7b code is published" 1.0.1 "$(published_index | jq -r '.extensions[] | select(.id == "code") | .version')"
+
 # S8: a cancel after an archive, before its index.
 new_fixture s8
 FAKE_CUT_AFTER="POST upload figcraft$ARCH" publish || true
@@ -361,8 +404,10 @@ check "S10 dry run with a failed check exits 1" 1 "$RC"
 check "S10 dry run with a failed check writes nothing" "" "$(writes)"
 publish
 check "S10 exit status" 1 "$RC"
-check "S10 names the extension" "publish-extensions: code 1.0.0 changed since it was published; raise its version" "$ERR"
-check "S10 only write is the rename" "PATCH asset index.json.new -> index.json" "$(writes)"
+check "S10 names the extension" 1 "$(grep -c '^publish-extensions: code 1.0.0 changed since it was published; raise its version$' <<< "$ERR")"
+check "S10 first write is the rename" "PATCH asset index.json.new -> index.json" "$(writes | sed -n 1p)"
+check "S10 the other extensions are published too" "deckcraft figcraft gridcraft html markdown media pdfcraft wordcraft" "$(index_names | tr ' ' '\n' | grep -v '^code$' | tr '\n' ' ' | sed 's/ $//')"
+check "S10 code is not built" 0 "$(grep -c '^code$' "$STATE/package.log" || true)"
 check "S10 index.json is back" 1 "$(jq '[.assets[] | select(.name == "index.json")] | length' "$STATE/release.json")"
 
 # S11: a cancel after index.json.new, before the delete.

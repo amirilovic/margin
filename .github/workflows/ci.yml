@@ -301,8 +301,20 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  extension-versions:
+    if: github.event_name == 'pull_request'
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","macOS","ARM64","margin"]') || 'ubuntu-24.04' }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Every changed extension has a new version
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: scripts/ci/publish-extensions.sh --dry-run
+
   ci:
-    needs: [changes, core, extension, windows-core, windows-extension]
+    needs: [changes, core, extension, windows-core, windows-extension, extension-versions]
     if: always()
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","macOS","ARM64","margin"]') || 'ubuntu-24.04' }}
     steps:

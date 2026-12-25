@@ -13,7 +13,7 @@
 #      self-hosted, macOS, ARM64, margin, and no job resolves to a hosted macOS label.
 #   3. Every macOS job writes runs-on as the same expression, character for character, and its
 #      hosted label is `macos-<number>`, never `-latest`, `-large`, `-xlarge` or `-intel`.
-#   4. Only `changes` and `ci` run on Linux when public. Both write runs-on as the same
+#   4. Only `changes`, `extension-versions` and `ci` run on Linux when public. All write runs-on as the same
 #      expression, their hosted label is `ubuntu-<number>.<number>` (never `-latest` or `-arm`),
 #      and when private they resolve to exactly the four self-hosted labels. `core`,
 #      `extension` and `publish-extensions` must resolve to `macos-<number>`
@@ -26,18 +26,22 @@
 #      `${{ github.event_name == 'pull_request' }}`, `publish-extensions` keeps its job-level group
 #      `publish-extensions` with `cancel-in-progress: false`, and a push takes `--before` from
 #      `scripts/ci/push-base.sh`, never from `github.event.before`.
+#   8. `extension-versions` runs on pull requests only, has no write permission, and is in the
+#      `needs` of `ci`.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 WORKFLOW=${CI_WORKFLOW:-$ROOT/.github/workflows/ci.yml}
 SELF_HOSTED="self-hosted,macOS,ARM64,margin"
 PUBLISH_JOB=publish-extensions
-LINUX_JOBS="changes ci"
+LINUX_JOBS="changes extension-versions ci"
+VERSIONS_JOB=extension-versions
 MACOS_JOBS="core extension publish-extensions"
 
 # facts <workflow>: one tab-separated line per fact.
 #   job <name>
 #   runs-on <job> <text>
 #   if <job> <text>
+#   needs <job> <text>
 #   perm <job> <key> <value>      (job is "-" at the top level)
 #   uses <job> <text>
 facts() {
@@ -56,6 +60,7 @@ facts() {
       val = $0; sub(/^    [A-Za-z-]+:[ \t]*/, "", val); val = trim(val)
       if (key == "runs-on") printf "runs-on\t%s\t%s\n", job, val
       if (key == "if") printf "if\t%s\t%s\n", job, val
+      if (key == "needs") printf "needs\t%s\t%s\n", job, val
       if (key == "permissions") { block = "job"; if (val != "") printf "perm\t%s\t*\t%s\n", job, val }
       next
     }
@@ -92,14 +97,18 @@ resolve() {
 
 # lint <workflow> prints one line per violation and returns 1 if there is any.
 lint() {
-  local file=$1 bad=0 line kind job a b first_expr="" first_linux_expr="" pub_if="" pub_write=0 seen_publish=0 seen_top=0
+  local file=$1 bad=0 line kind job a b first_expr="" first_linux_expr="" pub_if="" pub_write=0 seen_publish=0 seen_top=0 seen_versions=0 versions_if="" ci_needs="" needs_words
   local facts
   facts=$(facts "$file")
   complain() { echo "  $*"; bad=1; }
 
   while IFS=$'\t' read -r kind job a b; do
     case $kind in
-      job) [ "$job" != "$PUBLISH_JOB" ] || seen_publish=1 ;;
+      job)
+        [ "$job" != "$PUBLISH_JOB" ] || seen_publish=1
+        [ "$job" != "$VERSIONS_JOB" ] || seen_versions=1
+        ;;
+      needs) [ "$job" != ci ] || ci_needs=$a ;;
       runs-on)
         local pub pri
         pub=$(resolve "$a" false)
@@ -145,7 +154,10 @@ lint() {
         esac
         case ",$pri," in *,macos-*) complain "$job: resolves to a hosted macOS label ($pri) when the repository is private" ;; esac
         ;;
-      if) [ "$job" != "$PUBLISH_JOB" ] || pub_if=$a ;;
+      if)
+        [ "$job" != "$PUBLISH_JOB" ] || pub_if=$a
+        [ "$job" != "$VERSIONS_JOB" ] || versions_if=$a
+        ;;
       perm)
         if [ "$job" = "-" ]; then
           seen_top=$((seen_top + 1))
@@ -198,6 +210,10 @@ lint() {
   if grep -E 'push-base\.sh' "$file" | grep -qE 'PUSH_BEFORE|github\.event\.before'; then
     complain "changes: push-base.sh is given github.event.before"
   fi
+  [ "$seen_versions" = 1 ] || complain "there is no $VERSIONS_JOB job"
+  [[ $versions_if == *"github.event_name == 'pull_request'"* ]] || complain "$VERSIONS_JOB: its if: does not require a pull_request event"
+  needs_words=${ci_needs//[\[\],]/ }
+  [[ " $needs_words " == *" $VERSIONS_JOB "* ]] || complain "ci: needs does not list $VERSIONS_JOB"
   line=$(grep -c . <<< "$facts" || true)
   [ "$line" -gt 0 ] || complain "no jobs found in $file"
   return $bad
@@ -300,6 +316,14 @@ if [ -z "${CI_WORKFLOW:-}" ]; then
   # A margin-editor job that is not on macOS and not one of the Linux jobs, as before part 3.
   { sed '/^  ci:$/,$d' "$WORKFLOW"; printf '  margin-editor:\n    needs: changes\n    runs-on: %s\n    steps:\n      - run: true\n\n' "$LINUX_EXPR"; sed -n '/^  ci:$/,$p' "$WORKFLOW"; } > "$TMP/editor.yml"
   expect_fail "S8 a margin-editor build job on Linux" "$TMP/editor.yml" "margin-editor: runs on \"ubuntu-24.04\" when public"
+  expect_fail "S2 extension-versions missing from the needs of ci" \
+    "$(mutate ci '    needs:' '    needs: [changes, core, extension, windows-core, windows-extension]')" "ci: needs does not list $VERSIONS_JOB"
+  expect_fail "S2 extension-versions moved to macOS" \
+    "$(mutate "$VERSIONS_JOB" '    runs-on:' "    runs-on: $PRIVATE_EXPR")" "$VERSIONS_JOB: must run on ubuntu"
+  expect_fail "S2 extension-versions without the pull_request condition" \
+    "$(mutate "$VERSIONS_JOB" '    if:' "    if: github.event_name == 'push'")" "$VERSIONS_JOB: its if: does not require a pull_request event"
+  expect_fail "S2 extension-versions with contents: write" \
+    "$(mutate "$VERSIONS_JOB" '      contents: read' '      contents: write')" "$VERSIONS_JOB: has contents: write"
   expect_fail "S5 contents: write on another job" \
     "$(mutate core '    needs:' $'    permissions:\n      contents: write\n    needs: changes')" "core: has contents: write"
   expect_fail "S5 a write permission that is not contents" \

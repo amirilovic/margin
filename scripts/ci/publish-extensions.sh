@@ -21,11 +21,12 @@
 #   PUBLISH_RETRY_SLEEP seconds between the tries of the index rename (default 2; used by the tests).
 #
 # Rules are in scripts/ci/README.md. Every version check is decided before anything is built or
-# uploaded, so a failed check writes nothing. Each extension is then published on its own: build
-# it, upload its archives, and replace index.json with one that lists it. A cut run keeps what it
-# published, and the next run continues with the rest. An extension that fails to build is named,
-# the others still go out, and the run exits 1. An archive that is already published is never
-# replaced or deleted (only a platform it lacks is added), and index.json never names an archive that is not uploaded.
+# uploaded. An extension that fails its check (changed without a new version, or below the
+# published version) writes nothing, the others are still published, and the run exits 1 naming it.
+# Each extension is published on its own: build it, upload its archives, and replace index.json
+# with one that lists it. A cut run keeps what it published, and the next run continues with the
+# rest. An extension that fails to build is named, the others still go out, and the run exits 1.
+# An archive that is already published is never replaced or deleted (only a platform it lacks is added), and index.json never names an archive that is not uploaded.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
@@ -213,10 +214,17 @@ if [ -n "$repair_id" ] && [ $dry = 0 ]; then
   repair_id=""
 fi
 
-if [ ${#failures[@]} -gt 0 ]; then
-  for f in "${failures[@]}"; do echo "publish-extensions: $f" >&2; done
-  exit 1
-fi
+# A failed check names its extension now. The others are still published below.
+needs_version=()
+for f in ${failures[@]+"${failures[@]}"}; do
+  echo "publish-extensions: $f" >&2
+  needs_version+=("${f%% *}")
+done
+summary() {
+  if [ ${#needs_version[@]} -gt 0 ]; then
+    echo "publish-extensions: needs a new version: ${needs_version[*]}" >&2
+  fi
+}
 
 if [ $release_exists = 1 ]; then
   echo "release $TAG exists"
@@ -225,12 +233,16 @@ else
 fi
 if [ ${#to_publish[@]} -eq 0 ] && [ ${#to_add[@]} -eq 0 ]; then
   echo "nothing to publish"
+  summary
+  [ ${#failures[@]} -eq 0 ] || exit 1
   exit 0
 fi
 [ ${#to_publish[@]} -eq 0 ] || echo "to publish: ${to_publish[*]}"
 [ ${#to_add[@]} -eq 0 ] || echo "to add windows-x64: ${to_add[*]}"
 if [ $dry = 1 ]; then
   echo "dry run: nothing written"
+  summary
+  [ ${#failures[@]} -eq 0 ] || exit 1
   exit 0
 fi
 
@@ -382,5 +394,6 @@ if [ ${#added_names[@]} -gt 0 ]; then
 fi
 if [ ${#failed_names[@]} -gt 0 ]; then
   echo "publish-extensions: failed to build: ${failed_names[*]}" >&2
-  exit 1
 fi
+summary
+[ ${#failures[@]} -eq 0 ] && [ ${#failed_names[@]} -eq 0 ] || exit 1
