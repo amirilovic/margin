@@ -274,6 +274,7 @@ fn an_editor_error_is_export_failed_and_a_hang_is_a_timeout(cx: &mut TestAppCont
     ));
     assert_eq!(err.code.as_str(), "timeout");
     assert_eq!(err.code.exit_code(), 5);
+    assert!(!err.message.contains("did not start"), "{}", err.message);
     assert!(started.elapsed() < Duration::from_secs(10));
     assert!(!err.message.is_empty());
     assert!(
