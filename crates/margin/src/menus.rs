@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 use gpui::{Action, App, Menu, MenuItem, SystemMenuType, actions};
 use gpui_component::input;
 
+#[cfg(target_os = "macos")]
+use crate::workspace::InstallCommand;
 use crate::workspace::{
     ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
     ActivateTab7, ActivateTab8, ActivateTab9, CloseTab, NewFile, OpenFile, Quit, RemoveExtension,
@@ -163,6 +165,8 @@ pub fn app_menus(state: &MenuState) -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action("Settings…", OpenSettings),
             MenuItem::action("Remove extension…", RemoveExtension),
+            #[cfg(target_os = "macos")]
+            MenuItem::action("Install margin command…", InstallCommand),
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
@@ -479,5 +483,23 @@ mod tests {
         assert!(source_item(&state(None, false)).starts_with("Show Source ["));
         // Without a rendered mode nothing is checked.
         assert!(!source_item(&state(None, true)).ends_with(" ✓"));
+    }
+
+    #[test]
+    fn install_command_follows_remove_extension_on_macos_only() {
+        let menus = describe(&app_menus(&MenuState::default()));
+        let (_, items) = menus.iter().find(|(name, _)| name == "Margin").unwrap();
+        let at = items
+            .iter()
+            .position(|i| i.starts_with("Remove extension…"))
+            .unwrap();
+        let installs = items
+            .iter()
+            .position(|i| i.starts_with("Install margin command…"));
+        if cfg!(target_os = "macos") {
+            assert_eq!(installs, Some(at + 1), "{items:?}");
+        } else {
+            assert_eq!(installs, None);
+        }
     }
 }

@@ -8,7 +8,7 @@
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
-pub use unix::{import_login_shell_env, started_from_terminal};
+pub use unix::{import_login_shell_env, login_shell, login_shell_path, started_from_terminal};
 
 #[cfg(windows)]
 mod windows;
