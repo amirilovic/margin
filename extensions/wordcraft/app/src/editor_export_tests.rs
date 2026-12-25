@@ -298,7 +298,7 @@ fn the_manifest_lists_pdf_html_and_markdown_in_that_order() {
     );
     let cargo = include_str!("../../Cargo.toml");
     let version = manifest["version"].as_str().unwrap();
-    assert_eq!(version, "0.22.1");
+    assert_eq!(version, "0.22.2");
     assert!(cargo.contains(&format!("version = \"{version}\"")));
 }
 
