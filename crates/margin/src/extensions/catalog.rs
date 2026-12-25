@@ -420,7 +420,12 @@ pub fn is_cancelled(err: &anyhow::Error) -> bool {
 
 /// Writes the bytes at `url` to `to`, counting them in `progress` and stopping when it is
 /// cancelled.
-fn download(transport: &dyn Transport, url: &str, to: &Path, progress: &Progress) -> Result<()> {
+pub(crate) fn download(
+    transport: &dyn Transport,
+    url: &str,
+    to: &Path,
+    progress: &Progress,
+) -> Result<()> {
     if let Some(path) = file_path(url) {
         let mut from =
             std::fs::File::open(&path).with_context(|| format!("reading {}", path.display()))?;

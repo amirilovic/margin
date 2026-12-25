@@ -84,3 +84,9 @@ To sign with a certificate, set `SIGN_IDENTITY` to its SHA-1 hash or name and `S
 ## What is not tested before a release
 
 Pull requests cannot read the secrets, so the real certificate, Apple's notary service and the timestamp server are first used by a run after merge. Start with the `check-secrets` dispatch, then the `dry-run` dispatch, then a tag.
+
+## Updates and permissions
+
+Margin installs an update by replacing `Margin.app` with the new app, which has the same bundle id and Developer ID team id. The designated requirement of both is the bundle id plus the team id, so macOS keeps the permissions the person granted. Margin downloads the archive with `curl`, which does not set `com.apple.quarantine`, so Gatekeeper does not assess the new app again. The new app is still signed and notarized.
+
+Record for a release artifact: the output of `codesign -d -r- Margin.app`, and `xattr` on a file downloaded with Margin's curl showing no `com.apple.quarantine`. This is pending until a `release.yml` run produces a signed artifact.

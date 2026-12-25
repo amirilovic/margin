@@ -33,6 +33,7 @@ use crate::session::{RecentFile, Session};
 use crate::settings::ChatSide;
 use crate::settings_view::{Section, SettingsDialog, SettingsDialogEvent};
 use crate::theme::{self, CHAT_MAX, CHAT_MIN, CHAT_WIDTH, TITLEBAR_HEIGHT, Tokens};
+use crate::update::BannerKind;
 use crate::watcher::FileWatcher;
 
 mod command;
@@ -356,6 +357,9 @@ pub struct MarginWindow {
     support_dir: PathBuf,
     /// Set while restoring, so the half-built session is not written.
     restoring: bool,
+    /// Set once the test action of an update has been started.
+    #[cfg(feature = "update-test-key")]
+    update_test_done: bool,
     /// The person chose how to handle unsaved tabs before quitting.
     quit_confirmed: bool,
     /// Which recovery copies may still land.
@@ -449,6 +453,8 @@ impl MarginWindow {
             watcher,
             support_dir,
             restoring: true,
+            #[cfg(feature = "update-test-key")]
+            update_test_done: false,
             quit_confirmed: false,
             recovery_gate: recovery::Gate::default(),
             restore_bytes: None,
@@ -531,7 +537,15 @@ impl MarginWindow {
         this._subscriptions
             .push(cx.observe_global::<crate::zoom::Zoom>(|_, cx| cx.notify()));
         this._subscriptions
-            .push(cx.observe_global::<crate::update::Updates>(|_, cx| cx.notify()));
+            .push(
+                cx.observe_global_in::<crate::update::Updates>(window, |this, window, cx| {
+                    #[cfg(feature = "update-test-key")]
+                    this.update_test_action(window, cx);
+                    #[cfg(not(feature = "update-test-key"))]
+                    let _ = (this, window);
+                    cx.notify();
+                }),
+            );
         this._subscriptions
             .push(cx.observe_window_appearance(window, |_, window, cx| {
                 theme::apply_for_window(window.appearance(), cx);
@@ -1444,8 +1458,50 @@ impl MarginWindow {
         self.save_tab(id, save_as, window, cx).detach();
     }
 
-    /// Quits, asking first when any tab has unsaved changes.
+    /// Quits, asking first when any tab has unsaved changes. A ready update is installed, and
+    /// not started.
     fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_then_exit(false, window, cx);
+    }
+
+    /// For the runtime checks of an update, in builds with the test key only: once an update is
+    /// ready, `MARGIN_UPDATE_TEST_ACTION=restart` clicks Restart to update and `quit` quits.
+    /// `restart:<seconds>` waits that long first.
+    #[cfg(feature = "update-test-key")]
+    fn update_test_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.update_test_done || !cx.global::<crate::update::Updates>().is_ready() {
+            return;
+        }
+        let Ok(action) = std::env::var("MARGIN_UPDATE_TEST_ACTION") else {
+            return;
+        };
+        self.update_test_done = true;
+        let (action, wait) = match action.split_once(':') {
+            Some((action, secs)) => (action.to_string(), secs.parse().unwrap_or(0)),
+            None => (action, 0),
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(wait))
+                .await;
+            this.update_in(cx, |this, window, cx| match action.as_str() {
+                "restart" => this.restart_to_update(window, cx),
+                "quit" => this.quit(window, cx),
+                _ => {}
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// "Restart to update": the same prompt as quitting, then the update is installed and the
+    /// new version opens with the same files.
+    fn restart_to_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_then_exit(true, window, cx);
+    }
+
+    /// The save prompt both exits share. Cancel returns before anything changes.
+    fn confirm_then_exit(&mut self, restart: bool, window: &mut Window, cx: &mut Context<Self>) {
         let dirty: Vec<TabId> = self
             .tabs
             .iter()
@@ -1453,11 +1509,7 @@ impl MarginWindow {
             .map(|t| t.id)
             .collect();
         if dirty.is_empty() {
-            self.save_session();
-            self.discard_drafts(cx);
-            self.discard_recovery();
-            self.quit_confirmed = true;
-            cx.quit();
+            self.exit(restart, window, cx);
             return;
         }
         let message = if dirty.len() == 1 {
@@ -1490,16 +1542,38 @@ impl MarginWindow {
                 1 => {}
                 _ => return,
             }
-            this.update(cx, |this, cx| {
-                this.save_session();
-                this.discard_drafts(cx);
-                this.discard_recovery();
-                this.quit_confirmed = true;
-                cx.quit();
-            })
-            .ok();
+            this.update_in(cx, |this, window, cx| this.exit(restart, window, cx))
+                .ok();
         })
         .detach();
+    }
+
+    /// Saves the session, hands a ready update to its helper, and quits. When `restart` and the
+    /// helper cannot start, Margin stays open and says so.
+    fn exit(&mut self, restart: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_session();
+        let started = crate::update::Updates::start_install(restart, cx);
+        if let Err(err) = &started {
+            log::warn!("cannot start the update: {err:#}");
+        }
+        if restart && !matches!(started, Ok(true)) {
+            let detail = match &started {
+                Err(err) => format!("{err:#}"),
+                _ => "No update is ready.".to_string(),
+            };
+            drop(window.prompt(
+                PromptLevel::Critical,
+                "Margin couldn't start the update.",
+                Some(&detail),
+                &["OK"],
+                cx,
+            ));
+            return;
+        }
+        self.discard_drafts(cx);
+        self.discard_recovery();
+        self.quit_confirmed = true;
+        cx.quit();
     }
 
     // Chat
@@ -2219,8 +2293,32 @@ impl MarginWindow {
 
     /// The bar under the title bar when a newer version is out: 36 px like the other banners.
     fn render_update_banner(&self, t: &Tokens, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let manifest = cx.try_global::<crate::update::Updates>()?.banner()?.clone();
+        let (kind, manifest) = {
+            let (kind, manifest) = cx.try_global::<crate::update::Updates>()?.banner_kind()?;
+            (kind, manifest.clone())
+        };
         let url = manifest.release_url.clone();
+        let text = match kind {
+            BannerKind::Available => format!("Margin {} is available.", manifest.version),
+            BannerKind::Ready => format!("Margin {} is ready.", manifest.version),
+            BannerKind::CantInstall => format!(
+                "Margin {} is available. Margin can't update itself in this folder.",
+                manifest.version
+            ),
+        };
+        let action = match kind {
+            BannerKind::Ready => button(
+                "update-restart",
+                "Restart to update",
+                ButtonStyle::Secondary,
+                t,
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.restart_to_update(window, cx)))
+            .into_any_element(),
+            _ => button("update-download", "Download", ButtonStyle::Secondary, t)
+                .on_click(move |_, _, cx| cx.open_url(&url))
+                .into_any_element(),
+        };
         Some(
             div()
                 .id("update-banner")
@@ -2235,7 +2333,7 @@ impl MarginWindow {
                 .border_color(t.border)
                 .text_size(px(12.5))
                 .text_color(t.text)
-                .child(format!("Margin {} is available.", manifest.version))
+                .child(text)
                 .child(
                     div()
                         .ml_auto()
@@ -2247,10 +2345,7 @@ impl MarginWindow {
                                     this.show_whats_new(window, cx)
                                 })),
                         )
-                        .child(
-                            button("update-download", "Download", ButtonStyle::Secondary, t)
-                                .on_click(move |_, _, cx| cx.open_url(&url)),
-                        )
+                        .child(action)
                         .child(
                             button("update-later", "Later", ButtonStyle::Ghost, t).on_click(
                                 cx.listener(|_, _, _, cx| {

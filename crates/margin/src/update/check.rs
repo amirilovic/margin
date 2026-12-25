@@ -11,6 +11,7 @@ use std::time::Duration;
 use gpui::{App, BorrowAppContext as _, Global, Task};
 use semver::Version;
 
+use super::download::{self, Install, Refused, Staged};
 use super::keys::{self, Key};
 use super::manifest::{self, Manifest};
 use crate::extensions::catalog::{Curl, read_url};
@@ -50,6 +51,8 @@ pub struct Config {
     pub keys: Vec<Key>,
     pub running: Version,
     pub platform: &'static str,
+    /// Where an update is installed; `None` where Margin only points to the download.
+    pub install: Option<Install>,
 }
 
 impl Config {
@@ -69,6 +72,7 @@ impl Config {
             running: Version::parse(env!("CARGO_PKG_VERSION"))
                 .unwrap_or_else(|_| Version::new(0, 0, 0)),
             platform: PLATFORM,
+            install: super::install_here(&crate::session::support_dir()),
         }
     }
 }
@@ -79,10 +83,48 @@ pub enum State {
     Off,
     Idle,
     Checking,
+    /// A newer version, to be downloaded by hand.
     Available {
         manifest: Manifest,
     },
+    /// Margin is downloading and checking it.
+    Downloading {
+        manifest: Manifest,
+    },
+    /// Downloaded, checked and unpacked next to the app.
+    Ready {
+        manifest: Manifest,
+        staged: Staged,
+    },
+    /// A newer version, but Margin cannot write to the folder it lives in.
+    CantInstall {
+        manifest: Manifest,
+    },
     Failed(String),
+}
+
+impl State {
+    /// The version an offer in this state is for.
+    fn offered(&self) -> Option<&Manifest> {
+        match self {
+            State::Available { manifest }
+            | State::Downloading { manifest }
+            | State::Ready { manifest, .. }
+            | State::CantInstall { manifest } => Some(manifest),
+            _ => None,
+        }
+    }
+}
+
+/// Which banner to draw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BannerKind {
+    /// A newer version: What's new, Download.
+    Available,
+    /// Ready to install: What's new, Restart to update.
+    Ready,
+    /// Margin can't update itself in its folder: What's new, Download.
+    CantInstall,
 }
 
 /// What one check found.
@@ -137,16 +179,65 @@ impl Updates {
         &self.state
     }
 
+    /// Whether this build downloads and installs updates itself.
+    pub fn installs(&self) -> bool {
+        self.config.as_ref().is_some_and(|c| c.install.is_some())
+    }
+
     pub fn running(&self) -> Option<&Version> {
         self.config.as_ref().map(|c| &c.running)
     }
 
     /// The release the banner offers, unless the person closed it.
     pub fn banner(&self) -> Option<&Manifest> {
-        match (&self.state, self.dismissed) {
-            (State::Available { manifest }, false) => Some(manifest),
+        self.banner_kind().map(|(_, manifest)| manifest)
+    }
+
+    /// The release the banner offers and which banner it is.
+    pub fn banner_kind(&self) -> Option<(BannerKind, &Manifest)> {
+        if self.dismissed {
+            return None;
+        }
+        match &self.state {
+            State::Available { manifest } => Some((BannerKind::Available, manifest)),
+            State::Ready { manifest, .. } => Some((BannerKind::Ready, manifest)),
+            State::CantInstall { manifest } => Some((BannerKind::CantInstall, manifest)),
             _ => None,
         }
+    }
+
+    /// Whether an update is downloaded and waits to be installed.
+    pub fn is_ready(&self) -> bool {
+        matches!(self.state, State::Ready { .. })
+    }
+
+    /// Starts the helper that installs the ready update once this process quits, and opens the
+    /// new version afterwards when `restart`. `Ok(false)` when nothing is ready. The version is
+    /// checked again here: only one strictly newer than the running one is installed.
+    pub fn start_install(restart: bool, cx: &mut App) -> anyhow::Result<bool> {
+        let Some(this) = cx.try_global::<Self>() else {
+            return Ok(false);
+        };
+        let (State::Ready { staged, .. }, Some(config)) = (&this.state, &this.config) else {
+            return Ok(false);
+        };
+        let Some(install) = &config.install else {
+            return Ok(false);
+        };
+        let newer = semver::Version::parse(&staged.version).is_ok_and(|v| v > config.running);
+        if !newer || !staged.app.exists() {
+            anyhow::bail!("the downloaded update is not usable");
+        }
+        let plan = super::apply::Plan::new(
+            &install.bundle,
+            &staged.app,
+            &config.running.to_string(),
+            &staged.version,
+            restart,
+            &install.support_dir,
+        );
+        install.tools.start_helper(&plan)?;
+        Ok(true)
     }
 
     /// Hides the banner until the next start.
@@ -184,7 +275,7 @@ impl Updates {
         };
         // A banner already on screen stays while the next check runs.
         cx.update_global(|this: &mut Self, _| {
-            if !matches!(this.state, State::Available { .. }) {
+            if this.state.offered().is_none() {
                 this.state = State::Checking;
             }
         });
@@ -207,12 +298,69 @@ impl Updates {
             };
             cx.update(|cx| {
                 cx.update_global(|this: &mut Self, _| this.finish(&outcome, manual));
+                Self::begin_install(&config, cx);
             });
             outcome
         })
     }
 
+    /// Downloads the offered version in the background when this build installs updates.
+    fn begin_install(config: &Arc<Config>, cx: &mut App) {
+        let Some(install) = config.install.clone() else {
+            return;
+        };
+        let manifest = match cx.global::<Self>().state() {
+            State::Available { manifest } => manifest.clone(),
+            _ => return,
+        };
+        let Some(asset) = manifest.offer(&config.running, config.platform).cloned() else {
+            return;
+        };
+        cx.update_global(|this: &mut Self, _| {
+            this.state = State::Downloading {
+                manifest: manifest.clone(),
+            };
+        });
+        let running = config.running.clone();
+        cx.spawn(async move |cx| {
+            let job = manifest.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let progress = crate::extensions::catalog::Progress::new(asset.size, None);
+                    download::stage(&job, &asset, &running, &install, &progress)
+                })
+                .await;
+            cx.update(|cx| {
+                cx.update_global(|this: &mut Self, _| {
+                    this.state = match result {
+                        Ok(staged) => State::Ready { manifest, staged },
+                        Err(Refused::NotWritable) => State::CantInstall { manifest },
+                        Err(Refused::Failed(err)) => {
+                            log::warn!("update {} was not installed: {err:#}", manifest.version);
+                            State::Failed(format!("{err:#}"))
+                        }
+                    };
+                });
+            });
+        })
+        .detach();
+    }
+
     fn finish(&mut self, outcome: &Outcome, manual: bool) {
+        // A download under way, or one done, stays for the same version.
+        if let (Outcome::Available(found), Some(have)) = (outcome, self.state.offered())
+            && found.version == have.version
+            && !matches!(self.state, State::Available { .. })
+        {
+            if manual {
+                self.dismissed = false;
+            }
+            return;
+        }
+        if matches!(self.state, State::Downloading { .. }) {
+            return;
+        }
         self.state = match outcome {
             Outcome::Available(manifest) => {
                 let changed = self.offered.as_deref() != Some(manifest.version.as_str());
@@ -227,9 +375,7 @@ impl Updates {
             }
             Outcome::Newest => State::Idle,
             // A failed check does not withdraw an offer already made.
-            Outcome::Failed(_) if matches!(self.state, State::Available { .. }) => {
-                self.state.clone()
-            }
+            Outcome::Failed(_) if self.state.offered().is_some() => self.state.clone(),
             // A background failure shows nothing; the state keeps the reason for the menu.
             Outcome::Failed(reason) => State::Failed(reason.clone()),
             Outcome::Off => State::Off,
@@ -247,9 +393,17 @@ pub fn answer(outcome: &Outcome, cx: &App) -> (String, Option<String>) {
     match outcome {
         Outcome::Available(manifest) => (
             format!("Margin {} is available.", manifest.version),
-            Some(format!(
-                "You have Margin {running}. Use Download in the banner under the title bar."
-            )),
+            Some(
+                if cx.try_global::<Updates>().is_some_and(Updates::installs) {
+                    format!(
+                        "You have Margin {running}. Margin downloads it and tells you when it is ready."
+                    )
+                } else {
+                    format!(
+                        "You have Margin {running}. Use Download in the banner under the title bar."
+                    )
+                },
+            ),
         ),
         Outcome::Newest => (format!("Margin {running} is the newest version."), None),
         Outcome::Failed(reason) => (
