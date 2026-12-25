@@ -1,7 +1,7 @@
 {
   "id": "pdfcraft",
   "name": "PdfCraft",
-  "version": "0.23.6",
+  "version": "0.24.0",
   "description": "PDFs: read, comment, fill forms, organise pages and edit text.",
   "marginApi": 1,
   "contributes": {
@@ -14,6 +14,56 @@
         ],
         "default": true,
         "binary": true,
+        "exports": [
+          {
+            "id": "png",
+            "label": "PNG of the current page, 150 dpi",
+            "extension": "png",
+            "mediaType": "image/png"
+          },
+          {
+            "id": "png-300",
+            "label": "PNG of the current page, 300 dpi",
+            "extension": "png",
+            "mediaType": "image/png"
+          },
+          {
+            "id": "png-selected",
+            "label": "PNG of the selected pages, 150 dpi (ZIP)",
+            "extension": "zip",
+            "mediaType": "application/zip"
+          },
+          {
+            "id": "png-selected-300",
+            "label": "PNG of the selected pages, 300 dpi (ZIP)",
+            "extension": "zip",
+            "mediaType": "application/zip"
+          },
+          {
+            "id": "png-all",
+            "label": "PNG of all pages, 150 dpi (ZIP)",
+            "extension": "zip",
+            "mediaType": "application/zip"
+          },
+          {
+            "id": "png-all-300",
+            "label": "PNG of all pages, 300 dpi (ZIP)",
+            "extension": "zip",
+            "mediaType": "application/zip"
+          },
+          {
+            "id": "txt",
+            "label": "Plain text",
+            "extension": "txt",
+            "mediaType": "text/plain"
+          },
+          {
+            "id": "flattened",
+            "label": "Flattened PDF",
+            "extension": "pdf",
+            "mediaType": "application/pdf"
+          }
+        ],
         "tools": "tools.json",
         "executable": {
           "macos-arm64": "bin/pdfcraft-margin",

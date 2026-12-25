@@ -31,6 +31,22 @@ fn real(path: &Path) -> PathBuf {
     }
 }
 
+/// The file an export goes to when the person names none: the document's name with the format's
+/// extension, in the document's folder. When that is the document's own file, because the format
+/// has the document's extension, the format id joins the name: `contract-flattened.pdf`.
+pub fn default_target(document: &Path, format_id: &str, extension: &str) -> PathBuf {
+    let stem = document
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let plain = document.with_file_name(format!("{stem}.{extension}"));
+    if real(&plain) == real(document) {
+        document.with_file_name(format!("{stem}-{format_id}.{extension}"))
+    } else {
+        plain
+    }
+}
+
 /// Refuses a target that cannot be written, before the editor does any work: the document's own
 /// file, a folder that does not exist, a folder where a file should be, and an existing file
 /// when `overwrite` is false.

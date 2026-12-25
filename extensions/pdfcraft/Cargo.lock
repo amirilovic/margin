@@ -6473,7 +6473,7 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-margin"
-version = "0.23.6"
+version = "0.24.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -6487,6 +6487,7 @@ dependencies = [
  "pdfcraft-render",
  "pdfcraft-ui-egui",
  "serde_json",
+ "zip",
 ]
 
 [[package]]

@@ -145,7 +145,7 @@ impl MarginWindow {
         let out = call
             .out
             .clone()
-            .unwrap_or_else(|| path.with_extension(&chosen.extension));
+            .unwrap_or_else(|| write::default_target(&path, &chosen.id, &chosen.extension));
         // Before anything opens, so a refused target leaves the window as it was.
         write::check_target(&out, Some(&path), call.overwrite)
             .map_err(|err| control_error(&err, &name, &chosen.label))?;
@@ -297,9 +297,15 @@ fn control_error(error: &ExportError, name: &str, label: &str) -> ControlError {
         ),
         ErrorKind::Timeout => (ErrorCode::Timeout, None),
     };
+    // An editor's message that is already a sentence keeps its own full stop.
+    let stop = if error.message.ends_with(['.', '!', '?']) {
+        ""
+    } else {
+        "."
+    };
     let err = ControlError::new(
         code,
-        format!("Couldn't export {name} as {label}: {}.", error.message),
+        format!("Couldn't export {name} as {label}: {}{stop}", error.message),
     );
     match hint {
         Some(hint) => err.with_hint(hint),

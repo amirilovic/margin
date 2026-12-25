@@ -11,8 +11,12 @@
 //!
 //! `pdfcraft-margin --protect <in.pdf> <out.pdf> <password>` writes a copy that needs `password`
 //! to open, for the password test fixture.
+//!
+//! `pdfcraft-margin --forbid-copying <in.pdf> <out.pdf>` writes a copy that opens without a
+//! password but whose owner forbids copying, for the export refusal test.
 
 mod editor;
+mod export;
 mod files;
 mod mcp;
 
@@ -45,9 +49,21 @@ fn main() -> ExitCode {
             )),
         },
         Some("--protect") => match (args.get(1), args.get(2), args.get(3)) {
-            (Some(input), Some(out), Some(password)) => protect(input, out, password),
+            (Some(input), Some(out), Some(password)) => {
+                protect(input, out, json!({"open_password": password}))
+            }
             _ => Err(anyhow::anyhow!(
                 "usage: pdfcraft-margin --protect <in.pdf> <out.pdf> <password>"
+            )),
+        },
+        Some("--forbid-copying") => match (args.get(1), args.get(2)) {
+            (Some(input), Some(out)) => protect(
+                input,
+                out,
+                json!({"permissions_password": "owner", "copy": false}),
+            ),
+            _ => Err(anyhow::anyhow!(
+                "usage: pdfcraft-margin --forbid-copying <in.pdf> <out.pdf>"
             )),
         },
         _ => Err(anyhow::anyhow!(
@@ -120,8 +136,8 @@ fn inspect(file: &str, password: Option<&String>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Writes `input` to `out` encrypted with the open password `password`.
-fn protect(input: &str, out: &str, password: &str) -> anyhow::Result<()> {
+/// Writes `input` to `out` with the given `doc_protect` arguments applied.
+fn protect(input: &str, out: &str, protection: Value) -> anyhow::Result<()> {
     let mut tools = Automation::new();
     let first = |r: Vec<Content>| {
         r.into_iter().find_map(|c| match c {
@@ -137,11 +153,12 @@ fn protect(input: &str, out: &str, password: &str) -> anyhow::Result<()> {
     let doc = opened
         .and_then(|o| o.get("doc").cloned())
         .unwrap_or(json!(1));
+    let mut args = protection;
+    if let Some(map) = args.as_object_mut() {
+        map.insert("doc".to_string(), doc.clone());
+    }
     tools
-        .call(
-            "doc_protect",
-            &json!({"doc": doc, "open_password": password}),
-        )
+        .call("doc_protect", &args)
         .map_err(|e| anyhow::anyhow!("doc_protect: {e}"))?;
     tools
         .call("doc_save", &json!({"doc": doc, "path": out}))

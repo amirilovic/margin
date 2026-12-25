@@ -50,15 +50,40 @@ pub(super) fn open_xtest<'a>(
     cx: &'a mut TestAppContext,
     text: &str,
 ) -> (Open, &'a mut VisualTestContext) {
+    open_xtest_with(cx, text, &[])
+}
+
+/// [`open_xtest`] with the manifest's extension changed for each `(format id, extension)` in
+/// `extensions`. The editor answers by id, so the file it writes is the same.
+pub(super) fn open_xtest_with<'a>(
+    cx: &'a mut TestAppContext,
+    text: &str,
+    extensions: &[(&str, &str)],
+) -> (Open, &'a mut VisualTestContext) {
     init(cx);
     cx.executor().allow_parking();
     let f = Fixture::new();
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../margin-test-editor/extension");
     let extension = f.dir.path().join("extensions/xtest");
     std::fs::create_dir_all(extension.join("bin")).unwrap();
-    for name in ["margin-extension.json", "tools.json"] {
-        std::fs::copy(source.join(name), extension.join(name)).unwrap();
+    std::fs::copy(source.join("tools.json"), extension.join("tools.json")).unwrap();
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(source.join("margin-extension.json")).unwrap())
+            .unwrap();
+    if let Some(exports) = manifest["contributes"]["fileEditors"][0]["exports"].as_array_mut() {
+        for export in exports {
+            for (id, extension) in extensions {
+                if export["id"] == *id {
+                    export["extension"] = (*extension).into();
+                }
+            }
+        }
     }
+    std::fs::write(
+        extension.join("margin-extension.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
     std::fs::copy(test_editor(), extension.join("bin/margin-test-editor")).unwrap();
     let editor = load_extension(&extension).unwrap();
     cx.update(|cx| ExtensionHost::init_with(editor, cx));
@@ -304,4 +329,20 @@ fn while_an_export_runs_the_tab_cannot_start_another(cx: &mut TestAppContext) {
     assert!(!o.state(cx).exporting);
     assert!(available(&text, cx));
     assert_eq!(o.names(), ["note.xtest"]);
+}
+
+#[gpui::test]
+fn the_sheet_suggests_the_format_id_when_the_name_would_be_the_documents_own(
+    cx: &mut TestAppContext,
+) {
+    // The format "text" has the document's own extension here.
+    let (o, cx) = open_xtest_with(cx, "hello", &[("text", "xtest")]);
+    o.choose("text", cx);
+    let asked = o.panels.asked.borrow().clone();
+    assert_eq!(asked[0].file_name.as_deref(), Some("note-text.xtest"));
+    o.panels.answer(None);
+    o.wait_until(cx, |this, _| this.exporting.is_empty());
+    o.choose("page", cx);
+    let asked = o.panels.asked.borrow().clone();
+    assert_eq!(asked[1].file_name.as_deref(), Some("note.html"));
 }

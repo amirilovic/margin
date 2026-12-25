@@ -9,7 +9,7 @@ use margin_editor_protocol::protocol::{FileFilter, PickKind};
 use super::{MarginWindow, TabEditor, TabId, absolute, file_name};
 use crate::export::surface::SurfaceProducer;
 use crate::export::text::{TextProducer, Themes};
-use crate::export::{EXPORT_TIMEOUT, Producer, export};
+use crate::export::{EXPORT_TIMEOUT, Producer, export, write};
 use crate::extensions::catalog::human_size;
 use crate::extensions::manifest::ExportFormat;
 use crate::extensions::panels::{self, PanelRequest};
@@ -157,7 +157,13 @@ impl MarginWindow {
                 extensions: vec![chosen.extension.clone()],
             }],
             directory,
-            file_name: Some(format!("{stem}.{}", chosen.extension)),
+            file_name: Some(match &document {
+                Some(document) => write::default_target(document, &chosen.id, &chosen.extension)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| format!("{stem}.{}", chosen.extension)),
+                None => format!("{stem}.{}", chosen.extension),
+            }),
         };
         self.exporting.push(tab_id);
         let answer = panels::show(panel, window, cx);
