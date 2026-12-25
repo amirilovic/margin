@@ -151,15 +151,6 @@ fn a_trap_a_slow_module_and_an_error_sentence_leave_no_file_and_keep_the_target(
 }
 
 #[test]
-fn a_page_to_print_is_not_available_yet() {
-    let case = Case::new(Setup::default());
-    let err = case.export("x", "print", "out.pdf", LONG).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::ExportFailed);
-    assert_eq!(err.message, "printing a page to PDF is not available yet");
-    assert!(case.leftovers().is_empty());
-}
-
-#[test]
 fn an_html_output_gets_the_policy_of_a_surface_export() {
     let case = Case::new(Setup::default());
     case.export("<b>hi</b>", "page", "out.html", LONG).unwrap();

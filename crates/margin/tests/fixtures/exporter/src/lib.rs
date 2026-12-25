@@ -6,7 +6,8 @@
 //! - `host`: reads each line of the text as a call and reports every answer. `figure <lang>
 //!   <light|dark> <source>` calls `host.figure`, and `highlight <lang> <code>` calls
 //!   `host.highlight`. In both, `\n` in the source or code stands for a line break.
-//! - `print`: a page for the core to print.
+//! - `print`: a page for the core to print, `<p>text</p>`.
+//! - `printed`: the text itself as the page to print, with one warning.
 //! - `trap`: traps. `hang`: never returns. `fail`: returns an error sentence.
 
 wit_bindgen::generate!({
@@ -90,6 +91,10 @@ impl Guest for Component {
             "print" => Ok(Output::Print(Page {
                 markup: format!("<p>{}</p>", request.text),
                 warnings: vec![],
+            })),
+            "printed" => Ok(Output::Print(Page {
+                markup: request.text,
+                warnings: vec!["a printed warning".to_string()],
             })),
             "trap" => std::process::abort(),
             "hang" => loop {

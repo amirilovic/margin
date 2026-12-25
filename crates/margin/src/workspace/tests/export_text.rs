@@ -28,10 +28,18 @@ struct Text {
 
 /// The window with `note.xexp` open holding `text`, the stub panels in place.
 fn open_xexp<'a>(cx: &'a mut TestAppContext, text: &str) -> (Text, &'a mut VisualTestContext) {
+    open_xexp_with(cx, text, Setup::default())
+}
+
+fn open_xexp_with<'a>(
+    cx: &'a mut TestAppContext,
+    text: &str,
+    setup: Setup,
+) -> (Text, &'a mut VisualTestContext) {
     init(cx);
     cx.executor().allow_parking();
     let f = Fixture::new();
-    let extension = test_exporter::install(&Setup::default());
+    let extension = test_exporter::install(&setup);
     cx.update(|cx| ExtensionHost::init_with(load_extension(&extension).unwrap(), cx));
     let panels = Rc::new(StubPanels::default());
     let stub = panels.clone();
@@ -313,4 +321,77 @@ fn the_command_lists_exports_and_checks_with_and_without_a_tab(cx: &mut TestAppC
     assert!(written.ends_with("---\nsecond"), "{written}");
     assert_eq!(tab_names(&o, cx), ["note.xexp", "other.xexp"]);
     assert_eq!(o.view.read_with(cx, |this, _| this.active), Some(0));
+}
+
+// A page to print: the menu and the command hand the exporter's page to the printer and write
+// its PDF. The real print runs in `tests/print.rs`, because it needs the main thread's queue.
+
+fn with_printer() -> Setup {
+    crate::export::print::fake::install(crate::export::print::fake::echo);
+    Setup {
+        printed: true,
+        ..Setup::default()
+    }
+}
+
+#[gpui::test]
+fn the_menu_writes_the_pdf_of_a_printed_page_and_a_cancelled_panel_writes_nothing(
+    cx: &mut TestAppContext,
+) {
+    let setup = with_printer();
+    let (o, cx) = open_xexp_with(cx, "<p>the page</p>", setup);
+    let state = cx.update(|window, cx| o.view.read(cx).menu_state(window, cx));
+    assert!(state.exports.iter().any(|(id, _)| id == "printed"));
+    let export = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            window.dispatch_action(
+                Box::new(ExportAs {
+                    format: "printed".into(),
+                }),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+    };
+
+    export(cx);
+    assert_eq!(
+        o.panels.asked.borrow().last().unwrap().file_name.as_deref(),
+        Some("note.pdf")
+    );
+    o.panels.answer(None);
+    cx.run_until_parked();
+    assert!(
+        o.names().iter().all(|n| n == "note.xexp"),
+        "{:?}",
+        o.names()
+    );
+    assert!(o.view.read_with(cx, |this, _| this.exporting.is_empty()));
+
+    export(cx);
+    let target = o.f.dir.path().join("out.pdf");
+    o.panels.answer(Some(vec![target.clone()]));
+    o.wait_until(cx, |this, _| this.exporting.is_empty() && target.exists());
+    let written = std::fs::read_to_string(&target).unwrap();
+    assert!(
+        written.starts_with("%PDF-fake\n<p>the page</p>"),
+        "{written}"
+    );
+}
+
+#[gpui::test]
+fn the_command_writes_the_pdf_of_a_printed_page_with_the_pages_warnings(cx: &mut TestAppContext) {
+    let setup = with_printer();
+    let (o, cx) = open_xexp_with(cx, "<p>from the command</p>", setup);
+    let tx = attach(&o, cx);
+    let result = ok(call(
+        &tx,
+        cx,
+        request(&o.file, json!({"format": "printed"}), false),
+    ));
+    assert_eq!(result["format"], "printed");
+    assert_eq!(result["warnings"], json!(["a printed warning"]));
+    let written = std::fs::read(o.f.dir.path().join("note.pdf")).unwrap();
+    assert_eq!(result["bytes"], written.len());
+    assert!(written.starts_with(b"%PDF-fake\n<p>from the command</p>"));
 }

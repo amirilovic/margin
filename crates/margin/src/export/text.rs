@@ -145,10 +145,23 @@ impl Producer for TextProducer {
                 warnings,
                 script_hashes,
             }),
-            Ok(Output::Print { .. }) => Err(ExportError::new(
-                ErrorKind::ExportFailed,
-                "printing a page to PDF is not available yet",
-            )),
+            Ok(Output::Print { markup, warnings }) => {
+                if !super::print::is_pdf_media_type(&format.media_type) {
+                    return Err(ExportError::new(
+                        ErrorKind::ExportFailed,
+                        format!(
+                            "the exporter answered a page to print for the format {:?}, whose media type {:?} is not application/pdf",
+                            format.id, format.media_type
+                        ),
+                    ));
+                }
+                let bytes = super::print::print_page(&markup, timeout)?;
+                Ok(Produced {
+                    bytes,
+                    warnings,
+                    script_hashes: Vec::new(),
+                })
+            }
             Err(ExportFailure::Guest(message)) => {
                 Err(ExportError::new(ErrorKind::ExportFailed, message))
             }

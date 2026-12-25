@@ -21,6 +21,9 @@ pub const FORMATS: [(&str, &str, &str, &str); 7] = [
 /// Formats after the first seven, kept apart so a test that counts them stays simple.
 pub const FAIL: (&str, &str, &str, &str) = ("fail", "Fail", "out", "text/plain");
 
+/// The `printed` format, whose page is the document's text. Added when [`Setup::printed`] is set.
+pub const PRINTED: (&str, &str, &str, &str) = ("printed", "Printed", "pdf", "application/pdf");
+
 /// The file type the extension opens.
 pub const EXTENSION: &str = "xexp";
 
@@ -84,6 +87,8 @@ pub struct Setup {
     pub fail: bool,
     /// Add a `component` block with the figure module `diagram`, which `host.figure` draws with.
     pub figure: bool,
+    /// Add the `printed` format, after `fail`.
+    pub printed: bool,
 }
 
 impl Default for Setup {
@@ -93,6 +98,7 @@ impl Default for Setup {
             memory_mb: None,
             fail: true,
             figure: false,
+            printed: false,
         }
     }
 }
@@ -103,6 +109,9 @@ pub fn manifest(setup: &Setup) -> serde_json::Value {
     let mut formats: Vec<_> = FORMATS.to_vec();
     if setup.fail {
         formats.push(FAIL);
+    }
+    if setup.printed {
+        formats.push(PRINTED);
     }
     let exports: Vec<_> = formats
         .iter()

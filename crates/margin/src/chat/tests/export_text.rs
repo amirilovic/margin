@@ -163,3 +163,42 @@ fn the_agent_of_a_text_tab_exports_the_unsaved_text(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "saved");
     assert!(view.read_with(cx, |this, cx| this.tab_dirty(0, cx)));
 }
+
+#[test]
+fn a_printed_page_is_exported_as_a_pdf_with_the_pages_warnings() {
+    crate::export::print::fake::install(crate::export::print::fake::echo);
+    let dir = tempfile::tempdir().unwrap();
+    let extension = test_exporter::install(&Setup {
+        printed: true,
+        ..Setup::default()
+    });
+    let editor = load_extension(&extension).unwrap().remove(0);
+    let document = dir.path().join("note.xexp");
+    std::fs::write(&document, "saved").unwrap();
+    let buffer = Arc::new(MemoryDocument::new("<p>chat page</p>"));
+    let text_tools = FileChat::text_tools(&document, buffer.clone());
+    let source: crate::export::text::TextSource = {
+        let buffer = buffer.clone();
+        Arc::new(move || buffer.text())
+    };
+    let tools = crate::export::agent::wrap_text(
+        text_tools,
+        &editor,
+        "note.xexp",
+        &document,
+        &Arc::new(AtomicBool::new(false)),
+        source,
+        crate::export::text::Themes::default(),
+        None,
+    );
+    let done = tools
+        .call(
+            "export_document",
+            json!({"format": "printed", "path": "out.pdf"}),
+        )
+        .unwrap();
+    assert_eq!(done["warnings"], json!(["a printed warning"]));
+    let written = std::fs::read(dir.path().join("out.pdf")).unwrap();
+    assert_eq!(done["bytes"], written.len());
+    assert!(written.starts_with(b"%PDF-fake\n<p>chat page</p>"));
+}
