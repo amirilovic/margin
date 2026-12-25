@@ -90,6 +90,16 @@ impl MarginWindow {
                 self.control_extensions(call, dry_run, reply, wait, window, cx)
             }
             Call::Settings(call) => answer(&reply, self.control_settings(call, dry_run, cx)),
+            Call::Selection(path) => {
+                let result = self.control_selection(&path, cx);
+                answer(&reply, result);
+            }
+            Call::History(path) => {
+                let result = self.control_history(&path, cx);
+                answer(&reply, result);
+            }
+            Call::Undo(call) => self.control_undo(call, dry_run, reply, window, cx),
+            Call::Screenshot(call) => self.control_screenshot(call, dry_run, reply, window, cx),
         }
     }
 
@@ -387,7 +397,7 @@ impl MarginWindow {
     }
 
     /// The tab for a person's file. An untitled tab shows a draft file, which is not `path`.
-    fn tab_for_file(&self, path: &Path) -> Option<usize> {
+    pub(super) fn tab_for_file(&self, path: &Path) -> Option<usize> {
         self.tab_for_path(path)
             .filter(|&ix| self.tabs[ix].file_path().is_some())
     }
@@ -505,7 +515,7 @@ fn editor_id(tab: &Tab, cx: &gpui::App) -> String {
     }
 }
 
-fn not_open(path: &Path) -> ControlError {
+pub(super) fn not_open(path: &Path) -> ControlError {
     ControlError::new(
         ErrorCode::NotOpen,
         format!("{} has no tab.", path.display()),

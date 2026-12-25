@@ -91,10 +91,11 @@ pub enum ErrorCode {
     ExportFailed,
     UnknownExtension,
     InstallFailed,
+    UnknownStep,
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 21] = [
+    pub const ALL: [ErrorCode; 22] = [
         ErrorCode::Internal,
         ErrorCode::BadInput,
         ErrorCode::UnknownField,
@@ -116,6 +117,7 @@ impl ErrorCode {
         ErrorCode::ExportFailed,
         ErrorCode::UnknownExtension,
         ErrorCode::InstallFailed,
+        ErrorCode::UnknownStep,
     ];
 
     /// The code as it appears in JSON.
@@ -142,6 +144,7 @@ impl ErrorCode {
             ErrorCode::ExportFailed => "export_failed",
             ErrorCode::UnknownExtension => "unknown_extension",
             ErrorCode::InstallFailed => "install_failed",
+            ErrorCode::UnknownStep => "unknown_step",
         }
     }
 
@@ -158,7 +161,8 @@ impl ErrorCode {
             | ErrorCode::UnknownRequest
             | ErrorCode::UnknownAgent
             | ErrorCode::UnknownModel
-            | ErrorCode::UnknownExtension => 3,
+            | ErrorCode::UnknownExtension
+            | ErrorCode::UnknownStep => 3,
             ErrorCode::UnsavedChanges
             | ErrorCode::FileExists
             | ErrorCode::InsideAgent
@@ -198,6 +202,7 @@ impl ErrorCode {
             ErrorCode::ExportFailed => "The file's editor could not export the file.",
             ErrorCode::UnknownExtension => "No extension has this id, or it is not installed.",
             ErrorCode::InstallFailed => "The extension could not be installed.",
+            ErrorCode::UnknownStep => "The file's history has no step with this id.",
         }
     }
 
@@ -233,6 +238,7 @@ impl ErrorCode {
             ErrorCode::InstallFailed => {
                 "Read the message. The download or its checksum failed, so run the command again."
             }
+            ErrorCode::UnknownStep => "Run `margin history <file>` to list the steps.",
         }
     }
 }
@@ -383,6 +389,7 @@ mod tests {
             (ErrorCode::ExportFailed, 4),
             (ErrorCode::UnknownExtension, 3),
             (ErrorCode::InstallFailed, 4),
+            (ErrorCode::UnknownStep, 3),
         ];
         assert_eq!(table.len(), ErrorCode::ALL.len());
         for (code, exit) in table {

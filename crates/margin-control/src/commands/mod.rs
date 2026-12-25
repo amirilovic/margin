@@ -1,11 +1,12 @@
 //! The commands: one registry that the parser, the server and `margin schema` all read, so the
 //! schema cannot drift from what is accepted.
 //!
-//! Each group of commands has its own module (`files`, `chat`; `document` and `app` later),
+//! Each group of commands has its own module (`files`, `chat`, `document`; `app` later),
 //! so tasks that add commands touch different files.
 
 pub mod app;
 pub mod chat;
+pub mod document;
 pub mod export;
 pub mod files;
 pub mod schema;
@@ -60,6 +61,10 @@ pub enum Call {
     Models(app::ModelsCall),
     Extensions(app::ExtensionsCall),
     Settings(app::SettingsCall),
+    Selection(PathBuf),
+    Screenshot(document::ScreenshotCall),
+    History(PathBuf),
+    Undo(document::UndoCall),
 }
 
 /// What a command takes and gives, for `margin schema` and the parser.
@@ -103,7 +108,7 @@ pub(crate) fn schema_of<T: JsonSchema>() -> Value {
 
 /// Every command, in the order `margin schema` lists them.
 pub fn all() -> &'static [CommandDef] {
-    static ALL: [CommandDef; 19] = [
+    static ALL: [CommandDef; 23] = [
         files::OPEN,
         files::LIST,
         files::READ,
@@ -122,6 +127,10 @@ pub fn all() -> &'static [CommandDef] {
         app::MODELS,
         app::EXTENSIONS,
         app::SETTINGS,
+        document::SELECTION,
+        document::SCREENSHOT,
+        document::HISTORY,
+        document::UNDO,
         schema::SCHEMA,
     ];
     &ALL
@@ -181,7 +190,11 @@ pub fn parse_call(name: &str, input: Value, ctx: &ParseContext) -> Result<Call, 
         Some(call) => return call,
         None => input,
     };
-    match app::parse(name, input, ctx) {
+    let input = match app::parse(name, input.clone(), ctx) {
+        Some(call) => return call,
+        None => input,
+    };
+    match document::parse(name, input, ctx) {
         Some(call) => call,
         None => Err(unknown_command(name)),
     }
@@ -239,8 +252,10 @@ mod tests {
 
     #[test]
     fn a_request_built_from_the_schema_parses_for_every_command() {
+        // `screenshot` checks that its folder exists.
+        let dir = tempfile::tempdir().unwrap();
         let ctx = ParseContext {
-            cwd: Some(crate::abs("work")),
+            cwd: Some(dir.path().canonicalize().unwrap()),
         };
         for def in all() {
             let input = minimal(&def.input_schema());

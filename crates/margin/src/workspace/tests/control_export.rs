@@ -120,8 +120,15 @@ fn export_writes_the_file_next_to_the_document_with_its_warnings(cx: &mut TestAp
     assert_eq!(result["dry_run"], false);
     let written = std::fs::read(&out).unwrap();
     assert_eq!(result["bytes"], written.len());
+    let size = crate::extensions::catalog::human_size(written.len() as u64);
     assert!(String::from_utf8(written).unwrap().contains("hi"));
-    assert!(result["message"].is_string());
+    assert_eq!(
+        result["message"],
+        format!(
+            "Exported note.xtest as Web page to {} ({size}).",
+            out.display()
+        )
+    );
 }
 
 #[gpui::test]

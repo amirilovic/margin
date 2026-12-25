@@ -2599,7 +2599,7 @@ dependencies = [
 
 [[package]]
 name = "figcraft-margin"
-version = "0.21.3"
+version = "0.22.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2608,6 +2608,7 @@ dependencies = [
  "figcraft-doc",
  "figcraft-engine",
  "figcraft-mcp",
+ "figcraft-pdf",
  "figcraft-text",
  "figcraft-ui-egui",
  "log",
@@ -2698,7 +2699,6 @@ dependencies = [
 [[package]]
 name = "figcraft-svg"
 version = "0.21.0"
-source = "git+https://github.com/storytold/figcraft.git?rev=8484515ecdaaeb1da86e4a452cad52b4d9bd5857#8484515ecdaaeb1da86e4a452cad52b4d9bd5857"
 dependencies = [
  "base64 0.22.1",
  "craft-image-codecs",

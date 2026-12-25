@@ -300,6 +300,45 @@ impl Editor for FigcraftEditor {
         })))
     }
 
+    /// The snapshot is an `Arc<Document>` and the ids; the render runs on a worker thread. The
+    /// export never touches the app, so the dirty flag, the undo stack and the file stay as they
+    /// were, and nothing asks Margin to save.
+    fn export_job(&mut self, format: &str) -> Option<Result<margin_editor::ExportJob, String>> {
+        if !crate::export::knows(format) {
+            return Some(Err(format!("FigCraft cannot export to {format}")));
+        }
+        if self.broken {
+            return Some(Err(format!(
+                "{} did not open, so there is nothing to export",
+                self.name
+            )));
+        }
+        let app = match self.app.try_borrow() {
+            Ok(app) => app,
+            Err(_) => return Some(Err("FigCraft is busy".to_string())),
+        };
+        // The selected layers, else the top-level layers of the current page.
+        let ids = match figcraft_engine::cmd::file::export_ids(&app.session, &json!({})) {
+            Ok(ids) => ids,
+            Err(_) => return Some(Err("nothing to export".to_string())),
+        };
+        let doc = match app.session.ds() {
+            Ok(ds) => ds.doc.clone(),
+            Err(e) => return Some(Err(e.to_string())),
+        };
+        let format = format.to_string();
+        Some(Ok(Box::new(move || {
+            crate::export::export(&doc, &ids, &format)
+        })))
+    }
+
+    fn export(&mut self, format: &str) -> Result<margin_editor::Exported, String> {
+        match self.export_job(format) {
+            Some(job) => job?(),
+            None => Err(format!("FigCraft cannot export to {format}")),
+        }
+    }
+
     /// The first selected node, addressed by the id every FigCraft tool takes (`get_node`,
     /// `create_node` parents, `run_command` ids).
     fn selection(&mut self, ctx: &egui::Context) -> Option<Selection> {
@@ -446,6 +485,11 @@ fn shorten(text: &str, max: usize) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "editor_clipboard_tests.rs"]
 mod clipboard_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "editor_export_tests.rs"]
+mod export_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
