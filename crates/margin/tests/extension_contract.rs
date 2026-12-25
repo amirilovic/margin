@@ -388,6 +388,141 @@ fn markdown_lists_html_and_pdf_and_exports_a_fixture_through_its_own_module() {
     assert_eq!(again.kind, ErrorKind::FileExists, "{again}");
 }
 
+// The Code extension's exporter, through the core's export service.
+
+fn is_code() -> bool {
+    manifest_json().is_some_and(|m| m["id"] == "code")
+}
+
+#[test]
+fn code_lists_html_and_pdf_and_exports_a_rust_file_through_its_own_module() {
+    use std::sync::Arc;
+
+    use margin::component::imports::Imports;
+    use margin::export::export;
+    use margin::export::text::{TextProducer, Themes};
+
+    if !is_code() {
+        eprintln!("not the Code extension; nothing to check");
+        return;
+    }
+    isolate();
+    let editor = editors().unwrap().remove(0);
+    let formats: Vec<(&str, &str)> = editor
+        .exports
+        .iter()
+        .map(|f| (f.id.as_str(), f.label.as_str()))
+        .collect();
+    assert_eq!(formats, [("html", "Web page"), ("pdf", "PDF")]);
+
+    // The real grammars, so the core's highlighter marks the keywords.
+    let mut names = Vec::new();
+    for language in &editor.languages {
+        if language.grammar.is_some() {
+            margin::languages::register(language).unwrap();
+        }
+        let extensions: Vec<&str> = language.extensions.iter().map(String::as_str).collect();
+        names.push(margin::languages::Names::new(
+            &language.id,
+            &[],
+            &extensions,
+        ));
+    }
+    let imports = Arc::new(Imports::new(
+        Vec::new(),
+        (
+            margin::editors::blocks::diagram::DiagramTheme::from_tokens(
+                &theme::Tokens::light(),
+                margin::editors::blocks::view::code_surface(&theme::Tokens::light()),
+            ),
+            margin::editors::blocks::diagram::DiagramTheme::from_tokens(
+                &theme::Tokens::dark(),
+                margin::editors::blocks::view::code_surface(&theme::Tokens::dark()),
+            ),
+        ),
+        None,
+        names,
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let export_as = |name: &str, on_disk: &str, text: &str, format: &str| {
+        let document = dir.path().join(name);
+        std::fs::write(&document, on_disk).unwrap();
+        let body = text.to_string();
+        let producer = TextProducer::for_editor(
+            &editor,
+            Some(document),
+            name.into(),
+            Arc::new(move || body.clone()),
+            Themes {
+                light: export_theme(&theme::Tokens::light()),
+                dark: export_theme(&theme::Tokens::dark()),
+            },
+            Some(imports.clone()),
+        )
+        .expect("an exporter");
+        let target = dir.path().join(format!("{name}.{format}"));
+        let done = export(&producer, format, &target, false, Duration::from_secs(120)).unwrap();
+        (std::fs::read(&target).unwrap(), done.warnings)
+    };
+
+    // A keyword of a Rust file has the keyword colour, and the unsaved text is what is exported.
+    let (bytes, warnings) = export_as(
+        "main.rs",
+        "on disk",
+        "fn main() { let n = 1; } // unsaved\n",
+        "html",
+    );
+    let html = String::from_utf8(bytes).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(
+        html.contains("<span class=\"x-keyword\">fn</span>"),
+        "{html}"
+    );
+    assert!(html.contains("--s-keyword:#9b2393"));
+    assert!(html.contains("// unsaved"));
+    assert!(!html.contains("on disk"));
+    assert!(html.contains("@media (prefers-color-scheme:dark)"));
+
+    // Cargo.lock is TOML, and no file reference leaves the page.
+    let (bytes, _) = export_as(
+        "Cargo.lock",
+        "",
+        "[[package]]\nname = \"a\"\nversion = \"1.0.0\"\n",
+        "html",
+    );
+    let lock = String::from_utf8(bytes).unwrap();
+    assert!(lock.contains("<span class=\"x-string\">"), "{lock}");
+    for page in [&html, &lock] {
+        for pattern in [" src=", " href=", "url(", "@import", "<link"] {
+            assert!(!page.contains(pattern), "{pattern} in {page}");
+        }
+    }
+
+    // A file with markup in it shows the markup as text. The PDF is printed by the app, so the
+    // exporter's own tests cover its stylesheet.
+    let hostile = "const a = \"<script>alert(1)</script>\"; // </pre> &amp; <!--\n";
+    let (bytes, _) = export_as("x.ts", "", hostile, "html");
+    let page = String::from_utf8(bytes).unwrap();
+    assert!(!page.contains("<script"), "{page}");
+    assert!(!page.contains("<!--"));
+    assert!(page.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert_eq!(page.matches("</pre>").count(), 1);
+
+    // A language Code does not contribute still gets numbered lines, no colours and no warning.
+    let (bytes, warnings) = export_as("app.js", "", "const a = 1;\n", "html");
+    let js = String::from_utf8(bytes).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(!js.contains("<span class=\"x-"), "{js}");
+    assert!(js.contains("const a = 1;"));
+    assert!(js.contains("counter(n)"));
+
+    // A dotfile is shell.
+    let (bytes, warnings) = export_as(".bashrc", "", "export A=\"b\"\n", "html");
+    let rc = String::from_utf8(bytes).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(rc.contains("<span class=\"x-"), "{rc}");
+}
+
 // The Media extension's guest, driven through the core's bar.
 
 const SEEK: u32 = 2;
