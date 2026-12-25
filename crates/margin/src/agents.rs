@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result};
 use gpui::{App, Global, Hsla, rgb};
+use margin_agent::chat_store::attachments_dir;
 use margin_agent::client::AgentPool;
 use margin_agent::mcp::ShimCommand;
 use margin_agent::pi::{self, PiHome};
@@ -31,8 +32,9 @@ pub use crate::settings::Settings;
 /// Margin's own tools are allowed, as in T3a. Everything else goes to the
 /// chat of that document, which shows Allow and Deny. With no chat to ask,
 /// the request is rejected.
-#[derive(Default)]
 pub struct AppPolicy {
+    /// Where each chat keeps its attachments: the agent may read them, for the document.
+    data: DataDir,
     chats: Mutex<HashMap<PathBuf, futures::channel::mpsc::UnboundedSender<Update>>>,
 }
 
@@ -44,6 +46,13 @@ pub struct PermissionRequest {
 }
 
 impl AppPolicy {
+    pub fn new(data: DataDir) -> Self {
+        Self {
+            data,
+            chats: Mutex::default(),
+        }
+    }
+
     /// Route requests for `path` to a chat.
     pub fn register(&self, path: &Path, updates: &futures::channel::mpsc::UnboundedSender<Update>) {
         lock(&self.chats).insert(canonical(path), updates.clone());
@@ -65,6 +74,17 @@ impl AppPolicy {
 }
 
 impl PermissionPolicy for AppPolicy {
+    /// The document's folder, as by default, and the chat's own attachments folder, where a
+    /// long pasted text is kept. Both sides are canonical, so a data folder under a symlink
+    /// (/var on macOS) still matches.
+    fn allow_read(&self, document: &Path, path: &Path) -> bool {
+        if document.parent().is_some_and(|dir| path.starts_with(dir)) {
+            return true;
+        }
+        let attachments = canonical(&attachments_dir(&self.data, document));
+        path.starts_with(attachments)
+    }
+
     fn decide(&self, ask: PermissionAsk) -> BoxFuture<Decision> {
         if ask.is_document_edit {
             return Box::pin(async { Decision::Allow });
@@ -126,7 +146,7 @@ impl AgentHub {
             .context("starting the agent runtime")?;
         let data = DataDir::new(support_dir);
         let registry = load_registry(&data, &shim);
-        let policy = Arc::new(AppPolicy::default());
+        let policy = Arc::new(AppPolicy::new(data.clone()));
         let pool = Arc::new(AgentPool::new(registry.clone(), policy.clone()));
         Ok(Self {
             runtime,

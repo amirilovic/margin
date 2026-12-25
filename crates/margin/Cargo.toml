@@ -68,7 +68,7 @@ block2 = "0.6"
 
 [target.'cfg(windows)'.dependencies]
 gpui_platform_windows.workspace = true
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "bmp", "tiff"] }
 windows-core = "0.61"
 webview2-com = "0.39"
 # The version webview2-com and wry build against, for the few calls that take their types.
@@ -118,6 +118,10 @@ wasmtime = { workspace = true, features = ["wat"] }
 base64.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 gpui-component = { workspace = true, features = ["test-support"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# The paste tests put a picture on the pasteboard the way arboard does.
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGImage", "CGColorSpace", "CGDataProvider"] }
 
 [lints]
 workspace = true

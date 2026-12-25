@@ -10,6 +10,7 @@ mod commands;
 pub mod control;
 pub(crate) mod history;
 mod links;
+mod paste;
 mod picker;
 pub use picker::{PickerColumn, PickerRow};
 mod quote;
@@ -182,6 +183,20 @@ pub enum PermissionState {
     Allowed,
     Denied,
     Cancelled,
+}
+
+/// Bytes to keep with the chat as an attachment, written by `ChatPanel::attach_bytes`.
+struct AttachJob {
+    /// The start of the file name, before the time stamp.
+    stem: &'static str,
+    ext: &'static str,
+    /// The chip's name.
+    chip: &'static str,
+    /// What the write failure message calls it: "image" or "text".
+    noun: &'static str,
+    bytes: Vec<u8>,
+    /// The picture's format when it must become PNG first.
+    convert: Option<gpui::ImageFormat>,
 }
 
 /// A message sent while a turn runs, waiting in the queue above the composer. It keeps the
@@ -1524,71 +1539,159 @@ impl ChatPanel {
     }
 
     /// Keeps a pasted image with the chat, under Margin's data folder, and
-    /// attaches it as a Screenshot.
+    /// attaches it as a Screenshot. A picture in a format the agent does not take (TIFF,
+    /// BMP) is converted to PNG on the way.
     pub fn attach_image(&mut self, image: &gpui::Image, cx: &mut Context<Self>) {
-        let (Some(path), Some(hub)) = (self.path.as_ref(), AgentHub::global(cx)) else {
-            self.items.push(ChatItem::Error {
-                text: "Save the file first. Pasted images are kept with its chat.".into(),
-            });
-            cx.notify();
-            return;
+        if let Err(text) = self.try_attach_image(image, cx) {
+            self.items.push(ChatItem::Error { text: text.into() });
+        }
+        cx.notify();
+    }
+
+    /// `attach_image` without the error line, which the caller pushes: one paste pushes one.
+    fn try_attach_image(
+        &mut self,
+        image: &gpui::Image,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        // core-names: allow chat attachment image formats
+        let (name, ext, convert) = match image.format {
+            gpui::ImageFormat::Png => ("Screenshot", "png", None),
+            gpui::ImageFormat::Jpeg => ("Screenshot", "jpg", None),
+            gpui::ImageFormat::Gif => ("Screenshot", "gif", None),
+            gpui::ImageFormat::Webp => ("Screenshot", "webp", None),
+            gpui::ImageFormat::Svg => ("Pasted SVG", "svg", None),
+            other => ("Screenshot", "png", Some(other)),
         };
-        let ext = match image.format {
-            // core-names: allow chat attachment image formats
-            gpui::ImageFormat::Png => "png",
-            gpui::ImageFormat::Jpeg => "jpg",
-            gpui::ImageFormat::Gif => "gif",
-            gpui::ImageFormat::Webp => "webp",
-            // core-names: end
-            _ => {
-                self.items.push(ChatItem::Error {
-                    text: "Margin can attach PNG, JPEG, GIF and WebP images.".into(),
-                });
-                cx.notify();
-                return;
-            }
+        // core-names: end
+        let job = AttachJob {
+            stem: "screenshot",
+            ext,
+            chip: name,
+            noun: "image",
+            bytes: image.bytes.clone(),
+            convert,
+        };
+        if self.attach_bytes(job, None, cx) {
+            Ok(())
+        } else {
+            Err("Save the file first. Pasted images are kept with its chat.")
+        }
+    }
+
+    /// Writes `job` into the chat's attachments folder off the GPUI thread and attaches the
+    /// file when the write ends. Returns false, doing nothing, when the chat has no file on
+    /// disk to keep it with. When the write fails and `fallback` holds a draft, the first
+    /// 64 KB of it goes into the composer instead.
+    fn attach_bytes(
+        &mut self,
+        job: AttachJob,
+        fallback: Option<(String, &mut Window)>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (Some(path), Some(hub)) = (self.path.as_ref(), AgentHub::global(cx)) else {
+            return false;
         };
         let dir = attachments_dir(hub.data(), &canonical(path));
         let stamp = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let file = dir.join(format!("screenshot-{stamp:x}.{ext}"));
-        // A Retina screenshot is several MB: write it off the GPUI thread.
-        let bytes = image.bytes.clone();
+        let file = dir.join(format!("{}-{stamp:x}.{}", job.stem, job.ext));
+        let AttachJob {
+            chip,
+            noun,
+            bytes,
+            convert,
+            ..
+        } = job;
+        // A Retina screenshot or a pasted SVG is several MB: convert and write it off the
+        // GPUI thread.
         let write = cx.background_executor().spawn({
             let file = file.clone();
-            async move { std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, bytes)) }
+            async move {
+                let bytes = match convert {
+                    Some(format) => paste::to_png(&bytes, format).map_err(|reason| {
+                        format!("Margin could not read the pasted picture: {reason}.")
+                    })?,
+                    None => bytes,
+                };
+                std::fs::create_dir_all(&dir)
+                    .and_then(|()| std::fs::write(&file, bytes))
+                    .map_err(|err| format!("Margin could not keep the pasted {noun}: {err}."))
+            }
         });
-        cx.spawn(async move |this, cx| {
-            let saved = write.await;
-            this.update(cx, |this, cx| {
-                match saved {
-                    Ok(()) => {
-                        let mut attachment = Attachment::file(&file);
-                        attachment.name = "Screenshot".into();
-                        this.attachments.push(attachment);
-                        this.learn_image_support(cx);
-                    }
-                    Err(err) => this.items.push(ChatItem::Error {
-                        text: format!("Margin could not keep the pasted image: {err}."),
-                    }),
+        let name = chip.to_string();
+        match fallback {
+            None => cx
+                .spawn(async move |this, cx| {
+                    let saved = write.await;
+                    this.update(cx, |this, cx| {
+                        this.finish_attach(saved, file, name, None, cx)
+                    })
+                    .ok();
+                })
+                .detach(),
+            Some((draft, window)) => cx
+                .spawn_in(window, async move |this, cx| {
+                    let saved = write.await;
+                    this.update_in(cx, |this, window, cx| {
+                        let failed = saved.is_err().then_some((draft, window));
+                        this.finish_attach(saved, file, name, failed, cx)
+                    })
+                    .ok();
+                })
+                .detach(),
+        }
+        true
+    }
+
+    /// The end of `attach_bytes`: attaches the written file, or says why it could not.
+    fn finish_attach(
+        &mut self,
+        saved: Result<(), String>,
+        file: PathBuf,
+        name: String,
+        failed_draft: Option<(String, &mut Window)>,
+        cx: &mut Context<Self>,
+    ) {
+        match saved {
+            Ok(()) => {
+                let mut attachment = Attachment::file(&file);
+                attachment.name = name;
+                self.attachments.push(attachment);
+                self.learn_image_support(cx);
+            }
+            Err(text) => {
+                self.items.push(ChatItem::Error { text });
+                if let Some((draft, window)) = failed_draft {
+                    self.keep_first_of_draft(&draft, window, cx);
                 }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            }
+        }
+        cx.notify();
+    }
+
+    /// Puts the first 64 KB of `draft` in the composer and says so once.
+    fn keep_first_of_draft(&mut self, draft: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.fill_composer(paste::bound_draft(draft).to_string(), window, cx);
+        self.items.push(ChatItem::Error {
+            text: "Margin kept the first 64 KB of the draft.".into(),
+        });
     }
 
     /// Takes a paste the composer would otherwise insert as text: images become
-    /// Screenshot attachments, copied files become file attachments.
+    /// Screenshot attachments, copied files become file attachments, and a text over the
+    /// limits becomes a file attachment too.
     pub fn paste(&mut self, item: &gpui::ClipboardItem, cx: &mut Context<Self>) -> bool {
         let mut taken = false;
+        let mut error: Option<&'static str> = None;
         for entry in item.entries() {
             match entry {
                 gpui::ClipboardEntry::Image(image) => {
-                    self.attach_image(image, cx);
+                    if let Err(text) = self.try_attach_image(image, cx) {
+                        error.get_or_insert(text);
+                    }
                     taken = true;
                 }
                 gpui::ClipboardEntry::ExternalPaths(paths) => {
@@ -1597,6 +1700,39 @@ impl ChatPanel {
                 }
                 _ => {}
             }
+        }
+        if !taken {
+            let text = item.entries().iter().find_map(|entry| match entry {
+                gpui::ClipboardEntry::String(s) => Some(s.text()),
+                _ => None,
+            });
+            if let Some(text) = text.filter(|t| paste::exceeds_paste_limits(t)) {
+                taken = true;
+                let (chip, ext) = if paste::is_svg(text) {
+                    // core-names: allow chat attachment text formats
+                    ("Pasted SVG", "svg")
+                    // core-names: end
+                } else {
+                    ("Pasted text", "txt")
+                };
+                let job = AttachJob {
+                    stem: "pasted",
+                    ext,
+                    chip,
+                    noun: "text",
+                    bytes: text.clone().into_bytes(),
+                    convert: None,
+                };
+                if !self.attach_bytes(job, None, cx) {
+                    error.get_or_insert(
+                        "Save the file first. Long pasted text is kept with its chat.",
+                    );
+                }
+            }
+        }
+        if let Some(text) = error {
+            self.items.push(ChatItem::Error { text: text.into() });
+            cx.notify();
         }
         taken
     }
@@ -1637,14 +1773,49 @@ impl ChatPanel {
         }
     }
 
-    /// Puts `text` in the composer, as if the person typed it.
+    /// Puts `text` in the composer, as if the person typed it. A text over 64 KB goes to a
+    /// "Pasted text" attachment instead and the composer keeps what it held.
     pub fn set_draft(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.set_composer_text(text.to_string(), window, cx);
     }
 
+    /// `set_draft` for text from outside the composer: a saved queue, a message put back.
+    fn set_composer_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        if text.len() > paste::DRAFT_LIMIT {
+            let draft = text.clone();
+            self.divert_draft(text, draft, window, cx);
+            return;
+        }
+        self.fill_composer(text, window, cx);
+    }
+
+    /// Attaches `text`, which is too long for the composer, as a "Pasted text" file. With no
+    /// file on disk to keep it with, or when the write fails, the first 64 KB of `fallback`
+    /// goes into the composer instead.
+    fn divert_draft(
+        &mut self,
+        text: String,
+        fallback: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let job = AttachJob {
+            stem: "pasted",
+            ext: "txt",
+            chip: "Pasted text",
+            noun: "text",
+            bytes: text.into_bytes(),
+            convert: None,
+        };
+        if !self.attach_bytes(job, Some((fallback.clone(), window)), cx) {
+            self.keep_first_of_draft(&fallback, window, cx);
+        }
+        cx.notify();
+    }
+
     /// Replaces the composer's text without typing, with the caret at the end, and checks the
     /// `/` menu's open rule, which only typing would otherwise do.
-    fn set_composer_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn fill_composer(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let end = text.len();
         self.composer.update(cx, |composer, cx| {
             composer.set_value(text, window, cx);
@@ -1983,9 +2154,6 @@ impl ChatPanel {
         }
         let existing = self.composer.read(cx).value().trim_end().to_string();
         let mut parts = Vec::new();
-        if !existing.is_empty() {
-            parts.push(existing);
-        }
         for draft in drafts {
             let mut text = draft.text;
             if let Some(quote) = draft.quote {
@@ -2004,8 +2172,20 @@ impl ChatPanel {
                 }
             }
         }
-        let text = parts.join("\n\n");
-        self.set_composer_text(text, window, cx);
+        let incoming = parts.join("\n\n");
+        let text = if existing.is_empty() {
+            incoming.clone()
+        } else if incoming.is_empty() {
+            existing
+        } else {
+            format!("{existing}\n\n{incoming}")
+        };
+        if text.len() > paste::DRAFT_LIMIT {
+            // The composer keeps what it held; the messages become one attachment.
+            self.divert_draft(incoming, text, window, cx);
+        } else {
+            self.fill_composer(text, window, cx);
+        }
     }
 
     /// Writes the queue to its file, so a restart brings it back. An empty queue deletes it.
