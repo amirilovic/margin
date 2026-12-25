@@ -78,6 +78,28 @@ A failed check does not block the others. Every extension that passes is still p
 
 The job runs on the same runner kind as the other build jobs. On a hosted runner it runs `setup-hosted.sh` first and has no cache of compiled code.
 
+### Signing the macOS executables
+
+The macOS archives hold executables signed with the Developer ID Application certificate of the app, with the hardened runtime and a secure timestamp. They are not notarized. Margin downloads them with `curl`, which sets no quarantine flag, and a bare executable cannot hold a stapled ticket.
+
+`publish-extensions` has `environment: release` and is the only job in `ci.yml` that reads `DEVELOPER_ID_P12` and `DEVELOPER_ID_P12_PASSWORD`. It never reads the notary secrets. Its steps, in order:
+
+1. `Is there an extension to publish` runs `publish-extensions.sh --dry-run` and sets `publish=true` when it lists a version to publish or a platform to add, or when it fails. Most pushes to main publish nothing, and then none of the next steps runs except the last.
+2. `Check the signing secrets` runs `scripts/release/check-secrets.sh --certificate-only`. A missing or wrong secret fails the job with the message of `check-secrets.sh` and nothing is published.
+3. `Import the signing identity` runs `scripts/release/keychain.sh setup` and passes the identity hash and the keychain path on as step outputs.
+4. `Publish new extension versions` runs with `SIGN_IDENTITY` and `SIGN_KEYCHAIN` set. `publish-extensions.sh` leaves both in the environment of the packager, and `package-extensions.sh` signs each executable with them after `strip`.
+5. `Remove the keychain and decoded files` has `if: ${{ always() }}` and runs `keychain.sh cleanup`.
+
+The secrets appear only in the `env:` of a step. `workflow-test.sh` fails when another job names one of the two, when they appear at job level or in a `run:` line, when a notary secret or any secret other than `GITHUB_TOKEN` is named, or when the job lacks `environment: release` or the cleanup step. Because `publish-extensions` runs only for a push to main, no job that runs for a pull request names a secret. `publish-test.sh` checks that the packager receives `SIGN_IDENTITY` and `SIGN_KEYCHAIN` when they are set and sees neither when they are not.
+
+Without `SIGN_IDENTITY` the packager signs ad hoc, as before. `HARDENED_RUNTIME=1` adds the hardened runtime to that ad hoc signature, to try it on a Mac without a certificate. `SIGN_IDENTITY`, `SIGN_KEYCHAIN` and `HARDENED_RUNTIME` are documented in the header of `scripts/package-extensions.sh`. To check an archive:
+
+```sh
+codesign -dvvv <unpacked>/bin/<name>-margin
+```
+
+It shows `flags=0x10000(runtime)`, a `Timestamp` line and `TeamIdentifier=XL5W32NQ9P`. An ad hoc signature shows the runtime flag only with `HARDENED_RUNTIME=1` and no timestamp.
+
 A change to an extension's files without a version bump fails this job on `main`, but the other extensions are still published. The `extension-versions` job runs the same dry run on every pull request, on Linux, with `github.token` (`contents: read` is enough to read the release). On a pull request `actions/checkout` checks out the merge commit, so it checks what `main` will hold after the merge, and the rule is in this script only.
 
 To see what a run would do without writing anything:

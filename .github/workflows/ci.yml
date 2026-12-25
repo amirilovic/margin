@@ -337,6 +337,9 @@ jobs:
     permissions:
       contents: write
       actions: read
+    # The only job of this workflow that reads the Developer ID certificate secrets, which sign
+    # the macOS executables. It is not notarized, so the notary secrets are not given here.
+    environment: release
     concurrency:
       group: publish-extensions
       cancel-in-progress: false
@@ -358,11 +361,46 @@ jobs:
           # No artifact when every archive is already published.
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'publish-*-windows-x64' \
             --dir "$RUNNER_TEMP/windows-archives" || echo "no windows-x64 archives to publish"
-      - name: Publish new extension versions
+      # Most pushes to main publish nothing. Then the certificate is never imported.
+      - name: Is there an extension to publish
+        id: plan
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           WINDOWS_DIR: ${{ runner.temp }}/windows-archives
+        run: |
+          rc=0
+          out=$(scripts/ci/publish-extensions.sh --dry-run) || rc=$?
+          echo "$out"
+          # A failed dry run goes on to the real run, which prints the same failure.
+          if [ "$rc" != 0 ] || grep -E '^to (publish|add windows-x64):' <<< "$out" >/dev/null; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Check the signing secrets
+        if: steps.plan.outputs.publish == 'true'
+        env:
+          DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+        run: scripts/release/check-secrets.sh --certificate-only
+      - name: Import the signing identity
+        id: keychain
+        if: steps.plan.outputs.publish == 'true'
+        env:
+          DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+        run: scripts/release/keychain.sh setup
+      - name: Publish new extension versions
+        if: steps.plan.outputs.publish == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WINDOWS_DIR: ${{ runner.temp }}/windows-archives
+          SIGN_IDENTITY: ${{ steps.keychain.outputs.identity }}
+          SIGN_KEYCHAIN: ${{ steps.keychain.outputs.keychain }}
         run: scripts/ci/publish-extensions.sh
+      - name: Remove the keychain and decoded files
+        if: ${{ always() }}
+        run: scripts/release/keychain.sh cleanup
       - name: Trim caches
         if: ${{ always() && github.event.repository.private }}
         run: |

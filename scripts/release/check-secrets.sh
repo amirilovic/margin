@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
+# Usage: scripts/release/check-secrets.sh [--certificate-only]
+#
+#   --certificate-only   check DEVELOPER_ID_P12 and DEVELOPER_ID_P12_PASSWORD and leave out the
+#                        three notary secrets, which may then be unset. The extension publish job
+#                        signs but never notarizes, so it never receives them.
+#
 # Checks the five release secrets and names every bad one, so a wrong secret fails the run in a
 # minute and not after a 40 minute build. Prints `check-secrets: <SECRET>: <reason>` per problem
 # and exits 1 if there is any. It never prints a value or decoded content.
 #
-# Environment (all five are required):
+# Environment (all five are required, only the first two with --certificate-only):
 #   DEVELOPER_ID_P12           base64 of the Developer ID Application certificate and key (.p12)
 #   DEVELOPER_ID_P12_PASSWORD  the password of that file
 #   NOTARY_KEY_ID              the App Store Connect API key id (10 upper-case letters or digits)
@@ -26,6 +32,13 @@ cleanup() {
 trap cleanup EXIT
 umask 077
 
+CERT_ONLY=0
+case ${1:-} in
+  --certificate-only) CERT_ONLY=1 ;;
+  "") ;;
+  *) echo "usage: check-secrets.sh [--certificate-only]" >&2; exit 2 ;;
+esac
+
 bad=0
 problem() { # secret reason
   echo "check-secrets: $1: $2" >&2
@@ -34,7 +47,9 @@ problem() { # secret reason
 
 # macOS ships bash 3.2, so no associative arrays here.
 empty=" "
-for name in DEVELOPER_ID_P12 DEVELOPER_ID_P12_PASSWORD NOTARY_KEY_ID NOTARY_ISSUER_ID NOTARY_KEY_P8; do
+names="DEVELOPER_ID_P12 DEVELOPER_ID_P12_PASSWORD NOTARY_KEY_ID NOTARY_ISSUER_ID NOTARY_KEY_P8"
+if [ "$CERT_ONLY" = 1 ]; then names="DEVELOPER_ID_P12 DEVELOPER_ID_P12_PASSWORD"; fi
+for name in $names; do
   if [ -z "${!name:-}" ]; then
     problem "$name" "is empty or not set"
     empty="$empty$name "
@@ -82,6 +97,10 @@ if [ "$p12_ok" = 1 ]; then
 fi
 
 # The notarization API key.
+if [ "$CERT_ONLY" = 1 ]; then
+  # The notary secrets are not checked, and p8_ok stays 0, so the Apple call below is skipped.
+  empty="$empty NOTARY_KEY_ID NOTARY_ISSUER_ID NOTARY_KEY_P8 "
+fi
 if ! isempty NOTARY_KEY_ID && [[ ! ${NOTARY_KEY_ID} =~ ^[A-Z0-9]{10}$ ]]; then
   problem NOTARY_KEY_ID "is not 10 upper-case letters or digits"
 fi
@@ -135,4 +154,8 @@ else
 fi
 
 if [ "$bad" = 1 ]; then exit 1; fi
-echo "check-secrets: all five secrets look right"
+if [ "$CERT_ONLY" = 1 ]; then
+  echo "check-secrets: the two certificate secrets look right"
+else
+  echo "check-secrets: all five secrets look right"
+fi

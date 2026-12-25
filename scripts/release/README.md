@@ -23,7 +23,7 @@ Top-level permissions are `contents: read`. Only `release` can write contents. T
 ## Scripts
 
 - `gate.sh` prints `gate: <reason>` and exits 1 when the tag is not `v<version>`, the version differs from `Cargo.toml`, the commit is not an ancestor of `origin/main`, or, for a tag, the newest `ci` check run on the commit failed or was cancelled. A check run that is queued or in progress is waited for (`GATE_POLL_SECONDS`, `GATE_TIMEOUT_SECONDS`). A commit with no `ci` check run is waited for while its `ci` workflow run is queued, waiting, pending, requested or in progress, and fails with `has no ci check run; tag a commit whose ci ran` when there is no such run or it ended without one. A dry run (`GATE_MODE=branch`) fails for a ref other than `refs/heads/main` or a commit not on `main`, then passes without calling `gh`.
-- `check-secrets.sh` checks the five secrets and prints `check-secrets: <SECRET>: <reason>` for every problem. On macOS it also imports the certificate into a temporary keychain and calls `notarytool history` once, so Apple confirms the API key. It never prints a value or decoded content.
+- `check-secrets.sh [--certificate-only]` checks the five secrets, or only the two certificate secrets with the flag (the extension publish job has no others), and prints `check-secrets: <SECRET>: <reason>` for every problem. On macOS it also imports the certificate into a temporary keychain and calls `notarytool history` once, so Apple confirms the API key. It never prints a value or decoded content.
 - `keychain.sh setup|cleanup` makes and removes a temporary keychain for the identity. It does not depend on the app, so the extension signing can use it.
 - `notarize.sh <app>` submits the app, waits up to 45 minutes, and always reads `notarytool log`. On anything but `Accepted` it prints Apple's issues (message and path) and exits 1. On `Accepted` it prints warnings, staples, validates, runs `spctl`, and writes the zip and `.sha256` again after stapling.
 - `notes.sh` and `create.sh` write the notes and create the draft.
@@ -33,7 +33,7 @@ Test them with `scripts/ci/release-test.sh`. It uses stubs and fake values and n
 
 ## Secrets
 
-All five are secrets of the `release` environment. They appear only in step-level `env` of the macOS jobs, never in `ci.yml`, and `release-test.sh` checks that.
+All five are secrets of the `release` environment. They appear only in step-level `env` of the macOS jobs. The one exception is the `publish-extensions` job in `ci.yml`, which names `DEVELOPER_ID_P12` and `DEVELOPER_ID_P12_PASSWORD` in step-level `env` to sign the extension executables (see "Signing the macOS executables" in `scripts/ci/README.md`). `ci.yml` never names the notary secrets. `release-test.sh` and `workflow-test.sh` check both.
 
 | Secret | Contents | Accepted forms |
 |---|---|---|
