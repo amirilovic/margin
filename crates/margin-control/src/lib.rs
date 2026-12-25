@@ -5,6 +5,7 @@
 //! transport and the command line parser. The app serves the same validation on what arrives, so
 //! a request sent straight to the socket is checked exactly like one from the CLI.
 
+pub mod app_args;
 pub mod cli;
 pub mod commands;
 pub mod envelope;

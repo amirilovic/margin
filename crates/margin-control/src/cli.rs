@@ -45,7 +45,8 @@ pub fn is_command(arg: &OsStr) -> bool {
 #[command(
     name = "margin",
     version,
-    about = "Control a running Margin from a terminal"
+    about = "Control a running Margin from a terminal",
+    after_help = "Run margin <file>... to open files in Margin."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -1076,6 +1077,12 @@ mod tests {
             ErrorCode::BadInput
         );
         assert_eq!(parse_err(&["list", "--dry-run"]).code, ErrorCode::BadInput);
+    }
+
+    #[test]
+    fn top_level_help_says_files_open() {
+        let help = Cli::command().render_help().to_string();
+        assert!(help.contains("Run margin <file>... to open files in Margin."));
     }
 
     #[test]
