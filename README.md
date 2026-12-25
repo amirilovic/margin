@@ -13,6 +13,18 @@ Margin is early and changing. Expect rough edges and breaking changes.
 - macOS on Apple silicon is the only supported platform.
 - Windows is not supported yet.
 
+## Download
+
+Download the latest release from <https://github.com/amirilovic/margin/releases/latest>. The file is `Margin-<version>-macos-arm64.zip`, for Macs with Apple silicon, and its `.sha256` file holds the checksum.
+
+To install it:
+
+1. Unzip the file.
+2. Move `Margin.app` to your Applications folder.
+3. Open it. macOS asks once whether to open an app downloaded from the internet. Choose Open.
+
+The app is signed with a Developer ID certificate and notarized by Apple. A copy you build from source has a different signature, so macOS may ask again for permissions that the downloaded app already had.
+
 ## Build and run
 
 You need macOS on Apple silicon, the Xcode command line tools, and Rust (stable). Install the first two with `xcode-select --install` and [rustup](https://rustup.rs).

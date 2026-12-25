@@ -1,0 +1,147 @@
+name: release
+
+# Pushing a tag v<version> builds, signs and notarizes Margin.app and creates a DRAFT release.
+# Nothing here publishes a release. scripts/release/README.md describes the jobs and the secrets.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'check-secrets: only check the five secrets. dry-run: build, sign and notarize, and keep the zip as an artifact; no release.'
+        type: choice
+        options: [check-secrets, dry-run]
+        default: check-secrets
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  TEAM_ID: XL5W32NQ9P
+
+jobs:
+  # Checks the tag, the version, the commit and the ci run. A dispatch runs only from main.
+  gate:
+    if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && !(github.event_name == 'workflow_dispatch' && inputs.mode == 'check-secrets') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      version: ${{ steps.gate.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Gate
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GATE_MODE: ${{ github.event_name == 'workflow_dispatch' && 'branch' || 'tag' }}
+        run: scripts/release/gate.sh
+
+  # A bad secret fails here in a minute. It builds nothing.
+  check-secrets:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'check-secrets' }}
+    runs-on: macos-26
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the secrets
+        env:
+          DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+        run: scripts/release/check-secrets.sh
+      - name: Remove the keychain and decoded files
+        if: ${{ always() }}
+        run: scripts/release/keychain.sh cleanup
+
+  build:
+    needs: gate
+    if: ${{ github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' }}
+    runs-on: macos-26
+    environment: release
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the secrets
+        env:
+          DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+        run: scripts/release/check-secrets.sh
+      - name: Set up the hosted runner
+        run: scripts/ci/setup-hosted.sh
+      - name: Import the signing identity
+        id: keychain
+        env:
+          DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+        run: scripts/release/keychain.sh setup
+      - name: Pack the bundled extensions
+        run: |
+          export PATH=$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:$PATH
+          scripts/package-extensions.sh code html markdown media
+      - name: Build and sign Margin.app
+        env:
+          PROFILE: release
+          SIGN_IDENTITY: ${{ steps.keychain.outputs.identity }}
+          SIGN_KEYCHAIN: ${{ steps.keychain.outputs.keychain }}
+        run: |
+          export PATH=$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:$PATH
+          scripts/bundle.sh
+      - name: Notarize and staple
+        env:
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          OUT_DIR: ${{ runner.temp }}/release-files
+        run: scripts/release/notarize.sh dist/Margin.app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: margin-release
+          path: ${{ runner.temp }}/release-files/*
+          if-no-files-found: error
+          retention-days: 3
+      - name: Remove the keychain and decoded files
+        if: ${{ always() }}
+        run: scripts/release/keychain.sh cleanup
+
+  # Tag pushes only. It creates a draft and never publishes it.
+  release:
+    needs: [gate, build]
+    if: ${{ github.event_name == 'push' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name margin-release --dir "$RUNNER_TEMP/release-files"
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release/create.sh "$RUNNER_TEMP/release-files"
