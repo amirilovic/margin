@@ -6,6 +6,7 @@
 #   scripts/ci/windows-core.sh check-product  its imports and subsystem (windows-binary-check.sh)
 #   scripts/ci/windows-core.sh build          the capture margin.exe (release) and the fake agent, in dist/capture
 #   scripts/ci/windows-core.sh check          clippy, then every test (a failure does not stop the rest)
+#   scripts/ci/windows-core.sh warm           clippy, then compile every test without running one (windows-cache.yml)
 #
 # The workflow builds and uploads the product exe first, then the capture build, then runs
 # "check", so the binaries are available early and a failing check still turns the job red. The three spikes use macOS
@@ -45,8 +46,14 @@ case ${1:-} in
     cargo test --locked --no-fail-fast --workspace "${SKIP[@]}" || status=$?
     exit "$status"
     ;;
+  warm)
+    # What windows-cache.yml runs after product and build, so the saved cache holds every
+    # artifact of "check". No test runs.
+    cargo clippy --locked --workspace "${SKIP[@]}" --all-targets -- -D warnings
+    cargo test --locked --no-run --workspace "${SKIP[@]}"
+    ;;
   *)
-    echo "usage: windows-core.sh product|check-product|build|check" >&2
+    echo "usage: windows-core.sh product|check-product|build|check|warm" >&2
     exit 2
     ;;
 esac
