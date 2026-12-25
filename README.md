@@ -10,20 +10,30 @@ Margin is written in Rust with [GPUI](https://www.gpui.rs), the UI framework fro
 
 Margin is early and changing. Expect rough edges and breaking changes.
 
-- macOS on Apple silicon is the only supported platform.
-- Windows is not supported yet.
+- macOS on Apple silicon is supported.
+- Windows 11 on x64 is supported. The Windows app is not signed.
 
 ## Download
 
-Download the latest release from <https://github.com/amirilovic/margin/releases/latest>. The file is `Margin-<version>-macos-arm64.zip`, for Macs with Apple silicon, and its `.sha256` file holds the checksum.
+Download the latest release from <https://github.com/amirilovic/margin/releases/latest>. Each release has one zip per platform and a `.sha256` file with its checksum.
 
-To install it:
+### macOS
+
+The file is `Margin-<version>-macos-arm64.zip`, for Macs with Apple silicon. To install it:
 
 1. Unzip the file.
 2. Move `Margin.app` to your Applications folder.
 3. Open it. macOS asks once whether to open an app downloaded from the internet. Choose Open.
 
 The app is signed with a Developer ID certificate and notarized by Apple. A copy you build from source has a different signature, so macOS may ask again for permissions that the downloaded app already had.
+
+### Windows
+
+The file is `Margin-<version>-windows-x64.zip`, for Windows 11 on x64. To install it:
+
+1. Extract the zip into a folder in your own user folder, for example `C:\Users\<you>\Margin`.
+2. Start `Margin\margin.exe`.
+3. Windows SmartScreen says "Windows protected your PC" and names an unknown publisher, because the app is not signed. Choose More info, then Run anyway.
 
 ## Build and run
 

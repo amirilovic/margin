@@ -72,3 +72,24 @@ sha256() {
     sha256sum "$1" | awk '{ print $1 }'
   fi
 }
+
+# platforms_file: the list of release platforms. RELEASE_PLATFORMS overrides it (the tests use a
+# scratch list with a made-up platform).
+platforms_file() {
+  printf '%s\n' "${RELEASE_PLATFORMS:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/platforms}"
+}
+
+# platform_rows: one line per platform, in list order: id, asset name with {version}, label, tab
+# separated. Comment lines and blank lines are skipped.
+platform_rows() {
+  local file
+  file=$(platforms_file)
+  [ -f "$file" ] || { echo "release: $file is missing" >&2; return 1; }
+  awk -F'\t' '/^#/ || NF == 0 { next } NF != 3 { bad = 1; print "release: " FILENAME ": line " NR " needs id, asset and label separated by tabs" > "/dev/stderr"; next } { print }
+    END { exit bad }' "$file"
+}
+
+# platform_asset <asset with {version}> <version>: the asset file name.
+platform_asset() {
+  printf '%s\n' "${1//\{version\}/$2}"
+}

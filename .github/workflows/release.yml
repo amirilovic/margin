@@ -101,6 +101,13 @@ jobs:
         run: |
           export PATH=$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:$PATH
           scripts/package-extensions.sh code html markdown media
+      # The Windows build packs the same extensions into its zip and catalog.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: margin-bundled-catalog
+          path: dist/catalog/*
+          if-no-files-found: error
+          retention-days: 3
       - name: Build and sign Margin.app
         env:
           PROFILE: release
@@ -118,7 +125,7 @@ jobs:
         run: scripts/release/notarize.sh dist/Margin.app
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: margin-release
+          name: margin-release-macos-arm64
           path: ${{ runner.temp }}/release-files/*
           if-no-files-found: error
           retention-days: 3
@@ -126,9 +133,51 @@ jobs:
         if: ${{ always() }}
         run: scripts/release/keychain.sh cleanup
 
+  # The Windows zip. No secret, no environment and no write permission: the app is not signed.
+  windows:
+    needs: [gate, build]
+    if: ${{ github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' }}
+    runs-on: windows-2025
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: windows-core
+          save-if: false
+      - name: Download the bundled catalog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name margin-bundled-catalog --dir dist/catalog
+      - name: Build margin.exe
+        run: scripts/ci/windows-core.sh product
+      - name: Check the imports and subsystem
+        run: scripts/ci/windows-core.sh check-product
+      - name: Pack the zip
+        run: |
+          PROFILE=release scripts/package-windows.sh
+          mkdir -p dist/release-files
+          mv dist/Margin-*-windows-x64.zip dist/release-files/
+          cd dist/release-files
+          for zip in Margin-*-windows-x64.zip; do
+            # Git Bash sha256sum prints "*name" for binary files, so write the line by hand.
+            printf '%s  %s\n' "$(sha256sum "$zip" | cut -d' ' -f1)" "$zip" > "$zip.sha256"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: margin-release-windows-x64
+          path: dist/release-files/*
+          if-no-files-found: error
+          retention-days: 3
+
   # Tag pushes only. It creates a draft and never publishes it.
   release:
-    needs: [gate, build]
+    needs: [gate, build, windows]
     if: ${{ github.event_name == 'push' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-24.04
     permissions:
@@ -141,7 +190,7 @@ jobs:
       - name: Download the build
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name margin-release --dir "$RUNNER_TEMP/release-files"
+        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'margin-release-*' --dir "$RUNNER_TEMP/release-files"
       - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}

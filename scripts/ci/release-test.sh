@@ -3,7 +3,7 @@
 # touches a real secret, the network or Apple.
 # Run from anywhere: scripts/ci/release-test.sh
 #
-#   S1, S2  gate.sh and create.sh against a scratch git repo and a stub `gh`.
+#   S1-S4   gate.sh, create.sh and notes.sh against a scratch git repo and a stub `gh`.
 #   S3      .github/workflows/release.yml against its rules, each shown to fail on a scratch copy.
 #   S4      check-secrets.sh with fake secrets made here; no value may appear in its output. The
 #           keychain part runs on macOS only; on Linux the test says it skipped it.
@@ -115,26 +115,101 @@ gate_rc
 check "S1 gate passes for the right tag, main and a passed ci" 0 "$GATE_RC"
 contains "S1 gate says ok" "$out" "gate: ok, version 0.1.0"
 
-# The release step: the exact gh call.
+# The release step: the exact gh call, for every platform in scripts/release/platforms.
 DIST=$TMP/dist
 mkdir -p "$DIST"
-printf 'zip' > "$DIST/Margin-0.1.0-macos-arm64.zip"
-printf 'abc123def456  Margin-0.1.0-macos-arm64.zip\n' > "$DIST/Margin-0.1.0-macos-arm64.zip.sha256"
-: > "$STUB_LOG"
-PATH=$STUBS:$PATH GITHUB_REF_NAME=v0.1.0 GITHUB_REPOSITORY=amirilovic/margin "$REL/create.sh" "$DIST" > /dev/null
+mkfiles() { # folder version  -> both zips and their .sha256 files
+  local p
+  for p in macos-arm64 windows-x64; do
+    printf 'zip' > "$1/Margin-$2-$p.zip"
+    printf '%s  Margin-%s-%s.zip\n' "hash-$p" "$2" "$p" > "$1/Margin-$2-$p.zip.sha256"
+  done
+}
+mkfiles "$DIST" 0.1.0
+create() { # folder tag  -> the exit status in $TMP/create.rc, the stderr in $TMP/create.err
+  local rc=0
+  : > "$STUB_LOG"
+  PATH=$STUBS:$PATH GITHUB_REF_NAME=$2 GITHUB_REPOSITORY=amirilovic/margin "$REL/create.sh" "$1" > /dev/null 2> "$TMP/create.err" || rc=$?
+  echo "$rc" > "$TMP/create.rc"
+}
+create "$DIST" v0.1.0
 call=$(grep '^gh release' "$STUB_LOG" | sed "s|$TMP|TMP|g; s|--notes-file [^ ]*|--notes-file NOTES|")
 check "S1 the exact gh release create call" \
-  "gh release create v0.1.0 --repo amirilovic/margin --draft --verify-tag --title Margin 0.1.0 --notes-file NOTES --generate-notes TMP/dist/Margin-0.1.0-macos-arm64.zip TMP/dist/Margin-0.1.0-macos-arm64.zip.sha256" "$call"
-notes=$(cat "$FAKE/notes.md")
-contains "S1 the notes hold the sha256" "$notes" "abc123def456"
-contains "S1 the notes name the zip" "$notes" "Margin-0.1.0-macos-arm64.zip"
-contains "S1 the notes say how to install" "$notes" "Move \`Margin.app\` to Applications"
+  "gh release create v0.1.0 --repo amirilovic/margin --draft --verify-tag --title Margin 0.1.0 --notes-file NOTES --generate-notes TMP/dist/Margin-0.1.0-macos-arm64.zip TMP/dist/Margin-0.1.0-macos-arm64.zip.sha256 TMP/dist/Margin-0.1.0-windows-x64.zip TMP/dist/Margin-0.1.0-windows-x64.zip.sha256" "$call"
 lacks "S1 the release is a draft and never published" "$call" "--draft=false"
-printf 'zip' > "$DIST/Margin-0.2.0-rc.1-macos-arm64.zip"
-printf 'aa  Margin-0.2.0-rc.1-macos-arm64.zip\n' > "$DIST/Margin-0.2.0-rc.1-macos-arm64.zip.sha256"
-: > "$STUB_LOG"
-PATH=$STUBS:$PATH GITHUB_REF_NAME=v0.2.0-rc.1 GITHUB_REPOSITORY=amirilovic/margin "$REL/create.sh" "$DIST" > /dev/null
+# gh run download --pattern leaves one folder per artifact.
+NESTED=$TMP/nested
+mkdir -p "$NESTED/margin-release-macos-arm64" "$NESTED/margin-release-windows-x64"
+mv "$TMP"/dist/Margin-0.1.0-macos-arm64.zip* "$NESTED/margin-release-macos-arm64/"
+mv "$TMP"/dist/Margin-0.1.0-windows-x64.zip* "$NESTED/margin-release-windows-x64/"
+create "$NESTED" v0.1.0
+check "S1 files one level down are found" 0 "$(cat "$TMP/create.rc")"
+contains "S1 in the order of the list" "$(grep '^gh release' "$STUB_LOG")" "nested/margin-release-macos-arm64/Margin-0.1.0-macos-arm64.zip /"
+rm -rf "$NESTED"
+mkfiles "$DIST" 0.2.0-rc.1
+create "$DIST" v0.2.0-rc.1
 contains "S1 a pre-release version is marked as one" "$(cat "$STUB_LOG")" "--prerelease"
+mkfiles "$DIST" 0.1.0
+
+# S2: a missing file or a file found twice stops the release before any gh call.
+create_fails() { # name folder needle
+  create "$2" v0.1.0
+  check "S2 $1 exits 1" 1 "$(cat "$TMP/create.rc")"
+  check "S2 $1 prints one line" 1 "$(wc -l < "$TMP/create.err" | tr -d ' ')"
+  contains "S2 $1 names the file" "$(cat "$TMP/create.err")" "$3"
+  check "S2 $1 makes no gh call" "" "$(grep '^gh release' "$STUB_LOG" || true)"
+}
+M=$TMP/missing
+for f in Margin-0.1.0-windows-x64.zip Margin-0.1.0-windows-x64.zip.sha256 Margin-0.1.0-macos-arm64.zip.sha256; do
+  rm -rf "$M"
+  mkdir -p "$M"
+  cp "$DIST"/* "$M/"
+  rm "$M/$f"
+  create_fails "a missing $f" "$M" "$f is missing"
+done
+rm -rf "$M"
+mkdir -p "$M/again"
+cp "$DIST"/* "$M/"
+cp "$DIST/Margin-0.1.0-windows-x64.zip" "$M/again/"
+create_fails "a Windows zip found twice" "$M" "Margin-0.1.0-windows-x64.zip is in"
+rm -rf "$M"
+
+# S3: the notes.
+notes=$("$REL/notes.sh" 0.1.0 "$DIST")
+contains "S3 the header names both platforms" "$notes" "Margin 0.1.0 for macOS on Apple silicon and Windows 11 on x64."
+contains "S3 a macOS section" "$notes" $'## macOS on Apple silicon\n\n1. Download `Margin-0.1.0-macos-arm64.zip` and unzip it.'
+contains "S3 the macOS install text" "$notes" "Move \`Margin.app\` to Applications"
+contains "S3 a Windows section" "$notes" "## Windows 11 on x64"
+contains "S3 the Windows zip is named" "$notes" "Download \`Margin-0.1.0-windows-x64.zip\`"
+contains "S3 the Windows folder" "$notes" "folder in your own user folder"
+contains "S3 the Windows start" "$notes" 'Start `Margin\margin.exe`'
+contains "S3 SmartScreen" "$notes" '"Windows protected your PC" because the app is not signed. Choose More info, then Run anyway.'
+contains "S3 the macOS sha256" "$notes" "sha256  hash-macos-arm64  Margin-0.1.0-macos-arm64.zip"
+contains "S3 the Windows sha256" "$notes" "sha256  hash-windows-x64  Margin-0.1.0-windows-x64.zip"
+check "S3 one sha256 line per platform" 2 "$(grep -c '^sha256  ' <<< "$notes")"
+lacks "S3 no placeholder is left" "$notes" "{file}"
+contains "S3 the notes end where GitHub's notes start" "$notes" "## What changed"
+
+# S4: a third platform is one line and one install text.
+SCRATCH=$TMP/plat
+mkdir -p "$SCRATCH"
+cp "$REL/platforms" "$SCRATCH/platforms"
+printf 'linux-x64\tMargin-{version}-linux-x64.tar.gz\tLinux on x64\n' >> "$SCRATCH/platforms"
+printf 'Unpack `{file}`.\n' > "$SCRATCH/install-linux-x64.md"
+cp "$REL"/install-macos-arm64.md "$REL"/install-windows-x64.md "$SCRATCH/"
+printf 'tar' > "$DIST/Margin-0.1.0-linux-x64.tar.gz"
+printf 'hash-linux-x64  Margin-0.1.0-linux-x64.tar.gz\n' > "$DIST/Margin-0.1.0-linux-x64.tar.gz.sha256"
+RELEASE_PLATFORMS=$SCRATCH/platforms create "$DIST" v0.1.0
+call=$(grep '^gh release' "$STUB_LOG" | sed "s|$TMP|TMP|g")
+contains "S4 the third platform is attached" "$call" "TMP/dist/Margin-0.1.0-windows-x64.zip.sha256 TMP/dist/Margin-0.1.0-linux-x64.tar.gz TMP/dist/Margin-0.1.0-linux-x64.tar.gz.sha256"
+notes=$(RELEASE_PLATFORMS=$SCRATCH/platforms "$REL/notes.sh" 0.1.0 "$DIST")
+contains "S4 the header lists three labels" "$notes" "macOS on Apple silicon, Windows 11 on x64 and Linux on x64."
+contains "S4 its install text" "$notes" $'## Linux on x64\n\nUnpack `Margin-0.1.0-linux-x64.tar.gz`.'
+contains "S4 its sha256" "$notes" "sha256  hash-linux-x64  Margin-0.1.0-linux-x64.tar.gz"
+rm -f "$DIST"/Margin-0.1.0-linux-x64*
+# A comment line and a blank line in the list are skipped.
+printf '# comment\n\n' | cat - "$REL/platforms" > "$SCRATCH/commented"
+contains "S4 comments are skipped" "$(RELEASE_PLATFORMS=$SCRATCH/commented "$REL/notes.sh" 0.1.0 "$DIST")" "## Windows 11 on x64"
 
 gate_fails() { # name tag sha reason-needle
   local out
@@ -269,6 +344,7 @@ lint() {
         case $a in
           macos-[0-9]*) [[ $a =~ ^macos-[0-9]+$ ]] || complain "$job: $a is not macos-<number>" ;;
           ubuntu-*) [[ $a =~ ^ubuntu-[0-9]+\.[0-9]+$ ]] || complain "$job: $a is not ubuntu-<number>.<number>" ;;
+          windows-*) [[ $a =~ ^windows-[0-9]+$ ]] || complain "$job: $a is not windows-<number>" ;;
           *) complain "$job: runs-on \"$a\" is neither macos-<number> nor ubuntu-<number>.<number>" ;;
         esac ;;
       if)
@@ -277,18 +353,39 @@ lint() {
         [ "$job" != release ] || [[ $a == *"github.event_name == 'push'"* ]] || complain "release: its if: does not require a tag push" ;;
       needs)
         if [ "$job" = release ]; then
-          [[ $a == *gate* && $a == *build* ]] || complain "release: needs does not list gate and build"
+          [[ $a == *gate* && $a == *build* && $a == *windows* ]] || complain "release: needs does not list gate, build and windows"
+        fi
+        if [ "$job" = windows ]; then
+          [[ $a == *gate* && $a == *build* ]] || complain "windows: needs does not list gate and build"
         fi ;;
       write)
         [ "$job" = release ] && [ "$a" = contents ] || complain "$job: has $a: write; only release has contents: write" ;;
     esac
   done <<< "$facts"
-  for job in gate check-secrets build release; do
+  for job in gate check-secrets build windows release; do
     [[ " $jobs " == *" $job "* ]] || complain "there is no $job job"
   done
   awk '/^  release:/ { r = 1; next } /^  [a-z]/ { r = 0 } r && /^      contents: write/ { f = 1 } END { exit !f }' "$file" ||
     complain "release does not have contents: write"
   grep -qi 'self-hosted' "$file" && complain "mentions self-hosted"
+  # The Windows job: windows-2025, no environment, no secret, no write permission, not for the
+  # check-secrets mode, uploads the Windows artifact. The Mac build uploads the two it shares.
+  local wjob
+  wjob=$(awk '/^  windows:/ { w = 1; print; next } /^  [A-Za-z0-9_-]+:[ \t]*$/ { w = 0 } w' "$file")
+  [ -n "$wjob" ] && {
+    grep -q '^    runs-on: windows-2025$' <<< "$wjob" || complain "windows: does not run on windows-2025"
+    ! grep -q '^    environment:' <<< "$wjob" || complain "windows: has an environment"
+    ! grep -Eq 'secrets\.|secrets\[' <<< "$wjob" || complain "windows: reads a secret"
+    ! grep -Eq '^      [a-z-]+: write' <<< "$wjob" || complain "windows: has a write permission"
+    grep -q 'name: margin-release-windows-x64$' <<< "$wjob" || complain "windows: does not upload margin-release-windows-x64"
+    grep -q "^    if: .*github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'" <<< "$wjob" || complain "windows: its if: does not run for a tag and the dry-run dispatch"
+    ! grep -q "check-secrets" <<< "$wjob" || complain "windows: runs for check-secrets"
+  }
+  local bjob
+  bjob=$(awk '/^  build:/ { w = 1; print; next } /^  [A-Za-z0-9_-]+:[ \t]*$/ { w = 0 } w' "$file")
+  grep -q 'name: margin-release-macos-arm64$' <<< "$bjob" || complain "build: does not upload margin-release-macos-arm64"
+  grep -q 'name: margin-bundled-catalog$' <<< "$bjob" || complain "build: does not upload margin-bundled-catalog"
+  awk '/^  release:/ { r = 1; next } /^  [a-z]/ { r = 0 } r' "$file" | grep -q "margin-release-\*" || complain "release: does not download margin-release-*"
   # The five secret names: only on step-level env lines (10 spaces) of a macOS job.
   local name misplaced
   for name in $SECRETS; do
@@ -354,7 +451,7 @@ if [ -z "${RELEASE_WORKFLOW:-}" ]; then
   lint_fails "S3 contents: write on the gate" "$(copy gatew $'      checks: read\n' $'      contents: write\n')" "gate: has contents: write"
   lint_fails "S4 the gate without actions: read" "$(copy gatenoa $'      actions: read\n    outputs:' $'    outputs:')" "gate: permissions are not exactly"
   lint_fails "S3 a dispatch job without the main condition" "$(copy nomain " && github.ref == 'refs/heads/main' && inputs.mode == 'check-secrets'" " && inputs.mode == 'check-secrets'")" "does not refuse a workflow_dispatch"
-  lint_fails "S3 release that does not need the build" "$(copy needs 'needs: [gate, build]' 'needs: [gate]')" "release: needs"
+  lint_fails "S3 release that does not need the build" "$(copy needs 'needs: [gate, build, windows]' 'needs: [gate, windows]')" "release: needs"
   lint_fails "S3 release for any event" "$(copy relif "github.event_name == 'push' && (" "github.event_name != 'x' && (")" "does not require a tag push"
   lint_fails "S3 a secret at job level" "$(copy jobenv $'    environment: release\n    timeout-minutes' $'    environment: release\n    env:\n      NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}\n    timeout-minutes')" "NOTARY_KEY_ID appears outside"
   lint_fails "S3 a secret in a run line" "$(copy runline '        run: scripts/release/notarize.sh dist/Margin.app' '        run: echo ${{ secrets.NOTARY_KEY_P8 }}')" "NOTARY_KEY_P8 appears outside"
@@ -366,6 +463,16 @@ if [ -z "${RELEASE_WORKFLOW:-}" ]; then
   lint_fails "S3 a Mac job on a large label" "$(copy xl 'runs-on: macos-26' 'runs-on: macos-26-xlarge')" "macos-<number>"
   lint_fails "S3 a Linux job on ubuntu-latest" "$(copy ul 'runs-on: ubuntu-24.04' 'runs-on: ubuntu-latest')" "ubuntu-<number>"
   lint_fails "S3 a self-hosted runner" "$(copy sh 'runs-on: macos-26' 'runs-on: [self-hosted, macOS]')" "self-hosted"
+  lint_fails "S5 release that does not need windows" "$(copy needsw 'needs: [gate, build, windows]' 'needs: [gate, build]')" "release: needs"
+  lint_fails "S5 windows on another runner" "$(copy winos 'runs-on: windows-2025' 'runs-on: windows-latest')" "windows"
+  lint_fails "S5 windows with an environment" "$(copy winenv $'    runs-on: windows-2025\n' $'    runs-on: windows-2025\n    environment: release\n')" "windows: has an environment"
+  lint_fails "S5 windows reading a secret" "$(copy winsec $'      - name: Build margin.exe\n' $'      - name: Build margin.exe\n        env:\n          X: ${{ secrets.NOTARY_KEY_ID }}\n')" "windows: reads a secret"
+  lint_fails "S5 windows with a write permission" "$(copy winw $'    permissions:\n      contents: read\n      actions: read\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n      - uses: Swatinem' $'    permissions:\n      contents: write\n      actions: read\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n      - uses: Swatinem')" "windows: has contents: write"
+  lint_fails "S5 windows for the check-secrets mode" "$(copy winif $'    needs: [gate, build]\n    if: ${{ github.event_name != \'workflow_dispatch\' || github.ref == \'refs/heads/main\' }}\n    runs-on: windows' $'    needs: [gate, build]\n    if: ${{ github.event_name == \'workflow_dispatch\' }}\n    runs-on: windows')" "windows"
+  lint_fails "S5 windows without its artifact" "$(copy winart 'name: margin-release-windows-x64' 'name: margin-release-win')" "margin-release-windows-x64"
+  lint_fails "S5 the Mac build without its artifact" "$(copy macart 'name: margin-release-macos-arm64' 'name: margin-release')" "margin-release-macos-arm64"
+  lint_fails "S5 the Mac build without the catalog" "$(copy catart 'name: margin-bundled-catalog' 'name: margin-catalog')" "margin-bundled-catalog"
+  lint_fails "S5 release downloading one artifact" "$(copy reldl "--pattern 'margin-release-*'" '--name margin-release-macos-arm64')" "margin-release-*"
   { cat "$CI_WORKFLOW_FILE"; echo "# NOTARY_KEY_P8 is not named here"; } > "$TMP/ci-named.yml"
   rc=0
   res=$(lint "$WORKFLOW" "$TMP/ci-named.yml") || rc=$?
