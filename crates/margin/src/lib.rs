@@ -39,5 +39,6 @@ pub mod theme;
 pub mod watcher;
 pub mod webext;
 pub mod webview;
+pub mod window_shot;
 pub mod workspace;
 pub mod zoom;
