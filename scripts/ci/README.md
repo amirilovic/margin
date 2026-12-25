@@ -74,7 +74,7 @@ The `publish-extensions` job runs after the `ci` job, only for a push to `refs/h
 
 With nothing to publish it exits 0. Otherwise it creates the release if it is missing (prerelease, not the latest release) and publishes the extensions one at a time, in name order. For each one it packages the new version with `scripts/package-extensions.sh` (release profile, one target folder per extension through `env.sh`), uploads its archives, and replaces `index.json` with one that also lists it. The swap uploads the index as `index.json.new`, deletes the old `index.json`, and renames the new file, trying the rename up to 3 times. Nothing else runs between the delete and the rename, so `index.json` is missing for two requests. A run that fails or is cancelled keeps the extensions it already published, and the next run continues with the rest. An archive that is already in the release, left by a run cut before its index, is not uploaded again; its sha256 and size go into the index. A published archive is never replaced or deleted. Only an asset whose `state` is `uploaded` counts. An archive or `index.json.new` left half uploaded is deleted and uploaded again. If a run was cut between the delete and the rename, the release has an uploaded `index.json.new` and no `index.json`. The next run reads that file as the published index and renames it first, even when a version check then fails. An extension that fails to build is named on stderr (`publish-extensions: <name> failed to build`) and writes nothing. The others are still published, and the job ends red. The first run builds all nine extensions one after another and is slow, but each one is published as soon as it is built.
 
-The job runs on the same runner kind as the other build jobs. On a hosted runner it runs `setup-hosted.sh` first and has no cache.
+The job runs on the same runner kind as the other build jobs. On a hosted runner it runs `setup-hosted.sh` first and has no cache of compiled code.
 
 Because the version rule applies to every merge to `main`, a change to an extension's files without a version bump fails this job on `main`.
 
@@ -151,12 +151,26 @@ Each job then runs, only when the repository is public:
 1. A step that sets `CI_ROOT` to `$HOME/ci/margin` for the later steps.
 2. `actions/cache/restore` for the Cargo registry index and cache, the git database and the tree-sitter binary.
 3. `setup-hosted.sh`.
-4. The job script.
-5. `actions/cache/save`, on a push to `main` only.
+4. For PDFCraft only, a step that sets `CARGO_HOME`, `CARGO_TARGET_DIR` and `CARGO_INCREMENTAL` for the later steps, then `Swatinem/rust-cache` (see "Saved PDFCraft build").
+5. The job script.
+6. `actions/cache/save`, on a push to `main` only.
 
 `setup-hosted.sh` refuses to run unless `RUNNER_ENVIRONMENT` is `github-hosted`. It prints disk and memory, and when less than 30 GB is free it deletes the Xcode versions that are not selected and the simulator runtimes. It installs the stable Rust toolchain with clippy and rustfmt, the `wasm32-wasip2` target and tree-sitter-cli 0.27.3, and checks that `cmake` and `jq` exist. It is safe to run again.
 
-The cache key is `cargo-<part>-<hash of that part's Cargo.lock>`; the `core` key also hashes the Markdown and media lockfiles, because that job builds both guests. Only the downloaded sources are cached. There is no cache of the target folder, because the repository's 10 GB cache limit cannot hold it, so every hosted job builds from scratch. The trim-cache steps run only on a private run.
+The cache key is `cargo-<part>-<hash of that part's Cargo.lock>`; the `core` key also hashes the Markdown and media lockfiles, because that job builds both guests. These entries hold the downloaded sources and the tree-sitter binary. Only PDFCraft also has a cache of compiled code, described below. The trim-cache steps run only on a private run.
+
+### Saved PDFCraft build
+
+PDFCraft's `extension` job compiles about 700 dependency units, 9.5 minutes on a 10-core Mac and much longer on a hosted runner. On a public run it saves them with `Swatinem/rust-cache`, so the next run with the same dependencies restores them. The other extensions have no saved build. The steps are guarded by `matrix.name == 'pdfcraft'`.
+
+- **What is saved.** The dependencies in `$CI_ROOT/target/ext-pdfcraft` (about 3.3 GB, 0.9 GB with zstd) and the Cargo downloads (`registry/index`, `registry/cache`, `git`) in `$CI_ROOT/cargo-home`. Locally the dependencies-only part was 3316 MB. The estimated entry is about 1.4 GB, and the keep rule allows 2 GB.
+- **Downloads.** rust-cache owns them for PDFCraft. The earlier `actions/cache` steps skip the registry and git folders for PDFCraft and save only the tree-sitter binary, under the key `cargo-ext-pdfcraft-tools-<hash of setup-hosted.sh>`. So no download is cached twice.
+- **Key.** `v0-rust-pdfcraft-extension-<OS>-<arch>-<hash>`. The hash covers the Rust toolchain version (read after `setup-hosted.sh` installs stable), every `CARGO*`, `RUST*`, `CC`, `CXX`, `CFLAGS` and `CMAKE*` variable in the job env (so `CARGO_PROFILE_DEV_DEBUG`, `CARGO_PROFILE_TEST_DEBUG` and `CARGO_INCREMENTAL`), and `extensions/pdfcraft/Cargo.lock` plus the manifests of the workspace. A new stable Rust or a changed lockfile gives a new key, and the old entry is only a fallback for the downloads and unchanged crates.
+- **Target path.** `env.sh` sets `CARGO_HOME` and `CARGO_TARGET_DIR` inside the script, but rust-cache reads the job env. A step writes both to `$GITHUB_ENV` before it. rust-cache joins its target path onto the workspace root (`path.join(root, target)`), so an absolute path would be appended instead of used. The same step passes the target as a path relative to `extensions/pdfcraft`, and the restore log lists the real `ext-pdfcraft` folder.
+- **When it saves.** In rust-cache's post step, only when the job succeeded (`cache-on-failure: false`), the exact key missed, and the run is a pull request or a push to `main` (`save-if`). A pull request whose lockfile matches main's restores main's entry as an exact hit and saves nothing.
+- **Why it cannot make a check pass on code it did not compile.** Before saving, rust-cache deletes the artifacts of the workspace's own crate (`pdfcraft-margin`), so no saved test binary exists. The path dependencies outside the workspace (`margin-editor`, `margin-editor-protocol`, `vendor/pdfcraft/*`) are restored, but a fresh checkout gives their sources a newer mtime than the saved fingerprints, so Cargo recompiles them. Locally, with the warm target, changing one assertion in `extensions/pdfcraft/app` made the crate rebuild and the test fail. Nothing changes mtimes or Cargo's freshness check.
+- **Measured locally.** Cold 9 min 35 s, warm (after removing the workspace crate's artifacts and touching every source file) 1 min 1 s. The measurements of the hosted job are in the pull request that added this.
+- **Limit.** The repository's 10 GB cache limit is nearly full, mostly with the Windows jobs' `rust-cache` entries (about 2.2 to 2.7 GB each). GitHub evicts the least recently used entries, so a PDFCraft entry can be evicted by a later pull request's Windows run.
 
 ### Tests that need a window session, a pasteboard or a GPU
 
