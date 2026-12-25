@@ -7,11 +7,11 @@ use gpui::{Context, Window};
 use margin_agent::events::{AgentCommand, command_in};
 
 use super::ChatPanel;
-use super::actor::Command;
 
 /// How long after the session opened the agent has to report its commands, in milliseconds. The
-/// menu's loading row closes after it. Tests set it lower.
-pub static SLASH_WAIT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(5000);
+/// menu's loading row closes after it. A slow agent reports within seconds of the session
+/// opening, so the wait is long. Tests set it lower.
+pub static SLASH_WAIT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(30_000);
 
 fn slash_wait() -> Duration {
     Duration::from_millis(SLASH_WAIT_MS.load(std::sync::atomic::Ordering::SeqCst))
@@ -127,7 +127,6 @@ impl ChatPanel {
         self.slash = None;
         self.slash_dismissed = None;
         self.slash_gave_up = false;
-        self.slash_connect_asked = false;
         self.slash_timer = None;
         self.slash_opened_at = None;
     }
@@ -191,18 +190,22 @@ impl ChatPanel {
                     loading_since: None,
                 })
             }
-            None if self.slash_gave_up => None,
+            None if self.slash_gave_up && self.start_error.is_none() => None,
             None => {
+                // A menu that opens anew starts the agent again, after a failed start too.
+                if kept.is_none() {
+                    self.slash_gave_up = false;
+                    self.start_in_background(cx);
+                }
+                if self.start_error.is_some() {
+                    return Some(SlashMenu {
+                        selected: 0,
+                        query,
+                        loading_since: None,
+                    });
+                }
                 if !self.arm_slash_timer(cx) {
                     return None;
-                }
-                if !self.slash_connect_asked
-                    && !self.connecting
-                    && self.canceller.is_none()
-                    && let (Some(commands), Some(agent)) = (&self.commands, self.agent.clone())
-                {
-                    self.slash_connect_asked = true;
-                    let _ = commands.send(Command::Connect { agent });
                 }
                 Some(SlashMenu {
                     selected: 0,

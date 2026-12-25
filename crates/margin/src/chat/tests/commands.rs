@@ -110,12 +110,16 @@ fn a_reopened_chat_gets_the_list_the_agent_sends_while_it_replays(cx: &mut TestA
     }
     let (view, cx) = open_window(cx, &f.home, vec![md]);
     let chat = chat(&view, cx);
+    // The list the agent reported in the first window is saved: it shows before the session.
+    assert_eq!(names(&chat, cx), Some(vec!["review".into(), "init".into()]));
+    assert!(chat.read_with(cx, |chat, _| chat.commands_are_saved()));
     // The chat starts its session with the first message. It resumes the saved one, and the
-    // agent's list comes with the replay.
-    assert_eq!(names(&chat, cx), None);
+    // agent's list comes with the replay and replaces the saved one.
     send(&chat, "echo again", cx);
     wait_idle(&chat, cx);
-    wait_names(&chat, cx);
+    wait_for(cx, "the replayed list", |cx| {
+        !chat.read_with(cx, |chat, _| chat.commands_are_saved())
+    });
     assert_eq!(names(&chat, cx), Some(vec!["review".into(), "init".into()]));
 }
 

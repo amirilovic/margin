@@ -54,6 +54,14 @@
 //! during `session/load`. Unset, it reports nothing. `MARGIN_FAKE_AGENT_COMMANDS_DELAY_MS`
 //! sends the list that many milliseconds later instead.
 //!
+//! `MARGIN_FAKE_AGENT_START_DELAY_MS` makes the process wait that long before it answers
+//! anything, like an agent with a cold start. `MARGIN_FAKE_AGENT_START_LOG` holds a path: each
+//! start appends its process id and a newline to that file, so a test can count starts and check
+//! that a process is gone.
+//!
+//! `MARGIN_FAKE_AGENT_MODELS_UPDATE_DELAY_MS` makes a new session send its models again in a
+//! `config_option_update` that many milliseconds after `session/new`, outside any prompt.
+//!
 //! `MARGIN_FAKE_AGENT_LATER_GATE` holds a path. A `later` prompt's own work waits until that file
 //! exists, instead of the fixed 300 ms, and fails after 60 s.
 //!
@@ -382,6 +390,22 @@ fn text_chunk(text: &str) -> ContentChunk {
 
 #[tokio::main]
 async fn main() -> agent_client_protocol::Result<()> {
+    if let Some(log) = std::env::var_os("MARGIN_FAKE_AGENT_START_LOG") {
+        use std::io::Write as _;
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+        {
+            let _ = writeln!(file, "{}", std::process::id());
+        }
+    }
+    if let Some(ms) = std::env::var("MARGIN_FAKE_AGENT_START_DELAY_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+    }
     let state = Arc::new(State::default());
     let new_state = state.clone();
     let load_state = state.clone();
@@ -433,6 +457,24 @@ async fn main() -> agent_client_protocol::Result<()> {
                 save(&id, &live.saved);
                 lock(&new_state.sessions).insert(id.clone(), live);
                 report_commands(&cx, &SessionId::new(id.clone()));
+                if let Some(ms) = std::env::var("MARGIN_FAKE_AGENT_MODELS_UPDATE_DELAY_MS")
+                    .ok()
+                    .and_then(|v| v.parse::<u64>().ok())
+                {
+                    let (cx, session) = (cx.clone(), SessionId::new(id.clone()));
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(ms)).await;
+                        say(
+                            &cx,
+                            &session,
+                            SessionUpdate::ConfigOptionUpdate(
+                                agent_client_protocol::v1::schema::ConfigOptionUpdate::new(
+                                    model_option(&first_model()),
+                                ),
+                            ),
+                        );
+                    });
+                }
                 responder.respond(
                     NewSessionResponse::new(id).config_options(model_option(&first_model())),
                 )

@@ -169,8 +169,6 @@ fn init(cx: &mut TestAppContext, home: &Path) {
     cx.executor().allow_parking();
     // The agent's own turns end after a second of quiet instead of five.
     super::actor::UNPROMPTED_QUIET_MS.store(1000, std::sync::atomic::Ordering::SeqCst);
-    // The `/` menu's loading row waits 1.5 s for the commands instead of five.
-    super::SLASH_WAIT_MS.store(1500, std::sync::atomic::Ordering::SeqCst);
     cx.update(|cx| {
         gpui_component::init(cx);
         crate::settings::init(&home, cx);
@@ -310,6 +308,39 @@ fn edited_entry(chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> Option<
     })
 }
 
+/// Tests that change a timing static hold this, so two of them never overlap.
+static TIMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Sets the timing statics for one test and puts the defaults back when it ends. The guard also
+/// keeps other such tests out until then.
+struct Timing {
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Timing {
+    /// `slash_wait` is the `/` menu's wait after the session opened, `idle` the idle time of a
+    /// background start and `reap` the pool's check interval, in milliseconds.
+    fn set(slash_wait: u64, idle: u64, reap: u64) -> Self {
+        use std::sync::atomic::Ordering::SeqCst;
+        let guard = TIMING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        super::SLASH_WAIT_MS.store(slash_wait, SeqCst);
+        crate::agents::BACKGROUND_IDLE_MS.store(idle, SeqCst);
+        crate::agents::REAP_EVERY_MS.store(reap, SeqCst);
+        Self { _guard: guard }
+    }
+}
+
+impl Drop for Timing {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering::SeqCst;
+        super::SLASH_WAIT_MS.store(30_000, SeqCst);
+        crate::agents::BACKGROUND_IDLE_MS.store(5 * 60 * 1000, SeqCst);
+        crate::agents::REAP_EVERY_MS.store(60_000, SeqCst);
+    }
+}
+
 mod ask;
 mod commands;
 mod control;
@@ -326,6 +357,7 @@ mod paste;
 #[cfg(unix)]
 mod pi_setup;
 mod picker;
+mod saved_lists;
 mod scroll;
 mod slash_menu;
 mod steering;

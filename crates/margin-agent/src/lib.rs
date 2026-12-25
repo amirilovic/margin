@@ -15,6 +15,7 @@
 //!
 //! No GPUI dependency. The app drives this through [`file_chat::FileChat`].
 
+pub mod agent_lists;
 pub mod chat_store;
 pub mod client;
 pub mod cmd_shim;

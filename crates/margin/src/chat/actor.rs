@@ -6,6 +6,7 @@
 //! applies on the GPUI thread. The agent connects on the first prompt, so
 //! restored tabs cost nothing until they are used.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -25,7 +26,7 @@ use margin_agent::{
 };
 use tokio::sync::mpsc;
 
-use crate::agents::PermissionRequest;
+use crate::agents::{PermissionRequest, background_idle};
 
 /// What the panel asks its chat to do.
 pub enum Command {
@@ -34,10 +35,16 @@ pub enum Command {
         context: Option<PromptContext>,
         attachments: Vec<Attachment>,
         agent: String,
+        /// The panel's own list of commands, saved or live, says `text` runs one. The text goes
+        /// out as a command even when the session has not reported its list yet.
+        as_command: bool,
     },
-    /// Start the agent and open the session without a prompt, so the panel
-    /// learns what the agent takes (images) before the person sends.
+    /// Start the agent and open the session without a prompt, so the panel gets the agent's
+    /// models, commands and image support before the person sends. Writes no chat record.
     Connect { agent: String },
+    /// The panel dropped the model it asked for: it is not offered, so none is set when the
+    /// session opens.
+    ForgetModel,
     /// Pick a model. Applied now when the session is open, otherwise when it
     /// opens.
     SetModel(String),
@@ -67,8 +74,12 @@ pub enum Update {
         /// Whether the agent takes images in a prompt.
         images: bool,
     },
-    /// A `Connect` failed; the panel stops showing that the agent starts.
-    ConnectFailed(String),
+    /// A `Connect` failed; the panel stops showing that the agent starts and keeps the reason
+    /// for its menus.
+    ConnectFailed { agent: String, reason: String },
+    /// A chat that was started in the background and got no message dropped its session. The
+    /// panel keeps the lists and forgets the session.
+    BackgroundDropped,
     /// A session event, as it streams in.
     Event(SessionEvent),
     /// The turn ended.
@@ -219,77 +230,150 @@ pub async fn run(
     let mut wanted_model: Option<String> = None;
     // Set when the agent's event channel closes, so the first branch stops spinning on `None`.
     let mut events_closed = false;
+    // Commands that arrived while a start was running, and the one that aborted it.
+    let mut waiting: VecDeque<Command> = VecDeque::new();
+    // When a chat that was started in the background and not prompted since opened.
+    let mut background_since: Option<tokio::time::Instant> = None;
     loop {
-        // An update outside a prompt starts a turn of the agent's own. Commands wait while it
-        // runs. The first branch holds no borrow of `chat` once it is ready.
-        let command = tokio::select! {
-            biased;
-            first = async {
-                match chat.as_mut() {
-                    Some(open_chat) if !events_closed => open_chat.next_unprompted().await,
-                    _ => std::future::pending().await,
-                }
-            } => {
-                let (Some(first), Some(open_chat)) = (first, chat.as_mut()) else {
-                    events_closed = true;
+        let from_queue = waiting.pop_front();
+        // An update outside a prompt starts a turn of the agent's own, except the agent's
+        // settings. Commands wait while it runs. The first branch holds no borrow of `chat`
+        // once it is ready.
+        let command = if let Some(command) = from_queue {
+            command
+        } else {
+            tokio::select! {
+                biased;
+                first = async {
+                    match chat.as_mut() {
+                        Some(open_chat) if !events_closed => open_chat.next_unprompted().await,
+                        _ => std::future::pending().await,
+                    }
+                } => {
+                    let (Some(first), Some(open_chat)) = (first, chat.as_mut()) else {
+                        events_closed = true;
+                        continue;
+                    };
+                    // The agent's lists and mode are not a turn.
+                    if FileChat::is_session_setting(&first) {
+                        send(Update::Event(first));
+                        continue;
+                    }
+                    background_since = None;
+                    send(Update::OwnTurnStarted);
+                    let result = open_chat
+                        .run_unprompted(first, unprompted_quiet(), |event| {
+                            send(Update::Event(event.clone()));
+                        })
+                        .await;
+                    if open_chat.path() != path {
+                        path = open_chat.path().to_path_buf();
+                        write_to = None;
+                        send(Update::Moved(path.clone()));
+                    }
+                    send(Update::OwnTurnDone(result.map_err(|e| format!("{e:#}"))));
                     continue;
-                };
-                // The agent's list of commands is not a turn.
-                if let SessionEvent::Commands { .. } = first {
-                    send(Update::Event(first));
+                }
+                () = async {
+                    match background_since {
+                        Some(since) => tokio::time::sleep_until(since + background_idle()).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    chat = None;
+                    background_since = None;
+                    send(Update::BackgroundDropped);
                     continue;
                 }
-                send(Update::OwnTurnStarted);
-                let result = open_chat
-                    .run_unprompted(first, unprompted_quiet(), |event| {
-                        send(Update::Event(event.clone()));
-                    })
-                    .await;
-                if open_chat.path() != path {
-                    path = open_chat.path().to_path_buf();
-                    write_to = None;
-                    send(Update::Moved(path.clone()));
-                }
-                send(Update::OwnTurnDone(result.map_err(|e| format!("{e:#}"))));
-                continue;
+                command = commands.recv() => match command {
+                    Some(command) => command,
+                    None => break,
+                },
             }
-            command = commands.recv() => match command {
-                Some(command) => command,
-                None => break,
-            },
         };
         match command {
             Command::Connect { agent } => {
                 if chat.as_ref().is_none_or(|c| c.agent_id() != agent) {
                     chat = None;
+                    background_since = None;
                     send(Update::Connecting);
-                    // Only a warm start for the image chip: give up rather than hold
-                    // the commands queued behind it.
-                    let now = options_now();
+                    let mut now = options_now();
+                    now.save_on_open = false;
                     draft_chat = now.draft.is_some();
-                    let opening = open(&pool, &agent, &path, &buffer, tools.as_ref(), &now);
-                    match tokio::time::timeout(CONNECT_TIMEOUT, opening).await {
-                        Ok(Ok(mut opened)) => {
+                    let mut aborted = false;
+                    let mut panel_gone = false;
+                    let result = {
+                        let opening = tokio::time::timeout(
+                            CONNECT_TIMEOUT,
+                            open(&pool, &agent, &path, &buffer, tools.as_ref(), &now),
+                        );
+                        tokio::pin!(opening);
+                        loop {
+                            tokio::select! {
+                                result = &mut opening => break Some(result),
+                                next = commands.recv() => match next {
+                                    // The person moved on: this start is not wanted.
+                                    Some(next @ Command::SwitchAgent { .. }) => {
+                                        waiting.push_front(next);
+                                        aborted = true;
+                                        break None;
+                                    }
+                                    Some(Command::Connect { agent: other }) if other != agent => {
+                                        waiting.push_front(Command::Connect { agent: other });
+                                        aborted = true;
+                                        break None;
+                                    }
+                                    Some(Command::Connect { .. }) => {}
+                                    Some(next) => waiting.push_back(next),
+                                    None => {
+                                        aborted = true;
+                                        panel_gone = true;
+                                        break None;
+                                    }
+                                },
+                            }
+                        }
+                    };
+                    if aborted {
+                        pool.release(&agent).await;
+                        if panel_gone {
+                            break;
+                        }
+                        continue;
+                    }
+                    match result {
+                        Some(Ok(Ok(mut opened))) => {
                             opened.set_write_to(write_to.clone());
                             opened.set_stop(stop.clone());
                             send(opened_update(&agent, &opened));
                             chat = Some(opened);
                             events_closed = false;
+                            background_since = Some(tokio::time::Instant::now());
                         }
-                        Ok(Err(err)) => send(Update::ConnectFailed(format!("{err:#}"))),
-                        Err(_) => send(Update::ConnectFailed(format!(
-                            "{agent} did not start within {} s.",
-                            CONNECT_TIMEOUT.as_secs()
-                        ))),
+                        Some(Ok(Err(err))) => send(Update::ConnectFailed {
+                            agent: agent.clone(),
+                            reason: format!("{err:#}"),
+                        }),
+                        Some(Err(_)) => send(Update::ConnectFailed {
+                            agent: agent.clone(),
+                            reason: format!(
+                                "{agent} did not start within {} s.",
+                                CONNECT_TIMEOUT.as_secs()
+                            ),
+                        }),
+                        None => {}
                     }
                 }
             }
+            Command::ForgetModel => wanted_model = None,
             Command::Prompt {
                 text,
                 context,
                 attachments,
                 agent,
+                as_command,
             } => {
+                background_since = None;
                 if chat.as_ref().is_none_or(|c| c.agent_id() != agent) {
                     chat = None;
                     send(Update::Connecting);
@@ -318,8 +402,11 @@ pub async fn run(
                 }
                 #[cfg(test)]
                 run_before_prompt_hook(&path);
+                // A model the agent no longer offers is not sent; the panel told the person.
                 if let Some(model) = wanted_model.take()
-                    && open_chat.models().is_some_and(|m| m.current != model)
+                    && open_chat.models().is_some_and(|m| {
+                        m.current != model && m.options.iter().any(|o| o.id == model)
+                    })
                 {
                     match open_chat.set_model(&model).await {
                         Ok(()) => send(Update::Models(open_chat.models().cloned())),
@@ -327,7 +414,7 @@ pub async fn run(
                     }
                 }
                 let result = open_chat
-                    .prompt_with_attachments(&text, context.as_ref(), &attachments, |event| {
+                    .prompt_as(&text, context.as_ref(), &attachments, as_command, |event| {
                         send(Update::Event(event.clone()));
                     })
                     .await;
@@ -356,6 +443,7 @@ pub async fn run(
             },
             Command::SwitchAgent { agent } => {
                 chat = None;
+                background_since = None;
                 wanted_model = None;
                 if let Err(err) = save_agent_choice(&options, &path, &agent) {
                     log::warn!("cannot save the agent choice: {err:#}");

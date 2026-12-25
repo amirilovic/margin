@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result};
 use gpui::{App, Global, Hsla, rgb};
+use margin_agent::agent_lists::AgentLists;
 use margin_agent::chat_store::attachments_dir;
 use margin_agent::client::AgentPool;
 use margin_agent::mcp::ShimCommand;
@@ -126,10 +127,23 @@ pub struct AgentHub {
     shim: ShimCommand,
     /// Agents as last detected, in registry order.
     detected: Vec<DetectedAgent>,
-    /// Models each agent offered in its last session, for the picker.
-    models: HashMap<String, Option<margin_agent::events::ModelSelector>>,
-    /// Whether each agent takes images, from its last session in this run.
-    images: HashMap<String, bool>,
+    /// What each agent's last session offered, kept across restarts.
+    lists: AgentLists,
+}
+
+/// How long a background start may sit without a message before its session is dropped, in
+/// milliseconds. The pool also stops a process nothing has used for this long. Tests set it
+/// lower.
+pub static BACKGROUND_IDLE_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(5 * 60 * 1000);
+
+/// How often the pool looks for unused agent processes, in milliseconds. Tests set it lower
+/// before they build the hub.
+pub static REAP_EVERY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(60_000);
+
+/// See [`BACKGROUND_IDLE_MS`].
+pub fn background_idle() -> std::time::Duration {
+    std::time::Duration::from_millis(BACKGROUND_IDLE_MS.load(std::sync::atomic::Ordering::SeqCst))
 }
 
 impl Global for AgentHub {}
@@ -148,6 +162,20 @@ impl AgentHub {
         let registry = load_registry(&data, &shim);
         let policy = Arc::new(AppPolicy::new(data.clone()));
         let pool = Arc::new(AgentPool::new(registry.clone(), policy.clone()));
+        let reaper = pool.clone();
+        runtime.spawn(async move {
+            loop {
+                let every = REAP_EVERY_MS
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                    .max(10);
+                tokio::time::sleep(std::time::Duration::from_millis(every)).await;
+                let stopped = reaper.reap(background_idle()).await;
+                if stopped > 0 {
+                    log::debug!("stopped {stopped} unused agent process(es)");
+                }
+            }
+        });
+        let lists = AgentLists::load(&data);
         Ok(Self {
             runtime,
             pool,
@@ -155,8 +183,7 @@ impl AgentHub {
             data,
             shim,
             detected: registry.detect(),
-            models: HashMap::new(),
-            images: HashMap::new(),
+            lists,
         })
     }
 
@@ -271,36 +298,63 @@ impl AgentHub {
         })
     }
 
+    /// The models `agent`'s last session offered, also from before a restart.
     pub fn models_for(&self, agent: &str) -> Option<&margin_agent::events::ModelSelector> {
-        self.models.get(agent).and_then(Option::as_ref)
+        self.lists.models(agent).flatten()
     }
 
     /// Whether `agent` opened a session and offered no model choice.
     pub fn has_no_models(&self, agent: &str) -> bool {
-        matches!(self.models.get(agent), Some(None))
+        matches!(self.lists.models(agent), Some(None))
     }
 
-    /// Remembers what `agent`'s session offered. An agent that offered no models is recorded
-    /// too, but never replaces a list it showed before.
+    /// Remembers what `agent`'s session offered and saves it. An agent that offered no models is
+    /// recorded too, but never replaces a list it showed before.
     pub fn remember_models(
         &mut self,
         agent: &str,
         models: Option<margin_agent::events::ModelSelector>,
     ) {
-        if models.is_none() && self.models_for(agent).is_some() {
-            return;
+        if self.lists.set_models(agent, models) {
+            self.save_lists();
         }
-        self.models.insert(agent.to_string(), models);
     }
 
-    /// Whether `agent` takes images, as its last session in this run said;
-    /// `None` before it had one.
+    /// The commands and skills `agent`'s last session reported, also from before a restart.
+    pub fn commands_for(&self, agent: &str) -> Option<&[margin_agent::AgentCommand]> {
+        self.lists.commands(agent).map(|c| c.list.as_slice())
+    }
+
+    /// Remembers the commands `agent` reported in a session that ran in `folder`, and saves them.
+    pub fn remember_commands(
+        &mut self,
+        agent: &str,
+        folder: &Path,
+        list: Vec<margin_agent::AgentCommand>,
+    ) {
+        if self
+            .lists
+            .set_commands(agent, &folder.to_string_lossy(), list)
+        {
+            self.save_lists();
+        }
+    }
+
+    /// Whether `agent` takes images, as its last session said; `None` before it had one.
     pub fn takes_images(&self, agent: &str) -> Option<bool> {
-        self.images.get(agent).copied()
+        self.lists.images(agent)
     }
 
     pub fn remember_images(&mut self, agent: &str, images: bool) {
-        self.images.insert(agent.to_string(), images);
+        if self.lists.set_images(agent, images) {
+            self.save_lists();
+        }
+    }
+
+    fn save_lists(&self) {
+        if let Err(err) = self.lists.save(&self.data) {
+            log::warn!("cannot save the agent lists: {err:#}");
+        }
     }
 }
 

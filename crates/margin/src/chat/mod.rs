@@ -271,6 +271,11 @@ pub struct ChatPanel {
     /// The commands and skills the current agent reported. `None` until it reports any, and
     /// again after the chat switches agent.
     agent_commands: Option<Vec<AgentCommand>>,
+    /// The commands shown are the agent's saved list from an earlier session, not a live report.
+    /// The session's own report replaces them.
+    commands_saved: bool,
+    /// Why the agent's last background start failed, for the menus. Cleared when it starts again.
+    start_error: Option<String>,
     /// A model picked while the agent may still report the old one. It wins over a `Models`
     /// update until one carries it, so a reply in flight cannot put the old model back.
     picked_model: Option<String>,
@@ -320,8 +325,6 @@ pub struct ChatPanel {
     slash_dismissed: Option<String>,
     /// The agent did not report commands in time, or did not start: the loading row is over.
     slash_gave_up: bool,
-    /// The menu already asked the agent to start for this chat.
-    slash_connect_asked: bool,
     slash_timer: Option<Task<()>>,
     /// When the agent's session opened, which the loading row's wait counts from.
     slash_opened_at: Option<Instant>,
@@ -443,6 +446,8 @@ impl ChatPanel {
             agent: None,
             models: None,
             agent_commands: None,
+            commands_saved: false,
+            start_error: None,
             picked_model: None,
             composer_width: Default::default(),
             running: false,
@@ -470,7 +475,6 @@ impl ChatPanel {
             slash: None,
             slash_dismissed: None,
             slash_gave_up: false,
-            slash_connect_asked: false,
             slash_timer: None,
             slash_opened_at: None,
             slash_scroll: ScrollHandle::new(),
@@ -525,6 +529,7 @@ impl ChatPanel {
     /// The agents or the settings changed: a chat whose agent cannot be used moves to the
     /// default agent, when there is one now.
     fn refresh_agent(&mut self, cx: &mut Context<Self>) {
+        self.take_saved_lists(cx);
         if self.commands.is_none() || self.has_usable_agent(cx) {
             return;
         }
@@ -554,6 +559,7 @@ impl ChatPanel {
             None => {
                 self.models = None;
                 self.agent_commands = None;
+                self.commands_saved = false;
                 self.reset_slash();
                 cx.notify();
             }
@@ -580,10 +586,15 @@ impl ChatPanel {
         self.redo_turn = None;
         self.pending_turn_op = None;
         self.models = AgentHub::global(cx).and_then(|h| h.models_for(agent).cloned());
-        self.agent_commands = None;
+        self.agent_commands = AgentHub::global(cx)
+            .and_then(|h| h.commands_for(agent))
+            .map(<[AgentCommand]>::to_vec);
+        self.commands_saved = self.agent_commands.is_some();
+        self.start_error = None;
         self.reset_slash();
         self.picked_model = None;
         if let Some(model) = saved_model.or(fallback_model) {
+            self.picked_model = Some(model.clone());
             if let Some(commands) = &self.commands {
                 let _ = commands.send(Command::SetModel(model.clone()));
             }
@@ -664,6 +675,16 @@ impl ChatPanel {
     /// yet, `Some(&[])` that it has none.
     pub fn commands(&self) -> Option<&[AgentCommand]> {
         self.agent_commands.as_deref()
+    }
+
+    /// Whether the commands shown are the saved list of an earlier session, not a live report.
+    pub fn commands_are_saved(&self) -> bool {
+        self.commands_saved
+    }
+
+    /// Why the agent's last background start failed, until it starts again.
+    pub fn start_error(&self) -> Option<&str> {
+        self.start_error.as_deref()
     }
 
     /// Whether `text` runs one of the current agent's commands.
@@ -751,6 +772,13 @@ impl ChatPanel {
             .agent
             .as_deref()
             .and_then(|a| AgentHub::global(cx).and_then(|h| h.models_for(a)).cloned());
+        self.agent_commands = self.agent.as_deref().and_then(|a| {
+            AgentHub::global(cx)
+                .and_then(|h| h.commands_for(a))
+                .map(<[AgentCommand]>::to_vec)
+        });
+        self.commands_saved = self.agent_commands.is_some();
+        self.start_error = None;
         let saved_model = shown.as_deref().and_then(|agent| {
             let (items, model) = load_agent_chat(&data, &path, agent);
             self.items = items;
@@ -974,6 +1002,9 @@ impl ChatPanel {
                 if cx.has_global::<AgentHub>() {
                     cx.global_mut::<AgentHub>().remember_images(&agent, images);
                 }
+                if self.agent.as_deref() == Some(agent.as_str()) {
+                    self.start_error = None;
+                }
                 // A warm start can finish after the person switched agents; its session
                 // is dropped then, so it must not take over the panel.
                 if self.agent.as_deref() != Some(agent.as_str()) {
@@ -990,12 +1021,20 @@ impl ChatPanel {
                     self.note_lost_session();
                 }
             }
-            Update::ConnectFailed(err) => {
+            Update::ConnectFailed { agent, reason } => {
+                // A start of an agent the person has left since says nothing about this one.
+                if self.agent.as_deref() == Some(agent.as_str()) {
+                    self.connecting = false;
+                    self.start_error = Some(self.start_failure(&reason, cx));
+                    self.slash_connect_failed(cx);
+                }
+            }
+            Update::BackgroundDropped => {
+                self.canceller = None;
+                self.steerer = None;
                 self.connecting = false;
-                self.slash_connect_failed(cx);
-                self.items.push(ChatItem::Error {
-                    text: self.plain_error(&err, cx),
-                });
+                self.slash_timer = None;
+                self.slash_opened_at = None;
             }
             Update::Event(event) => self.apply_event(event, cx),
             Update::Models(models) => {
@@ -1141,6 +1180,29 @@ impl ChatPanel {
                     self.picked_model = None;
                 } else if models.options.iter().any(|o| o.id == picked) {
                     models.current = picked;
+                } else {
+                    // The agent does not offer the model any more: say so, and use its own.
+                    let name = |id: &str| {
+                        self.models
+                            .iter()
+                            .flat_map(|m| &m.options)
+                            .find(|o| o.id == id)
+                            .map_or_else(|| id.to_string(), |o| o.name.clone())
+                    };
+                    let text = format!(
+                        "The model {} is not offered any more. Using {}.",
+                        name(&picked),
+                        models
+                            .options
+                            .iter()
+                            .find(|o| o.id == models.current)
+                            .map_or(models.current.as_str(), |o| o.name.as_str()),
+                    );
+                    self.items.push(ChatItem::Notice { text });
+                    self.picked_model = None;
+                    if let Some(commands) = &self.commands {
+                        let _ = commands.send(Command::ForgetModel);
+                    }
                 }
             }
             self.models = Some(models);
@@ -1228,7 +1290,15 @@ impl ChatPanel {
                 _ => self.items.push(ChatItem::Plan { entries }),
             },
             SessionEvent::Commands { commands } => {
+                if let (Some(agent), Some(path)) = (self.agent.clone(), self.path.clone())
+                    && cx.has_global::<AgentHub>()
+                {
+                    let folder = path.parent().map(PathBuf::from).unwrap_or(path);
+                    cx.global_mut::<AgentHub>()
+                        .remember_commands(&agent, &folder, commands.clone());
+                }
                 self.agent_commands = Some(commands);
+                self.commands_saved = false;
                 self.update_slash(cx);
             }
             SessionEvent::Models { models } => {
@@ -1296,6 +1366,85 @@ impl ChatPanel {
             summary: entry.summary.clone(),
             bytes: entry.bytes_after,
             change,
+        }
+    }
+
+    /// What the menus say when the agent did not start.
+    fn start_failure(&self, reason: &str, cx: &App) -> String {
+        let name = self
+            .agent
+            .as_deref()
+            .map(|a| AgentHub::global(cx).map_or(a.to_string(), |h| h.agent_name(a)))
+            .unwrap_or_else(|| "The agent".into());
+        format!("{name} did not start: {}", reason.trim())
+    }
+
+    /// Starts the agent and opens its session without a prompt, so its models, commands and
+    /// image support arrive before the first message. Does nothing while a session is open or
+    /// a start runs, and costs no tokens. A start that failed starts again.
+    pub(crate) fn start_in_background(&mut self, cx: &mut Context<Self>) {
+        if self.canceller.is_some() || self.connecting || self.running {
+            return;
+        }
+        let (Some(commands), Some(agent)) = (self.commands.clone(), self.agent.clone()) else {
+            return;
+        };
+        if !self.has_usable_agent(cx) {
+            return;
+        }
+        self.start_error = None;
+        self.connecting = true;
+        let _ = commands.send(Command::Connect { agent });
+        cx.notify();
+    }
+
+    /// Takes the lists another chat saved for this chat's agent, while this chat has no
+    /// session of its own to report them.
+    fn take_saved_lists(&mut self, cx: &mut Context<Self>) {
+        if self.canceller.is_some() {
+            return;
+        }
+        let Some(agent) = self.agent.clone() else {
+            return;
+        };
+        let Some(hub) = AgentHub::global(cx) else {
+            return;
+        };
+        let models = hub.models_for(&agent).cloned();
+        let commands = hub.commands_for(&agent).map(<[AgentCommand]>::to_vec);
+        let mut changed = false;
+        if let Some(mut new) = models {
+            if let Some(old) = &self.models {
+                if old
+                    .options
+                    .iter()
+                    .map(|o| &o.id)
+                    .ne(new.options.iter().map(|o| &o.id))
+                {
+                    // The person's pick stays when the new list still offers it.
+                    if new.options.iter().any(|o| o.id == old.current) {
+                        new.current = old.current.clone();
+                    }
+                    self.models = Some(new);
+                    changed = true;
+                }
+            } else {
+                self.models = Some(new);
+                changed = true;
+            }
+        }
+        if (self.commands_saved || self.agent_commands.is_none())
+            && let Some(list) = commands
+            && self.agent_commands.as_ref() != Some(&list)
+        {
+            self.agent_commands = Some(list);
+            self.commands_saved = true;
+            self.update_slash(cx);
+            changed = true;
+        }
+        if changed {
+            self.models_arrived(cx);
+            cx.notify();
         }
     }
 
@@ -1765,12 +1914,10 @@ impl ChatPanel {
     /// starts the agent, so the chip can warn before the person sends.
     pub(crate) fn learn_image_support(&mut self, cx: &mut Context<Self>) {
         let has_image = self.attachments.iter().any(|a| a.image.is_some());
-        if !has_image || self.running || self.connecting || self.agent_takes_images(cx).is_some() {
+        if !has_image || self.agent_takes_images(cx).is_some() {
             return;
         }
-        if let (Some(commands), Some(agent)) = (&self.commands, self.agent.clone()) {
-            let _ = commands.send(Command::Connect { agent });
-        }
+        self.start_in_background(cx);
     }
 
     /// Puts `text` in the composer, as if the person typed it. A text over 64 KB goes to a
@@ -1960,6 +2107,7 @@ impl ChatPanel {
                 context: message.context.clone(),
                 attachments: message.attachments.clone(),
                 agent,
+                as_command: self.is_command(&message.text),
             })
             .is_err()
         {
