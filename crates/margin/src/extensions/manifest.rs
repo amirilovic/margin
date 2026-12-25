@@ -799,10 +799,42 @@ fn read_tools(path: &Path) -> Result<Vec<Value>> {
 mod tests {
     use std::path::Path;
 
+    /// A copy of `from` without the build outputs, with an empty placeholder for each file in
+    /// `placeholders`, so the loader reads the checked-in manifest without a built module.
+    fn copy_source(from: &Path, to: &Path, placeholders: &[&str]) {
+        const BUILT: &[&str] = &["target", "node_modules", "export.wasm"];
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            if BUILT.iter().any(|b| name == *b) {
+                continue;
+            }
+            let target = to.join(&name);
+            if entry.file_type().unwrap().is_dir() {
+                copy_source(&entry.path(), &target, &[]);
+            } else {
+                std::fs::copy(entry.path(), &target).unwrap();
+            }
+        }
+        for name in placeholders {
+            std::fs::write(to.join(name), b"").unwrap();
+        }
+    }
+
     #[test]
     fn only_the_html_editor_has_a_preview() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
-        let html = load_extension(&root.join("html")).unwrap();
+        // export.wasm is built, not checked in (the Windows core job has none), and the loader
+        // only checks that it is there.
+        let dir = tempfile::tempdir().unwrap();
+        copy_source(
+            &root.join("html"),
+            &dir.path().join("html"),
+            &["export.wasm"],
+        );
+        let html = load_extension(&dir.path().join("html")).unwrap();
+        assert!(!html.is_empty());
         assert!(html.iter().filter(|e| e.text).all(|e| e.preview_mode));
         // The Markdown extension's module is built, not checked in, so its manifest is read as
         // JSON: no editor of it asks for a preview.
