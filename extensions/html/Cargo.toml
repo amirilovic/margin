@@ -1,0 +1,24 @@
+[package]
+name = "html-export"
+description = "The HTML extension's exporter: a page as one file and as a printable page, behind the margin:ext exporter world"
+version = "1.1.0"
+edition = "2024"
+publish = false
+
+# Its own workspace and lock, like every extension.
+[workspace]
+
+[dependencies]
+lol_html = "3"
+sha2 = "0.10"
+base64 = "0.22"
+
+# Only the WebAssembly build has bindings.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wit-bindgen = "0.57"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

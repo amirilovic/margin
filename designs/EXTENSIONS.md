@@ -676,6 +676,37 @@ When a splice does not fit the core's blocks (its first block is past the end), 
 
 The Code extension has one module, `export.wasm`, built by `extensions/code/build.sh` from the crate `code-guest`. Its editor lists two formats, "Web page" (`html`) and "PDF" (`pdf`), for every file the selector covers. The module picks the language from the request's `name` by the `selector` of each entry in the embedded manifest (an exact name such as `Cargo.lock` or `.bashrc`, or `*.ext` in any case; the first match wins, else the file's own extension), then asks the host's `highlight` for the captures and colours each range with the `syntax` map of the request's theme, falling back from a dotted name to its prefix. A file with no grammar (`.js`) has numbered lines and no colours. The page uses `bg-editor`, `text`, `mono-font` and `sizes.code`, and the light and dark colours of the request through `prefers-color-scheme`. Line numbers are CSS generated content (a counter in `::before`) in `text-2`, right-aligned in at least three digits, with 24px (the gutter's 6px gap and the 18px fold lane) before the code, as the editor draws them, so selecting and copying the code gives the source with no numbers, and the numbering is the editor's: one number for each line feed, so a file that ends in a line feed shows a last empty line. In the web page each line is an inline span and a long line scrolls inside the code box. In the PDF each line is a block that wraps (`pre-wrap`, `overflow-wrap:anywhere`) and continuation lines start at the code column with no number. The module reads no files and the page loads nothing from the network.
 
+## HTML exports
+
+The HTML extension (a web type extension with an exporter module) gives its editor two formats, "Web page" (`html`) and "PDF" (`pdf`). `export.wasm` is built from `extensions/html` (package `html-export`) and needs `files.read-sibling`. It rewrites the page in one streaming pass with `lol_html`, which keeps every byte it does not touch, so the page looks the same.
+
+### What is inlined
+
+- Local files become `data:` addresses. The places are `<img src/srcset>`, `<source src/srcset>`, `<video src/poster>`, `<audio src>`, `<track src>`, `<input type=image>`, `<link rel~=icon>` and SVG `<image href/xlink:href>`. The media type comes from the file extension.
+- A `<link rel=stylesheet>` becomes a `<style>` that keeps `media`, `id` and `title`. In stylesheets, `<style>` elements and `style` attributes, each `url(...)` becomes a `data:` address, resolved against the folder of the CSS file it is in. An `@import` is inlined in place (inside `@media` when it has a media list), up to 8 levels deep, with a check for cycles. `@charset` is dropped.
+- In a `srcset`, each candidate becomes a `data:` address and keeps its descriptor. Chrome may pick a different `srcset` candidate among `data:` URLs than among files, so a `srcset` whose candidates are not to scale can render at a different size.
+- A path loses its `?query` and `#fragment`, is percent-decoded, and may be a `file://` address. `data:` and `blob:` addresses are left alone. Attribute values are decoded (`&amp;` and the other character references) before they are used as paths or as handler code.
+
+### Scripts and handlers
+
+- A `<script src>` of a local file becomes an inline script, and `src`, `integrity` and `crossorigin` go. A classic `defer` script moves to the end of `<body>`, in its original order among the deferred ones. An `async` script stays in place. A `type=module` script stays a module.
+- Inline text is written with line ends as `\n`, because the browser hashes it that way. In inlined files `</script` becomes `<\/script` and `<!--` becomes `<\!--`. The `file` output lists the `sha256-` hash of every inline script, the page's own, the inlined ones and the generated one below, for the core's policy.
+- Each `on*` attribute is removed and its element gets `data-margin-on="<n>"`. One generated classic script before `</body>` (or at the end of the page) assigns `el.on<event> = function (event) { with (document) { with (this.form || {}) { with (this) { ... } } } }` for each one, so `return false` and `<body onload>` work. The moved deferred scripts follow it.
+- The page's own Content-Security-Policy `<meta>` is removed, since the core's policy replaces it.
+
+### Warnings
+
+One sentence each, once for each distinct target, in document order:
+
+- An address on the web (`http:`, `https:` or `//`) in any place above, in an `<iframe>`, `<embed>` or `<object>`. The markup stays and the export does not load it. A plain `<a href>` or `<form action>` is a link and gets no warning.
+- A local file that `read` refused or could not find (the core's sentence is in the warning), a local page in an `<iframe>`, `<object>` or `<embed>`, a link to a local file, a `javascript:` link, a `<base>` element, and a module script that imports a local file. Each stays as it was.
+
+### PDF
+
+The `pdf` format runs the same pass without scripts: every `<script>` and `on*` attribute is removed, `<noscript>` stays, and `<style>*{-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important}</style>` goes at the end of `<head>`, so backgrounds and colours print. A page that had scripts gets one warning that they do not run in the PDF. The output is `print`, and the core prints it in light with JavaScript off.
+
+The core adds the HTML policy and, when the page has no viewport `<meta>`, `width=device-width,initial-scale=1` to the "Web page" bytes. The exporter writes neither.
+
 ## Phase B plan
 
 Phase B turns the design into code. The order is the one in the brief of 22 December. Each step is a commit (or a few) that keeps `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` passing, and each has a scenario the commit proves. Nothing starts until the definition and the spike measurements are approved.
