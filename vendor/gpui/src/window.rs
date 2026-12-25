@@ -6051,11 +6051,11 @@ impl Window {
         });
     }
 
-    /// Margin: paints a shared Direct3D texture into the scene for the next frame at the current
-    /// z-index.
+    /// Margin: paints a shared texture (Direct3D on Windows, dma-buf or memfd on Linux) into the
+    /// scene for the next frame at the current z-index.
     ///
     /// This method should only be called as part of the paint phase of element drawing.
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     pub fn paint_surface(&mut self, bounds: Bounds<Pixels>, shared: crate::SharedSurface) {
         use crate::PaintSurface;
 

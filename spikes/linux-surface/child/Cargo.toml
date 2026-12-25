@@ -1,0 +1,21 @@
+[package]
+name = "linux-surface-child"
+description = "The child of the Linux surface trial: a plain wgpu 30 program that draws into a shared frame"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "surface-child"
+path = "src/main.rs"
+
+[dependencies]
+linux-surface-vk = { path = "../vk" }
+# wgpu 30 is what margin-editor (the real child) uses. The host uses 31, as GPUI does.
+wgpu = { version = "30", default-features = false, features = ["std", "vulkan", "wgsl", "parking_lot"] }
+pollster = "0.4"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
