@@ -12,7 +12,7 @@ use gpui::{
 use gpui_base::TextSelection;
 
 use super::{Fixture, NOTES, agent_text, chat, init, send, wait_idle};
-use crate::chat::{ChatItem, ChatPanel};
+use crate::chat::{ChatItem, ChatPanel, ChatPanelEvent};
 use crate::workspace::MarginWindow;
 
 /// Opens a window the way `main.rs` does, inside the Root that draws the text selection and takes
@@ -484,4 +484,282 @@ fn the_row_menu_uses_the_selection_or_else_the_whole_message(cx: &mut TestAppCon
         Some(part.clone())
     );
     assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()), Some(part));
+}
+
+// Clicks on links. Each test moves the pointer onto the link and draws a frame first, as a real
+// pointer does, then presses and releases with real mouse events.
+
+const FILE_LINK: &str = "echo [the linked file is here](b.md)";
+
+/// A chat with one agent row that echoes `markdown`, the files `b.md` and `sub/`, and the paths
+/// the chat asked to open.
+struct Linked<'a> {
+    cx: &'a mut VisualTestContext,
+    chat: Entity<ChatPanel>,
+    row: usize,
+    opens: std::rc::Rc<std::cell::RefCell<Vec<PathBuf>>>,
+    _f: Fixture,
+}
+
+impl Linked<'_> {
+    fn new<'a>(cx: &'a mut TestAppContext, markdown: &str) -> Linked<'a> {
+        let f = Fixture::new();
+        init(cx, &f.home);
+        let md = f.file("notes.md", NOTES);
+        f.file("b.md", "# B\n");
+        std::fs::create_dir_all(f.dir.path().join("sub")).unwrap();
+        let (view, cx) = open_rooted(cx, &f, vec![md]);
+        let chat = chat(&view, cx);
+        let opens = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = opens.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&chat, move |_, event: &ChatPanelEvent, _| {
+                if let ChatPanelEvent::OpenPath(path) = event {
+                    seen.borrow_mut().push(path.clone());
+                }
+            })
+            .detach();
+        });
+        send(&chat, markdown, cx);
+        wait_idle(&chat, cx);
+        let row = agent_row(&chat, cx);
+        Linked {
+            cx,
+            chat,
+            row,
+            opens,
+            _f: f,
+        }
+    }
+
+    /// A point `dx` right of the row's left edge, on its first line or, with `last_line`, its last.
+    fn on_link(&mut self, dx: f32, last_line: bool) -> Point<gpui::Pixels> {
+        let b = row_bounds(self.cx, self.row);
+        let y = if last_line {
+            b.origin.y + b.size.height - gpui::px(9.)
+        } else {
+            b.origin.y + gpui::px(9.)
+        };
+        Point::new(b.origin.x + gpui::px(dx), y)
+    }
+
+    fn hover(&mut self, at: Point<gpui::Pixels>) {
+        self.cx.simulate_mouse_move(at, None, Modifiers::none());
+        frame(self.cx);
+    }
+
+    /// Moves onto `at`, presses, moves `dx` right and releases.
+    fn click(&mut self, at: Point<gpui::Pixels>, dx: f32, count: usize) {
+        self.hover(at);
+        self.press_release(at, dx, count, MouseButton::Left);
+    }
+
+    fn press_release(
+        &mut self,
+        at: Point<gpui::Pixels>,
+        dx: f32,
+        count: usize,
+        button: MouseButton,
+    ) {
+        let up = Point::new(at.x + gpui::px(dx), at.y);
+        self.cx.simulate_event(gpui::MouseDownEvent {
+            button,
+            position: at,
+            modifiers: Modifiers::none(),
+            click_count: count,
+            first_mouse: false,
+        });
+        frame(self.cx);
+        if dx != 0. {
+            self.cx.simulate_mouse_move(up, button, Modifiers::none());
+            frame(self.cx);
+        }
+        self.cx.simulate_event(gpui::MouseUpEvent {
+            button,
+            position: up,
+            modifiers: Modifiers::none(),
+            click_count: count,
+        });
+        frame(self.cx);
+    }
+
+    fn opened_files(&self) -> Vec<String> {
+        self.opens
+            .borrow()
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn assert_opened_file_once(&mut self) {
+        assert_eq!(self.opened_files(), ["b.md"]);
+        assert_eq!(selected(self.cx), "");
+        assert!(ask(&self.chat, self.cx).is_none());
+        assert!(self.cx.debug_bounds("ask-about-selection").is_none());
+    }
+}
+
+fn file_link_click(cx: &mut TestAppContext, dx: f32) {
+    let mut l = Linked::new(cx, FILE_LINK);
+    let at = l.on_link(170., false);
+    l.click(at, dx, 1);
+    l.assert_opened_file_once();
+}
+
+#[gpui::test]
+fn a_still_click_on_a_file_link_opens_it(cx: &mut TestAppContext) {
+    file_link_click(cx, 0.);
+}
+
+#[gpui::test]
+fn a_click_that_moves_half_a_pixel_opens_the_file_link(cx: &mut TestAppContext) {
+    file_link_click(cx, 0.5);
+}
+
+#[gpui::test]
+fn a_click_that_moves_a_pixel_opens_the_file_link(cx: &mut TestAppContext) {
+    file_link_click(cx, 1.);
+}
+
+#[gpui::test]
+fn a_click_that_moves_three_pixels_opens_the_file_link(cx: &mut TestAppContext) {
+    file_link_click(cx, 3.);
+}
+
+#[gpui::test]
+fn a_click_that_moves_four_pixels_opens_the_file_link(cx: &mut TestAppContext) {
+    file_link_click(cx, 4.);
+}
+
+fn web_link_click(cx: &mut TestAppContext, dx: f32) {
+    let mut l = Linked::new(cx, "echo [the web page link is here](https://example.com)");
+    let at = l.on_link(170., false);
+    l.click(at, dx, 1);
+    assert_eq!(l.cx.opened_url().as_deref(), Some("https://example.com"));
+    assert!(l.opened_files().is_empty());
+}
+
+fn folder_link_click(cx: &mut TestAppContext, dx: f32) {
+    let mut l = Linked::new(cx, "echo [the linked folder is here](sub)");
+    let at = l.on_link(170., false);
+    l.click(at, dx, 1);
+    let opened = l.cx.opened_path();
+    let name = opened
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str());
+    assert_eq!(name, Some("sub"));
+    assert!(l.opened_files().is_empty());
+}
+
+// One link per test: the test platform keeps the last opened url and path for the whole test.
+#[gpui::test]
+fn a_still_click_on_a_web_link_opens_it(cx: &mut TestAppContext) {
+    web_link_click(cx, 0.);
+}
+
+#[gpui::test]
+fn a_click_that_moves_three_pixels_opens_the_web_link(cx: &mut TestAppContext) {
+    web_link_click(cx, 3.);
+}
+
+#[gpui::test]
+fn a_still_click_on_a_folder_link_opens_it(cx: &mut TestAppContext) {
+    folder_link_click(cx, 0.);
+}
+
+#[gpui::test]
+fn a_click_that_moves_three_pixels_opens_the_folder_link(cx: &mut TestAppContext) {
+    folder_link_click(cx, 3.);
+}
+
+#[gpui::test]
+fn a_link_that_wraps_opens_from_either_line(cx: &mut TestAppContext) {
+    let label = "wrapping ".repeat(40);
+    let markdown = format!("echo [{}](b.md)", label.trim());
+    for last_line in [false, true] {
+        let mut l = Linked::new(cx, &markdown);
+        let b = row_bounds(l.cx, l.row);
+        assert!(f32::from(b.size.height) > 30., "the link wraps: {b:?}");
+        let at = l.on_link(if last_line { 20. } else { 170. }, last_line);
+        l.click(at, 3., 1);
+        l.assert_opened_file_once();
+    }
+}
+
+#[gpui::test]
+fn a_drag_that_starts_on_a_link_selects_and_opens_nothing(cx: &mut TestAppContext) {
+    let mut l = Linked::new(cx, FILE_LINK);
+    let at = l.on_link(170., false);
+    l.click(at, 40., 1);
+    assert!(!selected(l.cx).is_empty());
+    assert!(l.opened_files().is_empty());
+}
+
+#[gpui::test]
+fn a_drag_from_plain_text_to_a_link_selects_and_opens_nothing(cx: &mut TestAppContext) {
+    let mut l = Linked::new(cx, FILE_LINK);
+    let link = l.on_link(170., false);
+    let start = l.on_link(10., false);
+    l.hover(start);
+    l.press_release(start, f32::from(link.x - start.x), 1, MouseButton::Left);
+    assert!(!selected(l.cx).is_empty());
+    assert!(l.opened_files().is_empty());
+}
+
+#[gpui::test]
+fn a_click_on_a_link_opens_it_while_other_text_is_selected(cx: &mut TestAppContext) {
+    for dx in [0., 3.] {
+        let mut l = Linked::new(cx, FILE_LINK);
+        let link = l.on_link(170., false);
+        let start = l.on_link(10., false);
+        l.hover(start);
+        l.press_release(start, 80., 1, MouseButton::Left);
+        assert!(!selected(l.cx).is_empty());
+        l.click(link, dx, 1);
+        l.assert_opened_file_once();
+    }
+}
+
+#[gpui::test]
+fn a_double_click_on_a_link_opens_it_once(cx: &mut TestAppContext) {
+    let mut l = Linked::new(cx, FILE_LINK);
+    let at = l.on_link(170., false);
+    l.click(at, 0., 1);
+    l.press_release(at, 0., 2, MouseButton::Left);
+    assert_eq!(l.opened_files(), ["b.md"]);
+}
+
+#[gpui::test]
+fn a_right_click_on_a_link_shows_the_row_menu_and_opens_nothing(cx: &mut TestAppContext) {
+    let mut l = Linked::new(cx, FILE_LINK);
+    let at = l.on_link(170., false);
+    let before = l.cx.update(|window, cx| window.focused(cx));
+    l.hover(at);
+    l.press_release(at, 0., 1, MouseButton::Right);
+    assert!(l.opened_files().is_empty());
+    assert!(l.cx.opened_url().is_none() && l.cx.opened_path().is_none());
+    let after = l.cx.update(|window, cx| window.focused(cx));
+    assert_ne!(before, after, "the menu took the focus");
+    // The menu has "Ask about selection" first and "Copy" second, and both act on the whole
+    // message, since nothing is selected.
+    let whole = agent_text(&l.chat, l.cx);
+    l.cx.simulate_keystrokes("down enter");
+    assert_eq!(
+        l.chat
+            .read_with(l.cx, |c, _| c.quote().map(str::to_string))
+            .as_deref(),
+        Some(whole.as_str()),
+        "the first item is Ask about selection"
+    );
+    // A second right click: the second item copies the message.
+    l.hover(at);
+    l.press_release(at, 0., 1, MouseButton::Right);
+    l.cx.simulate_keystrokes("down down enter");
+    assert_eq!(
+        l.cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some(whole.as_str()),
+        "the second item is Copy"
+    );
+    assert!(l.opened_files().is_empty());
 }
