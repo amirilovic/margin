@@ -193,9 +193,12 @@ jobs:
           scripts/ci/trim-cache.sh "$CI_ROOT/target/ext-${{ matrix.name }}" 15
           scripts/ci/trim-cache.sh "$CI_ROOT/cargo-home" 10
 
-  # The Windows jobs run on a GitHub-hosted runner, on pull requests only (a push to main has
-  # already passed them). They are the only jobs that use hosted minutes. If one is refused,
-  # fails on billing or waits more than 30 minutes, stop and report; never enable paid usage.
+  # The Windows jobs run on a GitHub-hosted runner, on pull requests only. windows-core restores
+  # its rust-cache entry but never saves it: windows-cache.yml saves it on main, outside this run,
+  # so publishing and the main queue never wait for it. They are the only jobs that use hosted
+  # minutes.
+  # If one is refused, fails on billing or waits more than 30 minutes, stop and report; never
+  # enable paid usage.
   windows-core:
     needs: changes
     if: github.event_name == 'pull_request' && needs.changes.outputs.core == 'true'
@@ -205,8 +208,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: windows-core
+          shared-key: windows-core
           cache-on-failure: true
+          save-if: false
       # The product build first: release, no capture feature, static C runtime. It is what gets
       # installed, so it uploads before the slower capture build, clippy and tests.
       - name: Build the product margin.exe
@@ -255,11 +259,6 @@ jobs:
         name: ${{ fromJSON(needs.changes.outputs.windows_extensions) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: extensions/${{ matrix.name }}
-          key: windows-extension-${{ matrix.name }}
-          cache-on-failure: true
       - run: scripts/ci/windows-extension.sh "${{ matrix.name }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -290,8 +289,10 @@ jobs:
         if: steps.plan.outputs.build == 'true'
         with:
           workspaces: extensions/${{ matrix.name }}
-          key: windows-publish-${{ matrix.name }}
+          key: windows-publish-deps-${{ matrix.name }}
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-targets: false
       - name: Build and pack
         if: steps.plan.outputs.build == 'true'
         run: scripts/ci/windows-extension-publish.sh "${{ matrix.name }}"
