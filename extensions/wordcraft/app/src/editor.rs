@@ -240,6 +240,42 @@ impl Editor for WordcraftEditor {
         self.encode_doc().map(|(bytes, _)| bytes)
     }
 
+    /// The document as it is in memory, unsaved edits included, as Review > Show Markup shows it.
+    /// The job holds a `Document` clone and the options only. It never touches the app, so the
+    /// dirty flag, the undo stack and the revision stay as they were, comment drafts are not
+    /// flushed into the document, and nothing asks Margin to save.
+    fn export_job(&mut self, format: &str) -> Option<Result<margin_editor::ExportJob, String>> {
+        if !crate::export::knows(format) {
+            return Some(Err(format!("WordCraft cannot export to {format}")));
+        }
+        if self.broken {
+            return Some(Err(format!(
+                "{} did not open, so there is nothing to export",
+                self.name
+            )));
+        }
+        let app = match self.app.try_borrow() {
+            Ok(app) => app,
+            Err(_) => return Some(Err("WordCraft is busy".to_string())),
+        };
+        let doc = app.session.doc.clone();
+        let opts = crate::export::options(&app.session);
+        let stem = std::path::Path::new(&self.name)
+            .file_stem()
+            .map_or_else(|| self.name.clone(), |s| s.to_string_lossy().into_owned());
+        let format = format.to_string();
+        Some(Ok(Box::new(move || {
+            crate::export::export(doc, &stem, &format, opts)
+        })))
+    }
+
+    fn export(&mut self, format: &str) -> Result<margin_editor::Exported, String> {
+        match self.export_job(format) {
+            Some(job) => job?(),
+            None => Err(format!("WordCraft cannot export to {format}")),
+        }
+    }
+
     fn selection(&mut self, ctx: &egui::Context) -> Option<Selection> {
         let mut app = self.app.try_borrow_mut().ok()?;
         if let Some(opened) = &self.opened_at {
@@ -443,6 +479,11 @@ fn shorten(text: &str, max: usize) -> String {
     let cut: String = line.chars().take(max).collect();
     format!("{}…", cut.trim_end())
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "editor_export_tests.rs"]
+mod export_tests;
 
 #[cfg(test)]
 mod tests {
