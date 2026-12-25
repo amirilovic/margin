@@ -15,6 +15,7 @@ use crate::extensions::process::Produced;
 
 pub mod agent;
 pub mod page;
+pub mod print;
 pub mod surface;
 pub mod text;
 pub mod write;
