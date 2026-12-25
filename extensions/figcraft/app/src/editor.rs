@@ -317,6 +317,24 @@ impl Editor for FigcraftEditor {
             Ok(app) => app,
             Err(_) => return Some(Err("FigCraft is busy".to_string())),
         };
+        if format == crate::export::HTML {
+            // The whole file, whatever is selected or open: every page, opening on the current one.
+            let doc = match app.session.ds() {
+                Ok(ds) => ds.doc.clone(),
+                Err(e) => return Some(Err(e.to_string())),
+            };
+            let current = match app.session.page() {
+                Ok(page) => page,
+                Err(e) => return Some(Err(e.to_string())),
+            };
+            let pages = doc.pages.clone();
+            let name = std::path::Path::new(&self.name)
+                .file_stem()
+                .map_or_else(|| self.name.clone(), |s| s.to_string_lossy().into_owned());
+            return Some(Ok(Box::new(move || {
+                crate::export::page_html(&doc, &pages, current, &name)
+            })));
+        }
         // The selected layers, else the top-level layers of the current page.
         let ids = match figcraft_engine::cmd::file::export_ids(&app.session, &json!({})) {
             Ok(ids) => ids,

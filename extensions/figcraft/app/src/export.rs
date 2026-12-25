@@ -1,4 +1,5 @@
-//! Exports: PNG, SVG and PDF of the selected layers, or of the current page.
+//! Exports: PNG, SVG and PDF of the selected layers, or of the current page, and HTML of the
+//! whole file.
 //!
 //! The work is in FigCraft's own exporter (`figcraft_engine::cmd::file`). This module picks the
 //! PNG scale, finds the fonts the computer lacks, and runs on the worker thread that
@@ -86,9 +87,161 @@ fn format_of(format: &str) -> Option<ExportFormat> {
     }
 }
 
+/// The manifest id of the web page export, which is not one of FigCraft's formats: it is every
+/// page's SVG inside one viewer.
+pub const HTML: &str = "html";
+
 /// Whether `format` is one of the manifest's export ids.
 pub fn knows(format: &str) -> bool {
-    format_of(format).is_some()
+    format == HTML || format_of(format).is_some()
+}
+
+/// The viewer script, one inline script whose hash goes in the export's CSP.
+const VIEWER: &str = include_str!("viewer.js");
+
+/// The viewer's styles. The stage is the whole window and the picture moves by one `transform`.
+const STYLE: &str = "\
+html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none}\
+body{font:13px -apple-system,BlinkMacSystemFont,\"Segoe UI\",system-ui,sans-serif;color:#1c1c1e}\
+#stage{position:fixed;inset:0;overflow:hidden;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}\
+#stage.dragging{cursor:grabbing}\
+#wrap{position:absolute;left:0;top:0;transform-origin:0 0}\
+#wrap svg{display:block;pointer-events:none}\
+#empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#6b6b70;pointer-events:none}\
+#empty[hidden],#wrap[hidden],#pages[hidden]{display:none}\
+.bar{position:fixed;bottom:12px;display:flex;gap:4px;align-items:center;padding:4px;border-radius:999px;background:rgba(255,255,255,.92);box-shadow:0 0 0 1px rgba(0,0,0,.12),0 2px 8px rgba(0,0,0,.12);max-width:calc(100% - 24px);box-sizing:border-box}\
+#pages{left:12px;overflow-x:auto}\
+#zoom{right:12px}\
+.bar button{font:inherit;color:inherit;background:transparent;border:0;border-radius:999px;padding:4px 10px;cursor:pointer;white-space:nowrap}\
+.bar button:hover{background:rgba(0,0,0,.07)}\
+.bar button[aria-current]{background:#1c1c1e;color:#fff}\
+#pct{min-width:3.4em;text-align:center;font-variant-numeric:tabular-nums}\
+";
+
+/// A page of the file, ready for the viewer.
+struct PagePart {
+    name: String,
+    background: String,
+    /// The page's SVG, or `None` for a page with nothing visible.
+    svg: Option<String>,
+}
+
+/// `text` safe in HTML text and in a double-quoted attribute.
+fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// `svg` without its XML declaration and doctype, which an HTML parser reads as stray comments.
+fn inline_svg(svg: &str) -> &str {
+    match svg.find("<svg") {
+        Some(at) => &svg[at..],
+        None => svg,
+    }
+}
+
+/// Every page of `doc` that is not a divider, the one at `current` first in the viewer, as one
+/// HTML file with the viewer in it. `name` is the file's name, for the title. Each page's SVG
+/// is the same as `export` makes of the page's top-level layers, and sits in its own `<template>`
+/// because the SVG writer numbers its paint, filter and clip ids per export, so two pages in one
+/// document would clash.
+pub fn page_html(
+    doc: &Document,
+    pages: &[NodeId],
+    current: NodeId,
+    name: &str,
+) -> Result<Exported, String> {
+    figcraft_text::scan_system_fonts();
+    let setting = ExportSetting {
+        format: ExportFormat::Svg,
+        ..ExportSetting::default()
+    };
+    let mut parts = Vec::new();
+    let mut warnings = Vec::new();
+    let mut layers = Vec::new();
+    let mut start = 0;
+    for page in pages {
+        let Some(node) = doc.node(*page) else {
+            continue;
+        };
+        if doc.is_divider(*page) {
+            continue;
+        }
+        let background = match &node.kind {
+            NodeKind::Page { background, .. } => background.to_css_hex(),
+            _ => "#f5f5f5".to_string(),
+        };
+        let visible = node
+            .children
+            .iter()
+            .any(|c| doc.node(*c).is_some_and(|n| n.visible));
+        let svg = if visible {
+            layers.extend(node.children.iter().copied());
+            let (bytes, notes) =
+                export_file(doc, &node.children, &setting, 1.0).map_err(|e| e.to_string())?;
+            warnings.extend(notes);
+            Some(String::from_utf8(bytes).map_err(|e| e.to_string())?)
+        } else {
+            warnings.push(format!("The page {} is empty.", node.name));
+            None
+        };
+        if *page == current {
+            start = parts.len();
+        }
+        parts.push(PagePart {
+            name: node.name.clone(),
+            background,
+            svg,
+        });
+    }
+    if parts.iter().all(|p| p.svg.is_none()) {
+        return Err("nothing to export".to_string());
+    }
+    for family in missing_families(doc, &layers, &figcraft_text::family_names()) {
+        warnings.push(format!(
+            "The font \"{family}\" is not installed on this Mac, so its text uses a fallback font."
+        ));
+    }
+    let title = escape(name);
+    let mut html = String::new();
+    html.push_str("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">");
+    html.push_str("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">");
+    html.push_str(&format!(
+        "<title>{title}</title><style>{STYLE}</style></head>\n<body>\n"
+    ));
+    html.push_str("<div id=\"stage\"><div id=\"wrap\"></div><div id=\"empty\" hidden>This page is empty.</div></div>\n");
+    html.push_str("<nav id=\"pages\" class=\"bar\" aria-label=\"Pages\"></nav>\n");
+    html.push_str("<div id=\"zoom\" class=\"bar\"><button type=\"button\" id=\"zoom-out\" aria-label=\"Zoom out\">-</button><span id=\"pct\"></span><button type=\"button\" id=\"zoom-in\" aria-label=\"Zoom in\">+</button><button type=\"button\" id=\"zoom-fit\">Fit</button></div>\n");
+    for (index, part) in parts.iter().enumerate() {
+        let marker = if index == start { " data-start" } else { "" };
+        html.push_str(&format!(
+            "<template data-page=\"{index}\" data-name=\"{}\" data-bg=\"{}\"{marker}>",
+            escape(&part.name),
+            part.background
+        ));
+        if let Some(svg) = &part.svg {
+            html.push_str(inline_svg(svg));
+        }
+        html.push_str("</template>\n");
+    }
+    html.push_str("<script>");
+    html.push_str(VIEWER);
+    html.push_str("</script>\n</body></html>\n");
+    Ok(Exported {
+        bytes: html.into_bytes(),
+        warnings,
+        script_hashes: vec![margin_editor::script_hash(VIEWER)],
+    })
 }
 
 /// A board's PDF: every layer in one page. FigCraft's own PDF export gives each top-level frame a

@@ -1,7 +1,7 @@
 {
   "id": "figcraft",
   "name": "FigCraft",
-  "version": "0.22.0",
+  "version": "0.23.0",
   "description": "Boards and design files: sticky notes, shapes, connectors and frames. Opens FigJam and Figma files too.",
   "marginApi": 1,
   "contributes": {
@@ -47,6 +47,12 @@
             "label": "PDF",
             "extension": "pdf",
             "mediaType": "application/pdf"
+          },
+          {
+            "id": "html",
+            "label": "Web page",
+            "extension": "html",
+            "mediaType": "text/html"
           }
         ],
         "default": true,

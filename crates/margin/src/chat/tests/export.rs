@@ -140,7 +140,7 @@ fn the_chat_tool_exports_a_figcraft_board_with_the_same_bytes_and_warnings_as_th
     std::fs::copy(&binary, extension.join("bin/figcraft-margin")).unwrap();
     let editor = load_extension(&extension).unwrap().remove(0);
     let ids: Vec<_> = editor.exports.iter().map(|e| e.id.as_str()).collect();
-    assert_eq!(ids, ["png", "svg", "pdf"]);
+    assert_eq!(ids, ["png", "svg", "pdf", "html"]);
     let board = f.dir.path().join("retro.figcraft");
     let made = std::process::Command::new(&binary)
         .args(["--new-board", "retrospective"])
@@ -173,7 +173,7 @@ fn the_chat_tool_exports_a_figcraft_board_with_the_same_bytes_and_warnings_as_th
         link.clone(),
         Some(board.clone()),
     );
-    for format in ["png", "svg", "pdf"] {
+    for format in ["png", "svg", "pdf", "html"] {
         let chat_out = f.dir.path().join(format!("chat.{format}"));
         let reply = tools
             .call(
