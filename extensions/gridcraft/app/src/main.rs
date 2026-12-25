@@ -12,6 +12,7 @@
 //! formulas and number formats, for checking what a save wrote.
 
 mod editor;
+mod export;
 mod files;
 mod mcp;
 #[cfg(test)]

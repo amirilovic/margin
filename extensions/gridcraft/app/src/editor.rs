@@ -381,6 +381,42 @@ impl Editor for GridcraftEditor {
         self.encode_workbook().map(|(bytes, _)| bytes)
     }
 
+    /// The snapshot is an `Arc<Workbook>`; the export runs on a worker thread. It never touches
+    /// the app, so the dirty flag, the undo history and the file stay as they were and nothing
+    /// asks Margin to save. A cell still being typed into is not in the export, as with `save`.
+    fn export_job(&mut self, format: &str) -> Option<Result<margin_editor::ExportJob, String>> {
+        if !crate::export::knows(format) {
+            return Some(Err(format!("GridCraft cannot export to {format}")));
+        }
+        if self.broken {
+            return Some(Err(format!(
+                "{} did not open, so there is nothing to export",
+                self.name
+            )));
+        }
+        let Ok(app) = self.app.try_borrow() else {
+            return Some(Err("GridCraft is busy".to_string()));
+        };
+        let Some(wb) = app.session.active().map(|d| d.wb.clone()) else {
+            return Some(Err("no workbook is open".to_string()));
+        };
+        drop(app);
+        let stem = std::path::Path::new(&self.name)
+            .file_stem()
+            .map_or_else(|| self.name.clone(), |s| s.to_string_lossy().into_owned());
+        let format = format.to_string();
+        Some(Ok(Box::new(move || {
+            crate::export::export(&wb, &format, &stem)
+        })))
+    }
+
+    fn export(&mut self, format: &str) -> Result<margin_editor::Exported, String> {
+        match self.export_job(format) {
+            Some(job) => job?(),
+            None => Err(format!("GridCraft cannot export to {format}")),
+        }
+    }
+
     /// The selected range, addressed as GridCraft's tools take it: `Budget!F5:F14`.
     fn selection(&mut self, ctx: &egui::Context) -> Option<Selection> {
         let mut app = self.app.try_borrow_mut().ok()?;
@@ -540,6 +576,11 @@ fn tsv(read: &Value) -> String {
         })
         .unwrap_or_default()
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+#[path = "editor_export_tests.rs"]
+mod export_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
