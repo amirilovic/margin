@@ -8,6 +8,10 @@ skip=${SKIP_GRAMMARS:-0}
 [ "${1:-}" = --no-grammars ] && skip=1
 node --test ./*.test.js
 command -v jq >/dev/null || { echo "check.sh: needs jq" >&2; exit 1; }
+jq -e '.exporter.module == "export.wasm" and .exporter.world == "margin:ext/exporter@0.1.0"
+  and (.permissions | index("files.read-sibling"))
+  and ([.contributes.fileEditors[0].exports[].id] == ["html", "pdf"])' margin-extension.json >/dev/null \
+  || { echo "check.sh: the manifest needs the exporter, files.read-sibling and the html and pdf formats" >&2; exit 1; }
 bad=0
 while IFS=$'\t' read -r id kind file; do
   [ -n "$file" ] || continue

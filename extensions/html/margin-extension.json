@@ -1,7 +1,7 @@
 {
   "id": "html",
   "name": "HTML",
-  "version": "1.0.3",
+  "version": "1.1.0",
   "type": "web",
   "marginApi": 2,
   "bundled": true,
@@ -10,7 +10,9 @@
     "entry": "index.html",
     "inspector": "inspector.js"
   },
-  "permissions": [],
+  "permissions": [
+    "files.read-sibling"
+  ],
   "contributes": {
     "fileEditors": [
       {
@@ -30,6 +32,20 @@
             "extension": "html",
             "template": "templates/page.html",
             "order": 50
+          }
+        ],
+        "exports": [
+          {
+            "id": "html",
+            "label": "Web page",
+            "extension": "html",
+            "mediaType": "text/html"
+          },
+          {
+            "id": "pdf",
+            "label": "PDF",
+            "extension": "pdf",
+            "mediaType": "application/pdf"
           }
         ]
       }
@@ -98,5 +114,10 @@
         ]
       }
     ]
+  },
+  "exporter": {
+    "module": "export.wasm",
+    "world": "margin:ext/exporter@0.1.0",
+    "memoryMb": 512
   }
 }

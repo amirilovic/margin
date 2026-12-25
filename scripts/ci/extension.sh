@@ -37,7 +37,16 @@ case $TYPE in
     fi
     ;;
   web)
-    # A web extension has no build of its own. check.sh, if it has one, runs its checks.
+    # A web extension has no editor build. If it has a guest crate (the exporter), that crate gets
+    # the same gates as a component's. check.sh, if it has one, runs its checks.
+    if [ -f "extensions/$NAME/Cargo.toml" ]; then
+      (
+        cd "extensions/$NAME"
+        ci_run cargo fmt --check
+        ci_run cargo clippy --locked --all-targets -- -D warnings
+        ci_run cargo test --locked
+      )
+    fi
     if [ -x "extensions/$NAME/check.sh" ]; then
       (cd "extensions/$NAME" && ci_run ./check.sh --no-grammars)
     fi

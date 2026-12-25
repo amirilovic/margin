@@ -523,6 +523,141 @@ fn code_lists_html_and_pdf_and_exports_a_rust_file_through_its_own_module() {
     assert!(rc.contains("<span class=\"x-"), "{rc}");
 }
 
+// The HTML extension's exporter, through the core's export service.
+
+fn is_html() -> bool {
+    manifest_json().is_some_and(|m| m["id"] == "html")
+}
+
+/// An HTML producer whose tab holds `text`, for a document at `document` (or untitled).
+fn html_producer(document: Option<PathBuf>, text: &str) -> margin::export::text::TextProducer {
+    use std::sync::Arc;
+
+    use margin::export::text::{TextProducer, Themes};
+
+    let editor = editors().unwrap().remove(0);
+    let themes = Themes {
+        light: export_theme(&theme::Tokens::light()),
+        dark: export_theme(&theme::Tokens::dark()),
+    };
+    let body = text.to_string();
+    TextProducer::for_editor(
+        &editor,
+        document,
+        "page.html".into(),
+        Arc::new(move || body.clone()),
+        themes,
+        None,
+    )
+    .expect("an exporter")
+}
+
+#[test]
+fn html_lists_a_web_page_and_a_pdf() {
+    if !is_html() {
+        eprintln!("not the HTML extension; nothing to check");
+        return;
+    }
+    isolate();
+    let editor = editors().unwrap().remove(0);
+    let formats: Vec<(&str, &str)> = editor
+        .exports
+        .iter()
+        .map(|f| (f.id.as_str(), f.label.as_str()))
+        .collect();
+    assert_eq!(formats, [("html", "Web page"), ("pdf", "PDF")]);
+}
+
+#[test]
+fn html_exports_the_tabs_text_with_its_files_inside_and_warns_about_the_web() {
+    use margin::export::export;
+
+    if !is_html() {
+        eprintln!("not the HTML extension; nothing to check");
+        return;
+    }
+    isolate();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("pic.png"), png()).unwrap();
+    std::fs::write(
+        dir.path().join("site.css"),
+        "p { background: url(pic.png) }",
+    )
+    .unwrap();
+    let document = dir.path().join("page.html");
+    std::fs::write(&document, "<p>on disk</p>").unwrap();
+    let text = "<html><head><link rel=\"stylesheet\" href=\"site.css\"><link rel=\"stylesheet\" href=\"https://example.com/a.css\"></head>\
+<body><p>unsaved text</p><img src=\"pic.png\"><img src=\"gone.png\"><img src=\"https://example.com/b.png\"><img src=\"https://example.com/b.png\"></body></html>";
+    let producer = html_producer(Some(document.clone()), text);
+
+    let target = dir.path().join("out.html");
+    let done = export(&producer, "html", &target, false, Duration::from_secs(60)).unwrap();
+    let html = std::fs::read_to_string(&target).unwrap();
+    // S6: the tab's text, with the file on disk untouched.
+    assert!(html.contains("<p>unsaved text</p>"), "{html}");
+    assert!(!html.contains("on disk"));
+    assert_eq!(
+        std::fs::read_to_string(&document).unwrap(),
+        "<p>on disk</p>"
+    );
+    // The files went in, and the web addresses stayed.
+    assert!(html.contains("<img src=\"data:image/png;base64,"), "{html}");
+    assert!(
+        html.contains("p { background: url(data:image/png;base64,"),
+        "{html}"
+    );
+    assert!(html.contains("href=\"https://example.com/a.css\""));
+    // S2 and S5: one warning for each distinct address and for the missing file, in order.
+    assert_eq!(done.warnings.len(), 3, "{:?}", done.warnings);
+    assert_eq!(
+        done.warnings[0],
+        "The page loads https://example.com/a.css. The export leaves it as it is and does not load it."
+    );
+    assert!(
+        done.warnings[1].starts_with("The file gone.png could not be included ("),
+        "{:?}",
+        done.warnings
+    );
+    assert!(html.contains("<img src=\"gone.png\">"));
+    assert_eq!(
+        done.warnings[2],
+        "The page loads https://example.com/b.png. The export leaves it as it is and does not load it."
+    );
+}
+
+#[test]
+fn html_exports_a_page_with_one_viewport_meta() {
+    use margin::export::export;
+
+    if !is_html() {
+        eprintln!("not the HTML extension; nothing to check");
+        return;
+    }
+    isolate();
+    let dir = tempfile::tempdir().unwrap();
+    let viewport = "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">";
+    let without = html_producer(
+        None,
+        "<html><head><title>t</title></head><body>hi</body></html>",
+    );
+    let target = dir.path().join("a.html");
+    export(&without, "html", &target, false, Duration::from_secs(60)).unwrap();
+    let html = std::fs::read_to_string(&target).unwrap();
+    assert_eq!(html.matches("name=\"viewport\"").count(), 1, "{html}");
+    assert_eq!(html.matches(viewport).count(), 1, "{html}");
+
+    let own = "<meta name=\"viewport\" content=\"width=600\">";
+    let with = html_producer(
+        None,
+        &format!("<html><head>{own}</head><body>hi</body></html>"),
+    );
+    let target = dir.path().join("b.html");
+    export(&with, "html", &target, false, Duration::from_secs(60)).unwrap();
+    let html = std::fs::read_to_string(&target).unwrap();
+    assert_eq!(html.matches("name=\"viewport\"").count(), 1, "{html}");
+    assert!(html.contains(own), "{html}");
+}
+
 // The Media extension's guest, driven through the core's bar.
 
 const SEEK: u32 = 2;
