@@ -11,10 +11,12 @@ pub struct Key {
     pub key: VerifyingKey,
 }
 
-/// The key files, as (id, PEM). The release key is added by the release task. `test` is the
-/// committed test key, whose private half is in the tests' fixtures; no release build accepts it.
+/// The key files, as (id, PEM). `2026-1` is the release key, whose private half is kept offline by
+/// the maintainer. `test` is the committed test key, whose private half is in the tests' fixtures;
+/// no release build accepts it.
 fn pem_files() -> Vec<(&'static str, &'static str)> {
     vec![
+        ("2026-1", include_str!("../../update-keys/2026-1.pub")),
         #[cfg(any(test, feature = "update-test-key"))]
         ("test", include_str!("../../update-keys/test.pub")),
     ]
@@ -67,10 +69,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_test_key_parses_and_is_the_only_key_in_tests() {
-        let keys = trusted();
-        assert_eq!(keys.len(), 1);
-        assert_eq!(keys[0].id, "test");
+    fn the_release_key_and_the_test_key_parse() {
+        let ids: Vec<String> = trusted().into_iter().map(|key| key.id).collect();
+        assert_eq!(ids, ["2026-1", "test"]);
+    }
+
+    #[test]
+    fn the_release_key_is_always_listed() {
+        let ids: Vec<&str> = pem_files().into_iter().map(|(id, _)| id).collect();
+        assert!(ids.contains(&"2026-1"));
     }
 
     #[test]

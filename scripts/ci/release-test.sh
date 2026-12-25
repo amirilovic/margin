@@ -362,7 +362,7 @@ lint() {
         [ "$job" = release ] && [ "$a" = contents ] || complain "$job: has $a: write; only release has contents: write" ;;
     esac
   done <<< "$facts"
-  for job in gate check-secrets build windows release; do
+  for job in gate check-secrets update-key build windows release; do
     [[ " $jobs " == *" $job "* ]] || complain "there is no $job job"
   done
   awk '/^  release:/ { r = 1; next } /^  [a-z]/ { r = 0 } r && /^      contents: write/ { f = 1 } END { exit !f }' "$file" ||
@@ -385,6 +385,52 @@ lint() {
   bjob=$(awk '/^  build:/ { w = 1; print; next } /^  [A-Za-z0-9_-]+:[ \t]*$/ { w = 0 } w' "$file")
   grep -q 'name: margin-release-macos-arm64$' <<< "$bjob" || complain "build: does not upload margin-release-macos-arm64"
   grep -q 'name: margin-bundled-catalog$' <<< "$bjob" || complain "build: does not upload margin-bundled-catalog"
+  # The update manifest: the key check job, the jobs that wait for it, the signing in release.
+  local ujob rjob
+  ujob=$(awk '/^  update-key:/ { w = 1; print; next } /^  [A-Za-z0-9_-]+:[ \t]*$/ { w = 0 } w' "$file")
+  rjob=$(awk '/^  release:/ { w = 1; print; next } /^  [A-Za-z0-9_-]+:[ \t]*$/ { w = 0 } w' "$file")
+  if [ -z "$ujob" ]; then complain "there is no update-key job"; else
+    grep -q '^    runs-on: ubuntu-' <<< "$ujob" || complain "update-key: does not run on Linux"
+    grep -q '^    environment: release$' <<< "$ujob" || complain "update-key: is not in the release environment"
+    grep -q 'scripts/release/sign.sh check' <<< "$ujob" || complain "update-key: does not run sign.sh check"
+    ! grep -q 'inputs.mode' <<< "$ujob" || complain "update-key: its if: skips a dispatch mode; it must run for both"
+    ! grep -Eq '^      [a-z-]+: write' <<< "$ujob" || complain "update-key: has a write permission"
+  fi
+  local needer
+  for needer in build windows; do
+    awk -v job="$needer" '$0 == "  " job ":" { w = 1; next } /^  [A-Za-z0-9_-]+:[ \t]*$/ { w = 0 } w && /^    needs:.*update-key/ { f = 1 } END { exit !f }' "$file" ||
+      complain "$needer: needs does not list update-key"
+  done
+  grep -q '^    environment: release$' <<< "$rjob" || complain "release: is not in the release environment"
+  grep -q '^    needs:.*gate' <<< "$rjob" || complain "release: needs does not list gate"
+  grep -q "^          MARGIN_RELEASE_BUILD: '1'$" <<< "$bjob" || complain "build: the Mac build does not set MARGIN_RELEASE_BUILD to '1'"
+  grep -q "^          MARGIN_RELEASE_BUILD: '1'$" <<< "$wjob" || complain "windows: the product build does not set MARGIN_RELEASE_BUILD to '1'"
+  # In release the manifest is signed after create.sh and uploaded as the last step.
+  local create_line upload_line laststep
+  create_line=$(grep -n 'scripts/release/create.sh' <<< "$rjob" | head -1 | cut -d: -f1)
+  upload_line=$(grep -n 'gh release upload "$TAG" margin-update.json --repo "$REPO"' <<< "$rjob" | head -1 | cut -d: -f1)
+  [ -n "$create_line" ] || complain "release: does not run create.sh"
+  [ -n "$upload_line" ] || complain 'release: does not run gh release upload "$TAG" margin-update.json --repo "$REPO"'
+  if [ -n "$create_line" ] && [ -n "$upload_line" ] && [ "$upload_line" -le "$create_line" ]; then complain "release: uploads the manifest before create.sh"; fi
+  grep -q 'scripts/release/manifest.sh' <<< "$rjob" || complain "release: does not run manifest.sh"
+  grep -q 'scripts/release/sign.sh sign' <<< "$rjob" || complain "release: does not run sign.sh sign"
+  laststep=$(tail -n +"$(grep -n '^      - ' <<< "$rjob" | tail -1 | cut -d: -f1)" <<< "$rjob")
+  grep -q 'gh release upload' <<< "$laststep" ||
+    complain "release: the manifest upload is not the last step"
+  ! grep -q 'update-test-key' "$file" || complain "mentions update-test-key; no job may build with it"
+  # UPDATE_SIGNING_KEY: only in the step env of update-key and release, never in ci.yml.
+  local misplaced_key
+  misplaced_key=$(awk '
+    /^  [A-Za-z0-9_-]+:[ \t]*$/ { job = $1; sub(/:$/, "", job); inenv = 0; next }
+    /^[^ ]/ { job = "" }
+    /^ *env:[ \t]*$/ { match($0, /^ */); inenv = (RLENGTH == 8); next }
+    /^ *[A-Za-z-]+:/ && !/^          / { if (!/^ *env:/) inenv = 0 }
+    /(^|[^A-Za-z0-9_])UPDATE_SIGNING_KEY([^A-Za-z0-9_]|$)/ {
+      match($0, /^ */)
+      if (!(job == "update-key" || job == "release") || inenv != 1 || RLENGTH != 10) print NR
+    }' "$file")
+  [ -z "$misplaced_key" ] || complain "UPDATE_SIGNING_KEY appears outside the step-level env of update-key and release (line $(head -1 <<< "$misplaced_key"))"
+  if grep -Eq "(^|[^A-Za-z0-9_])UPDATE_SIGNING_KEY([^A-Za-z0-9_]|$)" "$ci"; then complain "ci.yml names UPDATE_SIGNING_KEY"; fi
   awk '/^  release:/ { r = 1; next } /^  [a-z]/ { r = 0 } r' "$file" | grep -q "margin-release-\*" || complain "release: does not download margin-release-*"
   # The five secret names: only on step-level env lines (10 spaces) of a macOS job.
   local name misplaced
@@ -468,7 +514,7 @@ if [ -z "${RELEASE_WORKFLOW:-}" ]; then
   lint_fails "S5 windows with an environment" "$(copy winenv $'    runs-on: windows-2025\n' $'    runs-on: windows-2025\n    environment: release\n')" "windows: has an environment"
   lint_fails "S5 windows reading a secret" "$(copy winsec $'      - name: Build margin.exe\n' $'      - name: Build margin.exe\n        env:\n          X: ${{ secrets.NOTARY_KEY_ID }}\n')" "windows: reads a secret"
   lint_fails "S5 windows with a write permission" "$(copy winw $'    permissions:\n      contents: read\n      actions: read\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n      - uses: Swatinem' $'    permissions:\n      contents: write\n      actions: read\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n      - uses: Swatinem')" "windows: has contents: write"
-  lint_fails "S5 windows for the check-secrets mode" "$(copy winif $'    needs: [gate, build]\n    if: ${{ github.event_name != \'workflow_dispatch\' || github.ref == \'refs/heads/main\' }}\n    runs-on: windows' $'    needs: [gate, build]\n    if: ${{ github.event_name == \'workflow_dispatch\' }}\n    runs-on: windows')" "windows"
+  lint_fails "S5 windows for the check-secrets mode" "$(copy winif $'    needs: [gate, update-key, build]\n    if: ${{ github.event_name != \'workflow_dispatch\' || github.ref == \'refs/heads/main\' }}\n    runs-on: windows' $'    needs: [gate, update-key, build]\n    if: ${{ github.event_name == \'workflow_dispatch\' }}\n    runs-on: windows')" "windows"
   lint_fails "S5 windows without its artifact" "$(copy winart 'name: margin-release-windows-x64' 'name: margin-release-win')" "margin-release-windows-x64"
   lint_fails "S5 the Mac build without its artifact" "$(copy macart 'name: margin-release-macos-arm64' 'name: margin-release')" "margin-release-macos-arm64"
   lint_fails "S5 the Mac build without the catalog" "$(copy catart 'name: margin-bundled-catalog' 'name: margin-catalog')" "margin-bundled-catalog"
@@ -478,6 +524,27 @@ if [ -z "${RELEASE_WORKFLOW:-}" ]; then
   res=$(lint "$WORKFLOW" "$TMP/ci-named.yml") || rc=$?
   check "S3 ci.yml naming a secret fails" 1 "$rc"
   contains "S3 ci.yml naming a secret" "$res" "ci.yml names NOTARY_KEY_P8"
+  lint_fails "S4 update-key missing" "$(copy nouk '  update-key:' '  update-keyx:')" "update-key"
+  lint_fails "S4 update-key without the release environment" "$(copy ukenv $'  update-key:\n    if: ${{ github.event_name != \'workflow_dispatch\' || github.ref == \'refs/heads/main\' }}\n    runs-on: ubuntu-24.04\n    environment: release\n' $'  update-key:\n    if: ${{ github.event_name != \'workflow_dispatch\' || github.ref == \'refs/heads/main\' }}\n    runs-on: ubuntu-24.04\n')" "update-key: is not in the release environment"
+  lint_fails "S4 update-key that skips a dispatch mode" "$(copy ukmode $'  update-key:\n    if: ${{ github.event_name != \'workflow_dispatch\' || github.ref == \'refs/heads/main\' }}' $'  update-key:\n    if: ${{ (github.event_name != \'workflow_dispatch\' || github.ref == \'refs/heads/main\') && inputs.mode == \'dry-run\' }}')" "update-key: its if: skips a dispatch mode"
+  lint_fails "S4 update-key that does not check" "$(copy ukrun 'scripts/release/sign.sh check' 'echo')" "update-key: does not run sign.sh check"
+  lint_fails "S4 build that does not need update-key" "$(copy bneeds 'needs: [gate, update-key]' 'needs: [gate]')" "build: needs does not list update-key"
+  lint_fails "S4 windows that does not need update-key" "$(copy wneeds 'needs: [gate, update-key, build]' 'needs: [gate, build]')" "windows: needs does not list update-key"
+  lint_fails "S4 release without the environment" "$(copy relenv $'    environment: release\n    permissions:\n      contents: write' $'    permissions:\n      contents: write')" "release: is not in the release environment"
+  lint_fails "S5 release that does not need the gate" "$(copy relgate 'needs: [gate, build, windows]' 'needs: [build, windows]')" "release: needs"
+  lint_fails "S4 the Mac build without MARGIN_RELEASE_BUILD" "$(copy macrb $'          SIGN_KEYCHAIN: ${{ steps.keychain.outputs.keychain }}\n          MARGIN_RELEASE_BUILD: \'1\'\n' $'          SIGN_KEYCHAIN: ${{ steps.keychain.outputs.keychain }}\n')" "build: the Mac build does not set MARGIN_RELEASE_BUILD"
+  lint_fails "S4 the Windows build without MARGIN_RELEASE_BUILD" "$(copy winrb $'        env:\n          MARGIN_RELEASE_BUILD: \'1\'\n        run: scripts/ci/windows-core.sh product' $'        run: scripts/ci/windows-core.sh product')" "windows: the product build does not set MARGIN_RELEASE_BUILD"
+  lint_fails "S4 a build with update-test-key" "$(copy testkey 'scripts/package-extensions.sh code html markdown media' 'cargo build -p margin --features update-test-key')" "update-test-key"
+  lint_fails "S4 the manifest uploaded before create.sh" "$(copy upfirst $'      - name: Create the draft release\n' $'      - name: Early\n        run: gh release upload "$TAG" margin-update.json --repo "$REPO"\n      - name: Create the draft release\n')" "release: uploads the manifest before create.sh"
+  lint_fails "S4 a step after the upload" "$(copy after $'          gh release upload "$TAG" margin-update.json --repo "$REPO"\n' $'          gh release upload "$TAG" margin-update.json --repo "$REPO"\n      - name: Later\n        run: echo later\n')" "release: the manifest upload is not the last step"
+  lint_fails "S4 the release job without the manifest upload" "$(copy noup 'gh release upload "$TAG" margin-update.json --repo "$REPO"' 'echo upload')" "release: does not run gh release upload"
+  lint_fails "S4 the signing key at job level" "$(copy ukjob $'    environment: release\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n      - name: Check the update signing key' $'    environment: release\n    env:\n      UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n      - name: Check the update signing key')" "UPDATE_SIGNING_KEY appears outside"
+  lint_fails "S4 the signing key in the Mac build" "$(copy ukmac $'          MARGIN_RELEASE_BUILD: \'1\'\n        run: |\n          export PATH=$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:$PATH\n          scripts/bundle.sh' $'          MARGIN_RELEASE_BUILD: \'1\'\n          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}\n        run: |\n          export PATH=$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:$PATH\n          scripts/bundle.sh')" "UPDATE_SIGNING_KEY appears outside"
+  { cat "$CI_WORKFLOW_FILE"; echo "# UPDATE_SIGNING_KEY is not named here"; } > "$TMP/ci-named-key.yml"
+  rc=0
+  res=$(lint "$WORKFLOW" "$TMP/ci-named-key.yml") || rc=$?
+  check "S4 ci.yml naming the signing key fails" 1 "$rc"
+  contains "S4 ci.yml naming the signing key" "$res" "ci.yml names UPDATE_SIGNING_KEY"
 fi
 
 # ---------------------------------------------------------------------------------------------
@@ -761,6 +828,98 @@ else
   echo "release-test: plutil -lint of Margin.entitlements skipped (needs macOS)"
 fi
 if LC_ALL=C grep -q "[^[:print:][:space:]]" "$ROOT/crates/margin/macos/Margin.entitlements"; then no "Margin.entitlements is not ASCII"; else ok; fi
+
+# ---------------------------------------------------------------------------------------------
+# Update manifest: manifest.sh and sign.sh with the committed test key. The fixture is the one the
+# Rust verifier's tests read, so the script and the verifier agree.
+FIXT=$ROOT/crates/margin/tests/fixtures/update
+MAN=$TMP/manifest
+mkdir -p "$MAN"
+for p in macos-arm64 windows-x64; do
+  printf 'zip-%s' "$p" > "$MAN/Margin-0.2.0-$p.zip"
+  printf '%s  Margin-0.2.0-%s.zip\n' "$(openssl dgst -sha256 -r "$MAN/Margin-0.2.0-$p.zip" | cut -d' ' -f1)" "$p" > "$MAN/Margin-0.2.0-$p.zip.sha256"
+done
+printf '## What changed\n- one\n' > "$TMP/notes.md"
+manifest() { # folder version notes  -> stdout; sets $TMP/manifest.rc
+  local rc=0
+  GITHUB_REPOSITORY=amirilovic/margin "$REL/manifest.sh" "$1" "$2" "$3" 2> "$TMP/manifest.err" || rc=$?
+  echo "$rc" > "$TMP/manifest.rc"
+}
+out=$(manifest "$MAN" 0.2.0 "$TMP/notes.md")
+check "S1 manifest.sh exits 0" 0 "$(< "$TMP/manifest.rc")"
+sum_mac=$(openssl dgst -sha256 -r "$MAN/Margin-0.2.0-macos-arm64.zip" | cut -d' ' -f1)
+sum_win=$(openssl dgst -sha256 -r "$MAN/Margin-0.2.0-windows-x64.zip" | cut -d' ' -f1)
+want=$(jq -c -n -j --arg a "$sum_mac" --arg b "$sum_win" '{version: "0.2.0", notes: "## What changed\n- one", release_url: "https://github.com/amirilovic/margin/releases/tag/v0.2.0", platforms: {"macos-arm64": {url: "https://github.com/amirilovic/margin/releases/download/v0.2.0/Margin-0.2.0-macos-arm64.zip", size: 15, sha256: $a}, "windows-x64": {url: "https://github.com/amirilovic/margin/releases/download/v0.2.0/Margin-0.2.0-windows-x64.zip", size: 15, sha256: $b}}}')
+check "S1 the inner manifest has the version, notes, release page and per platform url, size and sha256" "$want" "$out"
+# The files may be one folder down, as gh run download leaves them.
+mkdir -p "$TMP/manifest-nested/a" "$TMP/manifest-nested/b"
+cp "$MAN"/Margin-0.2.0-macos-arm64.zip* "$TMP/manifest-nested/a/"
+cp "$MAN"/Margin-0.2.0-windows-x64.zip* "$TMP/manifest-nested/b/"
+check "S1 manifest.sh finds files one folder down" "$want" "$(manifest "$TMP/manifest-nested" 0.2.0 "$TMP/notes.md")"
+# Notes are cut at 4000 characters (characters, not bytes), and a trailing newline is dropped.
+python3 -I -c 'print("é" * 4500)' > "$TMP/long-notes.md"
+len=$(manifest "$MAN" 0.2.0 "$TMP/long-notes.md" | jq -r '.notes | length')
+check "S1 notes are cut at 4000 characters" 4000 "$len"
+# A wrong .sha256 file, a missing file and a missing platform fail.
+cp -R "$MAN" "$TMP/manifest-bad"
+printf '%s  Margin-0.2.0-macos-arm64.zip\n' "$(printf 'x' | openssl dgst -sha256 -r | cut -d' ' -f1)" > "$TMP/manifest-bad/Margin-0.2.0-macos-arm64.zip.sha256"
+manifest "$TMP/manifest-bad" 0.2.0 "$TMP/notes.md" > /dev/null
+check "S1 a .sha256 that differs from the file fails" 1 "$(< "$TMP/manifest.rc")"
+contains "S1 it says which file" "$(< "$TMP/manifest.err")" "manifest: Margin-0.2.0-macos-arm64.zip.sha256 says"
+rm "$TMP/manifest-bad/Margin-0.2.0-windows-x64.zip"
+manifest "$TMP/manifest-bad" 0.2.0 "$TMP/notes.md" > /dev/null
+check "S1 a missing zip fails" 1 "$(< "$TMP/manifest.rc")"
+
+# S2: the fixture, byte for byte, and openssl verifies it with test.pub.
+sign_with() { # key file, args...  -> stdout; sets $TMP/sign.rc
+  local rc=0 key=$1
+  shift
+  KEY_FILE=$key "$REL/sign.sh" "$@" 2> "$TMP/sign.err" || rc=$?
+  echo "$rc" > "$TMP/sign.rc"
+}
+sign_with "$FIXT/test-key.pem" sign "$FIXT/manifest.json" test > "$TMP/signed.json"
+check "S2 sign.sh exits 0 for the fixture" 0 "$(< "$TMP/sign.rc")"
+if cmp -s "$TMP/signed.json" "$FIXT/margin-update.json"; then ok; else no "S2 sign.sh output differs from the committed margin-update.json"; fi
+jq -j .manifest "$TMP/signed.json" > "$TMP/inner.json"
+jq -r .signature "$TMP/signed.json" | openssl base64 -d -A -out "$TMP/sig.bin"
+if openssl pkeyutl -verify -rawin -pubin -inkey "$ROOT/crates/margin/update-keys/test.pub" -in "$TMP/inner.json" -sigfile "$TMP/sig.bin" > /dev/null 2>&1; then ok; else no "S2 openssl does not verify the signature with test.pub"; fi
+
+# S3: sign.sh check with bad and good keys made here. No key line may appear in the output.
+KD=$TMP/update-keys
+mkdir -p "$KD"
+openssl genpkey -algorithm ed25519 -out "$TMP/good.pem" 2> /dev/null
+openssl pkey -in "$TMP/good.pem" -pubout -out "$KD/good.pub"
+openssl genpkey -algorithm ed25519 -out "$TMP/other.pem" 2> /dev/null
+openssl genpkey -algorithm rsa -pkeyopt rsa_keygen_bits:2048 -out "$TMP/rsa.pem" 2> /dev/null
+key_check() { # name expected-status needle value  (UPDATE_SIGNING_KEY=value)
+  local name=$1 want=$2 needle=$3 value=$4 rc=0 line
+  OUT=$(UPDATE_SIGNING_KEY=$value UPDATE_KEYS_DIR=$KD "$REL/sign.sh" check good 2>&1) || rc=$?
+  check "S3 $name exits $want" "$want" "$rc"
+  contains "S3 $name" "$OUT" "$needle"
+  if [ "$want" = 1 ]; then check "S3 $name prints one line" 1 "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')"; fi
+  while IFS= read -r line; do
+    [ ${#line} -ge 8 ] || continue
+    lacks "S3 $name does not print a line of the key" "$OUT" "$line"
+  done <<< "$value"
+  if [ -n "$value" ]; then lacks "S3 $name does not print the base64 of the key" "$OUT" "$(printf '%s' "$value" | openssl base64 -A)"; fi
+}
+key_check "an empty key" 1 "sign: UPDATE_SIGNING_KEY: is empty or not set" ""
+key_check "text that is not a PEM" 1 "sign: UPDATE_SIGNING_KEY: is neither a PEM nor the base64 of one" "not a key at all, just words"
+key_check "base64 of something that is not a PEM" 1 "sign: UPDATE_SIGNING_KEY: is neither a PEM nor the base64 of one" "$(printf 'plain text' | openssl base64 -A)"
+key_check "a PEM that is not a key" 1 "sign: UPDATE_SIGNING_KEY: is not a private key" $'-----BEGIN PRIVATE KEY-----\nAAAAAAAAAAAAAAAAAAAAAAAA\n-----END PRIVATE KEY-----'
+key_check "an RSA key" 1 "sign: UPDATE_SIGNING_KEY: is not an Ed25519 key" "$(< "$TMP/rsa.pem")"
+key_check "another Ed25519 key" 1 "sign: UPDATE_SIGNING_KEY: does not match crates/margin/update-keys/good.pub" "$(< "$TMP/other.pem")"
+key_check "the matching key as PEM" 0 "sign: ok" "$(< "$TMP/good.pem")"
+key_check "the matching key as base64" 0 "sign: ok" "$(openssl base64 -A -in "$TMP/good.pem")"
+rc=0
+OUT=$(UPDATE_SIGNING_KEY=$(< "$TMP/good.pem") UPDATE_KEYS_DIR=$KD "$REL/sign.sh" check missing 2>&1) || rc=$?
+check "S3 an id without a public key file exits 1" 1 "$rc"
+contains "S3 it names the missing file" "$OUT" "has no public key file for the id missing"
+# sign.sh sign refuses a wrong key before it signs, and leaves no decoded key behind.
+rc=0
+OUT=$(UPDATE_SIGNING_KEY=$(< "$TMP/other.pem") UPDATE_KEYS_DIR=$KD RUNNER_TEMP=$TMP/runner "$REL/sign.sh" sign "$FIXT/manifest.json" good 2>&1) || rc=$?
+check "S3 sign with the wrong key exits 1" 1 "$rc"
+check "S3 no decoded key is left in RUNNER_TEMP" "" "$(ls "$TMP/runner/margin-release-secrets" 2> /dev/null || true)"
 
 echo "release-test: $pass passed, $fail failed"
 [ "$fail" = 0 ]

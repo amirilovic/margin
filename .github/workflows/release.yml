@@ -26,6 +26,9 @@ defaults:
 
 env:
   TEAM_ID: XL5W32NQ9P
+  # The id of the key that signs margin-update.json: crates/margin/update-keys/<id>.pub, listed in
+  # crates/margin/src/update/keys.rs. Rotating the key changes it. scripts/release/README.md says how.
+  UPDATE_KEY_ID: 2026-1
 
 jobs:
   # Checks the tag, the version, the commit and the ci run. A dispatch runs only from main.
@@ -71,8 +74,23 @@ jobs:
         if: ${{ always() }}
         run: scripts/release/keychain.sh cleanup
 
+  # Checks the manifest signing key in a minute, on Linux, before any build. It needs the secret, so
+  # it runs in the release environment. It runs for a tag and for both dispatch modes.
+  update-key:
+    if: ${{ github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the update signing key
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: scripts/release/sign.sh check "$UPDATE_KEY_ID"
+
   build:
-    needs: gate
+    needs: [gate, update-key]
     if: ${{ github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' }}
     runs-on: macos-26
     environment: release
@@ -113,6 +131,7 @@ jobs:
           PROFILE: release
           SIGN_IDENTITY: ${{ steps.keychain.outputs.identity }}
           SIGN_KEYCHAIN: ${{ steps.keychain.outputs.keychain }}
+          MARGIN_RELEASE_BUILD: '1'
         run: |
           export PATH=$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:$PATH
           scripts/bundle.sh
@@ -135,7 +154,7 @@ jobs:
 
   # The Windows zip. No secret, no environment and no write permission: the app is not signed.
   windows:
-    needs: [gate, build]
+    needs: [gate, update-key, build]
     if: ${{ github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' }}
     runs-on: windows-2025
     timeout-minutes: 90
@@ -155,6 +174,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name margin-bundled-catalog --dir dist/catalog
       - name: Build margin.exe
+        env:
+          MARGIN_RELEASE_BUILD: '1'
         run: scripts/ci/windows-core.sh product
       - name: Check the imports and subsystem
         run: scripts/ci/windows-core.sh check-product
@@ -180,6 +201,7 @@ jobs:
     needs: [gate, build, windows]
     if: ${{ github.event_name == 'push' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-24.04
+    environment: release
     permissions:
       contents: write
       actions: read
@@ -195,3 +217,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/release/create.sh "$RUNNER_TEMP/release-files"
+      # The draft's notes are the manifest's notes, from "## What changed" on. Editing the draft
+      # later does not change the manifest. The manifest is uploaded last: a draft without it is
+      # not a release Margin can update to.
+      - name: Write the update manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=$GITHUB_REF_NAME
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body |
+            awk '/^## What changed/ { found = 1 } found' > "$RUNNER_TEMP/notes.md"
+          [ -s "$RUNNER_TEMP/notes.md" ] || { echo "release: the draft notes have no ## What changed section" >&2; exit 1; }
+          scripts/release/manifest.sh "$RUNNER_TEMP/release-files" "${TAG#v}" "$RUNNER_TEMP/notes.md" > "$RUNNER_TEMP/update-inner.json"
+      - name: Sign the update manifest
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: scripts/release/sign.sh sign "$RUNNER_TEMP/update-inner.json" "$UPDATE_KEY_ID" > margin-update.json
+      - name: Upload the update manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=$GITHUB_REF_NAME
+          REPO=$GITHUB_REPOSITORY
+          gh release upload "$TAG" margin-update.json --repo "$REPO"
