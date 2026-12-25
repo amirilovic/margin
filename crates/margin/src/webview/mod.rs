@@ -1,5 +1,5 @@
-//! The system web view, as Tauri uses it: WKWebView on macOS, WebView2 on Windows and later
-//! WebKitGTK on Linux. Margin never bundles a browser engine.
+//! The system web view, as Tauri uses it: WKWebView on macOS, WebView2 on Windows and, on
+//! Linux, a stub until the Linux web view lands. Margin never bundles a browser engine.
 //!
 //! [`WebView`] is the one type the rest of Margin sees. The web view is created with `wry`.
 //! `macos.rs` shows it through GPUI's native view support ([`gpui::NativeView`]), which
@@ -15,6 +15,10 @@ use macos as system;
 mod windows;
 #[cfg(windows)]
 use windows as system;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as system;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -31,7 +35,7 @@ pub(crate) enum Target {
     /// An iframe in the page.
     Frame,
     /// A new window, as `target="_blank"` asks for.
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg_attr(any(windows, target_os = "linux"), allow(dead_code))]
     NewWindow,
 }
 
@@ -67,6 +71,9 @@ pub type SchemeHandler = Arc<
         + Sync,
 >;
 
+#[cfg(target_os = "linux")]
+pub use http;
+#[cfg(not(target_os = "linux"))]
 pub use wry::http;
 
 /// The scheme that serves an extension's own bundle: `margin-ext://<id>/...`.

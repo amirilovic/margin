@@ -23,6 +23,8 @@ pub const MANIFEST: &str = "margin-extension.json";
 pub const PLATFORM: &str = "macos-arm64";
 #[cfg(windows)]
 pub const PLATFORM: &str = "windows-x64";
+#[cfg(target_os = "linux")]
+pub const PLATFORM: &str = "linux-x64";
 
 /// The platform key of an archive that is the same on every platform: component and web
 /// extensions (`designs/EXTENSIONS.md`, "Catalog entry").

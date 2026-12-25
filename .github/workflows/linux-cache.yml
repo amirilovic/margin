@@ -1,0 +1,44 @@
+# Saves the Linux core build cache on main. It is a separate workflow from ci.yml so that
+# publishing and the main run queue never wait for it, and so that push-base.sh, which reads
+# ci.yml runs only, never counts a failure here. A pull request restores this entry through the
+# shared-key in ci.yml's linux-core job and saves nothing itself. Read the size of the saved
+# entry in the log of the "Post" step before it grows: the repository cache is limited to 10 GB.
+name: linux-cache
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-cache
+  cancel-in-progress: false
+
+jobs:
+  linux-core:
+    if: ${{ !github.event.repository.private && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the build and session packages
+        run: scripts/ci/linux-core.sh deps
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: cache
+        with:
+          shared-key: linux-core
+          cache-on-failure: true
+      # The same builds as ci.yml's linux-core, so a pull request's restore covers all four of
+      # its steps. Nothing is uploaded and no test runs.
+      - name: Build the product margin
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: scripts/ci/linux-core.sh product
+      - name: Build the capture margin and the fake agent
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: scripts/ci/linux-core.sh build
+      - name: Compile clippy and the tests
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: scripts/ci/linux-core.sh warm

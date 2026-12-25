@@ -129,6 +129,10 @@ use macos as system;
 mod windows;
 #[cfg(windows)]
 use windows as system;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as system;
 
 use std::time::Duration;
 
@@ -619,18 +623,32 @@ async fn run(
                 cx.background_executor()
                     .timer(Duration::from_millis(400))
                     .await;
+                // The Linux platform layer has no offscreen render of a window, so the shot is
+                // of the session's display: `grim` on Wayland, `import` on X11.
+                #[cfg(target_os = "linux")]
+                {
+                    draw_frame(window, cx)?;
+                    cx.background_executor()
+                        .timer(Duration::from_millis(600))
+                        .await;
+                    system::screenshot(arg, cx).await?;
+                    log::info!("captured {arg}");
+                }
                 // A locked or covered screen gets no display-link frames, so
                 // draw one here before reading it back.
-                let (mut image, viewport) = cx.update_window(window, |_, window, cx| {
-                    window.refresh();
-                    window.draw(cx).clear(cx);
-                    window
-                        .render_to_image()
-                        .map(|image| (image, window.viewport_size()))
-                })??;
-                paste_page(&mut image, viewport, view, window, cx).await?;
-                image.save(arg).with_context(|| format!("saving {arg}"))?;
-                log::info!("captured {arg}");
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let (mut image, viewport) = cx.update_window(window, |_, window, cx| {
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                        window
+                            .render_to_image()
+                            .map(|image| (image, window.viewport_size()))
+                    })??;
+                    paste_page(&mut image, viewport, view, window, cx).await?;
+                    image.save(arg).with_context(|| format!("saving {arg}"))?;
+                    log::info!("captured {arg}");
+                }
             }
             "bwait" => {
                 let started = std::time::Instant::now();
@@ -1612,6 +1630,7 @@ fn active_page(
 }
 
 /// Pastes WebKit's snapshot of the active rendered page under GPUI's frame, where the page is.
+#[cfg(not(target_os = "linux"))]
 async fn paste_page(
     image: &mut image::RgbaImage,
     viewport: gpui::Size<gpui::Pixels>,

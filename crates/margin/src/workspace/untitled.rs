@@ -439,7 +439,9 @@ impl MarginWindow {
         }
         let rx = cx.prompt_for_new_path(&draft.save_dir, Some(&tab.untitled_name));
         cx.spawn_in(window, async move |this, cx| {
-            let chosen = match rx.await {
+            let result = rx.await;
+            crate::dialogs::log_failure(&result);
+            let chosen = match result {
                 Ok(Ok(path)) => path,
                 _ => None,
             };

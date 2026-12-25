@@ -1105,3 +1105,41 @@ fn the_sign_in_url_is_found_through_terminal_codes() {
         Some("https://a.test/x?y=1&z=2".into())
     );
 }
+
+/// Downloads the pinned Pi archive for this platform from the real release, through the app's own
+/// install code: the production transport, the size and sha256 checks, the unpack and the runtime
+/// files. It needs the network, so it is ignored in a normal run. `scripts/ci/linux-core.sh
+/// pi-download` runs it on a hosted runner.
+#[test]
+#[ignore = "downloads about 60 MB from the Pi release"]
+fn the_pinned_archive_downloads_checks_and_installs_for_real() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = PiHome::new(dir.path());
+    let services = Services::production();
+    let progress = Progress::new(services.archive.bytes, None);
+    let part = home.root().join("download.part");
+    let partial = home.root().join("partial");
+    let result = run_install(&home, &shim(), &services, &progress, &part, &partial);
+    assert!(
+        result.is_ok(),
+        "the install of {} failed: {:?}",
+        services.archive.url,
+        result.err().map(|e| match e {
+            InstallError::Cancelled => "cancelled".to_string(),
+            InstallError::Network => "network".to_string(),
+            InstallError::Damaged => "damaged (size or sha256 differ from the pin)".to_string(),
+            InstallError::Other(cause) => cause,
+        })
+    );
+    assert!(
+        home.has_pi(),
+        "Pi is not in {}",
+        home.runtime_dir().display()
+    );
+    println!(
+        "pi-download: {} installed, {} bytes, sha256 {}",
+        services.archive.url,
+        progress.done(),
+        services.archive.sha256
+    );
+}

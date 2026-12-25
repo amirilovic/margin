@@ -42,6 +42,7 @@ SIGN_IDENTITY=${SIGN_IDENTITY:--}
 case "$(uname -s)" in
   Darwin) PLATFORM=macos-arm64 ;;
   MINGW* | MSYS*) PLATFORM=windows-x64 ;;
+  Linux) PLATFORM=linux-x64 ;;
   *) PLATFORM=unsupported ;;
 esac
 BUILD=1
@@ -57,6 +58,7 @@ die() {
 case $PLATFORM in
   macos-arm64) [ "$(uname -m)" = arm64 ] || die "this Mac is not $PLATFORM" ;;
   windows-x64) ;;
+  linux-x64) [ "$(uname -m)" = x86_64 ] || die "this machine is not $PLATFORM" ;;
   *) die "this system has no extension platform" ;;
 esac
 command -v jq >/dev/null || die "needs jq"

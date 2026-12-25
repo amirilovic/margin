@@ -47,9 +47,19 @@ png = "0.18"
 
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 
+[target.'cfg(not(target_os = "linux"))'.dependencies]
 # The HTML editor's rendered mode: the system web view, through wry (see `webview`). WKWebView
-# on macOS, WebView2 on Windows.
+# on macOS, WebView2 on Windows. On Linux wry would pull GTK and WebKitGTK into the core, so
+# Linux has a stub until its web view task decides how to show one.
 wry = { version = "0.58", default-features = false, features = ["os-webview"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# GPUI's Linux back end needs these two features, which its crate leaves off by default.
+gpui_platform = { workspace = true, features = ["wayland", "x11"] }
+gpui_platform_linux.workspace = true
+# What `wry::http` re-exports on the other systems.
+http = "1"
+image = { version = "0.25", default-features = false, features = ["png", "bmp", "tiff", "ico", "pnm"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

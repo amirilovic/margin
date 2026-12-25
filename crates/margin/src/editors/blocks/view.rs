@@ -615,7 +615,9 @@ impl BlocksView {
         let base = self.base_dir.clone();
         let generation = self.generation;
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
+            let result = picked.await;
+            crate::dialogs::log_failure(&result);
+            let Ok(Ok(Some(paths))) = result else {
                 return;
             };
             let Some(path) = paths.into_iter().next() else {

@@ -1103,7 +1103,9 @@ impl MarginWindow {
             prompt: Some("Open".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await {
+            let result = rx.await;
+            crate::dialogs::log_failure(&result);
+            if let Ok(Ok(Some(paths))) = result {
                 this.update_in(cx, |this, window, cx| this.open_paths(paths, window, cx))
                     .ok();
             }
@@ -1317,7 +1319,9 @@ impl MarginWindow {
             .unwrap_or_else(|| PathBuf::from("/"));
         let rx = cx.prompt_for_new_path(&directory, Some(&name));
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(path))) = rx.await else {
+            let result = rx.await;
+            crate::dialogs::log_failure(&result);
+            let Ok(Ok(Some(path))) = result else {
                 return Ok(false);
             };
             this.update_in(cx, |this, window, cx| {
@@ -2634,6 +2638,10 @@ impl MarginWindow {
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, _| {
                     if event.click_count == 2 {
+                        // The Linux platform layer has no native title bar to ask.
+                        #[cfg(target_os = "linux")]
+                        window.zoom_window();
+                        #[cfg(not(target_os = "linux"))]
                         window.titlebar_double_click();
                     } else {
                         this.moving_window = true;
@@ -3226,6 +3234,8 @@ impl Render for MarginWindow {
             }))
             .relative()
             .children(content)
+            // Last, so the resize strips lie over the content.
+            .children(self.chrome.edges(window))
             .when_some(self.settings_dialog.clone(), |this, dialog| {
                 this.child(gpui::deferred(dialog).with_priority(2))
             })

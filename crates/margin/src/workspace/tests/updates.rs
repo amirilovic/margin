@@ -17,10 +17,17 @@ fn config(url: &str, running: &str) -> Config {
         interval: crate::update::check::INTERVAL,
         keys: keys::trusted(),
         running: semver::Version::parse(running).unwrap(),
-        platform: crate::extensions::manifest::PLATFORM,
+        platform: FIXTURE_PLATFORM,
         install: None,
     }
 }
+
+/// The platform the signed fixture has an entry for. Linux has no update entry in it (Linux has no
+/// download yet), so its tests ask as a Mac would.
+#[cfg(target_os = "linux")]
+const FIXTURE_PLATFORM: &str = "macos-arm64";
+#[cfg(not(target_os = "linux"))]
+const FIXTURE_PLATFORM: &str = crate::extensions::manifest::PLATFORM;
 
 /// Serves `bytes` (or a failure) at `url`; the count says how many requests came.
 fn serve(url: &str, bytes: Option<Vec<u8>>) -> Arc<AtomicUsize> {
@@ -280,7 +287,7 @@ mod install {
             "version": "9.9.9",
             "notes": "A test release.",
             "release_url": "https://github.com/amirilovic/margin/releases/tag/v9.9.9",
-            "platforms": { crate::extensions::manifest::PLATFORM: asset },
+            "platforms": { FIXTURE_PLATFORM: asset },
         })
         .to_string();
         let pem = include_str!("../../../tests/fixtures/update/test-key.pem");

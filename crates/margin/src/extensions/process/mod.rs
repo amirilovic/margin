@@ -32,6 +32,10 @@ use macos as system;
 mod windows;
 #[cfg(windows)]
 use windows as system;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as system;
 
 /// What `system::spawn` hands back: the running child and the channels to it.
 struct Started {

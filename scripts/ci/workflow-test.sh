@@ -40,6 +40,9 @@ PUBLISH_JOB=publish-extensions
 LINUX_JOBS="changes extension-versions ci"
 VERSIONS_JOB=extension-versions
 MACOS_JOBS="core extension publish-extensions"
+# Jobs that run only on a hosted Ubuntu runner, never on the self-hosted labels: linux-core
+# needs the hosted image's packages and has no self-hosted form, as windows-core has none.
+HOSTED_LINUX_JOBS="linux-core"
 
 # facts <workflow>: one tab-separated line per fact.
 #   job <name>
@@ -115,6 +118,12 @@ lint() {
       needs) [ "$job" != ci ] || ci_needs=$a ;;
       runs-on)
         local pub pri
+        case " $HOSTED_LINUX_JOBS " in
+          *" $job "*)
+            [[ $a =~ ^ubuntu-[0-9]+\.[0-9]+$ ]] || complain "$job: runs-on must be ubuntu-<number>.<number>, not \"$a\""
+            continue
+            ;;
+        esac
         pub=$(resolve "$a" false)
         pri=$(resolve "$a" true)
         if [ "$pub" = "?" ] || [ "$pri" = "?" ]; then
@@ -258,6 +267,7 @@ lint() {
   [ "$seen_versions" = 1 ] || complain "there is no $VERSIONS_JOB job"
   [[ $versions_if == *"github.event_name == 'pull_request'"* ]] || complain "$VERSIONS_JOB: its if: does not require a pull_request event"
   needs_words=${ci_needs//[\[\],]/ }
+  [[ " $needs_words " == *" linux-core "* ]] || complain "ci: needs does not list linux-core"
   [[ " $needs_words " == *" $VERSIONS_JOB "* ]] || complain "ci: needs does not list $VERSIONS_JOB"
   line=$(grep -c . <<< "$facts" || true)
   [ "$line" -gt 0 ] || complain "no jobs found in $file"
@@ -362,7 +372,13 @@ if [ -z "${CI_WORKFLOW:-}" ]; then
   { sed '/^  ci:$/,$d' "$WORKFLOW"; printf '  margin-editor:\n    needs: changes\n    runs-on: %s\n    steps:\n      - run: true\n\n' "$LINUX_EXPR"; sed -n '/^  ci:$/,$p' "$WORKFLOW"; } > "$TMP/editor.yml"
   expect_fail "S8 a margin-editor build job on Linux" "$TMP/editor.yml" "margin-editor: runs on \"ubuntu-24.04\" when public"
   expect_fail "S2 extension-versions missing from the needs of ci" \
-    "$(mutate ci '    needs:' '    needs: [changes, core, extension, windows-core, windows-extension]')" "ci: needs does not list $VERSIONS_JOB"
+    "$(mutate ci '    needs:' '    needs: [changes, core, extension, linux-core, windows-core, windows-extension]')" "ci: needs does not list $VERSIONS_JOB"
+  expect_fail "linux-core on ubuntu-latest" \
+    "$(mutate linux-core '    runs-on:' '    runs-on: ubuntu-latest')" "linux-core: runs-on must be ubuntu-<number>.<number>"
+  expect_fail "linux-core on the self-hosted labels" \
+    "$(mutate linux-core '    runs-on:' "    runs-on: $PRIVATE_EXPR")" "linux-core: runs-on must be ubuntu-<number>.<number>"
+  expect_fail "linux-core missing from the needs of ci" \
+    "$(mutate ci '    needs:' '    needs: [changes, core, extension, windows-core, windows-extension, extension-versions]')" "ci: needs does not list linux-core"
   expect_fail "S2 extension-versions moved to macOS" \
     "$(mutate "$VERSIONS_JOB" '    runs-on:' "    runs-on: $PRIVATE_EXPR")" "$VERSIONS_JOB: must run on ubuntu"
   expect_fail "S2 extension-versions without the pull_request condition" \

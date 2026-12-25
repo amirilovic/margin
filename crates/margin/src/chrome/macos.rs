@@ -50,6 +50,11 @@ impl Chrome {
         area
     }
 
+    /// No resize strips: the system draws the frame.
+    pub fn edges(&self, _: &Window) -> Vec<AnyElement> {
+        Vec::new()
+    }
+
     /// The system menu bar shows the menus.
     pub fn sync_menus<V: 'static>(&self, _: &MenuState, _: &mut Context<V>) {}
 

@@ -62,12 +62,21 @@ fn login_shell_env() -> Result<Vec<(OsString, OsString)>> {
     shell_env(&login_shell(), TIMEOUT)
 }
 
-/// The person's shell: `$SHELL`, else the passwd entry, else zsh.
+/// The shell when neither `$SHELL` nor the passwd entry names one: zsh on macOS, bash on Linux.
+fn default_shell() -> &'static str {
+    if cfg!(target_os = "linux") {
+        "/bin/bash"
+    } else {
+        "/bin/zsh"
+    }
+}
+
+/// The person's shell: `$SHELL`, else the passwd entry, else zsh (bash on Linux).
 pub fn login_shell() -> OsString {
     std::env::var_os("SHELL")
         .filter(|s| !s.is_empty())
         .or_else(passwd_shell)
-        .unwrap_or_else(|| "/bin/zsh".into())
+        .unwrap_or_else(|| default_shell().into())
 }
 
 /// The `PATH` a new terminal window gets, read from the login shell as the start-up import does

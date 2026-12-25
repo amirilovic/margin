@@ -20,6 +20,10 @@ mod windows;
 use std::rc::Rc;
 #[cfg(windows)]
 use windows::SystemPanels;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux::SystemPanels;
 
 use futures::channel::oneshot;
 use gpui::{App, Global, Window};
@@ -77,6 +81,7 @@ pub fn clear_panels(cx: &mut App) {
 }
 
 /// The extensions of every filter, lowercase, without dots and repeats.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 fn extensions(filters: &[FileFilter]) -> Vec<String> {
     let mut all: Vec<String> = Vec::new();
     for ext in filters.iter().flat_map(|f| &f.extensions) {

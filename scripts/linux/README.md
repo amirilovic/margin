@@ -35,6 +35,8 @@ The artifact holds `dist/linux-dev/<step>-<session>/`: the step's own files (scr
 - `vulkan-info.sh` prints the Vulkan driver, the Mesa version, three Vulkan extensions (`VK_KHR_external_memory_fd`, `VK_EXT_external_memory_dma_buf`, `VK_EXT_image_drm_format_modifier`) and the GL renderer.
 - `dev.sh <step>` runs `setup.sh`, then `steps/<step>.sh` inside a Wayland session and an X11 session. A step file can narrow that with a line `# sessions: wayland`. A step finds `LINUX_DEV_SESSION` and `LINUX_DEV_OUT` (its output folder) in the environment.
 - `steps/smoke.sh` prints `uname -a`, the session type and the `vulkan-info.sh` output, takes a screenshot of a small client, and builds and runs a small Rust program.
+- `steps/core.sh` runs `scripts/ci/linux-core.sh` (product build, the `ldd` check, capture build, clippy and every test), then takes screenshots of the capture build in light and dark at zoom 100 and 150.
+- `steps/evidence.sh` runs the acceptance checks of the Linux core against the capture build and writes `results.txt` (CRLF edits, Mermaid, zoom across a restart, a second start, recovery after `kill -9`, the fake agent, the not-available cards, the data folder, the missing-portal log line, key to frame). On ubuntu-22.04 the X11 screenshots are black (see the notes below); the checks that read files still run.
 - `steps/dmabuf-trial.sh` runs `spikes/linux-surface/run.sh`: it builds the surface trial and runs its scenarios S1 to S6, with logs, screenshots and frame timings in `dist/linux-dev/dmabuf-trial-<session>/`.
 
 To add a step, add `steps/<name>.sh`. Nothing else changes.
@@ -47,3 +49,8 @@ To add a step, add `steps/<name>.sh`. Nothing else changes.
 - No real display server features such as a second monitor or a changing scale.
 
 State in each task's notes what was not tried on a real Linux desktop or GPU.
+
+## Known limits of the headless sessions
+
+- On ubuntu-22.04 under Xvfb, the X11 window exists (`xwininfo` lists it) but `xwd` and `import` read black, with the Vulkan and the GL backend alike and with `MESA_VK_WSI_DEBUG` set to `sw`, `linear` or `linux`. ubuntu-24.04 captures fine. The cause was not found; it looks like the Mesa 23.2 software presentation to Xvfb.
+- Nothing here ran on a real GPU driver, a real compositor (GNOME, KDE), with fractional scaling, an input method or a screen reader.

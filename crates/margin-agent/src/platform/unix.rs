@@ -1,5 +1,6 @@
-//! Unix back end: `~/Library/Application Support/Margin`, executable mode bits, and a Unix
-//! socket in a private folder.
+//! Unix back end: the data folder (`~/Library/Application Support/Margin` on macOS,
+//! `$XDG_DATA_HOME/margin` on Linux), executable mode bits, and a Unix socket in a private
+//! folder.
 
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
@@ -16,10 +17,33 @@ pub type Connected = UnixStream;
 
 /// The default data folder when `MARGIN_DATA_DIR` is not set.
 pub fn default_data_dir() -> anyhow::Result<PathBuf> {
-    let home = std::env::var_os("HOME")
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("HOME is not set"))?;
-    Ok(PathBuf::from(home).join("Library/Application Support/Margin"))
+    let home = std::env::var_os("HOME").filter(|v| !v.is_empty());
+    #[cfg(target_os = "linux")]
+    {
+        linux_data_dir(std::env::var_os("XDG_DATA_HOME"), home)
+            .ok_or_else(|| anyhow::anyhow!("neither XDG_DATA_HOME nor HOME is set"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let home = home.ok_or_else(|| anyhow::anyhow!("HOME is not set"))?;
+        Ok(PathBuf::from(home).join("Library/Application Support/Margin"))
+    }
+}
+
+/// Margin's data folder on Linux: `$XDG_DATA_HOME/margin` when that is an absolute path (the
+/// XDG rule: a relative one is ignored), otherwise `~/.local/share/margin`.
+#[cfg(any(target_os = "linux", test))]
+fn linux_data_dir(
+    xdg_data_home: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    if let Some(dir) = xdg_data_home.map(PathBuf::from)
+        && dir.is_absolute()
+    {
+        return Some(dir.join("margin"));
+    }
+    let home = home.filter(|v| !v.is_empty())?;
+    Some(PathBuf::from(home).join(".local/share/margin"))
 }
 
 /// Whether `command` names a path, as opposed to a program to look up on `PATH`.
@@ -141,4 +165,36 @@ pub fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    fn os(text: &str) -> Option<OsString> {
+        Some(text.into())
+    }
+
+    #[test]
+    fn linux_data_is_under_xdg_data_home_when_it_is_set() {
+        assert_eq!(
+            linux_data_dir(os("/data"), os("/home/a")),
+            Some(PathBuf::from("/data/margin"))
+        );
+    }
+
+    #[test]
+    fn linux_data_defaults_to_local_share() {
+        assert_eq!(
+            linux_data_dir(None, os("/home/a")),
+            Some(PathBuf::from("/home/a/.local/share/margin"))
+        );
+        // A relative XDG_DATA_HOME is ignored, as the XDG rule says.
+        assert_eq!(
+            linux_data_dir(os("data"), os("/home/a")),
+            Some(PathBuf::from("/home/a/.local/share/margin"))
+        );
+        assert_eq!(linux_data_dir(None, None), None);
+    }
 }

@@ -1127,15 +1127,15 @@ fn theme_mode(cx: &App) -> ThemeMode {
     }
 }
 
-/// The protocol's `cmd` is the command key of the system: Cmd on macOS, Ctrl on Windows (where
-/// GPUI's `platform` modifier is the Windows key).
+/// The protocol's `cmd` is the command key of the system: Cmd on macOS, Ctrl on Windows and Linux
+/// (where GPUI's `platform` modifier is the Windows or Super key).
 fn mods(modifiers: &gpui::Modifiers) -> Modifiers {
-    let windows = cfg!(windows);
+    let ctrl_is_cmd = !cfg!(target_os = "macos");
     Modifiers {
         shift: modifiers.shift,
-        ctrl: modifiers.control && !windows,
+        ctrl: modifiers.control && !ctrl_is_cmd,
         alt: modifiers.alt,
-        cmd: if windows {
+        cmd: if ctrl_is_cmd {
             modifiers.control
         } else {
             modifiers.platform

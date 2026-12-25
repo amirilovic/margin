@@ -73,6 +73,10 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
 
 /// True when any part of `path` is a Trash folder.
 pub fn in_trash(path: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    if path.ancestors().any(|a| a.ends_with(".local/share/Trash")) {
+        return true;
+    }
     path.components().any(|c| {
         let part = c.as_os_str();
         part == ".Trash" || part == ".Trashes"
@@ -96,6 +100,13 @@ mod tests {
         assert!(in_trash(Path::new("/Volumes/X/.Trashes/501/notes.md")));
         assert!(!in_trash(Path::new("/Users/a/Trash/notes.md")));
         assert!(!in_trash(Path::new("/Users/a/notes.md")));
+        #[cfg(target_os = "linux")]
+        {
+            assert!(in_trash(Path::new(
+                "/home/a/.local/share/Trash/files/notes.md"
+            )));
+            assert!(!in_trash(Path::new("/home/a/.local/share/notes.md")));
+        }
     }
 
     #[test]

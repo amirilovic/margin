@@ -60,9 +60,18 @@ pub const PI_ARCHIVE_X64: PiArchive = PiArchive {
     sha256: "9f80ba641a765dbc97279397f41b635e0a2888094fca70031c132852756e6bcb",
 };
 
-/// The archive for the CPU this build runs on.
+/// The Linux x86_64 archive. Margin's Linux build targets x86_64 only.
+pub const PI_ARCHIVE_LINUX_X64: PiArchive = PiArchive {
+    file: "pi-linux-x64.tar.gz",
+    bytes: 59_087_655,
+    sha256: "993e539ef8b49a0b90e6ea2bf343521af1f340917e4bbeef66c30b71711a0966",
+};
+
+/// The archive for the system and CPU this build runs on.
 pub fn pi_archive() -> PiArchive {
-    if cfg!(target_arch = "aarch64") {
+    if cfg!(target_os = "linux") {
+        PI_ARCHIVE_LINUX_X64
+    } else if cfg!(target_arch = "aarch64") {
         PI_ARCHIVE_ARM64
     } else {
         PI_ARCHIVE_X64
@@ -461,6 +470,16 @@ mod tests {
             PI_ARCHIVE_ARM64.url(),
             "https://github.com/earendil-works/pi/releases/download/v1.12.0/pi-darwin-arm64.tar.gz"
         );
+        assert_eq!(
+            PI_ARCHIVE_LINUX_X64.url(),
+            "https://github.com/earendil-works/pi/releases/download/v1.12.0/pi-linux-x64.tar.gz"
+        );
         assert!(PI_RELEASE_URL.ends_with(&format!("v{PI_VERSION}")));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_takes_the_linux_x64_archive() {
+        assert_eq!(pi_archive(), PI_ARCHIVE_LINUX_X64);
     }
 }
