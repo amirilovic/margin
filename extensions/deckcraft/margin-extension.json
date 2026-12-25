@@ -1,7 +1,7 @@
 {
   "id": "deckcraft",
   "name": "DeckCraft",
-  "version": "0.21.0",
+  "version": "0.22.0",
   "marginApi": 1,
   "contributes": {
     "fileEditors": [
@@ -24,6 +24,50 @@
         "default": true,
         "binary": true,
         "tools": "tools.json",
+        "exports": [
+          {
+            "id": "pdf",
+            "label": "PDF",
+            "extension": "pdf",
+            "mediaType": "application/pdf"
+          },
+          {
+            "id": "pdf-notes",
+            "label": "PDF with speaker notes",
+            "extension": "pdf",
+            "mediaType": "application/pdf"
+          },
+          {
+            "id": "pdf-hidden",
+            "label": "PDF with hidden slides",
+            "extension": "pdf",
+            "mediaType": "application/pdf"
+          },
+          {
+            "id": "html",
+            "label": "Web page",
+            "extension": "html",
+            "mediaType": "text/html"
+          },
+          {
+            "id": "html-hidden",
+            "label": "Web page with hidden slides",
+            "extension": "html",
+            "mediaType": "text/html"
+          },
+          {
+            "id": "png",
+            "label": "PNG of the current slide",
+            "extension": "png",
+            "mediaType": "image/png"
+          },
+          {
+            "id": "png-all",
+            "label": "PNG of all slides (ZIP)",
+            "extension": "zip",
+            "mediaType": "application/zip"
+          }
+        ],
         "executable": {
           "macos-arm64": "bin/deckcraft-margin",
           "windows-x64": "bin/deckcraft-margin.exe"
