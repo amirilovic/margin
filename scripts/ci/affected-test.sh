@@ -137,6 +137,51 @@ echo c > "$TMP/designs/b.md" && "${G[@]}" add -A && "${G[@]}" commit -qm side
 SIDE=$("${G[@]}" rev-parse HEAD)
 check "S7 not an ancestor" "$EVERY_TMP" "$(git_affected --before "$SIDE" --after "$AFTER")"
 
+# push-base.sh: the base of a push run is the newest successful main run, not github.event.before.
+PUSH_BASE=$ROOT/scripts/ci/push-base.sh
+git_base() { (cd "$TMP" && "$PUSH_BASE" "$@" 2>/dev/null); }
+runs_json() { # sha... ; a runs list, newest first, all successful
+  local sha out="" ; for sha in "$@"; do out="$out,{\"head_sha\":\"$sha\",\"conclusion\":\"success\",\"event\":\"push\"}"; done
+  echo "{\"workflow_runs\":[${out#,}]}"
+}
+"${G[@]}" checkout -q -B pb "$BASE"
+echo b > "$TMP/extensions/figcraft/a.rs" && "${G[@]}" commit -qam pb-b
+PB_B=$("${G[@]}" rev-parse HEAD)
+mkdir -p "$TMP/extensions/pdfcraft" && echo '{}' > "$TMP/extensions/pdfcraft/margin-extension.json"
+echo c > "$TMP/extensions/pdfcraft/a.rs" && "${G[@]}" add -A && "${G[@]}" commit -qm pb-c
+PB_C=$("${G[@]}" rev-parse HEAD)
+export PUSH_BASE_RUNS="cat $TMP/runs.json"
+runs_json "$BASE" > "$TMP/runs.json"
+check "S1 base is A, B's run is absent" "$BASE" "$(git_base --after "$PB_C")"
+check "S1 extensions tested from the base" '{"core":true,"editor":false,"extensions":["figcraft","pdfcraft"]}' \
+  "$(git_affected --before "$(git_base --after "$PB_C")" --after "$PB_C")"
+check "S1 github.event.before would miss figcraft" '{"core":true,"editor":false,"extensions":["pdfcraft"]}' \
+  "$(git_affected --before "$PB_B" --after "$PB_C")"
+# S2: fallbacks print nothing and exit 0, and affected.sh then runs everything.
+EVERY_PB='{"core":true,"editor":true,"extensions":["figcraft","pdfcraft","wordcraft"]}'
+base_case() { # name runs-json
+  printf '%s\n' "$2" > "$TMP/runs.json"
+  local out rc=0
+  out=$(git_base --after "$PB_C") || rc=$?
+  check "S2 $1 prints nothing" "" "$out"
+  check "S2 $1 exits 0" 0 "$rc"
+  check "S2 $1 runs everything" "$EVERY_PB" "$(git_affected --before "$out" --after "$PB_C")"
+}
+base_case "empty list" '{"workflow_runs":[]}'
+base_case "not JSON" 'oops'
+base_case "head not in the clone" "$(runs_json 1111111111111111111111111111111111111111)"
+base_case "head on a side branch" "$(runs_json "$SIDE")"
+base_case "only C itself" "$(runs_json "$PB_C")"
+base_case "a failed run only" "{\"workflow_runs\":[{\"head_sha\":\"$BASE\",\"conclusion\":\"failure\"}]}"
+PUSH_BASE_RUNS=false
+out=$(git_base --after "$PB_C") && rc=0 || rc=$?
+check "S2 API failure prints nothing" "" "$out"
+check "S2 API failure exits 0" 0 "$rc"
+PUSH_BASE_RUNS="cat $TMP/runs.json"
+runs_json "$PB_C" "$BASE" > "$TMP/runs.json"
+check "S2 a re-run of C: the older head" "$BASE" "$(git_base --after "$PB_C")"
+unset PUSH_BASE_RUNS
+
 # Deleted extension: dropped from the list. Its manifest goes too, so the core is affected.
 "${G[@]}" checkout -q -b del "$BASE"
 "${G[@]}" rm -rq extensions/wordcraft && "${G[@]}" commit -qm del

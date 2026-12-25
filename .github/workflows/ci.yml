@@ -6,7 +6,7 @@ on:
     branches: [main]
 
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('push-{0}', github.ref_name) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -19,6 +19,9 @@ defaults:
 jobs:
   changes:
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","macOS","ARM64","margin"]') || 'ubuntu-24.04' }}
+    permissions:
+      contents: read
+      actions: read
     outputs:
       core: ${{ steps.affected.outputs.core }}
       editor: ${{ steps.affected.outputs.editor }}
@@ -46,12 +49,16 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
           PUSH_AFTER: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [ "$EVENT" = pull_request ]; then
             base=$(git merge-base "$PR_BASE_SHA" "$PR_HEAD_SHA")
             scripts/ci/affected.sh --base "$base" --head "$PR_HEAD_SHA"
           else
-            scripts/ci/affected.sh --before "$PUSH_BEFORE" --after "$PUSH_AFTER"
+            before=$(scripts/ci/push-base.sh --after "$PUSH_AFTER")
+            echo "github.event.before: $PUSH_BEFORE"
+            echo "base used: ${before:-none, everything runs}"
+            scripts/ci/affected.sh --before "$before" --after "$PUSH_AFTER"
           fi
 
   core:

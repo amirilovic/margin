@@ -4,6 +4,7 @@
 //! Each group of commands has its own module (`files`, `chat`, `document`; `app` later),
 //! so tasks that add commands touch different files.
 
+pub mod app;
 pub mod chat;
 pub mod document;
 pub mod export;
@@ -55,6 +56,11 @@ pub enum Call {
         path: PathBuf,
     },
     Export(export::ExportCall),
+    Agents,
+    /// The agent's id, or `None` for the agent new files start with.
+    Models(app::ModelsCall),
+    Extensions(app::ExtensionsCall),
+    Settings(app::SettingsCall),
     Selection(PathBuf),
     Screenshot(document::ScreenshotCall),
     History(PathBuf),
@@ -102,7 +108,7 @@ pub(crate) fn schema_of<T: JsonSchema>() -> Value {
 
 /// Every command, in the order `margin schema` lists them.
 pub fn all() -> &'static [CommandDef] {
-    static ALL: [CommandDef; 19] = [
+    static ALL: [CommandDef; 23] = [
         files::OPEN,
         files::LIST,
         files::READ,
@@ -117,6 +123,10 @@ pub fn all() -> &'static [CommandDef] {
         files::CLOSE,
         files::REVERT,
         export::EXPORT,
+        app::AGENTS,
+        app::MODELS,
+        app::EXTENSIONS,
+        app::SETTINGS,
         document::SELECTION,
         document::SCREENSHOT,
         document::HISTORY,
@@ -177,6 +187,10 @@ pub fn parse_call(name: &str, input: Value, ctx: &ParseContext) -> Result<Call, 
         None => input,
     };
     let input = match export::parse(name, input.clone(), ctx) {
+        Some(call) => return call,
+        None => input,
+    };
+    let input = match app::parse(name, input.clone(), ctx) {
         Some(call) => return call,
         None => input,
     };

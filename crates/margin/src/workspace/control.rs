@@ -84,6 +84,12 @@ impl MarginWindow {
                 answer(&reply, result);
             }
             Call::Export(call) => self.control_export(call, dry_run, reply, wait, window, cx),
+            Call::Agents => answer(&reply, self.control_agents(cx)),
+            Call::Models(agent) => answer(&reply, self.control_models(agent, cx)),
+            Call::Extensions(call) => {
+                self.control_extensions(call, dry_run, reply, wait, window, cx)
+            }
+            Call::Settings(call) => answer(&reply, self.control_settings(call, dry_run, cx)),
             Call::Selection(path) => {
                 let result = self.control_selection(&path, cx);
                 answer(&reply, result);

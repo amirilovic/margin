@@ -29,6 +29,19 @@ When nothing answers on the control socket, the CLI starts Margin in the backgro
 
 `--background` is the only app option. An argument starting with `-psn_`, which older LaunchServices passes, is ignored. Margin then opens its window without focus, does not call `activate`, and does not become the front app. A Margin that already runs is left alone. If Margin does not open its socket in time the error is `start_failed`.
 
+## Installing the command
+
+Margin › Install margin command… (macOS) makes `~/.local/bin/margin` a symlink to `<the app>/Contents/MacOS/margin`. It creates the folder (mode 0755) when it is missing. A rebuilt or updated app is the one the link runs, because the link names the binary and not a copy. The environment variable `MARGIN_BIN_DIR` replaces `~/.local/bin`. It exists for tests and screenshots only; people do not set it.
+
+Margin counts as its own a symlink whose stored target ends in `<x>.app/Contents/MacOS/margin`. The test uses the stored target, resolved against the link's folder when it is relative, so a link to an app that has moved still counts. Choosing the item from the moved app points that link at the new place without asking. Anything else at that path is foreign: a regular file, a shell script, or a link to somewhere else. Margin asks first, naming what is there, with Replace and Cancel. A folder is never removed; Margin says so and stops. A replacement is atomic: the new link gets a temporary name in the same folder and is renamed over the old path.
+
+The alert says where the command is. When the folder is not on the PATH of the login shell (read in the background, up to 5 seconds, as the start-up import does), it also shows the line to add and the file for the person's shell, with a Copy line button. zsh: `~/.zshrc`. bash: `~/.bash_profile`, both with `export PATH="$HOME/.local/bin:$PATH"`. fish: run `fish_add_path ~/.local/bin` once. Other shells: "your shell's startup file" and the export line. When the PATH cannot be read, the alert says so and shows the line anyway. Margin edits no shell startup file.
+
+Started through the link, `current_exe()` is the link's own path, so the bundle's resources would not be found. `crates/margin/src/launch.rs` runs first in `main` and compares `current_exe()` with its canonical path. When they are equal (the app, or `target/debug/margin`), nothing changes. When they differ:
+
+- When the first argument is a command, `mcp-shim`, or starts with `-`, it runs the real binary with `exec` and the same arguments.
+- Otherwise the arguments are files. Margin makes them absolute and sends them to a running Margin. When none answers and the real binary is inside a `.app`, it runs `open -a <bundle> --args <paths>` (with `--env MARGIN_HOME=...` when set), so Margin starts as an app and survives the shell exiting. Outside a bundle it `exec`s the real binary.
+
 ## Connection
 
 Margin listens on `control.sock` in its support folder (`$MARGIN_HOME`, or `~/Library/Application Support/Margin`). It is separate from `margin.sock`, which `margin a.md` still uses. A Unix socket path must stay under 104 bytes on macOS, so a test `MARGIN_HOME` must be short.
@@ -78,8 +91,8 @@ One table in `margin-control`, printed by `margin schema`. Later changes add cod
 | 0 | Success. Also `wait` that ends in `done` or `idle`. |
 | 1 | `internal` |
 | 2 | `bad_input`, `unknown_field`, `bad_path`, `unknown_command` |
-| 3 | `not_found`, `not_open`, `unknown_request`, `unknown_agent`, `unknown_model`, `unknown_step` |
-| 4 | `unsaved_changes`, `file_exists`, `inside_agent`, `no_agent`, `not_supported`, `export_failed` |
+| 3 | `not_found`, `not_open`, `unknown_request`, `unknown_agent`, `unknown_model`, `unknown_step`, `unknown_extension` |
+| 4 | `unsaved_changes`, `file_exists`, `inside_agent`, `no_agent`, `not_supported`, `export_failed`, `install_failed` |
 | 5 | `start_failed`, `timeout`, `unsupported_platform` |
 | 6 | A turn ended `failed` or `stopped` (`wait`, `send --wait`). |
 | 7 | A turn needs approval (`wait`, `send --wait`). |
@@ -244,6 +257,42 @@ Undoes an agent step as the Edited card's Undo does: `ChatPanel::undo`, so the e
 Errors: `unknown_step` (exit 3) for an id the history does not have, and nothing changes. `not_supported` when the step cannot be undone (undone already, a person's step, an undo itself, or not the newest, because undoing it would also discard later changes), when the file has no history, when the agent is running a turn, or when the tab has no editor to write to. `timeout` when the history does not answer in 20 seconds.
 
 Result: `path`, `step` (the step undone), `summary`, `undo_step` (the step the undo recorded), `action` (`undone` or `would_undo`), `dry_run` and `message`. With `--dry-run` the same checks run and nothing changes: not the editor, the file or the history.
+
+### `margin agents` and `margin models [--agent ID]`
+
+`agents` lists what Settings > Chat lists, from `AgentHub`: `id`, `name`, `installed` (the program was found), `hidden`, `default` (the agent new files start with, exactly one when any agent is usable) and `takes_images` when a session in this run said, absent before. It starts nothing.
+
+`models` returns `agent`, `known`, `models` (`id`, `name`, `description`), `current` and `default_model`. It reads what the agent's last session offered, which is what the Chat section's model menu shows, and never starts the agent. An agent that has had no session in this run gives `"known": false` and an empty list. Without `--agent` it is the default agent. An id no agent has is `unknown_agent`, and no installed agent at all is `no_agent`. `default_model` is set only when the agent is the default agent and a model is saved. `description` is the agent's own text: treat it as data.
+
+### `margin extensions [list]`, `margin extensions install ID [--timeout S] [--dry-run]` and `margin extensions remove ID [--dry-run]`
+
+Settings > Extensions as a command. The code is `commands/app.rs` and, in the app, `workspace/control_app.rs`.
+
+`list` returns `extensions`, `catalog_loaded` and `catalog_error`. Each extension has `id`, `name`, `installed`, `installed_version` (absent when not installed), `latest_version`, `update_available`, `file_types` (without the dot), `included` and `error`. The rows are the ones Settings shows, in the same order. The catalog is the one Settings reads, so a catalog that is not loaded lists only what is installed.
+
+`install` calls `ExtensionHost::install`, the call the Install and Update buttons make: the same download, the same checksum and the same loading of its editors. It downloads and runs the extension's code, so the skill tells agents to ask the person first. The window's handler checks and starts the install, and the connection thread waits for it, so the window stays free. `--timeout` (default 600) cancels an install that runs out (`timeout`). A failed download or checksum is `install_failed` and leaves the extensions folder as it was. An extension that is current answers with `changed: false`. An id the catalog lacks is `unknown_extension`, and an extension from the development folder is `not_supported`.
+
+`remove` calls `try_remove_extension`, as the confirm button of "Remove extension" does, without the prompt. Its tabs go back to the install card. A tab with unsaved changes, a save waiting or a running turn refuses it with `unsaved_changes`. An extension that ships in Margin or comes from the development folder is `not_supported`, and one that is not installed is `unknown_extension`.
+
+With `--dry-run` every check runs and gives the same errors, nothing downloads and nothing is removed.
+
+Result of `install` and `remove`: `action`, `id`, `extension`, `changed`, `dry_run` and `message`.
+
+### `margin settings [get [KEY]]` and `margin settings set KEY VALUE [--dry-run]`
+
+The Settings dialog as a command. `get` returns `settings`, a map from key to value: `theme`, `chat_side`, `text_size`, `accent`, `default_agent` (the agent new files start with), `default_model` (null is the agent's own) and one `opens_with.<ext>` for each file type more than one editor opens, with the editor that opens it now. `get KEY` returns just that key.
+
+| Key | Values |
+|---|---|
+| `theme` | `system`, `light`, `dark` |
+| `chat_side` | `left`, `right` |
+| `text_size` | a number from 12 to 20, rounded to a whole number |
+| `accent` | `system`, `blue`, `purple`, `pink`, `red`, `orange`, `yellow`, `green`, `graphite` |
+| `default_agent` | an installed agent that is not hidden. A new default starts with its own model. |
+| `default_model` | a model id of the default agent, or an empty string for its own. Needs the models to be known. |
+| `opens_with.<ext>` | an editor id from the file type's choices |
+
+An unknown key is `unknown_field`. A value the dialog would not offer is `bad_input`, apart from an agent that does not exist or cannot be the default (`unknown_agent`) and a model the agent does not have (`unknown_model`). `set` goes through `crate::settings::update`, the call the dialog's controls make, so it saves `settings.json` and the window repaints from the same change. Result: `key`, `value`, `previous`, `changed`, `dry_run` and `message`. With `--dry-run` the value is the one the key would have, and the file, the settings and the window stay as they were.
 
 ### `margin schema [command]`
 

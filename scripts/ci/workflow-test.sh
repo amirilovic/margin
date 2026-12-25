@@ -21,6 +21,11 @@
 #   5. Only `publish-extensions` has `contents: write`. Its `if:` requires a push to
 #      refs/heads/main. The top-level permissions are `contents: read`.
 #   6. Every `uses:` is pinned to a 40-character commit SHA with a `# vX.Y.Z` comment.
+#   7. Runs on main queue. The push part of the top-level concurrency group is one fixed name per
+#      branch (no run_id, run_number or sha), `cancel-in-progress` is exactly
+#      `${{ github.event_name == 'pull_request' }}`, `publish-extensions` keeps its job-level group
+#      `publish-extensions` with `cancel-in-progress: false`, and a push takes `--before` from
+#      `scripts/ci/push-base.sh`, never from `github.event.before`.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 WORKFLOW=${CI_WORKFLOW:-$ROOT/.github/workflows/ci.yml}
@@ -166,6 +171,33 @@ lint() {
   [ "$pub_write" = 1 ] || complain "$PUBLISH_JOB must have contents: write"
   [[ $pub_if == *"github.event_name == 'push'"* ]] || complain "$PUBLISH_JOB: its if: does not require a push event"
   [[ $pub_if == *"github.ref == 'refs/heads/main'"* ]] || complain "$PUBLISH_JOB: its if: does not require refs/heads/main"
+  # Rule 7.
+  local group cancel pushpart
+  group=$(awk '/^concurrency:/ { c = 1; next } /^[A-Za-z]/ { c = 0 } c && /^  group:/ { sub(/^  group:[ \t]*/, ""); print; exit }' "$file")
+  cancel=$(awk '/^concurrency:/ { c = 1; next } /^[A-Za-z]/ { c = 0 } c && /^  cancel-in-progress:/ { sub(/^  cancel-in-progress:[ \t]*/, ""); print; exit }' "$file")
+  pushpart=${group##*||}
+  if [ -z "$group" ] || [ "$pushpart" = "$group" ]; then
+    complain "concurrency: the group has no push part after ||: $group"
+  elif [[ $pushpart == *run_id* || $pushpart == *run_number* || $pushpart == *github.sha* ]]; then
+    complain "concurrency: the push part of the group is not one fixed name per branch: $pushpart"
+  fi
+  [ "$cancel" = "\${{ github.event_name == 'pull_request' }}" ] \
+    || complain "concurrency: cancel-in-progress must be exactly \${{ github.event_name == 'pull_request' }}, not: $cancel"
+  awk -v job="  $PUBLISH_JOB:" '
+    /^  [A-Za-z0-9_-]+:[ \t]*$/ { in_job = ($0 == job); c = 0 }
+    in_job && /^    concurrency:/ { c = 1; next }
+    in_job && /^    [A-Za-z-]+:/ { c = 0 }
+    c && /^      group: publish-extensions[ \t]*$/ { g = 1 }
+    c && /^      cancel-in-progress: false[ \t]*$/ { n = 1 }
+    END { exit !(g && n) }
+  ' "$file" || complain "$PUBLISH_JOB: needs its own concurrency group publish-extensions with cancel-in-progress: false"
+  grep -q 'scripts/ci/push-base\.sh --after' "$file" || complain "changes: a push must take --before from scripts/ci/push-base.sh"
+  if grep -E 'affected\.sh +--before' "$file" | grep -qE 'PUSH_BEFORE|github\.event\.before'; then
+    complain "changes: a push passes github.event.before to affected.sh --before"
+  fi
+  if grep -E 'push-base\.sh' "$file" | grep -qE 'PUSH_BEFORE|github\.event\.before'; then
+    complain "changes: push-base.sh is given github.event.before"
+  fi
   line=$(grep -c . <<< "$facts" || true)
   [ "$line" -gt 0 ] || complain "no jobs found in $file"
   return $bad
@@ -286,6 +318,30 @@ if [ -z "${CI_WORKFLOW:-}" ]; then
     "$(mutate core '      - uses:' '      - uses: actions/checkout@v4')" "is not pinned"
   expect_fail "S5 a SHA without a version comment" \
     "$(mutate core '      - uses:' '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1')" "is not pinned"
+
+  # Rule 7: runs on main queue.
+  sed "s/format('push-{0}', github.ref_name)/github.run_id/" "$WORKFLOW" > "$TMP/q-runid.yml"
+  expect_fail "S3 a push group that uses github.run_id again" "$TMP/q-runid.yml" "not one fixed name per branch"
+  sed "s/format('push-{0}', github.ref_name)/format('push-{0}', github.run_number)/" "$WORKFLOW" > "$TMP/q-num.yml"
+  expect_fail "S3 a push group that uses github.run_number" "$TMP/q-num.yml" "not one fixed name per branch"
+  sed "s/format('push-{0}', github.ref_name)/github.sha/" "$WORKFLOW" > "$TMP/q-sha.yml"
+  expect_fail "S3 a push group that uses github.sha" "$TMP/q-sha.yml" "not one fixed name per branch"
+  sed "s/^  cancel-in-progress: .*/  cancel-in-progress: true/" "$WORKFLOW" > "$TMP/q-cancel.yml"
+  expect_fail "S3 cancel-in-progress: true" "$TMP/q-cancel.yml" "cancel-in-progress must be exactly"
+  sed "s/^  cancel-in-progress: .*/  cancel-in-progress: \${{ github.ref == 'refs\/heads\/main' }}/" "$WORKFLOW" > "$TMP/q-main.yml"
+  expect_fail "S4 cancel-in-progress for main" "$TMP/q-main.yml" "cancel-in-progress must be exactly"
+  expect_fail "S4 publish with cancel-in-progress: true" \
+    "$(mutate "$PUBLISH_JOB" '      cancel-in-progress:' '      cancel-in-progress: true')" "$PUBLISH_JOB: needs its own concurrency group"
+  expect_fail "S4 publish with another group" \
+    "$(mutate "$PUBLISH_JOB" '      group:' '      group: other')" "$PUBLISH_JOB: needs its own concurrency group"
+  expect_fail "S4 publish without its concurrency block" \
+    "$(mutate "$PUBLISH_JOB" '    concurrency:' '    timeout-minutes: 600')" "$PUBLISH_JOB: needs its own concurrency group"
+  expect_fail "S5 a push that passes github.event.before" \
+    "$(mutate changes '            before=$(scripts/ci/push-base.sh' '            before=$PUSH_BEFORE')" "changes: a push must take --before from scripts/ci/push-base.sh"
+  sed 's/--before "\$before"/--before "$PUSH_BEFORE"/' "$WORKFLOW" > "$TMP/q-before.yml"
+  expect_fail "S5 affected.sh --before takes PUSH_BEFORE" "$TMP/q-before.yml" "passes github.event.before"
+  sed 's/push-base.sh --after "\$PUSH_AFTER"/push-base.sh --after "$PUSH_AFTER" "$PUSH_BEFORE"/' "$WORKFLOW" > "$TMP/q-pb.yml"
+  expect_fail "S5 push-base.sh given PUSH_BEFORE" "$TMP/q-pb.yml" "push-base.sh is given"
 fi
 
 echo "workflow-test: $pass passed, $fail failed"

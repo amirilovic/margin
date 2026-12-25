@@ -59,11 +59,24 @@ pub fn import_login_shell_env() {
 
 /// The variables the login shell exports, minus [`SKIP`].
 fn login_shell_env() -> Result<Vec<(OsString, OsString)>> {
-    let shell = std::env::var_os("SHELL")
+    shell_env(&login_shell(), TIMEOUT)
+}
+
+/// The person's shell: `$SHELL`, else the passwd entry, else zsh.
+pub fn login_shell() -> OsString {
+    std::env::var_os("SHELL")
         .filter(|s| !s.is_empty())
         .or_else(passwd_shell)
-        .unwrap_or_else(|| "/bin/zsh".into());
-    shell_env(&shell, TIMEOUT)
+        .unwrap_or_else(|| "/bin/zsh".into())
+}
+
+/// The `PATH` a new terminal window gets, read from the login shell as the start-up import does
+/// and with the same time limit. It blocks for up to that long, so call it off the UI thread.
+/// `None` when the shell fails, times out or prints no `PATH`.
+pub fn login_shell_path() -> Option<String> {
+    let vars = login_shell_env().ok()?;
+    let (_, path) = vars.into_iter().find(|(key, _)| key == "PATH")?;
+    path.into_string().ok()
 }
 
 /// The environment `shell` prints as a login shell, given at most `timeout`.

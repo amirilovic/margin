@@ -8,6 +8,7 @@ Margin edits one file per tab, and each file has its own chat with a coding agen
 - File › New File… (⌘N) or the "+" after the last tab makes a new file. Types that need an extension are under "More"; choosing one installs the extension first.
 - A file type that needs an extension shows an install card in its tab. Install downloads the extension from Margin's catalog and opens the file with it.
 - Margin › Remove extension… removes an installed extension. Its files show the install card again.
+- Margin › Install margin command… puts `margin` in `~/.local/bin`, so `margin notes.md` and `margin list` work in a new terminal window. It tells you when that folder is not on your PATH and what to add.
 
 ## The chat
 
