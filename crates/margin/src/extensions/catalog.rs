@@ -343,7 +343,7 @@ impl Transport for Curl {
 }
 
 /// The bytes at `url`: from disk for `file://`, else through `transport`.
-fn read_url(transport: &dyn Transport, url: &str, max_secs: u32) -> Result<Vec<u8>> {
+pub(crate) fn read_url(transport: &dyn Transport, url: &str, max_secs: u32) -> Result<Vec<u8>> {
     if let Some(path) = file_path(url) {
         return std::fs::read(&path).with_context(|| format!("reading {}", path.display()));
     }

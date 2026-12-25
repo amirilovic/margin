@@ -215,6 +215,7 @@ fn main() -> std::process::ExitCode {
         }
         theme::apply_for_window(cx.window_appearance(), cx);
         margin::extensions::ExtensionHost::init(&extensions_dir, &catalog_urls, cx);
+        margin::update::Updates::install(cx);
         workspace::bind_keys(cx);
         menus::bind_keys(cx);
         menus::register_global_actions(cx);

@@ -107,6 +107,9 @@ pub struct Settings {
     pub opens_with: BTreeMap<String, String>,
     /// Margin has opened the Set up Pi dialog by itself at launch once. It never does again.
     pub pi_setup_offered: bool,
+    /// Margin checks for a newer version by itself, shortly after start and once a day. Off
+    /// leaves only "Check for Updates…".
+    pub update_automatically: bool,
     /// Keys this Margin does not know, kept as they were.
     pub extra: Map<String, Value>,
 }
@@ -124,13 +127,14 @@ impl Default for Settings {
             hidden_agents: Vec::new(),
             opens_with: BTreeMap::new(),
             pi_setup_offered: false,
+            update_automatically: true,
             extra: Map::new(),
         }
     }
 }
 
 /// The keys [`Settings`] owns. Any other key in the file goes to [`Settings::extra`].
-const KNOWN: [&str; 10] = [
+const KNOWN: [&str; 11] = [
     "default_agent",
     "default_model",
     "catalog_url",
@@ -141,6 +145,7 @@ const KNOWN: [&str; 10] = [
     "hidden_agents",
     "opens_with",
     "pi_setup_offered",
+    "update_automatically",
 ];
 
 /// One field from the file, or `None` when it is missing or has the wrong shape. A bad value
@@ -213,6 +218,8 @@ impl Settings {
                 .map(|(ext, editor)| (ext.trim_start_matches('.').to_ascii_lowercase(), editor))
                 .collect(),
             pi_setup_offered: field(&map, "pi_setup_offered").unwrap_or(false),
+            update_automatically: field(&map, "update_automatically")
+                .unwrap_or(defaults.update_automatically),
             extra: map
                 .into_iter()
                 .filter(|(key, _)| !KNOWN.contains(&key.as_str()))
@@ -248,6 +255,9 @@ impl Settings {
         }
         if self.pi_setup_offered {
             put("pi_setup_offered", Value::Bool(true));
+        }
+        if !self.update_automatically {
+            put("update_automatically", Value::Bool(false));
         }
         map
     }
@@ -451,6 +461,34 @@ mod tests {
         let back = settings.to_map();
         assert_eq!(back.get("pi_setup_offered"), Some(&Value::Bool(true)));
         assert_eq!(back.get("other"), Some(&Value::from(1)));
+    }
+
+    #[test]
+    fn update_automatically_defaults_to_true_and_round_trips() {
+        assert!(Settings::default().update_automatically);
+        assert!(
+            !Settings::default()
+                .to_map()
+                .contains_key("update_automatically")
+        );
+        let mut map = Map::new();
+        map.insert("update_automatically".into(), Value::Bool(false));
+        let settings = Settings::from_map(map);
+        assert!(!settings.update_automatically);
+        assert_eq!(
+            settings.to_map().get("update_automatically"),
+            Some(&Value::Bool(false))
+        );
+    }
+
+    #[test]
+    fn a_bad_update_automatically_value_costs_only_that_field() {
+        let mut map = Map::new();
+        map.insert("update_automatically".into(), Value::from("no"));
+        map.insert("theme".into(), Value::from("dark"));
+        let settings = Settings::from_map(map);
+        assert!(settings.update_automatically);
+        assert_eq!(settings.theme, ThemeChoice::Dark);
     }
 
     #[test]

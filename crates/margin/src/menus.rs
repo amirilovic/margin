@@ -27,6 +27,7 @@ actions!(
     margin,
     [
         About,
+        CheckForUpdates,
         OpenSettings,
         OpenAgentSettings,
         OpenPiSetup,
@@ -162,6 +163,7 @@ pub fn app_menus(state: &MenuState) -> Vec<Menu> {
     vec![
         Menu::new("Margin").items([
             MenuItem::action("About Margin", About),
+            MenuItem::action("Check for Updates…", CheckForUpdates),
             MenuItem::separator(),
             MenuItem::action("Settings…", OpenSettings),
             MenuItem::action("Remove extension…", RemoveExtension),

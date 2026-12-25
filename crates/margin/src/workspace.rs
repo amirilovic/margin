@@ -531,6 +531,8 @@ impl MarginWindow {
         this._subscriptions
             .push(cx.observe_global::<crate::zoom::Zoom>(|_, cx| cx.notify()));
         this._subscriptions
+            .push(cx.observe_global::<crate::update::Updates>(|_, cx| cx.notify()));
+        this._subscriptions
             .push(cx.observe_window_appearance(window, |_, window, cx| {
                 theme::apply_for_window(window.appearance(), cx);
             }));
@@ -2187,6 +2189,80 @@ impl MarginWindow {
         drop(window.prompt(PromptLevel::Info, "Margin", Some(&detail), &["OK"], cx));
     }
 
+    /// "Check for Updates…": checks now, whatever "Update automatically" says, and answers.
+    pub fn check_for_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let check = crate::update::Updates::check_now(cx);
+        cx.spawn_in(window, async move |_, cx| {
+            let outcome = check.await;
+            cx.update(|window, cx| {
+                let (message, detail) = crate::update::check::answer(&outcome, cx);
+                drop(window.prompt(PromptLevel::Info, &message, detail.as_deref(), &["OK"], cx));
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The banner's What's new: the notes of the release it offers, as plain text.
+    fn show_whats_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(manifest) = cx.global::<crate::update::Updates>().banner().cloned() else {
+            return;
+        };
+        let title = format!("What's new in Margin {}", manifest.version);
+        let notes = if manifest.notes.trim().is_empty() {
+            "The release has no notes.".to_string()
+        } else {
+            manifest.notes.trim().to_string()
+        };
+        drop(window.prompt(PromptLevel::Info, &title, Some(&notes), &["OK"], cx));
+    }
+
+    /// The bar under the title bar when a newer version is out: 36 px like the other banners.
+    fn render_update_banner(&self, t: &Tokens, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let manifest = cx.try_global::<crate::update::Updates>()?.banner()?.clone();
+        let url = manifest.release_url.clone();
+        Some(
+            div()
+                .id("update-banner")
+                .h(px(36.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(20.))
+                .bg(t.bg_panel)
+                .border_b_1()
+                .border_color(t.border)
+                .text_size(px(12.5))
+                .text_color(t.text)
+                .child(format!("Margin {} is available.", manifest.version))
+                .child(
+                    div()
+                        .ml_auto()
+                        .flex()
+                        .gap(px(8.))
+                        .child(
+                            button("update-whats-new", "What's new", ButtonStyle::Ghost, t)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.show_whats_new(window, cx)
+                                })),
+                        )
+                        .child(
+                            button("update-download", "Download", ButtonStyle::Secondary, t)
+                                .on_click(move |_, _, cx| cx.open_url(&url)),
+                        )
+                        .child(
+                            button("update-later", "Later", ButtonStyle::Ghost, t).on_click(
+                                cx.listener(|_, _, _, cx| {
+                                    crate::update::Updates::dismiss(cx);
+                                }),
+                            ),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
     // Rendering
 
     fn render_titlebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -2826,10 +2902,12 @@ impl Render for MarginWindow {
                     .child(view)
                     .into_any_element(),
             ],
-            None => vec![
-                self.render_titlebar(window, cx).into_any_element(),
-                self.render_body(window, cx),
-            ],
+            None => {
+                let mut content = vec![self.render_titlebar(window, cx).into_any_element()];
+                content.extend(self.render_update_banner(&t, cx));
+                content.push(self.render_body(window, cx));
+                content
+            }
         };
         div()
             .id("margin")
@@ -2945,6 +3023,9 @@ impl Render for MarginWindow {
             .on_action(
                 cx.listener(|this, _: &menus::About, window, cx| this.show_about(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &menus::CheckForUpdates, window, cx| {
+                this.check_for_updates(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &menus::OpenSettings, window, cx| {
                 this.open_settings(Section::Appearance, window, cx)
             }))
@@ -3262,6 +3343,7 @@ mod tests {
     mod start_screen;
     mod tabs;
     mod text_editors;
+    mod updates;
 
     struct Fixture {
         dir: tempfile::TempDir,
@@ -4233,6 +4315,7 @@ mod tests {
         };
         for expected in [
             "About Margin",
+            "Check for Updates…",
             "Settings…",
             "Services (system)",
             "Hide Margin",

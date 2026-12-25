@@ -27,6 +27,7 @@ use crate::settings::{
 use crate::theme::{self, Accent, Tokens};
 
 mod extensions;
+mod updates;
 pub use extensions::{ExtensionRow, OpensWithRow, RemovePrompt, extension_rows, opens_with_rows};
 
 /// How long a new agent has to answer `initialize`.
@@ -37,6 +38,7 @@ pub enum Section {
     Appearance,
     Chat,
     Extensions,
+    Updates,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -80,6 +82,8 @@ pub struct SettingsDialog {
     custom_ids: Vec<String>,
     /// Settings › Extensions.
     extensions: extensions::ExtensionsState,
+    /// Settings › Updates.
+    updates: updates::UpdatesState,
 }
 
 impl EventEmitter<SettingsDialogEvent> for SettingsDialog {}
@@ -119,6 +123,7 @@ impl SettingsDialog {
             dragging_size: false,
             custom_ids: Self::custom_agents(cx).into_iter().map(|a| a.id).collect(),
             extensions: Default::default(),
+            updates: Default::default(),
         }
     }
 
@@ -634,11 +639,13 @@ impl Render for SettingsDialog {
             Section::Appearance => self.render_appearance(&t, cx),
             Section::Chat => self.render_chat(&t, window, cx),
             Section::Extensions => self.render_extensions(&t, cx),
+            Section::Updates => self.render_updates(&t, cx),
         };
         let title = match self.section {
             Section::Appearance => "Appearance",
             Section::Chat => "Chat",
             Section::Extensions => "Extensions",
+            Section::Updates => "Updates",
         };
         let dialog = div()
             .id("settings-dialog")
@@ -797,6 +804,14 @@ impl SettingsDialog {
                 crate::assets::PUZZLE,
                 rgb(0x34c759).into(),
                 Section::Extensions,
+                cx,
+            ))
+            .child(nav(
+                "nav-updates",
+                "Updates",
+                "↑",
+                rgb(0xff9500).into(),
+                Section::Updates,
                 cx,
             ))
     }

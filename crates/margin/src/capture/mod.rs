@@ -50,6 +50,8 @@
 //!   fields, and `pi:state=<notinstalled|installing,<done>,<total>|failed,<reason>|installed|
 //!   signingin[,<url>]|notaccepted,<message>|ready>` puts the setup service in that state without
 //!   running anything.
+//! - `update:<manifest path>` checks that signed manifest soon after, with the test key
+//!   (build with `update-test-key`), so a shot can show the banner.
 //! - `set:<key>=<value>` changes a setting as the dialog does: `theme`, `chat_side`,
 //!   `text_size`, `accent`, `default_agent` or `default_model`.
 //! - `addagent:<name>|<command>|<args>|<env>` opens Add agent, fills it and presses Check and
@@ -385,6 +387,7 @@ async fn run(
                 let section = match arg {
                     "chat" => crate::settings_view::Section::Chat,
                     "extensions" => crate::settings_view::Section::Extensions,
+                    "updates" => crate::settings_view::Section::Updates,
                     _ => crate::settings_view::Section::Appearance,
                 };
                 let close = verb == "closesettings";
@@ -405,6 +408,17 @@ async fn run(
                 cx.update_window(window, move |_, window, cx| {
                     pi_step(&arg, &view, window, cx)
                 })??;
+            }
+            "update" => {
+                // Checks the manifest at this path through the test key, as a release build
+                // would after start.
+                let url = crate::extensions::catalog::file_url(std::path::Path::new(arg));
+                cx.update(move |cx| {
+                    let mut config = crate::update::Config::from_env();
+                    config.url = url;
+                    config.first_check = std::time::Duration::from_millis(50);
+                    crate::update::Updates::install_with(cx, Some(config));
+                });
             }
             "set" => {
                 let (key, value) = arg.split_once('=').context("set needs <key>=<value>")?;
