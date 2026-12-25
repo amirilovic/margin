@@ -1,7 +1,7 @@
 {
   "id": "wordcraft",
   "name": "WordCraft",
-  "version": "0.21.4",
+  "version": "0.22.0",
   "marginApi": 1,
   "contributes": {
     "fileEditors": [
@@ -35,6 +35,26 @@
         ],
         "default": true,
         "binary": true,
+        "exports": [
+          {
+            "id": "pdf",
+            "label": "PDF",
+            "extension": "pdf",
+            "mediaType": "application/pdf"
+          },
+          {
+            "id": "html",
+            "label": "Web page",
+            "extension": "html",
+            "mediaType": "text/html"
+          },
+          {
+            "id": "md",
+            "label": "Markdown",
+            "extension": "md",
+            "mediaType": "text/markdown"
+          }
+        ],
         "tools": "tools.json",
         "executable": {
           "macos-arm64": "bin/wordcraft-margin",

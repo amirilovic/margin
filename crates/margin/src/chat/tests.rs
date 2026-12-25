@@ -317,6 +317,8 @@ mod document;
 #[cfg(target_os = "macos")]
 mod export;
 mod export_text;
+#[cfg(target_os = "macos")]
+mod export_wordcraft;
 // Pi setup is Unix only: its tests use shell-script stand-ins for Pi.
 #[cfg(unix)]
 mod pi_setup;

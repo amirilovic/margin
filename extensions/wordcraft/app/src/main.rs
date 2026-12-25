@@ -11,6 +11,7 @@
 //! extension gives (`.docx`, `.odt`, `.rtf`), for test fixtures.
 
 mod editor;
+mod export;
 mod files;
 mod mcp;
 

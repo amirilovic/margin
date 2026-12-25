@@ -30,5 +30,10 @@ log.workspace = true
 serde_json.workspace = true
 env_logger.workspace = true
 
+[dev-dependencies]
+# The PDF reader the export tests use (pages, text, pictures), the one WordCraft's own PDF tests use.
+hayro-interpret = { version = "0.7.0", default-features = false, features = ["embed-fonts"] }
+kurbo = "0.13"
+
 [lints]
 workspace = true
