@@ -1,4 +1,4 @@
-//! PNG, SVG and PDF exports through `FigcraftEditor::export` and `export_job`.
+//! PNG, SVG, PDF and HTML exports through `FigcraftEditor::export` and `export_job`.
 
 use figcraft_engine::Session;
 use figcraft_engine::cmd::file::export_area;
@@ -109,7 +109,7 @@ fn pdf_pages(bytes: &[u8]) -> usize {
 }
 
 #[test]
-fn the_manifest_lists_png_svg_and_pdf_in_that_order() {
+fn the_manifest_lists_png_svg_pdf_and_html_in_that_order() {
     let manifest: Value =
         serde_json::from_str(include_str!("../../margin-extension.json")).unwrap();
     let editor = &manifest["contributes"]["fileEditors"][0];
@@ -132,6 +132,7 @@ fn the_manifest_lists_png_svg_and_pdf_in_that_order() {
             ("png", "PNG image", "png", "image/png"),
             ("svg", "SVG", "svg", "image/svg+xml"),
             ("pdf", "PDF", "pdf", "application/pdf"),
+            ("html", "Web page", "html", "text/html"),
         ]
     );
     let cargo = include_str!("../../Cargo.toml");
@@ -337,5 +338,256 @@ fn nothing_visible_is_nothing_to_export() {
 fn another_format_is_refused() {
     let mut fx = Fixture::new(true);
     fx.sticky("Alpha", 0.0);
-    assert!(fx.editor.export("html").is_err());
+    assert!(fx.editor.export("docx").is_err());
+}
+
+fn html(exported: &margin_editor::Exported) -> String {
+    String::from_utf8(exported.bytes.clone()).unwrap()
+}
+
+/// The `<template>` tags of an HTML export, as their opening tags.
+fn templates(html: &str) -> Vec<&str> {
+    html.match_indices("<template ")
+        .map(|(at, _)| &html[at..at + html[at..].find('>').unwrap()])
+        .collect()
+}
+
+impl Fixture {
+    fn selected(&self) -> Vec<u64> {
+        let app = self.editor.app.borrow();
+        let mut ids: Vec<u64> = app
+            .session
+            .ds()
+            .unwrap()
+            .selection
+            .iter()
+            .map(|i| i.0)
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    fn page_id(&self) -> u64 {
+        let app = self.editor.app.borrow();
+        app.session.page().unwrap().0
+    }
+
+    fn add_page(&self, name: &str) -> u64 {
+        self.run("page.add", json!({ "name": name }))["id"]
+            .as_u64()
+            .unwrap()
+    }
+
+    fn go_to(&self, page: u64) {
+        self.run("page.select", json!({ "id": page }));
+    }
+}
+
+#[test]
+fn html_has_one_template_per_page_and_none_for_a_divider() {
+    let mut fx = Fixture::new(true);
+    fx.sticky("Alpha", 0.0);
+    let second = fx.add_page("Second");
+    fx.sticky("Beta", 0.0);
+    fx.add_page("-");
+    let first = fx.page_id();
+    assert_eq!(first, second);
+    let out = html(&fx.export("html"));
+    let tags = templates(&out);
+    assert_eq!(tags.len(), 2, "{tags:?}");
+    assert!(tags[0].contains("data-name=\"Page 1\""));
+    assert!(tags[1].contains("data-name=\"Second\""));
+    assert!(!tags[0].contains("data-start"));
+    assert!(tags[1].contains("data-start"), "opens on the current page");
+}
+
+#[test]
+fn one_page_is_one_template() {
+    let mut fx = Fixture::new(true);
+    fx.sticky("Alpha", 0.0);
+    let out = html(&fx.export("html"));
+    assert_eq!(templates(&out).len(), 1);
+    assert!(out.starts_with("<!doctype html>"));
+    assert!(out.contains("<head><meta charset"));
+}
+
+#[test]
+fn html_names_the_script_hash_and_has_no_other_script_or_handler() {
+    let mut fx = Fixture::new(true);
+    fx.sticky("Alpha", 0.0);
+    let exported = fx.export("html");
+    let out = html(&exported);
+    assert_eq!(out.matches("<script").count(), 1);
+    let from = out.find("<script>").unwrap() + "<script>".len();
+    let to = out.find("</script>").unwrap();
+    assert_eq!(
+        exported.script_hashes,
+        vec![margin_editor::script_hash(&out[from..to])]
+    );
+    for attribute in ["src=\"http", "href=\"http", "src='http", "href='http"] {
+        assert!(!out.contains(attribute), "{attribute}");
+    }
+    assert!(!out.contains("<link"));
+    for handler in [" onclick=", " onload=", " onerror="] {
+        assert!(!out.contains(handler), "{handler}");
+    }
+}
+
+#[test]
+fn html_text_is_outlined_and_markup_in_it_is_not_markup() {
+    let mut fx = Fixture::new(true);
+    fx.sticky("<script>alert(1)</script> onload=x", 0.0);
+    let exported = fx.export("html");
+    let out = html(&exported);
+    assert!(!out.contains("<text"));
+    assert!(!out.contains("alert(1)"));
+    assert_eq!(out.matches("<script").count(), 1);
+    assert!(paths(&out) > 0);
+}
+
+#[test]
+fn html_is_the_whole_file_whatever_is_selected_and_changes_nothing() {
+    let mut fx = Fixture::new(true);
+    let a = fx.sticky("Alpha", 0.0);
+    fx.sticky("Beta", 400.0);
+    let first = fx.page_id();
+    fx.add_page("Second");
+    fx.sticky("Gamma", 0.0);
+    fx.go_to(first);
+    fx.select(&[a]);
+    let before = (fx.page_id(), fx.selected());
+    assert_eq!(before.1, vec![a]);
+    let whole = html(&fx.export("html"));
+    assert_eq!(templates(&whole).len(), 2);
+    assert_eq!(
+        whole.matches("<svg").count(),
+        2,
+        "both pages, not the selection"
+    );
+    assert_eq!((fx.page_id(), fx.selected()), before);
+    fx.select(&[]);
+    assert_eq!(
+        html(&fx.export("html")),
+        whole,
+        "the selection does not matter"
+    );
+}
+
+#[test]
+fn html_has_unsaved_edits_and_leaves_the_tab_dirty() {
+    let mut fx = Fixture::new(true);
+    fx.sticky("Alpha", 0.0);
+    fx.editor.app.borrow_mut().session.docs[0].mark_saved();
+    let one = html(&fx.export("html"));
+    assert!(!fx.editor.is_dirty(), "an export does not dirty the file");
+    fx.sticky("Beta", 400.0);
+    assert!(fx.editor.is_dirty());
+    let two = html(&fx.export("html"));
+    assert!(paths(&two) > paths(&one), "the new sticky is in the export");
+    assert!(fx.editor.is_dirty());
+    assert!(!fx.editor.take_save_request());
+}
+
+#[test]
+fn an_empty_page_is_empty_in_the_html_and_warned_about() {
+    let mut fx = Fixture::new(true);
+    fx.sticky("Alpha", 0.0);
+    fx.add_page("Blank");
+    let exported = fx.export("html");
+    // The sticky's font may or may not be installed, so look only at the empty-page warnings.
+    let empty: Vec<_> = exported
+        .warnings
+        .iter()
+        .filter(|w| w.contains("is empty"))
+        .collect();
+    assert_eq!(empty, vec!["The page Blank is empty."]);
+    let out = html(&exported);
+    let tags = templates(&out);
+    assert_eq!(tags.len(), 2);
+    let blank = out.find("data-name=\"Blank\"").unwrap();
+    let rest = &out[blank..];
+    let end = rest.find("</template>").unwrap();
+    assert!(!rest[..end].contains("<svg"));
+    assert!(out.contains("This page is empty."));
+}
+
+#[test]
+fn a_file_with_nothing_on_any_page_is_nothing_to_export() {
+    let mut fx = Fixture::new(true);
+    assert_eq!(fx.editor.export("html").unwrap_err(), "nothing to export");
+}
+
+#[test]
+fn page_names_are_escaped_in_the_html() {
+    let mut fx = Fixture::new(true);
+    fx.sticky("Alpha", 0.0);
+    fx.add_page("A \"B\" <i>&");
+    fx.sticky("Beta", 0.0);
+    let out = html(&fx.export("html"));
+    assert!(out.contains("data-name=\"A &quot;B&quot; &lt;i&gt;&amp;\""));
+    assert!(!out.contains("<i>"));
+}
+
+#[test]
+fn a_missing_font_is_named_once_in_the_html() {
+    let mut fx = Fixture::new(true);
+    fx.make(
+        "text.create",
+        json!({"text": "Hello", "x": 0, "y": 0, "props": {"fontFamily": "Margin Missing Font Test"}}),
+    );
+    let warnings = fx.export("html").warnings;
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("Margin Missing Font Test"));
+}
+
+/// The large board of the web page export's checks: the retrospective template, 200 stickies and
+/// one photo per file in `MARGIN_RICH_PHOTOS` (JPEGs, 3000 px, made with `sips`). It writes the
+/// board to `MARGIN_RICH_OUT` for `margin export`, and checks that the HTML export of it takes
+/// under 10 s. Run it by hand:
+/// `MARGIN_RICH_PHOTOS=<dir> MARGIN_RICH_OUT=<file> cargo test rich_board -- --ignored`
+#[test]
+#[ignore = "needs photos in MARGIN_RICH_PHOTOS and a file name in MARGIN_RICH_OUT"]
+fn rich_board_exports_in_under_ten_seconds() {
+    use base64::Engine as _;
+    let photos = std::env::var("MARGIN_RICH_PHOTOS").unwrap();
+    let out = std::env::var("MARGIN_RICH_OUT").unwrap();
+    let mut files: Vec<_> = std::fs::read_dir(photos)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "jpg"))
+        .collect();
+    files.sort();
+    assert!(files.len() >= 12, "12 photos needed");
+    let fx = Fixture::new(true);
+    fx.run(
+        "board.template",
+        json!({"name": "retrospective", "x": 0, "y": 0}),
+    );
+    for i in 0..200 {
+        let (col, row) = (i % 20, i / 20);
+        fx.run(
+            "board.sticky",
+            json!({"x": 1200 + col * 260, "y": row * 260, "text": format!("Note {i}")}),
+        );
+    }
+    for (i, file) in files.iter().take(12).enumerate() {
+        let data = base64::engine::general_purpose::STANDARD.encode(std::fs::read(file).unwrap());
+        fx.run(
+            "image.place",
+            json!({"data": data, "x": (i % 4) * 700, "y": 2700 + (i / 4) * 500, "width": 640, "height": 440}),
+        );
+    }
+    let bytes = {
+        let app = fx.editor.app.borrow();
+        FileSnapshot::of(app.session.ds().unwrap())
+            .encode()
+            .unwrap()
+    };
+    std::fs::write(out, bytes).unwrap();
+    let mut fx = fx;
+    let started = std::time::Instant::now();
+    let exported = fx.export("html");
+    let took = started.elapsed();
+    eprintln!("{} bytes in {took:?}", exported.bytes.len());
+    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
 }
