@@ -728,7 +728,7 @@ fn handle_read(
     let route = routes
         .get(&req.session_id)
         .ok_or_else(|| agent_client_protocol::Error::invalid_params().data("unknown session"))?;
-    // A document the core does not follow (a media preview) is read from disk like any file.
+    // A document the core does not follow (a media view) is read from disk like any file.
     let text = if same_file(&route.document, &req.path) && route.buffer.tracks_document() {
         route.buffer.text()
     } else {
@@ -757,7 +757,7 @@ fn handle_write(
         .ok_or_else(|| agent_client_protocol::Error::invalid_params().data("unknown session"))?;
     let is_document = same_file(&route.document, &req.path);
     if is_document && !route.buffer.tracks_document() {
-        // A document the core does not follow (a media preview) has no buffer to edit: the
+        // A document the core does not follow (a media view) has no buffer to edit: the
         // write goes to disk, and the preview reloads from there.
         crate::data_dir::write_atomic(&req.path, req.content.as_bytes()).map_err(|e| {
             agent_client_protocol::Error::internal_error()
@@ -1023,7 +1023,7 @@ mod tests {
         assert_eq!(slice_lines(t, None, Some(1)), "a\n");
     }
 
-    /// A document the core does not follow, like a media preview's.
+    /// A document the core does not follow, like a media view's.
     struct Untracked;
 
     impl TextBuffer for Untracked {

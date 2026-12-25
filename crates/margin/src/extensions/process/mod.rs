@@ -78,7 +78,7 @@ pub struct Produced {
     pub bytes: Vec<u8>,
     /// Sentences for the person, one per thing that could not be exported faithfully.
     pub warnings: Vec<String>,
-    /// CSP hashes (`sha256-<base64>`) of the inline scripts of an HTML export.
+    /// CSP hashes (`sha256-<base64>`) of the inline scripts of a page export.
     pub script_hashes: Vec<String>,
 }
 

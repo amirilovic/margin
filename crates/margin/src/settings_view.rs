@@ -1035,7 +1035,7 @@ impl SettingsDialog {
                             ),
                     )
                     .child(hint(
-                        "Chat, Markdown and code. Tabs, menus and buttons stay at 13 pt, and extension editors keep their own sizes.",
+                        "Chat, documents and code. Tabs, menus and buttons stay at 13 pt, and extension editors keep their own sizes.",
                         t,
                     )),
                 false,

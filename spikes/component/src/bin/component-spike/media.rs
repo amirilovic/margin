@@ -15,7 +15,7 @@ use gpui::{
     ScrollEvent, TouchPhase, Window, point, px,
 };
 use margin::editors::{EditorKind, EditorRegistry, MediaKind};
-use margin::preview::MediaPreview;
+use margin::preview::MediaView as MediaPreview;
 use margin::preview::bar::MediaBar;
 use serde_json::{Value, json};
 

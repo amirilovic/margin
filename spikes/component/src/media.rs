@@ -9,7 +9,7 @@ use gpui::{
     MouseDownEvent, ParentElement, Render, Styled, Subscription, Window, div, px, rgb,
 };
 use margin::editors::MediaKind;
-use margin::preview::MediaPreview;
+use margin::preview::MediaView as MediaPreview;
 use wasmtime::Store;
 use wasmtime::component::{Component, ResourceAny};
 

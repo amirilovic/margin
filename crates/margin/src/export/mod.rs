@@ -3,8 +3,8 @@
 //! thread, because it waits for the editor.
 //!
 //! The service holds no list of formats. The tab's [`Producer`] says what it can export (from
-//! the manifest) and makes the bytes. The service checks the target, applies the HTML rule
-//! ([`html`]) and writes the file ([`write`]).
+//! the manifest) and makes the bytes. The service checks the target, applies the page rule
+//! ([`page`]) and writes the file ([`write`]).
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ use crate::extensions::manifest::ExportFormat;
 use crate::extensions::process::Produced;
 
 pub mod agent;
-pub mod html;
+pub mod page;
 pub mod surface;
 pub mod write;
 
@@ -137,8 +137,8 @@ pub fn export(
         warnings,
         script_hashes,
     } = produced;
-    let bytes = if html::is_html_media_type(&chosen.media_type) {
-        html::apply_policy(&bytes, &script_hashes)
+    let bytes = if page::is_page_media_type(&chosen.media_type) {
+        page::apply_policy(&bytes, &script_hashes)
             .map_err(|message| ExportError::new(ErrorKind::ExportFailed, message))?
     } else {
         bytes

@@ -10,7 +10,7 @@ use gpui::{
     Task, Window, div, prelude::FluentBuilder, px,
 };
 
-use super::MediaPreview;
+use super::MediaView;
 use super::av::{Frame, Player, Status, frame_element};
 use crate::editors::MediaKind;
 use crate::theme::Tokens;
@@ -38,7 +38,7 @@ pub struct PlayerPreview {
 }
 
 impl PlayerPreview {
-    pub fn new(path: PathBuf, kind: MediaKind, cx: &mut Context<MediaPreview>) -> Self {
+    pub fn new(path: PathBuf, kind: MediaKind, cx: &mut Context<MediaView>) -> Self {
         let mut this = Self {
             path,
             kind,
@@ -54,7 +54,7 @@ impl PlayerPreview {
     }
 
     /// Opens the file, paused at the start, and waits for the player to read it.
-    pub fn load(&mut self, cx: &mut Context<MediaPreview>) {
+    pub fn load(&mut self, cx: &mut Context<MediaView>) {
         let muted = self.player.as_ref().is_some_and(Player::is_muted);
         self.player = None;
         self.frame = None;
@@ -185,7 +185,7 @@ impl PlayerPreview {
     /// Takes the newest frame and asks for another draw while frames move or one is still to
     /// come. While the player waits for data it looks again every [`STALL_POLL`] instead. Called
     /// while drawing; does nothing while paused with its frame shown.
-    pub fn pump(&mut self, window: &mut Window, cx: &mut Context<MediaPreview>) {
+    pub fn pump(&mut self, window: &mut Window, cx: &mut Context<MediaView>) {
         let Some(player) = &self.player else { return };
         let rolling = player.is_rolling();
         let playing = player.is_playing();
@@ -229,7 +229,7 @@ impl PlayerPreview {
     pub fn render_video(
         &self,
         t: &Tokens,
-        cx: &mut Context<MediaPreview>,
+        cx: &mut Context<MediaView>,
     ) -> impl IntoElement + use<> {
         div()
             .id("video-stage")

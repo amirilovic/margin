@@ -236,7 +236,9 @@ pub fn image_upright_tiff(path: &Path) -> Result<Vec<u8>> {
             .thumbnail_at_index(source.primary_image_index(), Some(options.as_opaque()))
             .context("ImageIO can't decode the image")?;
         let data = CFMutableData::new(None, 0).context("out of memory")?;
+        // core-names: allow the media view's image formats
         let tiff = CFString::from_static_str("public.tiff");
+        // core-names: end
         let destination = CGImageDestination::with_data(&data, &tiff, 1, None)
             .context("ImageIO can't write TIFF")?;
         destination.add_image(&image, None);

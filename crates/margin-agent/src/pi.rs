@@ -70,7 +70,9 @@ pub fn pi_archive() -> PiArchive {
 }
 
 /// The vendored pi-acp adapter, built by `scripts/vendor-pi-acp.sh`.
+// core-names: allow the agent launcher's own file names
 const PI_ACP: &str = include_str!("../../../vendor/pi-acp/pi-acp.mjs");
+// core-names: end
 
 /// What Pi is told about the open document.
 const APPEND_SYSTEM: &str = "\
@@ -111,16 +113,22 @@ impl PiHome {
     }
 
     pub fn pi_acp(&self) -> PathBuf {
+        // core-names: allow the agent launcher's own file names
         self.root.join("pi-acp.mjs")
+        // core-names: end
     }
 
     pub fn wrapper(&self) -> PathBuf {
+        // core-names: allow the agent launcher's own file names
         self.root.join("pi-wrapper.sh")
+        // core-names: end
     }
 
     /// The script Margin starts. It exists only once Pi is installed and connected.
     pub fn launcher(&self) -> PathBuf {
+        // core-names: allow the agent launcher's own file names
         self.root.join("launch.sh")
+        // core-names: end
     }
 
     /// Pi's agent dir, `PI_CODING_AGENT_DIR`.
@@ -129,7 +137,9 @@ impl PiHome {
     }
 
     pub fn mcp_config(&self) -> PathBuf {
+        // core-names: allow the agent launcher's own file names
         self.agent_dir().join("mcp.json")
+        // core-names: end
     }
 
     /// Whether the Pi executable is unpacked.
@@ -277,7 +287,9 @@ pub fn write_runtime_files(home: &PiHome, shim: &ShimCommand) -> anyhow::Result<
     let merged = merged_mcp_config(&existing, shim)?;
     write_if_changed(&home.mcp_config(), merged.as_bytes(), false)?;
     write_if_changed(
+        // core-names: allow the agent launcher's own file names
         &home.agent_dir().join("APPEND_SYSTEM.md"),
+        // core-names: end
         APPEND_SYSTEM.as_bytes(),
         false,
     )?;

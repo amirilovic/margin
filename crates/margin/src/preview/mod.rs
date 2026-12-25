@@ -1,8 +1,8 @@
-//! The built-in media preview: images, video and audio when no installed editor opens them.
+//! The built-in media view: images, video and audio when no installed editor opens them.
 //!
 //! The preview has no selection and gives the agent no editor tools; the chat reads the file with
 //! the agent's own tools. It records no history. When the file changes on disk the workspace
-//! calls [`MediaPreview::reload`].
+//! calls [`MediaView::reload`].
 
 pub mod agent;
 pub mod av;
@@ -31,10 +31,10 @@ use image::ImagePreview;
 use player::PlayerPreview;
 
 /// The key context of a focused preview.
-pub const KEY_CONTEXT: &str = "MediaPreview";
+pub const KEY_CONTEXT: &str = "MediaView";
 
 actions!(
-    media_preview,
+    media_view,
     [TogglePlayback, ZoomIn, ZoomOut, ZoomToFit, ActualSize]
 );
 
@@ -52,15 +52,25 @@ pub fn key_bindings() -> Vec<KeyBinding> {
 }
 
 /// Lucide `play`, filled.
+// core-names: allow the app's own icon files
 pub const PLAY: &str = "icons/play.svg";
+// core-names: end
 /// Lucide `pause`, filled.
+// core-names: allow the app's own icon files
 pub const PAUSE: &str = "icons/pause.svg";
+// core-names: end
 /// Lucide `volume-2`.
+// core-names: allow the app's own icon files
 pub const VOLUME: &str = "icons/volume-2.svg";
+// core-names: end
 /// Lucide `volume-x`.
+// core-names: allow the app's own icon files
 pub const VOLUME_OFF: &str = "icons/volume-x.svg";
+// core-names: end
 /// Lucide `music`.
+// core-names: allow the app's own icon files
 pub const MUSIC: &str = "icons/music.svg";
+// core-names: end
 
 /// The preview's icons, served by [`crate::assets::Assets`].
 pub const ICONS: [(&str, &str); 5] = [
@@ -91,7 +101,7 @@ enum Content {
     Player(PlayerPreview),
 }
 
-pub struct MediaPreview {
+pub struct MediaView {
     path: PathBuf,
     kind: MediaKind,
     content: Content,
@@ -101,7 +111,7 @@ pub struct MediaPreview {
     bar: Option<Entity<bar::MediaBar>>,
 }
 
-impl MediaPreview {
+impl MediaView {
     pub fn new(path: PathBuf, kind: MediaKind, cx: &mut Context<Self>) -> Self {
         let content = match kind {
             MediaKind::Image => Content::Image(ImagePreview::new(path.clone(), cx)),
@@ -415,13 +425,13 @@ impl MediaPreview {
     }
 }
 
-impl Focusable for MediaPreview {
+impl Focusable for MediaView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
     }
 }
 
-impl Render for MediaPreview {
+impl Render for MediaView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::tokens(cx).clone();
         if let Content::Player(player) = &mut self.content {

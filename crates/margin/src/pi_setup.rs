@@ -1009,9 +1009,11 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
 /// so a file that cannot be read stops the save before anything changes.
 fn save_connection(home: &PiHome, shim: &ShimCommand, target: &Target, key: &str) -> Result<()> {
     let agent = home.agent_dir();
+    // core-names: allow the core's own data file names
     let auth_path = agent.join("auth.json");
     let models_path = agent.join("models.json");
     let settings_path = agent.join("settings.json");
+    // core-names: end
 
     let mut auth = read_json_object(&auth_path)?;
     auth.insert(
@@ -1022,7 +1024,9 @@ fn save_connection(home: &PiHome, shim: &ShimCommand, target: &Target, key: &str
     let models = match &target.model {
         Some(model) => {
             let mut models = read_json_object(&models_path)?;
+            // core-names: allow the core's own data file names
             let providers = object_entry(&mut models, "providers", "models.json")?;
+            // core-names: end
             providers.insert(
                 CUSTOM_PROVIDER.into(),
                 json!({

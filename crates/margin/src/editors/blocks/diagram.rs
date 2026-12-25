@@ -758,7 +758,9 @@ pub fn release_freed_memory_soon() {
 pub fn release_freed_memory() {
     #[cfg(target_os = "macos")]
     {
+        // core-names: allow the C ABI
         unsafe extern "C" {
+            // core-names: end
             fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
         }
         // SAFETY: a null zone means every zone, and a goal of 0 means as much as possible.

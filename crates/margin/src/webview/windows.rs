@@ -47,8 +47,8 @@ use super::{Navigation, Target, WebEvent, WebViewConfig};
 const WORLD: &str = "margin-inspector";
 const BINDING: &str = "__marginInspectorPost";
 
-/// A URL as the page and the view see it: `margin-ext://html/1/index.html` is served as
-/// `http://margin-ext.html/1/index.html`. Any other URL stays as it is.
+/// A URL as the page and the view see it: `margin-ext://demo/1/main.js` is served as
+/// `http://margin-ext.demo/1/main.js`. Any other URL stays as it is.
 pub(super) fn address(url: &str) -> String {
     for scheme in [super::EXT_SCHEME, super::USER_SCHEME] {
         if let Some(rest) = url.strip_prefix(scheme).and_then(|r| r.strip_prefix("://")) {
@@ -58,8 +58,8 @@ pub(super) fn address(url: &str) -> String {
     url.to_string()
 }
 
-/// The scheme and host of a served URL, converted back: `http://margin-ext.html/x` is
-/// `("margin-ext", "html")`. A URL that is not one of Margin's gives its own scheme and host.
+/// The scheme and host of a served URL, converted back: `http://margin-ext.demo/x` is
+/// `("margin-ext", "demo")`. A URL that is not one of Margin's gives its own scheme and host.
 fn origin_of(url: &str) -> (String, String) {
     let lower = url.to_ascii_lowercase();
     let (scheme, rest) = lower.split_once("://").unwrap_or(("", &lower));
@@ -501,7 +501,7 @@ fn watch(
     });
 }
 
-/// The URL as Margin names it: `http://margin-ext.html/x` is `margin-ext://html/x`.
+/// The URL as Margin names it: `http://margin-ext.demo/x` is `margin-ext://demo/x`.
 fn unaddress(url: &str) -> String {
     for scheme in [super::EXT_SCHEME, super::USER_SCHEME] {
         let prefix = format!("http://{scheme}.");

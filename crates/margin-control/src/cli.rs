@@ -256,7 +256,9 @@ struct Common {
     json: bool,
     /// The whole input as one JSON object, or `-` to read it from stdin. Other options of the
     /// command are refused with it
+    // core-names: allow the core's own data file names
     #[arg(long, value_name = "JSON")]
+    // core-names: end
     input: Option<String>,
     /// Keep only these top-level fields of the result, separated by commas
     #[arg(long, value_name = "a,b", value_delimiter = ',')]
@@ -276,7 +278,9 @@ struct DryRun {
 }
 
 /// Option ids that may appear next to `--input`: they are not part of the input object.
+// core-names: allow the core's own data file names
 const WITH_INPUT: [&str; 5] = ["json", "input", "fields", "dry_run", "sender"];
+// core-names: end
 
 /// A parsed command line.
 struct Parsed {

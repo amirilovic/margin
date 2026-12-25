@@ -12,7 +12,7 @@ use gpui::{
     TouchPhase, VisualTestContext, point, px,
 };
 use margin::editors::MediaKind;
-use margin::preview::MediaPreview;
+use margin::preview::MediaView as MediaPreview;
 
 fn guest_wasm() -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("guests");

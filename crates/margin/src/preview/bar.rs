@@ -18,7 +18,7 @@ use gpui::{
     prelude::FluentBuilder, px, svg,
 };
 
-use super::{MediaPreview, Status};
+use super::{MediaView, Status};
 use crate::banner;
 use crate::component::media::{Env, Input, MediaGuest, Reply, wit};
 use crate::component::{Deadlines, Runtime, Update, Worker};
@@ -30,7 +30,7 @@ const FIRST_WIDTH: f32 = 600.;
 
 /// Puts the controls of the loaded media extension under `preview`. Without one the element
 /// shows alone, and its keys and gestures still work.
-pub fn attach(preview: &gpui::Entity<MediaPreview>, cx: &mut gpui::App) {
+pub fn attach(preview: &gpui::Entity<MediaView>, cx: &mut gpui::App) {
     let Some(editor) = crate::extensions::ExtensionHost::media_editor(cx) else {
         return;
     };
@@ -76,7 +76,7 @@ struct Drag {
 }
 
 pub struct MediaBar {
-    preview: WeakEntity<MediaPreview>,
+    preview: WeakEntity<MediaView>,
     runtime: Arc<Runtime>,
     env: Env,
     memory_mb: Option<u32>,
@@ -105,7 +105,7 @@ pub struct MediaBar {
 
 impl MediaBar {
     pub fn new(
-        preview: &gpui::Entity<MediaPreview>,
+        preview: &gpui::Entity<MediaView>,
         runtime: Arc<Runtime>,
         id: String,
         version: String,
@@ -650,7 +650,7 @@ fn key_of(state: &wit::State) -> Key {
 }
 
 /// The state the guest hears, read from the core's element.
-fn state_of(preview: &MediaPreview, width: f32, status: Status) -> wit::State {
+fn state_of(preview: &MediaView, width: f32, status: Status) -> wit::State {
     let (natural_width, natural_height) = preview.pixel_size().unwrap_or((0, 0));
     let (zoom, fits) = match preview.zoom() {
         Some(z) => (z.scale(), z.is_fit()),
@@ -682,7 +682,7 @@ fn state_of(preview: &MediaPreview, width: f32, status: Status) -> wit::State {
 }
 
 /// Applies a guest's command to the core's element.
-fn apply(preview: &mut MediaPreview, command: &wit::Command, cx: &mut Context<MediaPreview>) {
+fn apply(preview: &mut MediaView, command: &wit::Command, cx: &mut Context<MediaView>) {
     match command {
         wit::Command::Play => {
             if !preview.is_playing() {

@@ -63,8 +63,9 @@ fn script_hash(script: &str) -> String {
 
 fn page(text: &str) -> String {
     format!(
+        // core-names: allow the test extension's own export page
         "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Test export</title>\
-         <script>{VIEWER_SCRIPT}</script></head>\n<body>{text}</body></html>\n"
+         <script>{VIEWER_SCRIPT}</script></head>\n<body>{text}</body></html>\n" // core-names: end
     )
 }
 

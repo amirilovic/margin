@@ -554,12 +554,12 @@ impl BlocksView {
             }
             Intent::Paste { match_style } => {
                 let clip = clipboard(cx, self.base_dir.as_deref());
-                let default = (clip.html.is_none() || match_style)
+                let default = (clip.markup.is_none() || match_style)
                     .then(|| clip.plain.clone())
                     .flatten();
                 let request = wit::PasteRequest {
                     plain: clip.plain,
-                    html: if match_style { None } else { clip.html },
+                    html: if match_style { None } else { clip.markup }, // core-names: allow field of the blocks-editor interface
                     match_style,
                     image: clip.image,
                 };
@@ -897,7 +897,7 @@ impl BlocksView {
 /// What the clipboard has for a paste.
 struct Clip {
     plain: Option<String>,
-    html: Option<String>,
+    markup: Option<String>,
     /// A picture, saved next to the document: its path relative to the document.
     image: Option<String>,
 }
@@ -912,7 +912,7 @@ fn clipboard(cx: &mut Context<BlocksView>, base: Option<&std::path::Path>) -> Cl
     };
     Clip {
         plain,
-        html: clipboard_html(),
+        markup: clipboard_markup(),
         image,
     }
 }
@@ -926,12 +926,14 @@ fn save_image(item: &gpui::ClipboardItem, base: Option<&std::path::Path>) -> Opt
         _ => None,
     })?;
     let ext = match image.format {
+        // core-names: allow pasteboard image formats
         gpui::ImageFormat::Png => "png",
         gpui::ImageFormat::Jpeg => "jpg",
         gpui::ImageFormat::Gif => "gif",
         gpui::ImageFormat::Webp => "webp",
         gpui::ImageFormat::Tiff => "tiff",
         gpui::ImageFormat::Bmp => "bmp",
+        // core-names: end
         _ => return None,
     };
     let name = format!("image-{:016x}.{ext}", image.id);
@@ -942,19 +944,23 @@ fn save_image(item: &gpui::ClipboardItem, base: Option<&std::path::Path>) -> Opt
     Some(name)
 }
 
-/// The HTML flavour on the general pasteboard. Tests use GPUI's own clipboard, so they never
+/// The markup flavour on the general pasteboard. Tests use GPUI's own clipboard, so they never
 /// read the person's pasteboard.
 #[cfg(all(target_os = "macos", not(test)))]
-fn clipboard_html() -> Option<String> {
+fn clipboard_markup() -> Option<String> {
+    // core-names: allow AppKit pasteboard type name
     use objc2_app_kit::{NSPasteboard, NSPasteboardTypeHTML};
+    // core-names: end
     let pasteboard = NSPasteboard::generalPasteboard();
+    // core-names: allow AppKit pasteboard type name
     // SAFETY: NSPasteboardTypeHTML is a constant AppKit string.
-    let html = pasteboard.stringForType(unsafe { NSPasteboardTypeHTML })?;
-    Some(html.to_string())
+    let markup = pasteboard.stringForType(unsafe { NSPasteboardTypeHTML })?;
+    // core-names: end
+    Some(markup.to_string())
 }
 
 #[cfg(any(not(target_os = "macos"), test))]
-fn clipboard_html() -> Option<String> {
+fn clipboard_markup() -> Option<String> {
     None
 }
 

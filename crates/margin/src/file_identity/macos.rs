@@ -12,7 +12,9 @@ struct FsId {
     val: [i32; 2],
 }
 
+// core-names: allow the C ABI
 unsafe extern "C" {
+    // core-names: end
     fn fsgetpath(buf: *mut c_char, buflen: usize, fsid: *mut FsId, obj_id: u64) -> isize;
 }
 

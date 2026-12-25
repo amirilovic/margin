@@ -14,7 +14,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 /// The file name inside the data folder.
+// core-names: allow the core's own data file names
 pub const FILE_NAME: &str = "settings.json";
+// core-names: end
 
 /// Text size steps, in points. 14 is the default: the chat's size.
 pub const TEXT_SIZE_MIN: f32 = 12.;
@@ -101,7 +103,7 @@ pub struct Settings {
     /// Registry agents the person hid: they leave the composer's menu and the default choice.
     pub hidden_agents: Vec<String>,
     /// The editor that opens a file type when more than one can: file extension (lowercase,
-    /// no dot) to editor id (`markdown`, `preview`, `wordcraft.document`).
+    /// no dot) to editor id (`preview`, `wordcraft.document`).
     pub opens_with: BTreeMap<String, String>,
     /// Margin has opened the Set up Pi dialog by itself at launch once. It never does again.
     pub pi_setup_offered: bool,

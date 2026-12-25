@@ -8,6 +8,7 @@ use std::borrow::Cow;
 use gpui::{AssetSource, SharedString};
 
 /// Lucide `send`: a paper plane.
+// core-names: allow the app's own icon files
 pub const SEND: &str = "icons/send.svg";
 /// Lucide `paperclip`.
 pub const PAPERCLIP: &str = "icons/paperclip.svg";
@@ -20,9 +21,11 @@ pub const CHEVRON_DOWN: &str = "icons/chevron-down.svg";
 pub const RENDERED: &str = "icons/text.svg";
 /// Lucide `code-xml`, for the source.
 pub const SOURCE: &str = "icons/code-xml.svg";
+// core-names: end
 
 /// Lucide `check`, at the path gpui-component's `IconName::Check` loads, for the check
 /// marks in menus.
+// core-names: allow the app's own icon files
 pub const CHECK: &str = "icons/check.svg";
 
 /// Lucide `eye`, for an agent shown in the picker.
@@ -48,6 +51,7 @@ pub const MAXIMIZE: &str = "icons/maximize-2.svg";
 pub const CHAT: &str = "icons/message-square.svg";
 /// Lucide `search`, for the start screen's filter.
 pub const SEARCH: &str = "icons/search.svg";
+// core-names: end
 
 const FILES: [(&str, &str); 17] = [
     (
@@ -123,6 +127,7 @@ const FILES: [(&str, &str); 17] = [
 /// The agents' logos (see `assets/agents/README.md`), by the paths `agents::badge_for` names.
 const AGENT_LOGOS: [(&str, &str); 8] = [
     (
+        // core-names: allow the app's own icon files
         "icons/agents/claude-code.svg",
         include_str!("../assets/agents/claude-code.svg"),
     ),
@@ -153,10 +158,12 @@ const AGENT_LOGOS: [(&str, &str); 8] = [
     (
         "icons/agents/openclaw.svg",
         include_str!("../assets/agents/openclaw.svg"),
+        // core-names: end
     ),
 ];
 
 /// Lucide `download`, for installing an extension.
+// core-names: allow the app's own icon files
 pub const DOWNLOAD: &str = "icons/download.svg";
 /// Lucide `circle-arrow-up`, for updating an extension.
 pub const UPDATE: &str = "icons/circle-arrow-up.svg";
@@ -164,6 +171,7 @@ pub const UPDATE: &str = "icons/circle-arrow-up.svg";
 pub const PUZZLE: &str = "icons/puzzle.svg";
 /// Lucide `x`, for cancelling a download.
 pub const CLOSE: &str = "icons/x.svg";
+// core-names: end
 
 /// The icons of Settings › Extensions.
 const EXTENSION_ICONS: [(&str, &str); 4] = [
@@ -186,9 +194,11 @@ const EXTENSION_ICONS: [(&str, &str); 4] = [
 ];
 
 /// Lucide `folder-open`, for "Show in Finder" in the tab menu.
+// core-names: allow the app's own icon files
 pub const FOLDER_OPEN: &str = "icons/folder-open.svg";
 /// Lucide `copy`, for "Copy Path" in the tab menu.
 pub const COPY: &str = "icons/copy.svg";
+// core-names: end
 
 /// The icons of the tab's right-click menu.
 const TAB_MENU_ICONS: [(&str, &str); 2] = [

@@ -34,7 +34,7 @@ const CHIP_CHARS: usize = 40;
 /// Characters of the quote a sent message shows.
 const SENT_CHARS: usize = 300;
 
-/// Each line of `quote` as a Markdown quote line.
+/// Each line of `quote` as a quote line (`> ` prefix).
 pub(super) fn quoted_lines(quote: &str) -> String {
     quote
         .lines()

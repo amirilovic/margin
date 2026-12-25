@@ -3,7 +3,7 @@
 //!
 //! Every untitled tab has a draft: a folder of its own under `<support>/drafts`, named only by
 //! random characters. Its `Untitled.<ext>` is the file the tab's chat works on, so the agent's
-//! working directory is the draft folder. A text tab (Markdown, code, HTML) keeps its text in
+//! working directory is the draft folder. A text tab keeps its text in
 //! memory; the file exists only once an agent turn saved there. An editor that reads from disk
 //! (an extension) opens the file itself, and Margin saves its bytes there a moment after each
 //! change, so a crash loses little.

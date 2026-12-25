@@ -14,7 +14,9 @@ use crate::file_types::FileTypeDecl;
 pub const EXTENSIONS_DIR_ENV: &str = "MARGIN_EXTENSIONS_DIR";
 
 /// The manifest's name inside an extension's folder.
+// core-names: allow the core's own data file names
 pub const MANIFEST: &str = "margin-extension.json";
+// core-names: end
 
 /// The executable key for this system.
 #[cfg(target_os = "macos")]
@@ -36,7 +38,7 @@ pub const MARGIN_API: std::ops::RangeInclusive<u32> = 1..=2;
 pub enum ExtensionType {
     /// WebAssembly in Margin, through a versioned interface. Margin draws.
     Component,
-    /// HTML in the system web view.
+    /// A page in the system web view.
     Web,
     /// Its own process, drawing into a shared surface. A manifest without a type is this.
     #[default]
@@ -112,7 +114,7 @@ pub struct Language {
     pub highlights: Option<PathBuf>,
     pub injections: Option<PathBuf>,
     pub locals: Option<PathBuf>,
-    /// The ids of languages this one may contain, such as `css` in HTML, which the highlighter
+    /// The ids of languages this one may contain, such as `css` in a page language, which the highlighter
     /// parses inside the injections.
     pub injects: Vec<String>,
     /// Other names a fenced code block may use for the language, lowercase, such as `shell`

@@ -11,7 +11,9 @@ pub fn bundled_extensions_dir(exe: &Path) -> Option<PathBuf> {
 /// `<dist>/Margin.app/Contents/MacOS/margin`. `None` when the executable is not in a bundle.
 pub fn catalog_next_to_app(exe: &Path) -> Option<PathBuf> {
     let app = exe.parent()?.parent()?.parent()?;
+    // core-names: allow the core's own data file names
     (app.extension()? == "app").then(|| app.parent().map(|d| d.join("catalog/index.json")))?
+    // core-names: end
 }
 
 /// The `curl` that ships with the system.

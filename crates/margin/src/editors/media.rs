@@ -1,7 +1,7 @@
 //! The media kinds, and the matcher of a file type's `magic` rule. Which types are media, and
 //! what their first bytes look like, come from the media extension's manifest.
 
-/// What a media preview shows.
+/// What a media view shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MediaKind {
     Image,

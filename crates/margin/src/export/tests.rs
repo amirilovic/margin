@@ -124,7 +124,7 @@ fn an_html_export_gets_the_policy_with_the_editors_hashes() {
     let target = dir.path().join("out.html");
     export(&fake, "page", &target, false, T).unwrap();
     let written = std::fs::read_to_string(&target).unwrap();
-    let meta = html::policy_meta(&["sha256-VIEWER=".into()]).unwrap();
+    let meta = page::policy_meta(&["sha256-VIEWER=".into()]).unwrap();
     assert_eq!(
         written,
         format!(
