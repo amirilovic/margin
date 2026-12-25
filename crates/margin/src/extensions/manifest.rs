@@ -90,6 +90,18 @@ pub struct ModuleSpec {
     pub world: String,
 }
 
+/// The exporter module of a component or web extension: the WebAssembly component that turns
+/// the core's text into a file (`exporter` in the manifest).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExporterSpec {
+    /// The module, inside the extension's folder.
+    pub module: PathBuf,
+    /// The interface world it implements, for example `margin:ext/exporter@0.1.0`.
+    pub world: String,
+    /// The memory an export may use, in MB. The core clamps it.
+    pub memory_mb: Option<u32>,
+}
+
 /// The page of a web extension.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WebSpec {
@@ -161,9 +173,13 @@ pub struct FileEditor {
     pub file_types: Vec<FileTypeDecl>,
     /// A default extension, which ships in the app (`bundled` in the manifest).
     pub bundled: bool,
-    /// The formats the editor exports to (`exports` in the manifest), in manifest order. Only a
-    /// surface extension has any so far.
+    /// The formats the editor exports to (`exports` in the manifest), in manifest order. A
+    /// surface extension's editor has them from its process. A component or web editor has them
+    /// when it is a text editor and its extension has an exporter module.
     pub exports: Vec<ExportFormat>,
+    /// The extension's exporter module. Every editor of a component or web extension holds the
+    /// same one. Only an editor with `exports` uses it.
+    pub exporter: Option<ExporterSpec>,
 }
 
 /// One format a file editor exports to.
@@ -224,6 +240,8 @@ struct Manifest {
     #[serde(default)]
     web: Option<ManifestWeb>,
     #[serde(default)]
+    exporter: Option<ManifestExporter>,
+    #[serde(default)]
     permissions: Vec<String>,
     #[serde(default)]
     bundled: bool,
@@ -264,6 +282,15 @@ struct ManifestModule {
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ManifestLimits {
+    #[serde(default)]
+    memory_mb: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ManifestExporter {
+    module: String,
+    world: String,
     #[serde(default)]
     memory_mb: Option<u32>,
 }
@@ -489,6 +516,26 @@ pub fn load_extension(folder: &Path) -> Result<Vec<FileEditor>> {
         (ExtensionType::Web, None) => bail!("a web extension needs a web block"),
         _ => None,
     };
+    let mut surface_exporter = false;
+    let exporter = match (kind, manifest.exporter) {
+        // The editors say so in `parse_exports`, which also drops their formats.
+        (ExtensionType::Surface, Some(_)) => {
+            surface_exporter = true;
+            None
+        }
+        (_, Some(e)) => {
+            let module = folder.join(&e.module);
+            if !module.is_file() {
+                bail!("{} is missing", module.display());
+            }
+            Some(ExporterSpec {
+                module,
+                world: e.world,
+                memory_mb: e.memory_mb,
+            })
+        }
+        (_, None) => None,
+    };
     let languages: Vec<Language> = manifest
         .contributes
         .languages
@@ -604,7 +651,14 @@ pub fn load_extension(folder: &Path) -> Result<Vec<FileEditor>> {
                 Vec::new()
             }
         };
-        let (exports, export_warnings) = parse_exports(&editor_name, kind, export_entries);
+        let (exports, export_warnings) = parse_exports(
+            &editor_name,
+            kind,
+            editor.text,
+            exporter.is_some(),
+            surface_exporter,
+            export_entries,
+        );
         for warning in export_warnings {
             log::warn!("{warning}");
         }
@@ -630,16 +684,22 @@ pub fn load_extension(folder: &Path) -> Result<Vec<FileEditor>> {
             file_types: file_types.clone(),
             bundled: manifest.bundled,
             exports,
+            exporter: exporter.clone(),
         });
     }
     Ok(editors)
 }
 
 /// The valid entries of an editor's `exports`, in order, and a warning for everything skipped.
-/// A component or web editor's exports are all ignored.
+/// A surface editor's formats come from its manifest alone. A component or web editor keeps
+/// them only when it is a text editor (`text`) and its extension has an exporter module
+/// (`has_exporter`), because the core's text is what the module exports.
 fn parse_exports(
     editor: &str,
     kind: ExtensionType,
+    text: bool,
+    has_exporter: bool,
+    surface_exporter: bool,
     entries: Vec<Value>,
 ) -> (Vec<ExportFormat>, Vec<String>) {
     let mut formats: Vec<ExportFormat> = Vec::new();
@@ -647,11 +707,25 @@ fn parse_exports(
     if entries.is_empty() {
         return (formats, warnings);
     }
-    if kind != ExtensionType::Surface {
+    if surface_exporter {
         warnings.push(format!(
-            "{editor}: exports need a surface extension for now; ignored"
+            "{editor}: an exporter module needs a component or web extension; exports ignored"
         ));
         return (formats, warnings);
+    }
+    if kind != ExtensionType::Surface {
+        if !has_exporter {
+            warnings.push(format!(
+                "{editor}: exports need an exporter module; ignored"
+            ));
+            return (formats, warnings);
+        }
+        if !text {
+            warnings.push(format!(
+                "{editor}: exports need a text editor (\"text\": true); ignored"
+            ));
+            return (formats, warnings);
+        }
     }
     for (index, entry) in entries.into_iter().enumerate() {
         let name = entry
@@ -806,7 +880,8 @@ mod tests {
             {"id":"pdf","label":"Again","extension":"pdf","mediaType":"application/pdf"},
             {"id":"nomedia","label":"No media","extension":"x"}]"#,
         );
-        let (formats, warnings) = parse_exports("x.e", ExtensionType::Surface, entries);
+        let (formats, warnings) =
+            parse_exports("x.e", ExtensionType::Surface, false, false, false, entries);
         let ids: Vec<_> = formats.iter().map(|f| f.id.as_str()).collect();
         assert_eq!(ids, vec!["pdf", "png"]);
         assert_eq!(formats[1].extension, "png");
@@ -845,18 +920,107 @@ mod tests {
         assert!(load_extension(&ext).unwrap()[0].exports.is_empty());
     }
 
+    const PDF: &str =
+        r#"[{"id":"pdf","label":"PDF","extension":"pdf","mediaType":"application/pdf"}]"#;
+
     #[test]
-    fn exports_of_a_component_or_web_editor_are_ignored_with_a_warning() {
-        let entries =
-            r#"[{"id":"pdf","label":"PDF","extension":"pdf","mediaType":"application/pdf"}]"#;
+    fn a_text_editor_with_an_exporter_keeps_its_formats_in_order() {
+        let entries = r#"[{"id":"b","label":"B","extension":"b","mediaType":"b/b"},
+            {"id":"a","label":"A","extension":"a","mediaType":"a/a"}]"#;
         for kind in [ExtensionType::Component, ExtensionType::Web] {
-            let (formats, warnings) = parse_exports("x.e", kind, export_entries(entries));
+            let (formats, warnings) =
+                parse_exports("x.e", kind, true, true, false, export_entries(entries));
+            let ids: Vec<_> = formats.iter().map(|f| f.id.as_str()).collect();
+            assert_eq!(ids, vec!["b", "a"]);
+            assert!(warnings.is_empty(), "{warnings:?}");
+        }
+    }
+
+    #[test]
+    fn exports_without_an_exporter_or_a_text_editor_are_ignored_with_a_warning() {
+        for kind in [ExtensionType::Component, ExtensionType::Web] {
+            let (formats, warnings) =
+                parse_exports("x.e", kind, true, false, false, export_entries(PDF));
             assert!(formats.is_empty());
             assert_eq!(
                 warnings,
-                vec!["x.e: exports need a surface extension for now; ignored"]
+                vec!["x.e: exports need an exporter module; ignored"]
             );
+            let (formats, warnings) =
+                parse_exports("x.e", kind, false, true, false, export_entries(PDF));
+            assert!(formats.is_empty());
+            assert_eq!(warnings.len(), 1);
+            assert!(warnings[0].starts_with("x.e: "), "{warnings:?}");
+            assert!(warnings[0].contains("text"), "{warnings:?}");
         }
+    }
+
+    fn exporter_extension(kind: &str, editor_extra: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let ext = dir.path().join("x");
+        std::fs::create_dir_all(ext.join("bin")).unwrap();
+        std::fs::write(ext.join("bin/x"), b"").unwrap();
+        std::fs::write(ext.join("e.wasm"), b"").unwrap();
+        std::fs::write(ext.join("x.html"), b"").unwrap();
+        let body = match kind {
+            "component" => r#""component":{"module":"e.wasm","world":"w"},"#,
+            "web" => r#""web":{"entry":"x.html"},"#,
+            _ => "",
+        };
+        let executable = if kind == "surface" {
+            format!(r#""executable":{{"{PLATFORM}":"bin/x"}},"#)
+        } else {
+            String::new()
+        };
+        std::fs::write(
+            ext.join(MANIFEST),
+            format!(
+                r#"{{"id":"x","type":"{kind}","marginApi":2,{body}
+                "exporter":{{"module":"e.wasm","world":"margin:ext/exporter@0.1.0","memoryMb":64}},
+                "contributes":{{"fileEditors":[{{"id":"e","label":"E","selector":["*.x"],
+                {editor_extra}{executable}"exports":{PDF}}}]}}}}"#
+            ),
+        )
+        .unwrap();
+        (dir, ext)
+    }
+
+    #[test]
+    fn a_loaded_component_or_web_text_editor_has_the_exporter_and_its_formats() {
+        for kind in ["component", "web"] {
+            let (_dir, ext) = exporter_extension(kind, r#""text":true,"#);
+            let editors = load_extension(&ext).unwrap();
+            assert_eq!(editors[0].exports.len(), 1, "{kind}");
+            let spec = editors[0].exporter.as_ref().unwrap();
+            assert_eq!(spec.module, ext.join("e.wasm"));
+            assert_eq!(spec.world, "margin:ext/exporter@0.1.0");
+            assert_eq!(spec.memory_mb, Some(64));
+        }
+    }
+
+    #[test]
+    fn a_loaded_editor_that_is_not_text_loses_its_formats() {
+        let (_dir, ext) = exporter_extension("component", "");
+        assert!(load_extension(&ext).unwrap()[0].exports.is_empty());
+    }
+
+    #[test]
+    fn a_surface_extension_ignores_an_exporter() {
+        let (_dir, ext) = exporter_extension("surface", "");
+        let editors = load_extension(&ext).unwrap();
+        assert!(editors[0].exporter.is_none());
+        assert!(editors[0].exports.is_empty());
+        let (formats, warnings) = parse_exports(
+            "x.e",
+            ExtensionType::Surface,
+            false,
+            false,
+            true,
+            export_entries(PDF),
+        );
+        assert!(formats.is_empty());
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].starts_with("x.e: "), "{warnings:?}");
     }
 
     #[test]

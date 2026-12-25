@@ -16,10 +16,17 @@ use crate::extensions::process::Produced;
 pub mod agent;
 pub mod page;
 pub mod surface;
+pub mod text;
 pub mod write;
 
 #[cfg(test)]
 mod tests;
+
+/// The test exporter, which the tests of the text producer and its entry points share with the
+/// integration tests.
+#[cfg(test)]
+#[path = "../../tests/support/exporter.rs"]
+pub(crate) mod test_exporter;
 
 /// How long an export may take, unless the caller says otherwise.
 pub const EXPORT_TIMEOUT: Duration = Duration::from_secs(300);

@@ -18,8 +18,7 @@ use super::control_chat::require_file;
 use super::{MarginWindow, file_name};
 use crate::chat::control::{WaitPlan, Waiter};
 use crate::editors::EditorKind;
-use crate::export::surface::SurfaceProducer;
-use crate::export::{ErrorKind, ExportError, export, write};
+use crate::export::{ErrorKind, ExportError, Producer, export, write};
 use crate::extensions::ExtensionHost;
 use crate::extensions::catalog::human_size;
 use crate::extensions::manifest::ExportFormat;
@@ -70,18 +69,20 @@ impl MarginWindow {
         cx: &gpui::App,
     ) -> Vec<ExportFormat> {
         if let Some(ix) = tab {
-            return self
-                .extension_view_at(ix)
-                .map(|view| view.read(cx).editor().exports.clone())
-                .unwrap_or_default();
+            return self.export_formats_at(ix, cx);
         }
         let head = super::read_head(path).ok();
-        match self.resolve(path, head.as_deref(), cx).kind {
-            EditorKind::Extension(index) => ExtensionHost::editor(index, cx)
-                .map(|editor| editor.exports.clone())
-                .unwrap_or_default(),
-            _ => Vec::new(),
-        }
+        let spec = self.resolve(path, head.as_deref(), cx);
+        let index = match spec.kind {
+            EditorKind::Extension(index) => Some(index),
+            // A text tab exports through the editor that claimed its file.
+            EditorKind::Text(_) => spec.claimed_by,
+            _ => None,
+        };
+        index
+            .and_then(|index| ExtensionHost::editor(index, cx))
+            .map(|editor| editor.exports.clone())
+            .unwrap_or_default()
     }
 
     fn export_inner(
@@ -183,16 +184,25 @@ impl MarginWindow {
         {
             view.update(cx, |view, cx| view.open_in_background(cx));
         }
-        let Some(view) = self.extension_view_at(ix) else {
+        // A surface tab's editor may still be starting. A text tab has the text already, which
+        // the producer takes here, on the GPUI thread.
+        let (starting, link) = match self.extension_view_at(ix) {
+            Some(view) => (
+                matches!(view.read(cx).status(), Status::Starting),
+                Some(view.read(cx).link()),
+            ),
+            None => (false, None),
+        };
+        let Some(tab_id) = self.tabs.get(ix).map(|tab| tab.id) else {
+            return Err(ControlError::internal("The tab closed before the export."));
+        };
+        let Some(producer) = self.export_producer(tab_id, cx) else {
             return Err(ControlError::new(
                 ErrorCode::NotSupported,
                 format!("{name} has an editor that exports to no format."),
             )
             .with_hint("Run `margin export <file> --list` to see the formats."));
         };
-        let starting = matches!(view.read(cx).status(), Status::Starting);
-        let link = view.read(cx).link();
-        let producer = SurfaceProducer::new(formats, link.clone(), Some(path.clone()));
         let timeout = Duration::from_secs(call.timeout);
         let overwrite = call.overwrite;
         let (tx, rx) = mpsc::channel();
@@ -203,8 +213,8 @@ impl MarginWindow {
         })?;
         let job = move || {
             let result = run_export(
-                &producer,
-                &link,
+                producer.as_ref(),
+                link.as_ref(),
                 starting || opened,
                 &chosen,
                 &out,
@@ -242,8 +252,8 @@ impl MarginWindow {
 /// Waits for the editor to start when the tab is new, then exports. The wait counts against
 /// `timeout`. It blocks, so it runs on a thread of its own, never on an executor.
 fn run_export(
-    producer: &SurfaceProducer,
-    link: &crate::extensions::agent::DocLink,
+    producer: &dyn Producer,
+    link: Option<&crate::extensions::agent::DocLink>,
     wait_for_editor: bool,
     format: &ExportFormat,
     out: &Path,
@@ -251,7 +261,7 @@ fn run_export(
     timeout: Duration,
 ) -> Result<crate::export::Exported, ExportError> {
     let started = Instant::now();
-    if wait_for_editor {
+    if let (true, Some(link)) = (wait_for_editor, link) {
         while link.get().is_none() {
             if started.elapsed() >= timeout {
                 return Err(ExportError::new(

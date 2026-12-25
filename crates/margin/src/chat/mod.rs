@@ -247,6 +247,8 @@ pub struct ChatPanel {
     path: Option<PathBuf>,
     file_name: SharedString,
     editor: Option<PanelEditor>,
+    /// For a text tab, the extension editor whose exporter module exports it.
+    text_exporter: Option<Arc<crate::extensions::manifest::FileEditor>>,
     items: Vec<ChatItem>,
     /// Registry id of the agent this chat uses.
     agent: Option<String>,
@@ -358,6 +360,7 @@ impl ChatPanel {
         path: Option<PathBuf>,
         file_name: impl Into<SharedString>,
         editor: Option<PanelEditor>,
+        text_exporter: Option<Arc<crate::extensions::manifest::FileEditor>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -420,6 +423,7 @@ impl ChatPanel {
             path: None,
             file_name: file_name.into(),
             editor,
+            text_exporter,
             items: Vec::new(),
             agent: None,
             models: None,
@@ -754,7 +758,26 @@ impl ChatPanel {
                 if editor.read(cx).can_render(cx) {
                     buffer = buffer.with_rendered_page();
                 }
-                (Arc::new(buffer), None, None)
+                let buffer = Arc::new(buffer);
+                // A text tab with an exporter module gets the export tools next to the text
+                // tools. The text is read through the buffer when an export starts.
+                let tools = self.text_exporter.as_ref().map(|exporter| {
+                    let inner = margin_agent::FileChat::text_tools(&path, buffer.clone());
+                    let source: crate::export::text::TextSource = {
+                        let buffer = buffer.clone();
+                        Arc::new(move || margin_agent::TextBuffer::text(buffer.as_ref()))
+                    };
+                    crate::export::agent::wrap_text(
+                        inner,
+                        exporter,
+                        &self.file_name,
+                        &path,
+                        &self.untitled,
+                        source,
+                        crate::export::text::Themes::current(cx),
+                    )
+                });
+                (buffer as Arc<dyn margin_agent::TextBuffer>, tools, None)
             }
             PanelEditor::Extension(view) => {
                 let view = view.read(cx);

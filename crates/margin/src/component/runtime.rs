@@ -73,6 +73,8 @@ pub struct Ctx {
     limits: StoreLimits,
     /// What a renderer module asks the core: how wide a line of text is.
     pub measure: Option<super::figure::Measure>,
+    /// What an exporter module asks the core: the files it may read.
+    pub host: Option<super::exporter::HostState>,
 }
 
 impl WasiView for Ctx {
@@ -210,6 +212,7 @@ impl Runtime {
                     .memory_size(mb as usize * 1024 * 1024)
                     .build(),
                 measure: None,
+                host: None,
             },
         );
         store.limiter(|ctx| &mut ctx.limits);

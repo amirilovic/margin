@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use gpui::{AppContext, Context, PromptLevel, Window};
 use margin_editor_protocol::protocol::{FileFilter, PickKind};
 
-use super::{MarginWindow, TabId, absolute, file_name};
+use super::{MarginWindow, TabEditor, TabId, absolute, file_name};
 use crate::export::surface::SurfaceProducer;
-use crate::export::{EXPORT_TIMEOUT, export};
+use crate::export::text::{TextProducer, Themes};
+use crate::export::{EXPORT_TIMEOUT, Producer, export};
 use crate::extensions::catalog::human_size;
 use crate::extensions::manifest::ExportFormat;
 use crate::extensions::panels::{self, PanelRequest};
@@ -32,11 +33,62 @@ fn export_timeout() -> std::time::Duration {
 }
 
 impl MarginWindow {
+    /// The formats of the tab at `ix`, in manifest order: its surface editor's, or the ones the
+    /// extension that claimed a text tab's file exports through its exporter module. Empty when
+    /// there is no such tab or its editor declares none.
+    pub(super) fn export_formats_at(&self, ix: usize, cx: &gpui::App) -> Vec<ExportFormat> {
+        let Some(tab) = self.tabs.get(ix) else {
+            return Vec::new();
+        };
+        match &tab.editor {
+            TabEditor::Extension(view) => view.read(cx).editor().exports.clone(),
+            TabEditor::Text(_) => tab
+                .exporter
+                .as_ref()
+                .map(|editor| editor.exports.clone())
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The producer of the tab with id `tab_id`, with the text it holds now. `None` when the tab
+    /// is gone, exports nothing, or its exporter's runtime did not start.
+    pub(super) fn export_producer(
+        &self,
+        tab_id: TabId,
+        cx: &gpui::App,
+    ) -> Option<Box<dyn Producer + Send>> {
+        let tab = self.tabs.iter().find(|tab| tab.id == tab_id)?;
+        let document = tab.file_path().map(Path::to_path_buf);
+        match &tab.editor {
+            TabEditor::Extension(view) => {
+                let view = view.read(cx);
+                Some(Box::new(SurfaceProducer::new(
+                    view.editor().exports.clone(),
+                    view.link(),
+                    document,
+                )))
+            }
+            TabEditor::Text(editor) => {
+                let text = editor.read(cx).text(cx);
+                let producer = TextProducer::for_editor(
+                    tab.exporter.as_ref()?,
+                    document,
+                    tab.name(),
+                    std::sync::Arc::new(move || text.clone()),
+                    Themes::current(cx),
+                )?;
+                Some(Box::new(producer))
+            }
+            _ => None,
+        }
+    }
+
     /// The formats of the active tab's editor, in manifest order. Empty without a tab or when
     /// its editor declares none.
     pub(super) fn active_export_formats(&self, cx: &gpui::App) -> Vec<ExportFormat> {
-        self.active_extension_view()
-            .map(|view| view.read(cx).editor().exports.clone())
+        self.active
+            .map(|ix| self.export_formats_at(ix, cx))
             .unwrap_or_default()
     }
 
@@ -73,20 +125,16 @@ impl MarginWindow {
         let Some(ix) = self.active.filter(|ix| *ix < self.tabs.len()) else {
             return;
         };
-        let Some(view) = self.active_extension_view() else {
-            return;
-        };
         let tab_id = self.tabs[ix].id;
         if self.exporting.contains(&tab_id) {
             return;
         }
-        let formats = view.read(cx).editor().exports.clone();
+        let formats = self.export_formats_at(ix, cx);
         let Some(chosen) = formats.iter().find(|f| f.id == format).cloned() else {
             return;
         };
         let document = self.tabs[ix].file_path().map(Path::to_path_buf);
         let name = self.tabs[ix].name();
-        let producer = SurfaceProducer::new(formats, view.read(cx).link(), document.clone());
 
         let stem = Path::new(&name)
             .file_stem()
@@ -122,10 +170,21 @@ impl MarginWindow {
             };
             let target = absolute(&target).unwrap_or(target);
             let id = chosen.id.clone();
+            // The text is read now, after the panel closed, so the file holds what the tab holds
+            // when the person confirms.
+            let producer = this
+                .update(cx, |this, cx| this.export_producer(tab_id, cx))
+                .ok()
+                .flatten();
+            let Some(producer) = producer else {
+                this.update(cx, |this, cx| this.finish_export(tab_id, cx))
+                    .ok();
+                return;
+            };
             let result = cx
-                .background_spawn(
-                    async move { export(&producer, &id, &target, true, export_timeout()) },
-                )
+                .background_spawn(async move {
+                    export(producer.as_ref(), &id, &target, true, export_timeout())
+                })
                 .await;
             this.update_in(cx, |this, window, cx| {
                 this.finish_export(tab_id, cx);

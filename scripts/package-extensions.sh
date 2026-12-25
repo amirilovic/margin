@@ -172,12 +172,12 @@ for name in "${names[@]}"; do
     (cd "$src" && COPYFILE_DISABLE=1 tar -cf - --exclude ./target --exclude ./src --exclude ./Cargo.toml --exclude ./Cargo.lock --exclude ./build.sh \
       --exclude ./check.sh --exclude ./node_modules --exclude ./scripts --exclude .DS_Store \
       --exclude .gitignore --exclude grammars.lock --exclude "grammars/.stamp*" --exclude "*.test.js" --exclude package.json .) | tar -xf - -C "$pkg"
-    # The files the manifest names must be there: the module, the extra modules, the entry
-    # page and the language contributions.
+    # The files the manifest names must be there: the module, the extra modules, the exporter
+    # module, the entry page and the language contributions.
     while IFS= read -r file; do
       [ -n "$file" ] || continue
       [ -f "$pkg/$file" ] || die "$id names $file, which is missing (does build.sh make it?)"
-    done < <(jq -r '[.component.module // empty, (.component.modules // {} | .[].module), .web.entry // empty,
+    done < <(jq -r '[.component.module // empty, (.component.modules // {} | .[].module), .exporter.module // empty, .web.entry // empty,
       (.contributes.languages // [] | .[] | (.grammar // empty), (.highlights // empty), (.injections // empty), (.locals // empty))] | .[]' "$manifest")
   fi
 
