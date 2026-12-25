@@ -12,8 +12,8 @@ use margin_agent::events::{AgentCommand, ModelOption, ModelSelector};
 use margin_agent::mcp::ShimCommand;
 
 use super::{
-    Fixture, NOTES, Timing, agent_bins, agent_text, chat, focus_composer, init, open_window, send,
-    switch_to, wait_for, wait_idle,
+    Fixture, NOTES, Timing, agent_bins, agent_text, alive, chat, focus_composer, init, open_window,
+    send, switch_to, wait_for, wait_idle,
 };
 use crate::agents::AgentHub;
 use crate::chat::{ChatItem, ChatPanel};
@@ -423,20 +423,6 @@ fn choosing_another_agent_aborts_the_start_of_the_first(cx: &mut TestAppContext)
 
 fn current_agent_of(chat: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> Option<String> {
     chat.read_with(cx, |c, _| c.agent().map(str::to_string))
-}
-
-#[cfg(unix)]
-fn alive(pid: i32) -> bool {
-    std::process::Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-}
-
-#[cfg(not(unix))]
-fn alive(_pid: i32) -> bool {
-    false
 }
 
 #[gpui::test]
