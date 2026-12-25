@@ -1,6 +1,6 @@
 # Release scripts
 
-Pushing a tag `v<version>` runs `.github/workflows/release.yml`. It builds `Margin.app` for macOS on Apple silicon, signs it with the Developer ID certificate and the hardened runtime, notarizes and staples it, and creates a draft GitHub release with `Margin-<version>-macos-arm64.zip`, `Margin-<version>-macos-arm64.zip.sha256` and notes. The workflow never publishes. A person publishes the draft.
+Pushing a tag `v<version>` runs `.github/workflows/release.yml`. It builds `Margin.app` for macOS on Apple silicon, signs it with the Developer ID certificate and the hardened runtime, notarizes and staples it, and creates a draft GitHub release with `Margin-<version>-macos-arm64.zip` and its `.sha256`. It also builds `Margin-<version>-windows-x64.zip`, which is not signed, and attaches it with its `.sha256`. The notes have one install section per platform. The workflow never publishes. A person publishes the draft.
 
 ## What triggers it
 
@@ -16,7 +16,8 @@ A manual run from any other ref does nothing: every job's `if` requires `refs/he
 | `gate` | Linux | `gate.sh`: the tag, the version, the commit on `main`, the `ci` check run (tag pushes only. A dry run checks the ref and the commit and skips `ci`). Skipped for the `check-secrets` mode. |
 | `check-secrets` | macOS | `check-secrets.sh` and nothing else. Only for the `check-secrets` mode. |
 | `build` | macOS, `environment: release`, needs `gate` | `check-secrets.sh`, `setup-hosted.sh`, `keychain.sh setup`, packs the bundled extensions, `PROFILE=release scripts/bundle.sh` with the identity, `notarize.sh`, uploads the zip and the `.sha256` as an artifact. A final step with `if: always()` runs `keychain.sh cleanup`. |
-| `release` | Linux, `contents: write`, tag pushes only, needs `gate` and `build` | `create.sh`: downloads the artifact and runs `gh release create <tag> --draft --verify-tag --generate-notes` with the zip, the `.sha256` file and the notes from `notes.sh`. |
+| `windows` | Windows, no environment, no secret, `contents: read` and `actions: read`, needs `gate` and `build` | Downloads the `margin-bundled-catalog` artifact that `build` uploads, builds the product `margin.exe` (`windows-core.sh product` and `check-product`), runs `scripts/package-windows.sh`, writes the `.sha256` and uploads `margin-release-windows-x64`. Runs for a tag and for the `dry-run` dispatch. |
+| `release` | Linux, `contents: write`, tag pushes only, needs `gate`, `build` and `windows` | `create.sh`: downloads every `margin-release-*` artifact and runs `gh release create <tag> --draft --verify-tag --generate-notes` with each platform's zip and `.sha256` file, in the order of `platforms`, and the notes from `notes.sh`. |
 
 Top-level permissions are `contents: read`. Only `release` can write contents. The concurrency group is `release-<ref>` and never cancels a running release.
 
@@ -26,10 +27,22 @@ Top-level permissions are `contents: read`. Only `release` can write contents. T
 - `check-secrets.sh [--certificate-only]` checks the five secrets, or only the two certificate secrets with the flag (the extension publish job has no others), and prints `check-secrets: <SECRET>: <reason>` for every problem. On macOS it also imports the certificate into a temporary keychain and calls `notarytool history` once, so Apple confirms the API key. It never prints a value or decoded content.
 - `keychain.sh setup|cleanup` makes and removes a temporary keychain for the identity. It does not depend on the app, so the extension signing can use it.
 - `notarize.sh <app>` submits the app, waits up to 45 minutes, and always reads `notarytool log`. On anything but `Accepted` it prints Apple's issues (message and path) and exits 1. On `Accepted` it prints warnings, staples, validates, runs `spctl`, and writes the zip and `.sha256` again after stapling.
-- `notes.sh` and `create.sh` write the notes and create the draft.
+- `notes.sh <version> <folder>` writes the notes and `create.sh <folder>` creates the draft. Both read `platforms`. `create.sh` exits 1 with one line when a platform's zip or `.sha256` is missing or found twice, and makes no `gh release` call.
 - `lib.sh` holds what the scripts share.
 
 Test them with `scripts/ci/release-test.sh`. It uses stubs and fake values and never touches a real secret or Apple.
+
+## Platforms
+
+`platforms` lists the platforms, one per line, with tabs between the id, the asset name (`{version}` is replaced by the version) and the label. Lines that start with `#` are comments. `install-<id>.md` next to it holds the install text of each platform, with `{file}` replaced by the asset name. `RELEASE_PLATFORMS` names another list, which the tests use.
+
+To add a platform:
+
+1. Add a line to `platforms`.
+2. Write `install-<id>.md`.
+3. Add a build job to `release.yml` that uploads `margin-release-<id>` with the asset and its `.sha256` (`<hash>  <name>`), and add the job to `needs` of `release`.
+
+Windows has no code signing and no installer. SmartScreen warns about an unknown publisher, and the install text and the README say so.
 
 ## Secrets
 
