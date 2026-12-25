@@ -352,15 +352,24 @@ pub async fn run(
                         }
                         Some(Ok(Err(err))) => send(Update::ConnectFailed {
                             agent: agent.clone(),
-                            reason: format!("{err:#}"),
+                            reason: crate::agents::failure_sentence(&pool, &agent, &err),
                         }),
-                        Some(Err(_)) => send(Update::ConnectFailed {
-                            agent: agent.clone(),
-                            reason: format!(
-                                "{agent} did not start within {} s.",
+                        Some(Err(_)) => {
+                            log::warn!(
+                                "{agent} did not start within {} s",
                                 CONNECT_TIMEOUT.as_secs()
-                            ),
-                        }),
+                            );
+                            let err = anyhow::Error::new(margin_agent::client::StartError {
+                                kind: margin_agent::client::StartErrorKind::Timeout(
+                                    CONNECT_TIMEOUT,
+                                ),
+                                detail: String::new(),
+                            });
+                            send(Update::ConnectFailed {
+                                agent: agent.clone(),
+                                reason: crate::agents::failure_sentence(&pool, &agent, &err),
+                            })
+                        }
                         None => {}
                     }
                 }
@@ -504,8 +513,12 @@ fn run_before_prompt_hook(path: &std::path::Path) {
     }
 }
 
-/// How long a `Connect` waits for the agent to start.
-const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long a `Connect` waits for the agent to start. The pool's own limit comes first, so this
+/// one only ends a start that hangs outside the pool.
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6 * 60);
+
+const _: () =
+    assert!(CONNECT_TIMEOUT.as_secs() > margin_agent::client::LONGEST_START_LIMIT.as_secs());
 
 /// What the panel hears when a session opens.
 fn opened_update(agent: &str, opened: &FileChat) -> Update {

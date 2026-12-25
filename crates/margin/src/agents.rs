@@ -15,6 +15,7 @@ use gpui::{App, Global, Hsla, rgb};
 use margin_agent::agent_lists::AgentLists;
 use margin_agent::chat_store::attachments_dir;
 use margin_agent::client::AgentPool;
+use margin_agent::client::{StartError, StartErrorKind};
 use margin_agent::mcp::ShimCommand;
 use margin_agent::pi::{self, PiHome};
 use margin_agent::policy::{BoxFuture, Decision, PermissionAsk, PermissionPolicy, canonical};
@@ -160,12 +161,17 @@ enum StartMessage {
         images: bool,
     },
     Models(Option<margin_agent::events::ModelSelector>),
+    /// The sentence for the menu. The pool has logged the full error.
     Failed(String),
     Dropped,
 }
 
-/// How long a Settings start may take before it counts as failed.
-const SETTINGS_START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long a Settings start may take before it counts as failed. The pool's own limit comes
+/// first, so this one only ends a start that hangs outside the pool.
+const SETTINGS_START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6 * 60);
+
+const _: () =
+    assert!(SETTINGS_START_TIMEOUT.as_secs() > margin_agent::client::LONGEST_START_LIMIT.as_secs());
 
 /// How long a background start may sit without a message before its session is dropped, in
 /// milliseconds. The pool also stops a process nothing has used for this long. Tests set it
@@ -426,7 +432,6 @@ impl AgentHub {
         }) {
             return;
         }
-        let name = hub.agent_name(agent);
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
         let hub = cx.global_mut::<Self>();
         let previous = hub.settings_start.take();
@@ -457,20 +462,14 @@ impl AgentHub {
         cx.spawn(async move |cx| {
             use futures::StreamExt as _;
             while let Some(message) = rx.next().await {
-                let (agent, name) = (agent.clone(), name.clone());
-                cx.update(|cx| Self::apply_start_message(generation, &agent, &name, message, cx));
+                let agent = agent.clone();
+                cx.update(|cx| Self::apply_start_message(generation, &agent, message, cx));
             }
         })
         .detach();
     }
 
-    fn apply_start_message(
-        generation: u64,
-        agent: &str,
-        name: &str,
-        message: StartMessage,
-        cx: &mut App,
-    ) {
+    fn apply_start_message(generation: u64, agent: &str, message: StartMessage, cx: &mut App) {
         let Some(hub) = cx.try_global::<Self>() else {
             return;
         };
@@ -491,10 +490,9 @@ impl AgentHub {
                 }
             }
             StartMessage::Models(models) => hub.remember_models(agent, models),
-            StartMessage::Failed(reason) => {
+            StartMessage::Failed(sentence) => {
                 if let Some(slot) = hub.settings_start.as_mut() {
-                    slot.state =
-                        StartState::Failed(format!("{name} did not start: {}", reason.trim()));
+                    slot.state = StartState::Failed(sentence);
                 }
             }
             StartMessage::Dropped => hub.settings_start = None,
@@ -506,6 +504,15 @@ impl AgentHub {
             log::warn!("cannot save the agent lists: {err:#}");
         }
     }
+}
+
+/// The sentence the menus show when `agent` did not start, with the agent's name.
+pub fn failure_sentence(pool: &AgentPool, agent: &str, err: &anyhow::Error) -> String {
+    let name = pool
+        .registry()
+        .get(agent)
+        .map_or_else(|| agent.to_string(), |spec| spec.name.clone());
+    margin_agent::client::start_sentence(&name, err)
 }
 
 /// Opens `agent`'s session for Settings, reports what it offers, and keeps it until the idle
@@ -525,15 +532,17 @@ async fn run_settings_start(
     let mut session = match opened {
         Ok(Ok(session)) => session,
         Ok(Err(err)) => {
-            let _ = tx.unbounded_send(StartMessage::Failed(format!("{err:#}")));
+            let _ = tx.unbounded_send(StartMessage::Failed(failure_sentence(&pool, &agent, &err)));
             pool.release(&agent).await;
             return;
         }
         Err(_) => {
-            let _ = tx.unbounded_send(StartMessage::Failed(format!(
-                "it did not answer within {} s.",
-                SETTINGS_START_TIMEOUT.as_secs()
-            )));
+            let err = anyhow::Error::new(StartError {
+                kind: StartErrorKind::Timeout(SETTINGS_START_TIMEOUT),
+                detail: format!("no answer within {} s", SETTINGS_START_TIMEOUT.as_secs()),
+            });
+            log::warn!("{agent} did not start: {err}");
+            let _ = tx.unbounded_send(StartMessage::Failed(failure_sentence(&pool, &agent, &err)));
             // The timeout dropped the open half way, which can leave its connection in the pool.
             pool.release(&agent).await;
             return;

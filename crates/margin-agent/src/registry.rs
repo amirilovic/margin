@@ -11,6 +11,10 @@
 //! | `goose` | `goose acp` |
 //! | `pi` | Margin's launcher in `<support dir>/pi/`, added by the app (see [`crate::pi`]) |
 //!
+//! Codex and Claude Code run through `npx -y <package>` when their `codex-acp` or
+//! `claude-agent-acp` adapter is not installed. The resolved launch then names the package, so
+//! the pool allows the download five minutes and repairs a download that was broken off.
+//!
 //! Extra agents come from `agents.json` in the data folder: a JSON array of
 //! `{ "id", "name", "command", "args"?, "env"?, "multi_session"? }`. An extra
 //! agent with the id of a built-in one replaces it.
@@ -63,6 +67,10 @@ pub struct ResolvedLaunch {
     pub program: PathBuf,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
+    /// The npm package when the launch goes through `npx`, without a version. The pool gives
+    /// such a start more time, because npx may have to download the package, and repairs a
+    /// download that was broken off (see [`crate::npx`]).
+    pub npx_package: Option<String>,
 }
 
 /// An agent and whether it is installed.
@@ -98,10 +106,16 @@ impl AgentSpec {
             {
                 return None;
             }
+            // Decided from the chosen launch, not the resolved program: on Windows `npx.cmd`
+            // becomes `node.exe <script>`.
+            let npx_package = (launch.command == "npx")
+                .then(|| crate::npx::package_of(&launch.args))
+                .flatten();
             Some(ResolvedLaunch {
                 program,
                 args,
                 env: self.env.clone(),
+                npx_package,
             })
         })
     }
@@ -323,11 +337,16 @@ mod tests {
         let l = claude.resolve_with(Some(path)).unwrap();
         assert_eq!(l.program, tmp.path().join(exe_name("npx")));
         assert_eq!(l.args, ["-y", "@agentclientprotocol/claude-agent-acp"]);
+        assert_eq!(
+            l.npx_package.as_deref(),
+            Some("@agentclientprotocol/claude-agent-acp")
+        );
         // A direct adapter install wins.
         exe(tmp.path(), "claude-agent-acp");
         let l = claude.resolve_with(Some(path)).unwrap();
         assert_eq!(l.program, tmp.path().join(exe_name("claude-agent-acp")));
         assert!(l.args.is_empty());
+        assert_eq!(l.npx_package, None);
     }
 
     #[test]

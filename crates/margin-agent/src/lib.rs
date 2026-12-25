@@ -27,6 +27,7 @@ pub mod events;
 pub mod file_chat;
 pub mod history;
 pub mod mcp;
+pub mod npx;
 pub mod pi;
 pub mod platform;
 pub mod policy;

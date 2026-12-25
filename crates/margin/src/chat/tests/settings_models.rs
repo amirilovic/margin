@@ -198,7 +198,7 @@ fn a_start_that_fails_says_why_and_try_again_starts_it_again(cx: &mut TestAppCon
         matches!(state("fake", cx), Some(StartState::Failed(_)))
     });
     let (text, retry) = note(&dialog, cx).unwrap();
-    assert!(text.starts_with("Fake agent did not start"), "{text}");
+    assert_eq!(text, "Fake agent did not start.");
     assert!(retry);
 
     // Opening the list again does not start it again; "Try again" does.
@@ -216,12 +216,15 @@ fn a_start_that_fails_says_why_and_try_again_starts_it_again(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn choosing_agent_b_before_a_started_leaves_only_b(cx: &mut TestAppContext) {
+fn choosing_agent_b_before_a_started_lets_a_finish_and_the_pool_drops_it_later(
+    cx: &mut TestAppContext,
+) {
+    let _timing = Timing::set(30_000, 1500, 300);
     let (_log_dir, log) = start_log();
     // `fake` starts slowly, `fake2` at once.
     let f = Fixture::with_agent_env(
         &[("MARGIN_FAKE_AGENT_START_LOG", &log)],
-        &[("MARGIN_FAKE_AGENT_START_DELAY_MS", "8000")],
+        &[("MARGIN_FAKE_AGENT_START_DELAY_MS", "3000")],
         &[],
     );
     let (_view, dialog, mut cx) = open_settings(&f, cx);
@@ -234,10 +237,44 @@ fn choosing_agent_b_before_a_started_leaves_only_b(cx: &mut TestAppContext) {
         state("fake2", cx) == Some(StartState::Ready)
     });
     assert_eq!(state("fake", cx), None);
-    wait_for(cx, "the first process to exit", |_| !alive(first));
+    // The first start is not interrupted, because a download may be half way. Nobody waits for
+    // it, so the pool stops it once it has started and sat unused.
+    assert!(alive(first));
     let second = pids(&log)[1];
-    assert!(alive(second));
-    assert_eq!(pooled(cx), 1);
+    wait_for(cx, "both processes to be reaped", |cx| {
+        pooled(cx) == 0 && !alive(first) && !alive(second)
+    });
+}
+
+// The download of an agent goes on when Settings moves to another agent, and coming back joins
+// it instead of starting a second one.
+#[gpui::test]
+fn switching_away_from_a_slow_start_and_back_ends_ready_with_one_process(cx: &mut TestAppContext) {
+    let (_log_dir, log) = start_log();
+    let f = Fixture::with_agent_env(
+        &[],
+        &[],
+        &[
+            ("MARGIN_FAKE_AGENT_START_DELAY_MS", "1500"),
+            ("MARGIN_FAKE_AGENT_START_LOG", &log),
+        ],
+    );
+    let (_view, dialog, mut cx) = open_settings(&f, cx);
+    let cx = &mut cx;
+    dialog.update(cx, |d, cx| d.set_default_agent("fake2", cx));
+    wait_for(cx, "the slow process", |_| pids(&log).len() == 1);
+    dialog.update(cx, |d, cx| d.set_default_agent("fake", cx));
+    wait_for(cx, "the other agent", |cx| {
+        state("fake", cx) == Some(StartState::Ready)
+    });
+    dialog.update(cx, |d, cx| d.set_default_agent("fake2", cx));
+    assert_eq!(state("fake2", cx), Some(StartState::Loading));
+    wait_for(cx, "the slow agent", |cx| {
+        state("fake2", cx) == Some(StartState::Ready)
+    });
+    assert!(note(&dialog, cx).is_none());
+    assert_eq!(pids(&log).len(), 1, "the start was not repeated");
+    assert!(alive(pids(&log)[0]));
 }
 
 #[gpui::test]
