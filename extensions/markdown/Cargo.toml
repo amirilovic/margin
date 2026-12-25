@@ -1,7 +1,7 @@
 [package]
 name = "markdown-guest"
 description = "The Markdown extension: block parser, in-place editing rules, tables and paste, behind the margin:ext blocks interface"
-version = "1.0.3"
+version = "1.1.0"
 edition = "2024"
 publish = false
 
@@ -17,7 +17,7 @@ markup5ever_rcdom = "0.3"
 merman = { version = "0.13.1", default-features = false, features = ["core-diagrams", "svg", "layout-shoal", "native-compact", "parity-svg"], optional = true }
 
 serde = { version = "1", features = ["derive"], optional = true }
-serde_json = { version = "1", optional = true }
+serde_json = "1"
 
 # Only the WebAssembly build has bindings.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -25,7 +25,10 @@ wit-bindgen = "0.57"
 
 [features]
 # The diagram renderer, built as its own module (`mermaid.wasm`) apart from the editor.
-mermaid = ["dep:merman", "dep:serde", "dep:serde_json"]
+mermaid = ["dep:merman", "dep:serde"]
+# The exporter, built as its own module (`export.wasm`). It draws diagrams through the host, so it
+# does not pull the renderer in.
+export = []
 
 [profile.release]
 opt-level = 3

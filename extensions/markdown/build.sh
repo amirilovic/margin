@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds markdown.wasm (the editor) and mermaid.wasm (the diagram renderer, a separate module the
-# core loads when a diagram needs drawing). The files are not committed. Needs the wasm32-wasip2
+# Builds markdown.wasm (the editor), mermaid.wasm (the diagram renderer, a separate module the
+# core loads when a diagram needs drawing) and export.wasm (the exporter for File > Export). The files are not committed. Needs the wasm32-wasip2
 # Rust target, which this script adds with rustup when rustup is there.
 set -euo pipefail
 EXT=$(cd "$(dirname "$0")" && pwd)
@@ -14,4 +14,6 @@ cargo rustc --lib --release --locked --target wasm32-wasip2 --target-dir "$TARGE
 cp "$TARGET_DIR/wasm32-wasip2/release/markdown_guest.wasm" "$EXT/markdown.wasm"
 cargo rustc --lib --release --locked --target wasm32-wasip2 --target-dir "$TARGET_DIR/mermaid" --crate-type cdylib --features mermaid
 cp "$TARGET_DIR/mermaid/wasm32-wasip2/release/markdown_guest.wasm" "$EXT/mermaid.wasm"
-echo "markdown.wasm: $(stat -f%z "$EXT/markdown.wasm") bytes, mermaid.wasm: $(stat -f%z "$EXT/mermaid.wasm") bytes"
+cargo rustc --lib --release --locked --target wasm32-wasip2 --target-dir "$TARGET_DIR/export" --crate-type cdylib --features export
+cp "$TARGET_DIR/export/wasm32-wasip2/release/markdown_guest.wasm" "$EXT/export.wasm"
+echo "markdown.wasm: $(stat -f%z "$EXT/markdown.wasm") bytes, mermaid.wasm: $(stat -f%z "$EXT/mermaid.wasm") bytes, export.wasm: $(stat -f%z "$EXT/export.wasm") bytes"
