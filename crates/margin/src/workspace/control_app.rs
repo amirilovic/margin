@@ -5,8 +5,9 @@
 //! (`WaitPlan::Job`), so the window is never blocked.
 
 use std::sync::mpsc::{self, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use futures::FutureExt as _;
 use futures::future::{Either, select};
 use gpui::{App, Context, Window};
 use margin_control::commands::app::{
@@ -110,25 +111,47 @@ impl MarginWindow {
         cx: &mut Context<Self>,
     ) {
         let id = call.id.clone().unwrap_or_default();
+        let started = Instant::now();
         match call.action {
-            ExtensionsAction::List => answer(&reply, extensions_list(cx)),
             ExtensionsAction::Remove => {
                 answer(&reply, self.extensions_remove(&id, dry_run, window, cx))
             }
-            ExtensionsAction::Install => match extensions_install_checks(&id, dry_run, cx) {
-                Ok(Some(done)) => answer(&reply, Ok(done)),
-                Ok(None) => {
-                    let result = extensions_install_job(&id, call.timeout, cx);
-                    // The connection thread replaces this answer with the job's.
-                    let (_unused, feed) = mpsc::channel();
-                    let _ = wait.send(Waiter {
-                        feed,
-                        plan: WaitPlan::Job { result },
-                    });
-                    answer(&reply, Ok(Value::Null));
+            ExtensionsAction::List | ExtensionsAction::Install => {
+                // Both read the catalog again first, unless it was read a moment ago. When that
+                // needs the network, the connection thread waits and the window carries on.
+                let read = ExtensionHost::fresh_catalog(cx);
+                let (job_tx, result) = mpsc::channel();
+                let waiter = Waiter {
+                    feed: mpsc::channel().1,
+                    plan: WaitPlan::Job { result },
+                };
+                if read.clone().now_or_never().is_some() {
+                    match extensions_step(&call, &id, dry_run, started, job_tx, cx) {
+                        Some(done) => {
+                            let _ = reply.send(done);
+                        }
+                        None => {
+                            // The connection thread replaces this answer with the job's.
+                            let _ = wait.send(waiter);
+                            answer(&reply, Ok(Value::Null));
+                        }
+                    }
+                    return;
                 }
-                Err(err) => answer(&reply, Err(err)),
-            },
+                let _ = wait.send(waiter);
+                answer(&reply, Ok(Value::Null));
+                cx.spawn(async move |this, cx| {
+                    read.await;
+                    let _ = this.update(cx, |_, cx| {
+                        if let Some(done) =
+                            extensions_step(&call, &id, dry_run, started, job_tx.clone(), cx)
+                        {
+                            let _ = job_tx.send(done);
+                        }
+                    });
+                })
+                .detach();
+            }
         }
     }
 
@@ -312,6 +335,7 @@ fn empty_output(dry_run: bool) -> ExtensionsOutput {
         extensions: None,
         catalog_loaded: None,
         catalog_error: None,
+        catalog_age_seconds: None,
         action: None,
         id: None,
         extension: None,
@@ -344,12 +368,47 @@ fn info_of(row: &ExtensionRow) -> ExtensionInfo {
     }
 }
 
+/// What a `list` or `install` does once the catalog is as fresh as it will get. `None` means an
+/// install started and will send its answer on `job_tx`.
+fn extensions_step(
+    call: &ExtensionsCall,
+    id: &str,
+    dry_run: bool,
+    started: Instant,
+    job_tx: mpsc::Sender<Reply>,
+    cx: &mut Context<MarginWindow>,
+) -> Option<Reply> {
+    if matches!(call.action, ExtensionsAction::List) {
+        return Some(extensions_list(cx).map_or_else(Reply::Err, Reply::Ok));
+    }
+    // A failed read leaves the list from the read before it, so a newer version may exist.
+    let stale = ExtensionHost::stale_catalog_error(cx).map(|error| {
+        format!(
+            "Margin could not refresh the extension list ({error}), so a newer version may exist."
+        )
+    });
+    match extensions_install_checks(id, dry_run, stale.as_deref(), cx) {
+        Ok(Some(done)) => Some(Reply::Ok(done)),
+        Ok(None) => {
+            extensions_install_job(id, call.timeout, started, stale, job_tx, cx);
+            None
+        }
+        Err(mut err) => {
+            if let Some(stale) = &stale {
+                err.message = format!("{} {stale}", err.message);
+            }
+            Some(Reply::Err(err))
+        }
+    }
+}
+
 fn extensions_list(cx: &App) -> Result<Value, ControlError> {
     let (_, catalog_error) = ExtensionHost::catalog_state(cx);
     to_value(ExtensionsOutput {
         extensions: Some(extension_rows(cx).iter().map(info_of).collect()),
         catalog_loaded: Some(ExtensionHost::catalog(cx).is_some()),
         catalog_error,
+        catalog_age_seconds: ExtensionHost::catalog_age(cx).map(|age| age.as_secs()),
         ..empty_output(false)
     })
 }
@@ -359,6 +418,7 @@ fn extensions_list(cx: &App) -> Result<Value, ControlError> {
 fn extensions_install_checks(
     id: &str,
     dry_run: bool,
+    stale: Option<&str>,
     cx: &mut Context<MarginWindow>,
 ) -> Result<Option<Value>, ControlError> {
     let Some(catalog) = ExtensionHost::catalog(cx) else {
@@ -400,6 +460,10 @@ fn extensions_install_checks(
         .is_some_and(|i| !is_newer(&entry.version, &i.version));
     let (name, version) = (entry.name.clone(), entry.version.clone());
     let say = |message: String| {
+        let message = match stale {
+            Some(stale) => format!("{message} {stale}"),
+            None => message,
+        };
         to_value(ExtensionsOutput {
             action: Some("install".into()),
             id: Some(id.to_string()),
@@ -425,18 +489,23 @@ fn extensions_install_checks(
 }
 
 /// Starts the install the Install button starts and returns the channel its answer arrives on.
-/// The install waits at most `timeout` seconds, then it is cancelled.
+/// The install waits at most `timeout` seconds from `started`, when the command arrived, then it
+/// is cancelled. Its answer goes to `tx`. `stale` is the sentence to add to the answer when the
+/// catalog could not be refreshed.
 fn extensions_install_job(
     id: &str,
     timeout: u64,
+    started: Instant,
+    stale: Option<String>,
+    tx: mpsc::Sender<Reply>,
     cx: &mut Context<MarginWindow>,
-) -> mpsc::Receiver<Reply> {
+) {
     ExtensionHost::clear_failure(id, cx);
     let task = ExtensionHost::install(id, cx);
-    let (tx, rx) = mpsc::channel();
     let id = id.to_string();
     cx.spawn(async move |_, cx| {
-        let timer = cx.background_executor().timer(Duration::from_secs(timeout));
+        let left = Duration::from_secs(timeout).saturating_sub(started.elapsed());
+        let timer = cx.background_executor().timer(left);
         let outcome = select(task, timer).await;
         let reply = cx.update(|cx| match outcome {
             Either::Left((Ok(()), _)) => {
@@ -448,14 +517,23 @@ fn extensions_install_job(
                     id: Some(id.clone()),
                     extension: row.as_ref().map(info_of),
                     changed: Some(true),
-                    message: Some(format!("Installed {name} {version}.")),
+                    message: Some(match &stale {
+                        Some(stale) => format!("Installed {name} {version}. {stale}"),
+                        None => format!("Installed {name} {version}."),
+                    }),
                     ..empty_output(false)
                 })
                 .map_or_else(Reply::Err, Reply::Ok)
             }
             Either::Left((Err(message), _)) => Reply::Err(
-                ControlError::new(ErrorCode::InstallFailed, message)
-                    .with_hint("The download or its checksum failed, so run the command again."),
+                ControlError::new(
+                    ErrorCode::InstallFailed,
+                    match &stale {
+                        Some(stale) => format!("{message} {stale}"),
+                        None => message,
+                    },
+                )
+                .with_hint("The download or its checksum failed, so run the command again."),
             ),
             Either::Right(_) => {
                 ExtensionHost::cancel_install(&id, cx);
@@ -468,7 +546,6 @@ fn extensions_install_job(
         let _ = tx.send(reply);
     })
     .detach();
-    rx
 }
 
 /// The settings Settings shows, by key.

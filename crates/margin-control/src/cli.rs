@@ -1078,8 +1078,8 @@ fn print_result(command: &str, result: &Value, json: bool) {
                         ext["name"].as_str().unwrap_or_default(),
                     );
                 }
-                if let Some(error) = result["catalog_error"].as_str() {
-                    let _ = writeln!(out, "The catalog could not be read: {error}");
+                if let Some(note) = catalog_note(result) {
+                    let _ = writeln!(out, "{note}");
                 }
                 Ok(())
             } else {
@@ -1158,6 +1158,23 @@ fn print_result(command: &str, result: &Value, json: bool) {
             serde_json::to_string_pretty(result).unwrap_or_default()
         ),
     };
+}
+
+/// The line `margin extensions` prints when the last read of the catalog failed. With a list in
+/// use the failure only means the list may be old.
+fn catalog_note(result: &Value) -> Option<String> {
+    let error = result["catalog_error"].as_str()?;
+    if result["catalog_loaded"].as_bool() != Some(true) {
+        return Some(format!("The catalog could not be read: {error}"));
+    }
+    let error = error.trim_end_matches('.');
+    let age = match result["catalog_age_seconds"].as_u64() {
+        Some(s) if s >= 60 => format!("{} min ago", s / 60),
+        _ => "less than a minute ago".to_string(),
+    };
+    Some(format!(
+        "The extension list could not be refreshed: {error}. It was read {age}."
+    ))
 }
 
 fn print_error(err: &ControlError, json: bool) {
@@ -1434,6 +1451,34 @@ mod tests {
         assert_eq!(selection.input, json!({"file": "f.md"}));
         let history = parse_ok(&["history", "f.md", "--json"]);
         assert_eq!(history.command, "history");
+    }
+
+    #[test]
+    fn extensions_says_when_the_list_could_not_be_refreshed() {
+        let stale = json!({
+            "catalog_loaded": true,
+            "catalog_error": "Margin can't load the extension catalog. no network.",
+            "catalog_age_seconds": 5 * 60 + 10,
+        });
+        assert_eq!(
+            catalog_note(&stale).as_deref(),
+            Some(
+                "The extension list could not be refreshed: Margin can't load the extension catalog. no network. It was read 5 min ago."
+            )
+        );
+        let fresh =
+            json!({"catalog_loaded": true, "catalog_error": "x", "catalog_age_seconds": 59});
+        assert!(
+            catalog_note(&fresh)
+                .unwrap()
+                .ends_with("It was read less than a minute ago.")
+        );
+        let none = json!({"catalog_loaded": false, "catalog_error": "offline"});
+        assert_eq!(
+            catalog_note(&none).as_deref(),
+            Some("The catalog could not be read: offline")
+        );
+        assert_eq!(catalog_note(&json!({"catalog_loaded": true})), None);
     }
 
     #[test]

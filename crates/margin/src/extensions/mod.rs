@@ -23,7 +23,7 @@ pub mod view;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use futures::FutureExt as _;
@@ -110,6 +110,10 @@ pub type InstallTask = Shared<Task<Result<(), String>>>;
 /// How often Margin reads the catalog again in the background, to find updates.
 pub const CATALOG_CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// A catalog read that finished less than this long ago is not repeated before `margin
+/// extensions` lists or installs.
+pub const CATALOG_FRESH_FOR: Duration = Duration::from_secs(60);
+
 /// Where an install of a catalog extension stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstallStatus {
@@ -139,8 +143,16 @@ pub struct ExtensionHost {
     catalog_urls: Vec<String>,
     /// Why the last read of the catalog failed, until one succeeds.
     catalog_error: Option<String>,
+    /// The same error as `catalog_error`, without the sentence around it.
+    catalog_failure: Option<String>,
     /// A catalog read is running.
     checking_catalog: bool,
+    /// When the last read finished, whether it worked or not.
+    catalog_checked_at: Option<Instant>,
+    /// When the loaded catalog was read.
+    catalog_read_at: Option<Instant>,
+    /// The running read, which a command can wait for.
+    catalog_read: Option<Shared<Task<()>>>,
     /// Installs that are running or failed, by extension id.
     status: HashMap<String, InstallStatus>,
     running_installs: HashMap<String, InstallTask>,
@@ -192,7 +204,7 @@ impl ExtensionHost {
             ..Self::default()
         });
         crate::languages::sync(cx);
-        Self::load_catalog(catalog_urls.to_vec(), cx);
+        drop(Self::load_catalog(catalog_urls.to_vec(), cx));
         // Read the catalog again once a day, so Settings › Extensions shows updates. Nothing is
         // updated without the person asking.
         cx.spawn(async move |cx| {
@@ -215,14 +227,69 @@ impl ExtensionHost {
             return;
         }
         let urls = host.catalog_urls.clone();
-        Self::load_catalog(urls, cx);
+        drop(Self::load_catalog(urls, cx));
+    }
+
+    /// A task that is done when the catalog is as fresh as a command needs it: at once when
+    /// there is no address to read, or when a read finished within [`CATALOG_FRESH_FOR`] (a
+    /// `file://` address is read every time, it costs a disk read). It joins a read that is
+    /// running, and otherwise starts one. The window never waits on it.
+    pub fn fresh_catalog(cx: &mut App) -> Shared<Task<()>> {
+        let ready = || Task::ready(()).shared();
+        if !cx.has_global::<Self>() {
+            return ready();
+        }
+        let host = Self::host(cx);
+        if host.catalog_urls.is_empty() {
+            return ready();
+        }
+        if host.checking_catalog
+            && let Some(read) = &host.catalog_read
+        {
+            return read.clone();
+        }
+        let remote = host.catalog_urls.iter().any(|u| !u.starts_with("file://"));
+        let fresh = host
+            .catalog_checked_at
+            .is_some_and(|at| at.elapsed() < CATALOG_FRESH_FOR);
+        if remote && fresh {
+            return ready();
+        }
+        let urls = host.catalog_urls.clone();
+        Self::load_catalog(urls, cx)
+    }
+
+    /// How long ago the loaded catalog was read.
+    pub fn catalog_age(cx: &App) -> Option<Duration> {
+        let host = cx.try_global::<Self>()?;
+        host.catalog.as_ref()?;
+        host.catalog_read_at.map(|at| at.elapsed())
+    }
+
+    /// Why the last read failed, when a catalog from an earlier read is still in use.
+    pub fn stale_catalog_error(cx: &App) -> Option<String> {
+        let host = cx.try_global::<Self>()?;
+        host.catalog.as_ref()?;
+        host.catalog_failure.clone()
+    }
+
+    /// Makes the last read old enough that the next command reads again. For tests.
+    #[cfg(test)]
+    pub fn expire_catalog_for_tests(cx: &mut App) {
+        Self::host(cx).catalog_checked_at = None;
+    }
+
+    /// Reads from `urls` again for a test, with the catalog it has kept.
+    #[cfg(test)]
+    pub fn set_catalog_urls_for_tests(urls: Vec<String>, cx: &mut App) {
+        Self::host(cx).catalog_urls = urls;
     }
 
     /// Reads the catalog from `url` from now on, and reads it now.
     pub fn set_catalog_url(url: &str, cx: &mut App) {
         let urls = vec![url.to_string()];
         Self::host(cx).catalog_urls = urls.clone();
-        Self::load_catalog(urls, cx);
+        drop(Self::load_catalog(urls, cx));
     }
 
     /// Whether a catalog read is running, and why the last one failed.
@@ -285,22 +352,38 @@ impl ExtensionHost {
     }
 
     /// Reads the catalog from the first of `urls` that answers: at once when every address is a
-    /// `file://` URL, else in the background, so a slow network never holds up the window.
-    fn load_catalog(urls: Vec<String>, cx: &mut App) {
-        Self::host(cx).checking_catalog = true;
+    /// `file://` URL, else in the background, so a slow network never holds up the window. The
+    /// returned task is done when the read is.
+    ///
+    /// When the loaded catalog came from `urls[k]`, only `urls[..=k]` are tried, so an address
+    /// that is down does not replace a newer list with an older one from a later address.
+    fn load_catalog(urls: Vec<String>, cx: &mut App) -> Shared<Task<()>> {
+        let host = Self::host(cx);
+        host.checking_catalog = true;
+        let urls = match host
+            .catalog
+            .as_ref()
+            .and_then(|c| urls.iter().position(|u| *u == c.url))
+        {
+            Some(k) => urls[..=k].to_vec(),
+            None => urls,
+        };
         if urls.iter().all(|u| u.starts_with("file://")) {
             let catalog = Catalog::fetch_first(&urls);
             Self::catalog_loaded(catalog, cx);
-            return;
+            return Task::ready(()).shared();
         }
         let fetch = cx
             .background_executor()
             .spawn(async move { Catalog::fetch_first(&urls) });
-        cx.spawn(async move |cx| {
-            let catalog = fetch.await;
-            cx.update(|cx| Self::catalog_loaded(catalog, cx));
-        })
-        .detach();
+        let read = cx
+            .spawn(async move |cx| {
+                let catalog = fetch.await;
+                cx.update(|cx| Self::catalog_loaded(catalog, cx));
+            })
+            .shared();
+        Self::host(cx).catalog_read = Some(read.clone());
+        read
     }
 
     fn catalog_loaded(catalog: Result<Catalog>, cx: &mut App) {
@@ -318,7 +401,11 @@ impl ExtensionHost {
                 );
                 let host = Self::host(cx);
                 host.checking_catalog = false;
+                host.catalog_read = None;
+                host.catalog_checked_at = Some(Instant::now());
+                host.catalog_read_at = host.catalog_checked_at;
                 host.catalog_error = None;
+                host.catalog_failure = None;
                 host.catalog = Some(Arc::new(catalog));
                 host.generation += 1;
             }
@@ -326,6 +413,9 @@ impl ExtensionHost {
                 log::warn!("no extension catalog: {err:#}");
                 let host = Self::host(cx);
                 host.checking_catalog = false;
+                host.catalog_read = None;
+                host.catalog_checked_at = Some(Instant::now());
+                host.catalog_failure = Some(err.to_string());
                 host.catalog_error =
                     Some(format!("Margin can't load the extension catalog. {err}."));
                 host.generation += 1;

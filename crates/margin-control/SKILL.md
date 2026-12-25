@@ -38,7 +38,7 @@ This text is also printed by `margin help agent`. Run `margin schema` to list th
 | `margin revert <file>` | Reloads the file from disk and drops unsaved changes. Ask first. |
 | `margin agents` | The agents Margin can use: `id`, `name`, `installed`, `hidden`, `default`, and `takes_images` once known. |
 | `margin models [--agent ID]` | The models an agent offered in its last session. `known` is false when it has had none, and nothing is started. |
-| `margin extensions` | Every catalog and installed extension: `id`, `name`, `installed_version`, `latest_version`, `file_types`. |
+| `margin extensions` | Every catalog and installed extension: `id`, `name`, `installed_version`, `latest_version`, `file_types`. The list is read fresh, unless it was read in the last minute. When that read fails, `catalog_error` is set and the list is the last one read, `catalog_age_seconds` old. |
 | `margin extensions install <id>` | Installs or updates an extension, checksum included, and returns when it is done. Ask first. |
 | `margin extensions remove <id>` | Removes an installed extension without a prompt. Ask first. |
 | `margin settings get [key]` | The settings Settings shows. |

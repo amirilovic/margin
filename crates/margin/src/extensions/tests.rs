@@ -326,3 +326,85 @@ fn init_reads_an_https_catalog_in_the_background(cx: &mut TestAppContext) {
     assert!(error.is_none(), "{error:?}");
     assert!(cx.update(|cx| ExtensionHost::catalog(cx)).is_some());
 }
+
+#[gpui::test]
+fn a_command_joins_a_catalog_read_that_is_running(cx: &mut TestAppContext) {
+    use super::ExtensionHost;
+    use super::catalog::tests_hook;
+    use futures::FutureExt as _;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let url = "https://joins-the-read.test/index.json".to_string();
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
+    let reads = std::sync::Arc::new(AtomicUsize::new(0));
+    let counted = reads.clone();
+    tests_hook::serve(&url, move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+        let released = wait
+            .lock()
+            .map_err(|_| anyhow::anyhow!("poisoned"))?
+            .recv_timeout(std::time::Duration::from_secs(20));
+        anyhow::ensure!(released.is_ok(), "the read was never released");
+        Ok(br#"{"extensions":[]}"#.to_vec())
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let support = dir.path().to_path_buf();
+    // The read from init is still running when two commands ask for a fresh list.
+    let (first, second) = cx.update(|cx| {
+        ExtensionHost::init_with_bundled(&support, None, &[url], cx);
+        (
+            ExtensionHost::fresh_catalog(cx),
+            ExtensionHost::fresh_catalog(cx),
+        )
+    });
+    assert!(first.clone().now_or_never().is_none());
+    assert!(second.clone().now_or_never().is_none());
+    release.send(()).unwrap();
+    cx.run_until_parked();
+    assert!(first.now_or_never().is_some());
+    assert!(second.now_or_never().is_some());
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+}
+
+#[gpui::test]
+fn a_failed_refresh_does_not_fall_back_to_a_later_address(cx: &mut TestAppContext) {
+    use super::ExtensionHost;
+    use super::catalog::{file_url, tests_hook};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("index.json");
+    std::fs::write(
+        &old,
+        br#"{"extensions":[{"id":"x","name":"X","version":"1.0.0","platforms":{"any":{"url":"x.tgz","sha256":"00"}},"type":"component"}]}"#,
+    )
+    .unwrap();
+    let url = "https://keeps-the-first.test/index.json".to_string();
+    let down = std::sync::Arc::new(AtomicBool::new(false));
+    let is_down = down.clone();
+    tests_hook::serve(&url, move || {
+        anyhow::ensure!(!is_down.load(Ordering::SeqCst), "the server is down");
+        Ok(br#"{"extensions":[{"id":"x","name":"X","version":"2.0.0","platforms":{"any":{"url":"x.tgz","sha256":"00"}},"type":"component"}]}"#.to_vec())
+    });
+    let urls = [url.clone(), file_url(&old)];
+    let support = dir.path().to_path_buf();
+    cx.update(|cx| ExtensionHost::init_with_bundled(&support, None, &urls, cx));
+    cx.run_until_parked();
+    let version = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            ExtensionHost::catalog(cx).and_then(|c| c.get("x").map(|e| e.version.clone()))
+        })
+    };
+    assert_eq!(version(cx).as_deref(), Some("2.0.0"));
+    down.store(true, Ordering::SeqCst);
+    cx.update(|cx| {
+        ExtensionHost::expire_catalog_for_tests(cx);
+        drop(ExtensionHost::fresh_catalog(cx));
+    });
+    cx.run_until_parked();
+    // The older list in the file does not replace the one from the https address.
+    assert_eq!(version(cx).as_deref(), Some("2.0.0"));
+    let (_, error) = cx.update(|cx| ExtensionHost::catalog_state(cx));
+    assert!(error.unwrap().contains("down"));
+}
