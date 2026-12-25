@@ -16,7 +16,7 @@
 #   4. Only `changes` and `ci` run on Linux when public. Both write runs-on as the same
 #      expression, their hosted label is `ubuntu-<number>.<number>` (never `-latest` or `-arm`),
 #      and when private they resolve to exactly the four self-hosted labels. `core`,
-#      `margin-editor`, `extension` and `publish-extensions` must resolve to `macos-<number>`
+#      `extension` and `publish-extensions` must resolve to `macos-<number>`
 #      when public.
 #   5. Only `publish-extensions` has `contents: write`. Its `if:` requires a push to
 #      refs/heads/main. The top-level permissions are `contents: read`.
@@ -27,7 +27,7 @@ WORKFLOW=${CI_WORKFLOW:-$ROOT/.github/workflows/ci.yml}
 SELF_HOSTED="self-hosted,macOS,ARM64,margin"
 PUBLISH_JOB=publish-extensions
 LINUX_JOBS="changes ci"
-MACOS_JOBS="core margin-editor extension publish-extensions"
+MACOS_JOBS="core extension publish-extensions"
 
 # facts <workflow>: one tab-separated line per fact.
 #   job <name>
@@ -232,7 +232,7 @@ if [ -z "${CI_WORKFLOW:-}" ]; then
   PRIVATE_EXPR=$(job_expr core)
   LINUX_EXPR=$(job_expr changes)
   expect_fail "S3 a job set back to the self-hosted labels" \
-    "$(mutate margin-editor '    runs-on:' '    runs-on: [self-hosted, macOS, ARM64, margin]')" "margin-editor: runs on a self-hosted runner"
+    "$(mutate extension '    runs-on:' '    runs-on: [self-hosted, macOS, ARM64, margin]')" "extension: runs on a self-hosted runner"
   expect_fail "S3 a job with a list that names self-hosted" \
     "$(mutate core '    runs-on:' '    runs-on: [self-hosted, macOS]')" "core: runs on a self-hosted runner"
   expect_fail "S4 a hosted label in place of the expression" \
@@ -264,7 +264,10 @@ if [ -z "${CI_WORKFLOW:-}" ]; then
   expect_fail "S3 changes hosted label with a different version" \
     "$(mutate ci '    runs-on:' "    runs-on: ${LINUX_EXPR/ubuntu-24.04/ubuntu-22.04}")" "ci: runs-on differs from the first Linux job's"
   expect_fail "S3 a build job on Linux outside the Linux list" \
-    "$(mutate margin-editor '    runs-on:' "    runs-on: $LINUX_EXPR")" "margin-editor: runs on \"ubuntu-24.04\" when public"
+    "$(mutate extension '    runs-on:' "    runs-on: $LINUX_EXPR")" "extension: runs on \"ubuntu-24.04\" when public"
+  # A margin-editor job that is not on macOS and not one of the Linux jobs, as before part 3.
+  { sed '/^  ci:$/,$d' "$WORKFLOW"; printf '  margin-editor:\n    needs: changes\n    runs-on: %s\n    steps:\n      - run: true\n\n' "$LINUX_EXPR"; sed -n '/^  ci:$/,$p' "$WORKFLOW"; } > "$TMP/editor.yml"
+  expect_fail "S8 a margin-editor build job on Linux" "$TMP/editor.yml" "margin-editor: runs on \"ubuntu-24.04\" when public"
   expect_fail "S5 contents: write on another job" \
     "$(mutate core '    needs:' $'    permissions:\n      contents: write\n    needs: changes')" "core: has contents: write"
   expect_fail "S5 a write permission that is not contents" \

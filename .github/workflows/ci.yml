@@ -25,6 +25,8 @@ jobs:
       extensions: ${{ steps.affected.outputs.extensions }}
       any: ${{ steps.affected.outputs.any }}
       windows_extensions: ${{ steps.affected.outputs.windows_extensions }}
+      core_extensions: ${{ steps.affected.outputs.core_extensions }}
+      surface_extensions: ${{ steps.affected.outputs.surface_extensions }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,9 +55,11 @@ jobs:
 
   core:
     needs: changes
-    if: needs.changes.outputs.core == 'true'
+    if: needs.changes.outputs.core == 'true' || needs.changes.outputs.core_extensions != '[]'
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","macOS","ARM64","margin"]') || 'macos-26' }}
     env:
+      CI_CORE: ${{ needs.changes.outputs.core }}
+      CI_CORE_EXTENSIONS: ${{ needs.changes.outputs.core_extensions }}
       MARGIN_CI_NO_GUI: ${{ !github.event.repository.private && '1' || '' }}
       CARGO_PROFILE_DEV_DEBUG: ${{ !github.event.repository.private && 'none' || '' }}
       CARGO_PROFILE_TEST_DEBUG: ${{ !github.event.repository.private && 'none' || '' }}
@@ -75,7 +79,7 @@ jobs:
             ${{ env.CI_ROOT }}/cargo-home/registry/cache
             ${{ env.CI_ROOT }}/cargo-home/git/db
             ~/.local/bin/tree-sitter
-          key: cargo-core-${{ hashFiles('Cargo.lock') }}
+          key: cargo-core-${{ hashFiles('Cargo.lock', 'extensions/markdown/Cargo.lock', 'extensions/media/Cargo.lock') }}
       - name: Set up hosted runner
         if: ${{ !github.event.repository.private }}
         run: scripts/ci/setup-hosted.sh
@@ -89,63 +93,20 @@ jobs:
             ${{ env.CI_ROOT }}/cargo-home/registry/cache
             ${{ env.CI_ROOT }}/cargo-home/git/db
             ~/.local/bin/tree-sitter
-          key: cargo-core-${{ hashFiles('Cargo.lock') }}
+          key: cargo-core-${{ hashFiles('Cargo.lock', 'extensions/markdown/Cargo.lock', 'extensions/media/Cargo.lock') }}
       - name: Trim caches
         if: ${{ always() && github.event.repository.private }}
         run: |
           . scripts/ci/env.sh core
           scripts/ci/trim-cache.sh "$CI_ROOT/target/core" 40
-          scripts/ci/trim-cache.sh "$CI_ROOT/cargo-home" 10
-
-  margin-editor:
-    needs: changes
-    if: needs.changes.outputs.editor == 'true'
-    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","macOS","ARM64","margin"]') || 'macos-26' }}
-    env:
-      MARGIN_CI_NO_GUI: ${{ !github.event.repository.private && '1' || '' }}
-      CARGO_PROFILE_DEV_DEBUG: ${{ !github.event.repository.private && 'none' || '' }}
-      CARGO_PROFILE_TEST_DEBUG: ${{ !github.event.repository.private && 'none' || '' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          clean: true
-      - name: Hosted runner paths
-        if: ${{ !github.event.repository.private }}
-        run: echo "CI_ROOT=$HOME/ci/margin" >> "$GITHUB_ENV"
-      - name: Restore caches
-        if: ${{ !github.event.repository.private }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ env.CI_ROOT }}/cargo-home/registry/index
-            ${{ env.CI_ROOT }}/cargo-home/registry/cache
-            ${{ env.CI_ROOT }}/cargo-home/git/db
-            ~/.local/bin/tree-sitter
-          key: cargo-editor-${{ hashFiles('extensions/figcraft/Cargo.lock') }}
-      - name: Set up hosted runner
-        if: ${{ !github.event.repository.private }}
-        run: scripts/ci/setup-hosted.sh
-      - run: scripts/ci/margin-editor.sh
-      - name: Save caches
-        if: ${{ !github.event.repository.private && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ env.CI_ROOT }}/cargo-home/registry/index
-            ${{ env.CI_ROOT }}/cargo-home/registry/cache
-            ${{ env.CI_ROOT }}/cargo-home/git/db
-            ~/.local/bin/tree-sitter
-          key: cargo-editor-${{ hashFiles('extensions/figcraft/Cargo.lock') }}
-      - name: Trim caches
-        if: ${{ always() && github.event.repository.private }}
-        run: |
-          . scripts/ci/env.sh ext-figcraft
-          scripts/ci/trim-cache.sh "$CI_ROOT/target/ext-figcraft" 15
+          for name in $(jq -r '.[]' <<< "$CI_CORE_EXTENSIONS"); do
+            scripts/ci/trim-cache.sh "$CI_ROOT/target/ext-$name" 15
+          done
           scripts/ci/trim-cache.sh "$CI_ROOT/cargo-home" 10
 
   extension:
     needs: changes
-    if: needs.changes.outputs.extensions != '[]'
+    if: needs.changes.outputs.surface_extensions != '[]'
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","macOS","ARM64","margin"]') || 'macos-26' }}
     env:
       MARGIN_CI_NO_GUI: ${{ !github.event.repository.private && '1' || '' }}
@@ -154,7 +115,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        name: ${{ fromJSON(needs.changes.outputs.extensions) }}
+        name: ${{ fromJSON(needs.changes.outputs.surface_extensions) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -176,6 +137,9 @@ jobs:
         if: ${{ !github.event.repository.private }}
         run: scripts/ci/setup-hosted.sh
       - run: scripts/ci/extension.sh "${{ matrix.name }}"
+      - name: margin-editor checks
+        if: matrix.name == 'figcraft' && needs.changes.outputs.editor == 'true'
+        run: scripts/ci/margin-editor.sh
       - name: Save caches
         if: ${{ !github.event.repository.private && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -304,7 +268,7 @@ jobs:
           retention-days: 7
 
   ci:
-    needs: [changes, core, margin-editor, extension, windows-core, windows-extension]
+    needs: [changes, core, extension, windows-core, windows-extension]
     if: always()
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","macOS","ARM64","margin"]') || 'ubuntu-24.04' }}
     steps:
@@ -318,7 +282,7 @@ jobs:
 
   publish-extensions:
     needs: [ci, publish-windows-extensions]
-    # Without a status function GitHub adds success(), which is false when core, margin-editor or extension was skipped.
+    # Without a status function GitHub adds success(), which is false when core or extension was skipped.
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.ci.result == 'success' }}
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","macOS","ARM64","margin"]') || 'macos-26' }}
     permissions:

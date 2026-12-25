@@ -9,8 +9,17 @@
 #
 # Output, one JSON object on stdout: {"core":bool,"editor":bool,"extensions":["figcraft",...]}.
 # When GITHUB_OUTPUT is set, also writes core=, editor=, extensions= and any= lines to it, and
-# windows_extensions=, the surface extensions among the extensions (the only ones with a Windows
-# build, so the only ones the Windows job runs). The Windows core job runs when core is true.
+# three lists that split the extensions by the job that checks them:
+#   core_extensions=      the extensions with a "type" in the manifest (code, html, markdown,
+#                         media). The core job checks them.
+#   surface_extensions=   the extensions without a "type". Each has its own extension job. When the
+#                         editor is affected, the figcraft job also runs the margin-editor checks.
+#   windows_extensions=   the same list as surface_extensions. Only surface extensions have a
+#                         Windows build, so only they run the Windows job.
+# The Windows core job runs when core is true.
+#
+# The editor checks run in the figcraft job, so figcraft must exist at the head tree when the editor
+# is affected. If it does not, this script exits 1 and says so.
 #
 # With --windows, stdout is {"core":bool,"extensions":[...]} for the Windows jobs: core as above
 # and only the surface extensions.
@@ -119,6 +128,18 @@ else
   selected=$(printf '%s' "$changed_ext" | LC_ALL=C sort -u | grep -Fxf <(printf '%s\n' "$available") || true)
 fi
 
+# The editor checks run in the figcraft extension job (see ci.yml). Every rule that sets editor
+# also selects all extensions, so figcraft is selected whenever it exists.
+if [ $editor = 1 ]; then
+  if ! printf '%s\n' "$available" | grep -Fxq figcraft; then
+    echo "affected.sh: the editor checks have no job: extensions/figcraft/margin-extension.json is missing at the head tree" >&2
+    exit 1
+  fi
+  if ! printf '%s\n' "$selected" | grep -Fxq figcraft; then
+    selected=$(printf '%s\nfigcraft\n' "$selected" | grep . | LC_ALL=C sort -u)
+  fi
+fi
+
 exts=$(printf '%s\n' "$selected" | jq -Rnc '[inputs | select(length > 0)]')
 
 # A surface extension has no "type" in its manifest (designs/EXTENSIONS.md).
@@ -130,10 +151,13 @@ is_surface() {
   fi
 }
 surface_names=""
+typed_names=""
 while IFS= read -r name; do
-  [ -n "$name" ] && is_surface "$name" && surface_names+="$name"$'\n'
+  [ -n "$name" ] || continue
+  if is_surface "$name"; then surface_names+="$name"$'\n'; else typed_names+="$name"$'\n'; fi
 done <<< "$selected"
 win_exts=$(printf '%s' "$surface_names" | jq -Rnc '[inputs | select(length > 0)]')
+core_exts=$(printf '%s' "$typed_names" | jq -Rnc '[inputs | select(length > 0)]')
 tf() { [ "$1" = 1 ] && echo true || echo false; }
 json=$(jq -nc --argjson core "$(tf $core)" --argjson editor "$(tf $editor)" --argjson ext "$exts" \
   '{core: $core, editor: $editor, extensions: $ext}')
@@ -149,6 +173,8 @@ if [ -n "${GITHUB_OUTPUT:-}" ]; then
     echo "core=$(jq -r .core <<< "$json")"
     echo "editor=$(jq -r .editor <<< "$json")"
     echo "extensions=$exts"
+    echo "core_extensions=$core_exts"
+    echo "surface_extensions=$win_exts"
     echo "windows_extensions=$win_exts"
     echo "any=$any"
   } >> "$GITHUB_OUTPUT"
