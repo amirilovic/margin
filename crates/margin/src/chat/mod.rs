@@ -88,7 +88,7 @@ pub enum ChatPanelEvent {
 pub enum PanelEditor {
     Text(Entity<TextEditor>),
     Extension(Entity<ExtensionView>),
-    /// A media preview: no document, no selection and no editor tools.
+    /// A media view: no document, no selection and no editor tools.
     Preview(crate::editors::MediaKind),
 }
 
@@ -917,7 +917,7 @@ impl ChatPanel {
                     .read(cx)
                     .page()
                     .cloned()
-                    .and_then(|html| html.update(cx, |html, cx| html.snapshot(cx)));
+                    .and_then(|page| page.update(cx, |page, cx| page.snapshot(cx)));
                 match snapshot {
                     Some(snapshot) => cx
                         .background_spawn(async move {
@@ -1531,10 +1531,12 @@ impl ChatPanel {
             return;
         };
         let ext = match image.format {
+            // core-names: allow chat attachment image formats
             gpui::ImageFormat::Png => "png",
             gpui::ImageFormat::Jpeg => "jpg",
             gpui::ImageFormat::Gif => "gif",
             gpui::ImageFormat::Webp => "webp",
+            // core-names: end
             _ => {
                 self.items.push(ChatItem::Error {
                     text: "Margin can attach PNG, JPEG, GIF and WebP images.".into(),
@@ -2303,8 +2305,11 @@ fn element_context(
                 format!("lines {first}-{last}")
             };
             format!(
+                // core-names: allow the language fence of a quoted source
                 ", {lines} of the source (bytes {}..{}):\n```html\n{source}\n```",
-                range.start, range.end
+                // core-names: end
+                range.start,
+                range.end
             )
         })
         .unwrap_or_else(|| ". The source does not have it; a script on the page made it.".into());

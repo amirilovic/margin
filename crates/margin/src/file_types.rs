@@ -198,7 +198,7 @@ pub struct FileTypeDecl {
     pub file_names: Vec<String>,
     pub badge: Option<(String, u32)>,
     pub category: Option<CategoryDecl>,
-    /// What the media preview shows the type as. Without it the type is not shown there.
+    /// What the media view shows the type as. Without it the type is not shown there.
     pub media: Option<MediaKind>,
     /// What the first bytes of a file of the type must look like: a list of alternatives, each a
     /// list of tests that must all pass. Empty means no check.
@@ -346,7 +346,7 @@ struct SentenceCategory {
 pub struct DropArea {
     /// The first four categories' badges.
     pub badges: Vec<Badge>,
-    /// For example "Markdown, code, HTML, images, video and audio".
+    /// For example "documents, code, images, video and audio".
     pub types: String,
 }
 

@@ -13,7 +13,7 @@ use crate::editors::EditorKind;
 use crate::extensions::catalog::{CatalogEntry, human_size};
 use crate::extensions::{ExtensionHost, InstallStatus};
 use crate::icons;
-use crate::preview::MediaPreview;
+use crate::preview::MediaView;
 use crate::theme::Tokens;
 
 impl MarginWindow {
@@ -284,13 +284,13 @@ impl MarginWindow {
         crate::preview::no_editor_card_with(&path, detail, extra, t).into_any_element()
     }
 
-    /// A media preview, with the "Edit with" bar above it when a catalog extension that is not
+    /// A media view, with the "Edit with" bar above it when a catalog extension that is not
     /// installed edits the file. Install runs the same flow as the install card, and the tab
     /// reopens in the editor once it is installed.
     pub(super) fn render_preview(
         &self,
         ix: usize,
-        preview: Entity<MediaPreview>,
+        preview: Entity<MediaView>,
         t: &Tokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {

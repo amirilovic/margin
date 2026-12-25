@@ -51,7 +51,10 @@ pub enum Output {
         script_hashes: Vec<String>,
     },
     /// A page for the core to print.
-    Print { html: String, warnings: Vec<String> },
+    Print {
+        markup: String,
+        warnings: Vec<String>,
+    },
 }
 
 /// Why an export gave no output.
@@ -228,7 +231,7 @@ impl Exporter {
                 script_hashes: file.script_hashes,
             },
             wit::Output::Print(page) => Output::Print {
-                html: page.html,
+                markup: page.markup,
                 warnings: page.warnings,
             },
         })

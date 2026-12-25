@@ -175,8 +175,8 @@ impl Shell {
     /// From the shell's path, such as `/bin/zsh`.
     pub fn from_path(shell: &OsStr) -> Shell {
         match Path::new(shell).file_name().and_then(OsStr::to_str) {
-            Some("zsh") => Shell::Zsh,
-            Some("bash") => Shell::Bash,
+            Some("zsh") => Shell::Zsh,   // core-names: allow the user's shell names
+            Some("bash") => Shell::Bash, // core-names: allow the user's shell names
             Some("fish") => Shell::Fish,
             _ => Shell::Other,
         }
@@ -217,11 +217,11 @@ pub fn advice(shell: Shell, dir: &Path, home: &Path) -> Advice {
     let export = format!("export PATH=\"{}:$PATH\"", under_home("$HOME"));
     match shell {
         Shell::Zsh => Advice {
-            file: Some("~/.zshrc".into()),
+            file: Some("~/.zshrc".into()), // core-names: allow the user's shell names
             line: export,
         },
         Shell::Bash => Advice {
-            file: Some("~/.bash_profile".into()),
+            file: Some("~/.bash_profile".into()), // core-names: allow the user's shell names
             line: export,
         },
         Shell::Fish => Advice {

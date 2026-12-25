@@ -1,4 +1,4 @@
-//! The guest of the Markdown editor (`blocks-editor` world), and any other that describes a
+//! The guest of a block editor (`blocks-editor` world), and any other that describes a
 //! document as blocks. The core keeps the text and draws the blocks. The guest parses, and
 //! answers what the person did.
 //!
@@ -219,7 +219,9 @@ fn range(r: wit::Range) -> Range<usize> {
 /// The labels a block parser gives raw blocks. Others show as `Raw`.
 fn label(name: &str) -> &'static str {
     match name {
+        // core-names: allow the label the block parser gives a raw block
         "HTML" => "HTML",
+        // core-names: end
         "Front matter" => "Front matter",
         "Link references" => "Link references",
         _ => "Raw",

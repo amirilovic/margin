@@ -28,7 +28,7 @@ use crate::extensions::view::Status;
 use crate::extensions::{ExtensionHost, ExtensionView, ExtensionViewEvent};
 use crate::file_identity;
 use crate::icons;
-use crate::preview::MediaPreview;
+use crate::preview::MediaView;
 use crate::session::{RecentFile, Session};
 use crate::settings::ChatSide;
 use crate::settings_view::{Section, SettingsDialog, SettingsDialogEvent};
@@ -134,7 +134,7 @@ enum TabEditor {
     /// its install card.
     Install(String),
     /// The built-in image, video or audio preview.
-    Preview(Entity<MediaPreview>),
+    Preview(Entity<MediaView>),
     Unsupported,
 }
 
@@ -639,8 +639,8 @@ impl MarginWindow {
         }
     }
 
-    /// The media preview of the tab at `ix`, for tests and captures.
-    pub fn preview_at(&self, ix: usize) -> Option<Entity<MediaPreview>> {
+    /// The media view of the tab at `ix`, for tests and captures.
+    pub fn preview_at(&self, ix: usize) -> Option<Entity<MediaView>> {
         match &self.tabs.get(ix)?.editor {
             TabEditor::Preview(preview) => Some(preview.clone()),
             _ => None,
@@ -776,7 +776,7 @@ impl MarginWindow {
         Ok((spec, text))
     }
 
-    /// The registry's editor for `path`, the media preview included. When no editor claims the
+    /// The registry's editor for `path`, the media view included. When no editor claims the
     /// type, a catalog extension that opens the file comes next, then the plain text and
     /// no-editor fallbacks.
     fn resolve(&self, path: &Path, head: Option<&[u8]>, cx: &App) -> EditorSpec {
@@ -907,7 +907,7 @@ impl MarginWindow {
             EditorKind::Preview(kind) => match &path {
                 Some(file) => {
                     let file = file.clone();
-                    let preview = cx.new(|cx| MediaPreview::new(file, kind, cx));
+                    let preview = cx.new(|cx| MediaView::new(file, kind, cx));
                     crate::preview::bar::attach(&preview, cx);
                     (TabEditor::Preview(preview), None)
                 }

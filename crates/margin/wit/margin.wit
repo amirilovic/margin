@@ -381,7 +381,7 @@ interface document-export {
 
     /// A page the core prints to a file.
     record page {
-        html: string,
+        markup: string,
         warnings: list<string>,
     }
 

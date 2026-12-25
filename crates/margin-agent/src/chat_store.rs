@@ -350,10 +350,12 @@ impl Attachment {
 pub fn image_mime(path: &Path) -> Option<&'static str> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     Some(match ext.as_str() {
+        // core-names: allow chat attachment image formats
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
         "webp" => "image/webp",
+        // core-names: end
         _ => return None,
     })
 }
@@ -379,12 +381,16 @@ impl ChatStore {
     }
 
     fn file(&self, path: &Path) -> PathBuf {
+        // core-names: allow the core's own chat file names
         self.dir.join(format!("{}.json", path_key(path)))
+        // core-names: end
     }
 
     /// Where the bytes of a version 1 file are kept once it is migrated.
     fn v1_copy(&self, path: &Path) -> PathBuf {
+        // core-names: allow the core's own chat file names
         self.dir.join(format!("{}.v1.json", path_key(path)))
+        // core-names: end
     }
 
     /// The saved chat of `path`, or `None` when there is none. A version 1 file (one chat for
@@ -546,7 +552,9 @@ pub struct QueuedDraft {
 
 impl ChatStore {
     fn queue_file(&self, path: &Path) -> PathBuf {
+        // core-names: allow the core's own chat file names
         self.dir.join(format!("{}.queue.json", path_key(path)))
+        // core-names: end
     }
 
     /// Keep the undelivered messages of `path`'s chat. An empty list deletes the file.

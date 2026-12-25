@@ -163,7 +163,9 @@ impl ChatPanel {
                     _ => String::new(),
                 };
                 let row = div().line_height(t.chat_line_height).child(
+                    // core-names: allow the markdown view of agent text in gpui_component
                     TextView::markdown(("agent-text", ix), text)
+                        // core-names: end
                         .selectable(true)
                         .on_link_click(move |href, event, window, cx| {
                             // The view hands every button to the handler; only a left click opens.

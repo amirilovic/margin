@@ -54,7 +54,9 @@ fn nearest(percent: f64) -> u32 {
 }
 
 fn settings_path(dir: &Path) -> PathBuf {
+    // core-names: allow the core's own data file names
     dir.join("settings.json")
+    // core-names: end
 }
 
 /// The saved level: 100 when the file or the key is missing or not a number.

@@ -210,12 +210,16 @@ impl Catalog {
 /// Where the default catalog is: the `index.json` the publish job uploads to the `extensions`
 /// release.
 pub const GITHUB_CATALOG_URL: &str =
+    // core-names: allow the core's own data file names
     "https://github.com/amirilovic/margin/releases/download/extensions/index.json";
+// core-names: end
 
 /// The catalog addresses Margin reads, in order, when the settings name none.
 pub fn default_urls() -> Vec<String> {
     let exe = std::env::current_exe().ok();
+    // core-names: allow the core's own data file names
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist/catalog/index.json");
+    // core-names: end
     default_urls_for(exe.as_deref(), &source, |p| p.is_file())
 }
 

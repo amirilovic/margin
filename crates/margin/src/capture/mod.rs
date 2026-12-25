@@ -93,7 +93,7 @@
 //!   `saveto-cancel` as if it was cancelled.
 //! - `kill` ends the editor's process; `restart` presses Restart.
 //! - `state:<json>` writes the window's tabs, dirty marks, selections and chat chips.
-//! - `preview:<json>` writes the active tab's media preview: kind, player and zoom.
+//! - `preview:<json>` writes the active tab's media view: kind, player and zoom.
 //! - `seek:<seconds>` seeks the active preview's player; `vframe:<png>` writes its video frame.
 //! - `rclick:<x>,<y>` right-clicks at window point x, y.
 //! - `scroll:<x>,<y>,<dx>,<dy>[,cmd]` and `pinch:<x>,<y>,<delta>` at window point x, y. `click`
@@ -1097,7 +1097,7 @@ async fn run(
                 task.await?;
             }
             "preview" => {
-                // The active tab's media preview: what it shows, the player and the zoom.
+                // The active tab's media view: what it shows, the player and the zoom.
                 let path = arg.to_string();
                 let view = view.clone();
                 let json = cx.update_window(window, move |_, _, cx| {

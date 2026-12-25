@@ -97,8 +97,9 @@ mod mac {
         size: CGSize,
     }
 
-    type CreateImage = unsafe extern "C" fn(CGRect, u32, u32, u32) -> CGImageRef;
+    type CreateImage = unsafe extern "C" fn(CGRect, u32, u32, u32) -> CGImageRef; // core-names: allow the C ABI
 
+    // core-names: allow the C ABI
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
         fn CGImageGetWidth(image: CGImageRef) -> usize;
@@ -108,13 +109,16 @@ mod mac {
         fn CGImageGetDataProvider(image: CGImageRef) -> *const c_void;
         fn CGDataProviderCopyData(provider: *const c_void) -> CFDataRef;
     }
+    // core-names: end
 
+    // core-names: allow the C ABI
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
         fn CFDataGetBytePtr(data: CFDataRef) -> *const u8;
         fn CFDataGetLength(data: CFDataRef) -> isize;
         fn CFRelease(object: *const c_void);
     }
+    // core-names: end
 
     /// `kCGWindowListOptionIncludingWindow`.
     const INCLUDING_WINDOW: u32 = 1 << 3;

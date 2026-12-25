@@ -20,7 +20,7 @@ pub struct Style {
     pub strike: bool,
     pub code: bool,
     pub link: bool,
-    /// Raw inline HTML or an image's alt text: shown quietly.
+    /// Raw inline markup or an image's alt text: shown quietly.
     pub quiet: bool,
 }
 
@@ -277,7 +277,7 @@ pub enum Kind {
         src: String,
         alt: String,
     },
-    /// Front matter, raw HTML or anything else shown as its source.
+    /// Front matter, raw markup or anything else shown as its source.
     Raw {
         label: &'static str,
     },

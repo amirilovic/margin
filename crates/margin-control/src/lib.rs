@@ -12,8 +12,8 @@ pub mod envelope;
 pub mod transport;
 pub mod validate;
 
-/// A path that is absolute on this system: `abs("work/n.md")` is `/work/n.md` on Unix and
-/// `C:\work\n.md` on Windows. For tests.
+/// A path that is absolute on this system: `abs("work/n.txt")` is `/work/n.txt` on Unix and
+/// `C:\work\n.txt` on Windows. For tests.
 #[cfg(test)]
 pub(crate) fn abs(path: &str) -> PathBuf {
     let root = if cfg!(windows) { "C:\\" } else { "/" };
@@ -27,7 +27,7 @@ pub use commands::Call;
 pub use envelope::{Client, ControlError, ErrorCode, Reply, Request};
 
 /// The guide for agents. `margin help agent` prints it and the app bundle ships it as `SKILL.md`.
-pub const SKILL: &str = include_str!("../SKILL.md");
+pub const SKILL: &str = include_str!("../SKILL.md"); // core-names: allow the guide file name
 
 /// The file name of the control socket in the support folder.
 pub const SOCKET_NAME: &str = "control.sock";

@@ -57,7 +57,7 @@ impl Guest for Component {
                 ))
             }
             "print" => Ok(Output::Print(Page {
-                html: format!("<p>{}</p>", request.text),
+                markup: format!("<p>{}</p>", request.text),
                 warnings: vec![],
             })),
             "trap" => std::process::abort(),

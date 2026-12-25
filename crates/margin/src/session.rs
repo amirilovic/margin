@@ -34,12 +34,14 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent: Vec<RecentFile>,
     /// Files with a rendered mode last shown as source rather than rendered. Sessions written
+    // core-names: allow migration data: session key written by older versions
     /// before the rendered mode was general call this `markdown_source`; the alias is migration
     /// data and the next save writes `source_view`.
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
         alias = "markdown_source"
+    // core-names: end
     )]
     pub source_view: Vec<PathBuf>,
     /// Where the untitled tabs sit among the tabs. Their text comes back from their drafts.
@@ -101,7 +103,9 @@ impl From<RecentEntry> for RecentFile {
 
 impl Session {
     pub fn path(dir: &Path) -> PathBuf {
+        // core-names: allow the core's own data file names
         dir.join("session.json")
+        // core-names: end
     }
 
     /// Reads the saved session. A missing or unreadable file gives an empty one.

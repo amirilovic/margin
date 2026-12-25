@@ -24,7 +24,7 @@ pub const TITLEBAR_HEIGHT: Pixels = px(38.);
 pub const CHAT_WIDTH: f32 = 400.;
 pub const CHAT_MIN: f32 = 320.;
 pub const CHAT_MAX: f32 = 560.;
-/// Readable line width for Markdown, in points.
+/// Readable line width for prose, in points.
 pub const PROSE_WIDTH: Pixels = px(720.);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,7 +83,7 @@ pub struct Tokens {
     pub warn: Hsla,
     pub ui_font: SharedString,
     pub mono_font: SharedString,
-    /// Reading text, scaled by the Text size setting. `prose` is the Markdown body, `code` the
+    /// Reading text, scaled by the Text size setting. `prose` is the document body, `code` the
     /// code and plain text editors, `chat` the messages and the composer. All are 14/21 at the
     /// default size. The UI chrome stays at 13 and the `mono` font for cell values and key hints
     /// at 12.5; neither scales.
@@ -403,7 +403,7 @@ pub fn apply(appearance: Appearance, cx: &mut App) {
 }
 
 /// Syntax colours close to Xcode's defaults, on the editor background from
-/// the tokens. Markdown headings use `title`, which is bold.
+/// the tokens. Document headings use `title`, which is bold.
 fn highlight_theme(t: &Tokens) -> Arc<HighlightTheme> {
     let fallback = if t.is_dark() {
         HighlightTheme::default_dark()

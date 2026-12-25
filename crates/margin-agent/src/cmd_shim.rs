@@ -3,7 +3,9 @@
 //! A shim ends with a line such as
 //!
 //! ```text
+// core-names: allow node script launchers on Windows
 //! endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\..\pkg\bin\cli.js" %*
+// core-names: end
 //! ```
 //!
 //! It runs `node` on a script next to the shim. Starting that script ourselves skips `cmd.exe`,
@@ -28,7 +30,9 @@ fn script_in_line(line: &str) -> Option<String> {
         let end = after.find('"')?;
         let path = after[..end].trim_start_matches(['\\', '/']);
         let lower = path.to_ascii_lowercase();
+        // core-names: allow node script launchers on Windows
         if [".js", ".mjs", ".cjs"].iter().any(|e| lower.ends_with(e)) {
+            // core-names: end
             return Some(path.to_string());
         }
         rest = &after[end + 1..];

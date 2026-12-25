@@ -21,7 +21,7 @@ use margin::editors::MediaKind;
 use margin::extensions::ExtensionHost;
 use margin::extensions::manifest::{FileEditor, load_extension};
 use margin::languages::WasmGrammar;
-use margin::preview::MediaPreview;
+use margin::preview::MediaView;
 use margin::preview::bar::{MediaBar, attach};
 use margin::theme;
 
@@ -305,14 +305,14 @@ fn open(
     bytes: &[u8],
     kind: MediaKind,
 ) -> (
-    gpui::Entity<MediaPreview>,
+    gpui::Entity<MediaView>,
     gpui::Entity<MediaBar>,
     tempfile::TempDir,
 ) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join(name);
     std::fs::write(&file, bytes).unwrap();
-    let preview = cx.new(|cx| MediaPreview::new(file, kind, cx));
+    let preview = cx.new(|cx| MediaView::new(file, kind, cx));
     cx.update(|cx| attach(&preview, cx));
     let bar = preview.read_with(cx, |p, _| p.bar().unwrap().clone());
     (preview, bar, dir)

@@ -328,7 +328,7 @@ pub enum EditorMessage {
     /// The answer to `export`: the exported bytes follow, or `error` says why there are none.
     /// `warnings` are short sentences for the person, one per thing that could not be exported
     /// faithfully. `scriptHashes` are CSP hashes (`sha256-<base64>`) of the export's own inline
-    /// scripts, for an HTML export whose viewer must run.
+    /// scripts, for a page export whose viewer must run.
     Exported {
         doc: String,
         id: u64,

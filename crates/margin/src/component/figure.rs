@@ -1,4 +1,4 @@
-//! The diagram renderer of the Markdown extension (`figure` world). It is a module of its own,
+//! The diagram renderer module of a block editor (`figure` world). It is a module of its own,
 //! about 22 MB, that the core loads the first time a diagram needs drawing. Each render gets a
 //! store of its own, so a render that hangs or runs out of memory costs that diagram only.
 //!
