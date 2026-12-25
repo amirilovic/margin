@@ -177,25 +177,13 @@ impl SettingsDialog {
     // Chat.
 
     pub fn set_default_agent(&mut self, agent: &str, cx: &mut Context<Self>) {
-        let agent = agent.to_string();
-        settings::update(cx, |s| {
-            if s.default_agent.as_ref() != Some(&agent) {
-                s.default_agent = Some(agent);
-                s.default_model = None;
-            }
-        });
+        apply_default_agent(agent, cx);
         cx.notify();
     }
 
     /// `None` is the agent's own default model.
     pub fn set_default_model(&mut self, model: Option<String>, cx: &mut Context<Self>) {
-        let agent = AgentHub::global(cx).and_then(|h| h.default_agent(&settings::get(cx)));
-        settings::update(cx, |s| {
-            // Pin the agent the model belongs to (the one the dropdown shows), so the pair stays
-            // together even when the saved default was hidden or removed.
-            s.default_agent = agent;
-            s.default_model = model;
-        });
+        apply_default_model(model, cx);
         cx.notify();
     }
 
@@ -1777,6 +1765,30 @@ fn dropdown_button(
             this.child(agent_tile(glyph, color, 16.))
         })
         .child(div().flex_1().text_left().child(label))
+}
+
+/// Makes `agent` the one new files start with. The model goes back to the agent's own when the
+/// agent changes. The Chat section and `margin settings set default_agent` both call this.
+pub fn apply_default_agent(agent: &str, cx: &mut App) {
+    let agent = agent.to_string();
+    settings::update(cx, |s| {
+        if s.default_agent.as_ref() != Some(&agent) {
+            s.default_agent = Some(agent);
+            s.default_model = None;
+        }
+    });
+}
+
+/// Sets the model new files start with, for the agent the Chat section shows as the default.
+/// `None` is the agent's own.
+pub fn apply_default_model(model: Option<String>, cx: &mut App) {
+    let agent = AgentHub::global(cx).and_then(|h| h.default_agent(&settings::get(cx)));
+    settings::update(cx, |s| {
+        // Pin the agent the model belongs to (the one the dropdown shows), so the pair stays
+        // together even when the saved default was hidden or removed.
+        s.default_agent = agent;
+        s.default_model = model;
+    });
 }
 
 #[cfg(test)]

@@ -37,6 +37,7 @@ use crate::watcher::FileWatcher;
 
 mod command;
 mod control;
+mod control_app;
 mod control_chat;
 mod control_document;
 mod control_export;
@@ -3162,6 +3163,7 @@ mod tests {
 
     mod command;
     mod control;
+    mod control_app;
     mod control_document;
     mod control_export;
     mod export;

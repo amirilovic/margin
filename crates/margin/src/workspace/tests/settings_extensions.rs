@@ -7,7 +7,7 @@ use crate::settings_view::Section;
 
 /// One catalog with the extensions of `parts`, each packed in its own folder. Archive URLs
 /// become absolute, so they still resolve.
-fn catalog_of(parts: Vec<Catalog>) -> Catalog {
+pub(super) fn catalog_of(parts: Vec<Catalog>) -> Catalog {
     let mut out = Catalog {
         url: parts.first().map(|c| c.url.clone()).unwrap_or_default(),
         ..Catalog::default()
@@ -24,7 +24,7 @@ fn catalog_of(parts: Vec<Catalog>) -> Catalog {
 }
 
 /// Extension `id` at `version`, opening `selector`, packed in its own folder under `dir`.
-fn packed(dir: &Path, id: &str, version: &str, selector: &[&str]) -> Catalog {
+pub(super) fn packed(dir: &Path, id: &str, version: &str, selector: &[&str]) -> Catalog {
     let folder = dir.join(format!("{id}-{version}"));
     std::fs::create_dir_all(&folder).unwrap();
     catalog::packed_with_selector_for_tests(&folder, id, version, true, selector)

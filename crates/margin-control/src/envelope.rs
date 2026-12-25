@@ -89,11 +89,13 @@ pub enum ErrorCode {
     Timeout,
     UnsupportedPlatform,
     ExportFailed,
+    UnknownExtension,
+    InstallFailed,
     UnknownStep,
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 20] = [
+    pub const ALL: [ErrorCode; 22] = [
         ErrorCode::Internal,
         ErrorCode::BadInput,
         ErrorCode::UnknownField,
@@ -113,6 +115,8 @@ impl ErrorCode {
         ErrorCode::Timeout,
         ErrorCode::UnsupportedPlatform,
         ErrorCode::ExportFailed,
+        ErrorCode::UnknownExtension,
+        ErrorCode::InstallFailed,
         ErrorCode::UnknownStep,
     ];
 
@@ -138,6 +142,8 @@ impl ErrorCode {
             ErrorCode::Timeout => "timeout",
             ErrorCode::UnsupportedPlatform => "unsupported_platform",
             ErrorCode::ExportFailed => "export_failed",
+            ErrorCode::UnknownExtension => "unknown_extension",
+            ErrorCode::InstallFailed => "install_failed",
             ErrorCode::UnknownStep => "unknown_step",
         }
     }
@@ -155,13 +161,15 @@ impl ErrorCode {
             | ErrorCode::UnknownRequest
             | ErrorCode::UnknownAgent
             | ErrorCode::UnknownModel
+            | ErrorCode::UnknownExtension
             | ErrorCode::UnknownStep => 3,
             ErrorCode::UnsavedChanges
             | ErrorCode::FileExists
             | ErrorCode::InsideAgent
             | ErrorCode::NoAgent
             | ErrorCode::NotSupported
-            | ErrorCode::ExportFailed => 4,
+            | ErrorCode::ExportFailed
+            | ErrorCode::InstallFailed => 4,
             ErrorCode::StartFailed | ErrorCode::Timeout | ErrorCode::UnsupportedPlatform => 5,
         }
     }
@@ -192,6 +200,8 @@ impl ErrorCode {
                 "The control connection does not exist on this system."
             }
             ErrorCode::ExportFailed => "The file's editor could not export the file.",
+            ErrorCode::UnknownExtension => "No extension has this id, or it is not installed.",
+            ErrorCode::InstallFailed => "The extension could not be installed.",
             ErrorCode::UnknownStep => "The file's history has no step with this id.",
         }
     }
@@ -223,6 +233,10 @@ impl ErrorCode {
             }
             ErrorCode::ExportFailed => {
                 "Read the message. Fix the file, or try another format with `margin export <file> --list`."
+            }
+            ErrorCode::UnknownExtension => "Run `margin extensions` to list the extensions.",
+            ErrorCode::InstallFailed => {
+                "Read the message. The download or its checksum failed, so run the command again."
             }
             ErrorCode::UnknownStep => "Run `margin history <file>` to list the steps.",
         }
@@ -373,6 +387,8 @@ mod tests {
             (ErrorCode::Timeout, 5),
             (ErrorCode::UnsupportedPlatform, 5),
             (ErrorCode::ExportFailed, 4),
+            (ErrorCode::UnknownExtension, 3),
+            (ErrorCode::InstallFailed, 4),
             (ErrorCode::UnknownStep, 3),
         ];
         assert_eq!(table.len(), ErrorCode::ALL.len());
