@@ -31,6 +31,11 @@ die() {
 
 APP=${1:?usage: notarize.sh <path to Margin.app>}
 [ -d "$APP" ] || die "$APP is not an app folder"
+# The runtime-check hook of the update tests exists only in builds with the update-test-key
+# feature. Such a build must never be released.
+if grep -aq MARGIN_UPDATE_TEST_ACTION "$APP/Contents/MacOS/margin" 2> /dev/null; then
+  die "$APP was built with the update-test-key feature and cannot be released"
+fi
 : "${NOTARY_KEY_P8:?NOTARY_KEY_P8 is not set}"
 : "${NOTARY_KEY_ID:?NOTARY_KEY_ID is not set}"
 : "${NOTARY_ISSUER_ID:?NOTARY_ISSUER_ID is not set}"

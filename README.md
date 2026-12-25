@@ -27,6 +27,8 @@ The file is `Margin-<version>-macos-arm64.zip`, for Macs with Apple silicon. To 
 
 The app is signed with a Developer ID certificate and notarized by Apple. A copy you build from source has a different signature, so macOS may ask again for permissions that the downloaded app already had.
 
+The Mac app updates itself. It downloads a newer version in the background, checks it, and shows "Restart to update" in a banner; quitting installs it too. To turn this off, clear Settings > Updates > Update automatically.
+
 ### Windows
 
 The file is `Margin-<version>-windows-x64.zip`, for Windows 11 on x64. To install it:

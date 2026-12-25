@@ -116,8 +116,13 @@ fn main() -> std::process::ExitCode {
         ));
     }
     let mut args = std::env::args_os().skip(1);
-    if args.next().is_some_and(|a| a == SHIM_ARG) {
-        return run_mcp_shim(args.next());
+    match args.next() {
+        Some(first) if first == SHIM_ARG => return run_mcp_shim(args.next()),
+        // The installer of an update, started from the new app's binary. It never starts GPUI.
+        Some(first) if first == margin::update::apply::APPLY_ARG => {
+            return margin::update::run_helper(&args.collect::<Vec<_>>());
+        }
+        _ => {}
     }
     // Help, version and a bad option end here, before the log, the panic hook and the shell
     // import, so they write nothing and start nothing.
@@ -248,9 +253,17 @@ fn main() -> std::process::ExitCode {
             }
             cx.new(|cx| Root::new(view, window, cx))
         });
-        cx.spawn(async move |_| {
-            if let Err(err) = window.await {
-                log::error!("cannot open the Margin window: {err:#}");
+        let started_in = settings_dir.clone();
+        cx.spawn(async move |cx| {
+            match window.await {
+                // The new version's window is open: tell the update helper, and remove what the
+                // update left behind.
+                Ok(_) => {
+                    cx.background_executor()
+                        .spawn(async move { margin::update::started(&started_in) })
+                        .await
+                }
+                Err(err) => log::error!("cannot open the Margin window: {err:#}"),
             }
         })
         .detach();

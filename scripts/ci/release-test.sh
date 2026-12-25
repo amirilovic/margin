@@ -740,6 +740,20 @@ FAKE_SUBMIT_FAILS=1 notarize
 check "S5 a failing submit exits 1" 1 "$RC"
 contains "S5 a failing submit says why" "$OUT" "notarytool submit failed: Invalid credentials"
 
+# A test-key build (the update tests' click stand-in) is refused, and the workflow never asks for it.
+fresh
+notarize
+check "S5 an app without the update test hook is not refused for it" 1 "$RC"
+lacks "S5 no test hook message for a normal app" "$OUT" "update-test-key"
+mkdir -p "$APPDIR/Margin.app/Contents/MacOS"
+echo "MARGIN_UPDATE_TEST_ACTION" > "$APPDIR/Margin.app/Contents/MacOS/margin"
+notarize
+check "S5 an app with the update test hook exits 1" 1 "$RC"
+contains "S5 it says why" "$OUT" "update-test-key feature and cannot be released"
+check "S5 it submits nothing" "" "$(cat "$STUB_LOG")"
+rm -rf "$APPDIR/Margin.app/Contents/MacOS"
+if grep -q "update-test-key" "$WORKFLOW"; then no "release.yml builds with the update-test-key feature"; else ok; fi
+
 # The entitlements file is a valid plist (macOS only).
 if [ "$OS" = Darwin ]; then
   if plutil -lint "$ROOT/crates/margin/macos/Margin.entitlements" > /dev/null; then ok; else no "Margin.entitlements is not a valid plist"; fi
