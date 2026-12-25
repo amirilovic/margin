@@ -19,7 +19,7 @@ The messages are the Rust types in `crates/margin-editor-protocol/src/protocol.r
 - New: `present { doc, on }`, presentation mode, for a slide show or a prototype. The editor sends `present { on: true }` when it starts one and `present { on: false }` when it ends. Margin puts the window into macOS full screen (unless it already is) and shows only that document's surface, filling the display: no tabs, title bar or chat. Input goes to the editor as usual, and the surface is resized to the display at its full backing scale. When the editor leaves, Margin restores the window as it was. Margin also leaves on its own, on a second Esc within 600 ms or when the window leaves full screen (the green button, Ctrl+Cmd+F), and then sends the editor `present { on: false }`. An egui editor gets this from `margin-editor`: `ViewportCommand::Fullscreen(true)` and `(false)` become `present`, and Margin's own exit calls `Editor::present_ended`.
 - `cursor` has the shape `hidden`: Margin hides the pointer until the mouse moves (a slide show hides it while the pointer is still).
 
-- New: `export { doc, id, format }` and `exported { doc, id, error?, warnings, scriptHashes }` with the bytes (capability `export`, see section 8). `crates/margin/src/export` is the core service, `margin-editor` has `Editor::export` and `script_hash`, and `crates/margin-test-editor` is a test extension that proves them. Only the surface type produces exports so far.
+- New: `export { doc, id, format }` and `exported { doc, id, error?, warnings, scriptHashes }` with the bytes (capability `export`, see section 8). `crates/margin/src/export` is the core service, `margin-editor` has `Editor::export` and `script_hash`, and `crates/margin-test-editor` is a test extension that proves them. Component and web extensions export through an exporter module (`EXTENSIONS.md`).
 
 Margin's development extensions folder is `MARGIN_EXTENSIONS_DIR`. Each folder in it with a `margin-extension.json` is an extension. Installed extensions come from the catalog (see "Catalog"); an extension in the development folder wins over an installed one with the same id.
 
@@ -146,7 +146,7 @@ What each extension takes:
 
 ### 8. Exports (capability `export`)
 
-An editor can turn its document into other formats: a PDF of a deck, a PNG of a board, a web page of a sheet. The manifest lists the formats, the editor makes the bytes, and Margin writes the file. Margin has one export service (`crates/margin/src/export`), so the File menu, the chat tools and the `margin export` command all go through the same code.
+An editor can turn its document into other formats: a PDF of a deck, a PNG of a board, a web page of a sheet. The manifest lists the formats, the editor makes the bytes, and Margin writes the file. Margin has one export service (`crates/margin/src/export`), so the File menu, the chat tools and the `margin export` command all go through the same code. This section is the surface path. Component and web extensions export through an exporter module, see `EXTENSIONS.md`.
 
 | Direction | Message | Meaning |
 |---|---|---|

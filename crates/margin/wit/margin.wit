@@ -324,6 +324,76 @@ interface diagram {
     render: func(source: string, theme: string) -> result<string, string>;
 }
 
+/// What the core does for an exporter module. The module has no files, network or clock of its
+/// own, so everything it cannot compute from the request comes through here.
+interface host {
+    /// A capture of a highlighted piece of code: a range of UTF-8 byte offsets of the code and
+    /// the capture's name, such as `keyword` or `string`.
+    record capture {
+        start: u32,
+        end: u32,
+        name: string,
+    }
+
+    /// The bytes of a file the document refers to, for example an image. A relative `path` is
+    /// relative to the document's folder, and `..` is allowed. An absolute path and a
+    /// `file://` address are allowed too. A web address, a missing file, a file over 50 MB, a
+    /// relative path in an untitled document and any call from an extension whose manifest
+    /// lacks the `files.read-sibling` permission are errors, each with a sentence that says why.
+    read: func(path: string) -> result<list<u8>, string>;
+
+    /// The SVG of a diagram drawn by the extension's own figure module named `lang`, in the
+    /// colours of the light or dark theme. The error is the figure module's message, or a
+    /// sentence that says the figure could not be drawn.
+    figure: func(lang: string, source: string, dark: bool) -> result<string, string>;
+
+    /// The syntax highlighting of `code` in the language `lang`, as the core's highlighter finds
+    /// it. None when no loaded extension contributes the language, or `code` is empty.
+    highlight: func(lang: string, code: string) -> option<list<capture>>;
+}
+
+/// Turns a document's text into a file. The core loads the module on its own, apart from the
+/// editor, in a store of its own for each export, and calls `export` once.
+interface document-export {
+    /// What to export. The text is the core's, unsaved changes included.
+    record request {
+        /// A format id of the editor's `exports`.
+        format: string,
+        /// The whole document.
+        text: string,
+        /// The document's file name, or the name of an untitled tab.
+        name: string,
+        /// The light theme as JSON: `{ mode, vars, sizes: { prose, code } }`. `vars` are the
+        /// values of the CSS variables the web editors get, and `sizes` are in pixels.
+        light: string,
+        /// The dark theme, as `light`.
+        dark: string,
+    }
+
+    /// A finished file.
+    record file {
+        bytes: list<u8>,
+        /// Sentences for the person, one per thing that could not be exported faithfully.
+        warnings: list<string>,
+        /// `sha256-<base64>` hashes of the inline scripts the page of an HTML file may run.
+        script-hashes: list<string>,
+    }
+
+    /// A page the core prints to a file.
+    record page {
+        html: string,
+        warnings: list<string>,
+    }
+
+    variant output {
+        file(file),
+        print(page),
+    }
+
+    /// The error is a sentence for the person.
+    %export: func(request: request) -> result<output, string>;
+}
+
 interface media {
     enum kind {
         image,
@@ -473,4 +543,9 @@ world figure {
 
 world media-view {
     export media;
+}
+
+world exporter {
+    import host;
+    export document-export;
 }

@@ -15,9 +15,14 @@ use margin_agent::tools::{EditorTools, ToolError};
 use serde_json::{Value, json};
 
 use super::surface::SurfaceProducer;
-use super::{EXPORT_TIMEOUT, ErrorKind, export};
+use super::text::{TextProducer, TextSource, Themes};
+use super::{EXPORT_TIMEOUT, ErrorKind, Producer, export};
 use crate::extensions::agent::DocLink;
 use crate::extensions::manifest::ExportFormat;
+
+/// Makes the producer of one export. The argument is the document's file, `None` while the tab
+/// is an untitled draft.
+pub type ProducerFactory = Arc<dyn Fn(Option<PathBuf>) -> Option<Box<dyn Producer>> + Send + Sync>;
 
 /// The tool that lists the formats.
 pub const EXPORT_FORMATS: &str = "export_formats";
@@ -28,7 +33,7 @@ pub const EXPORT_DOCUMENT: &str = "export_document";
 pub struct ExportTools {
     inner: Arc<dyn EditorTools>,
     formats: Vec<ExportFormat>,
-    link: DocLink,
+    producer: ProducerFactory,
     /// The tab's file.
     document: PathBuf,
     /// Set while the tab is an untitled draft, which has no folder to resolve a relative path in.
@@ -39,14 +44,14 @@ impl ExportTools {
     pub fn new(
         inner: Arc<dyn EditorTools>,
         formats: Vec<ExportFormat>,
-        link: DocLink,
+        producer: ProducerFactory,
         document: PathBuf,
         untitled: Arc<AtomicBool>,
     ) -> Self {
         Self {
             inner,
             formats,
-            link,
+            producer,
             document,
             untitled,
         }
@@ -94,8 +99,18 @@ impl ExportTools {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let document = (!self.untitled.load(Ordering::SeqCst)).then(|| self.document.clone());
-        let producer = SurfaceProducer::new(self.formats.clone(), self.link.clone(), document);
-        match export(&producer, format, &target, overwrite, EXPORT_TIMEOUT) {
+        let Some(producer) = (self.producer)(document) else {
+            return Err(ToolError::new(
+                "not_running: the document's exporter is not available.",
+            ));
+        };
+        match export(
+            producer.as_ref(),
+            format,
+            &target,
+            overwrite,
+            EXPORT_TIMEOUT,
+        ) {
             Ok(done) => {
                 Ok(json!({"path": done.path, "bytes": done.bytes, "warnings": done.warnings}))
             }
@@ -181,10 +196,59 @@ pub fn wrap(
     if editor.exports.is_empty() {
         return tools;
     }
+    let formats = editor.exports.clone();
+    let link = link.clone();
+    let producer: ProducerFactory = {
+        let formats = formats.clone();
+        Arc::new(move |document| {
+            Some(Box::new(SurfaceProducer::new(
+                formats.clone(),
+                link.clone(),
+                document,
+            )))
+        })
+    };
     Arc::new(ExportTools::new(
         tools,
-        editor.exports.clone(),
-        link.clone(),
+        formats,
+        producer,
+        document.to_path_buf(),
+        untitled.clone(),
+    ))
+}
+
+/// `tools` with the export tools added for a text tab whose `editor` declares formats and has an
+/// exporter module, else `tools` itself. `text` reads the tab's text when an export starts, so
+/// the file holds the unsaved changes. `themes` are the themes as the chat opened.
+pub fn wrap_text(
+    tools: Arc<dyn EditorTools>,
+    editor: &crate::extensions::manifest::FileEditor,
+    name: &str,
+    document: &Path,
+    untitled: &Arc<AtomicBool>,
+    text: TextSource,
+    themes: Themes,
+) -> Arc<dyn EditorTools> {
+    if editor.exports.is_empty() || editor.exporter.is_none() {
+        return tools;
+    }
+    let editor = editor.clone();
+    let name = name.to_string();
+    let formats = editor.exports.clone();
+    let producer: ProducerFactory = Arc::new(move |document| {
+        TextProducer::for_editor(
+            &editor,
+            document,
+            name.clone(),
+            text.clone(),
+            themes.clone(),
+        )
+        .map(|p| Box::new(p) as Box<dyn Producer>)
+    });
+    Arc::new(ExportTools::new(
+        tools,
+        formats,
+        producer,
         document.to_path_buf(),
         untitled.clone(),
     ))

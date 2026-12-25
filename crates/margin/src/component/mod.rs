@@ -5,10 +5,12 @@
 //!   cache and the error classes.
 //! - [`worker`]: the thread a guest runs on, versioned changes and answers.
 //! - [`blocks`]: the guest of the Markdown editor (`blocks-editor` world).
+//! - [`exporter`]: the module that turns a text document into a file (`exporter` world).
 //! - [`figure`]: the diagram renderer module of the Markdown extension.
 //! - [`media`]: the guest of the media controls (`media-view` world).
 
 pub mod blocks;
+pub mod exporter;
 pub mod figure;
 pub mod media;
 pub mod runtime;

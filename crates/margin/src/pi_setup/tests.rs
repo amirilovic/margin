@@ -739,10 +739,19 @@ impl log::Log for Capture {
         true
     }
     fn log(&self, record: &log::Record) {
-        self.0
-            .lock()
-            .unwrap()
-            .push_str(&format!("{}\n", record.args()));
+        // The WebAssembly compiler other tests start logs a line for every instruction at
+        // trace level, and formatting some of them logs again. Neither holds a key.
+        let target = record.target();
+        if ["cranelift", "regalloc", "wasmtime", "wasmparser"]
+            .iter()
+            .any(|noisy| target.starts_with(noisy))
+        {
+            return;
+        }
+        // Format before taking the lock: an argument that logs while it is formatted would
+        // otherwise wait for a lock its own thread holds.
+        let line = format!("{}\n", record.args());
+        self.0.lock().unwrap().push_str(&line);
     }
     fn flush(&self) {}
 }

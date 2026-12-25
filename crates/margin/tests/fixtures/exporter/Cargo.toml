@@ -1,0 +1,21 @@
+[package]
+name = "test-exporter"
+description = "An exporter module for the core's tests. It is never packaged, bundled or published."
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Its own workspace and lock, like every extension. The core's root workspace excludes it.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.57"
+
+# Small, so the core compiles it in a fraction of a second.
+[profile.release]
+opt-level = "s"
+strip = true
+panic = "abort"

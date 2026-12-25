@@ -148,6 +148,9 @@ struct Tab {
     /// file, but the tab shows and saves as untitled.
     draft: Option<untitled::Draft>,
     editor: TabEditor,
+    /// For a text tab, the extension editor that claimed the file when it holds export formats
+    /// and an exporter module.
+    exporter: Option<std::sync::Arc<crate::extensions::manifest::FileEditor>>,
     /// The id of the editor the registry picked, as `margin list` reports it.
     editor_id: SharedString,
     chat: Entity<ChatPanel>,
@@ -926,7 +929,16 @@ impl MarginWindow {
             TabEditor::Install(_) | TabEditor::Unsupported => None,
         };
         let chat_path = path.clone();
-        let chat = cx.new(|cx| ChatPanel::new(chat_path, name, panel_editor, window, cx));
+        let exporter = match &editor {
+            TabEditor::Text(_) => spec
+                .claimed_by
+                .and_then(|index| ExtensionHost::editor(index, cx))
+                .filter(|e| !e.exports.is_empty() && e.exporter.is_some()),
+            _ => None,
+        };
+        let text_exporter = exporter.clone();
+        let chat =
+            cx.new(|cx| ChatPanel::new(chat_path, name, panel_editor, text_exporter, window, cx));
         let chat_subscription = cx.subscribe_in(
             &chat,
             window,
@@ -973,6 +985,7 @@ impl MarginWindow {
             untitled_name,
             draft: None,
             editor,
+            exporter,
             editor_id: spec.id.clone(),
             chat,
             disk_changed: false,
@@ -3167,6 +3180,7 @@ mod tests {
     mod control_document;
     mod control_export;
     mod export;
+    mod export_text;
     mod install_card;
     mod recovery;
     mod rename;

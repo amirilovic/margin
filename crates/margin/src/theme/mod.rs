@@ -338,15 +338,22 @@ pub fn apply_for_window(appearance: WindowAppearance, cx: &mut App) {
     apply(Appearance::resolve(settings.theme, appearance), cx);
 }
 
-/// Installs the tokens for `appearance`, with the accent and text size from the settings, and
-/// projects them onto gpui-component's theme and syntax colours.
-pub fn apply(appearance: Appearance, cx: &mut App) {
+/// The tokens for `appearance` with the accent, text size and fonts from the settings, whether
+/// or not `appearance` is the one that shows.
+pub fn tokens_for(appearance: Appearance, cx: &App) -> Tokens {
     let settings = crate::settings::get(cx);
     let mut tokens = Tokens::for_appearance(appearance)
         .with_accent(Accent::resolve(settings.accent))
         .with_text_scale(settings.text_scale());
     tokens.ui_font = platform::ui_font_name(cx);
     tokens.mono_font = platform::mono_font_name(cx);
+    tokens
+}
+
+/// Installs the tokens for `appearance`, with the accent and text size from the settings, and
+/// projects them onto gpui-component's theme and syntax colours.
+pub fn apply(appearance: Appearance, cx: &mut App) {
+    let tokens = tokens_for(appearance, cx);
     let mode = match appearance {
         Appearance::Light => ThemeMode::Light,
         Appearance::Dark => ThemeMode::Dark,
