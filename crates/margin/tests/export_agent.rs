@@ -260,6 +260,9 @@ mod with_editor {
                 .find(|t| t["name"] == name)
                 .unwrap();
             assert_eq!(tool["agent"], true, "{name}");
+            if name == EXPORT_DOCUMENT {
+                assert!(tool["description"].as_str().unwrap().contains("`bytes`"));
+            }
             assert!(margin_agent::tools::is_read_only(&tool), "{name}");
             assert!(
                 margin_agent::tools::hidden_reason(&tool).is_none(),
@@ -297,6 +300,7 @@ mod with_editor {
         assert_eq!(done["path"], json!(target));
         assert_eq!(done["warnings"], json!([]));
         let written = std::fs::read_to_string(&target).unwrap();
+        assert_eq!(done["bytes"], json!(written.len()));
         assert!(written.contains("first\nunsaved\n"), "{written}");
         assert!(written.contains("Content-Security-Policy"), "{written}");
         // The document on disk is unchanged and the editor was told nothing.
