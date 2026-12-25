@@ -142,6 +142,20 @@ impl Open {
     }
 }
 
+/// The texts of the notices in the first tab's chat.
+fn notices(o: &Open, cx: &mut VisualTestContext) -> Vec<String> {
+    let chat = o.view.read_with(cx, |this, _| this.tabs[0].chat.clone());
+    chat.read_with(cx, |chat, _| {
+        chat.items()
+            .iter()
+            .filter_map(|item| match item {
+                crate::chat::ChatItem::Notice { text } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
 /// Runs the window until an alert is open.
 fn wait_for_prompt(cx: &mut VisualTestContext) {
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -183,7 +197,9 @@ fn the_menu_lists_the_formats_and_the_sheet_writes_the_chosen_file(cx: &mut Test
     o.wait_until(cx, |this, _| this.exporting.is_empty() && target.exists());
     let html = std::fs::read_to_string(&target).unwrap();
     assert!(html.contains("hello"), "{html}");
-    assert!(!cx.has_pending_prompt(), "no warnings, nothing shown");
+    assert!(!cx.has_pending_prompt(), "no warnings, no alert");
+    let size = crate::extensions::catalog::human_size(html.len() as u64);
+    assert_eq!(notices(&o, cx), [format!("Exported out.html ({size}).")]);
 }
 
 #[gpui::test]
@@ -226,6 +242,7 @@ fn cancelling_the_save_panel_writes_and_shows_nothing(cx: &mut TestAppContext) {
     o.wait_until(cx, |this, _| this.exporting.is_empty());
     assert_eq!(o.names(), ["note.xtest"]);
     assert!(!cx.has_pending_prompt());
+    assert!(notices(&o, cx).is_empty());
 }
 
 #[gpui::test]
@@ -235,8 +252,13 @@ fn warnings_are_shown_in_one_info_alert(cx: &mut TestAppContext) {
     o.panels.answer(Some(vec![o.f.dir.path().join("out.html")]));
     wait_for_prompt(cx);
     let (message, detail) = cx.pending_prompt().expect("an alert");
-    assert_eq!(message, "Exported \"note.xtest\".");
+    let bytes = std::fs::metadata(o.f.dir.path().join("out.html"))
+        .unwrap()
+        .len();
+    let size = crate::extensions::catalog::human_size(bytes);
+    assert_eq!(message, format!("Exported \"note.xtest\" ({size})."));
     assert_eq!(detail, "The font Zapfino is missing.");
+    assert_eq!(notices(&o, cx), [format!("Exported out.html ({size}).")]);
 }
 
 #[gpui::test]
@@ -249,6 +271,7 @@ fn a_failed_export_shows_a_warning_and_leaves_no_file(cx: &mut TestAppContext) {
     assert_eq!(message, "Couldn't export \"note.xtest\" as Web page.");
     assert!(detail.contains("broken"), "{detail}");
     assert_eq!(o.names(), ["note.xtest"]);
+    assert!(notices(&o, cx).is_empty());
 }
 
 #[gpui::test]

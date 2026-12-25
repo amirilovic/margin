@@ -19,6 +19,7 @@ use crate::editors::EditorKind;
 use crate::export::surface::SurfaceProducer;
 use crate::export::{ErrorKind, ExportError, export, write};
 use crate::extensions::ExtensionHost;
+use crate::extensions::catalog::human_size;
 use crate::extensions::manifest::ExportFormat;
 use crate::extensions::view::Status;
 
@@ -214,9 +215,10 @@ impl MarginWindow {
                     value["bytes"] = done.bytes.into();
                     value["warnings"] = done.warnings.into();
                     value["message"] = format!(
-                        "Exported {name} as {} to {}.",
+                        "Exported {name} as {} to {} ({}).",
                         chosen.label,
-                        done.path.display()
+                        done.path.display(),
+                        human_size(done.bytes as u64)
                     )
                     .into();
                     Reply::Ok(value)
