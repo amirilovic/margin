@@ -39,6 +39,8 @@ pub enum Call {
         path: PathBuf,
     },
     Chat(chat::ChatCall),
+    /// `approve` (`allow` true) or `deny`: answer a permission request.
+    Answer(chat::AnswerCall),
     New {
         path: PathBuf,
     },
@@ -95,7 +97,7 @@ pub(crate) fn schema_of<T: JsonSchema>() -> Value {
 
 /// Every command, in the order `margin schema` lists them.
 pub fn all() -> &'static [CommandDef] {
-    static ALL: [CommandDef; 13] = [
+    static ALL: [CommandDef; 15] = [
         files::OPEN,
         files::LIST,
         files::READ,
@@ -103,6 +105,8 @@ pub fn all() -> &'static [CommandDef] {
         chat::WAIT,
         chat::STOP,
         chat::CHAT,
+        chat::APPROVE,
+        chat::DENY,
         files::NEW,
         files::SAVE,
         files::CLOSE,

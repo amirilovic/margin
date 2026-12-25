@@ -14,7 +14,7 @@ use clap::{ArgMatches, Args, CommandFactory, Parser, Subcommand, error::ErrorKin
 use serde_json::Value;
 
 use crate::commands::chat::{
-    ChatInput, DEFAULT_TIMEOUT, SendInput, StopInput, WaitInput, exit_code_for,
+    AnswerInput, ChatInput, DEFAULT_TIMEOUT, SendInput, StopInput, WaitInput, exit_code_for,
 };
 use crate::commands::export::{self, ExportInput};
 use crate::commands::files::{
@@ -106,6 +106,24 @@ enum Cmd {
     Chat {
         #[command(flatten)]
         input: ChatInput,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Allow the agent's permission request, as the Allow button does. Refused for agents inside Margin
+    Approve {
+        #[command(flatten)]
+        input: AnswerInput,
+        #[command(flatten)]
+        dry: DryRun,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Deny the agent's permission request, as the Deny button does. Refused for agents inside Margin
+    Deny {
+        #[command(flatten)]
+        input: AnswerInput,
+        #[command(flatten)]
+        dry: DryRun,
         #[command(flatten)]
         common: Common,
     },
@@ -227,6 +245,12 @@ enum Outcome {
 }
 
 fn execute(args: &[OsString]) -> Result<Outcome, ControlError> {
+    // `margin help agent` prints the guide for agents, the same text as the shipped SKILL.md.
+    if args.len() == 2 && args[0] == "help" && args[1] == "agent" {
+        print!("{}", crate::SKILL);
+        let _ = std::io::stdout().flush();
+        return Ok(Outcome::Printed);
+    }
     let argv: Vec<OsString> = std::iter::once(OsString::from("margin"))
         .chain(args.iter().cloned())
         .collect();
@@ -334,6 +358,20 @@ fn parse(argv: &[OsString]) -> Result<Parsed, ParseFailure> {
             command: "chat",
             input: to_value(&input)?,
             dry_run: false,
+            fields: common.fields,
+            sender: common.sender,
+        },
+        Cmd::Approve { input, dry, common } => Parsed {
+            command: "approve",
+            input: to_value(&input)?,
+            dry_run: dry.dry_run,
+            fields: common.fields,
+            sender: common.sender,
+        },
+        Cmd::Deny { input, dry, common } => Parsed {
+            command: "deny",
+            input: to_value(&input)?,
+            dry_run: dry.dry_run,
             fields: common.fields,
             sender: common.sender,
         },
@@ -900,6 +938,26 @@ mod tests {
             assert_eq!(ok.command, name);
             assert!(ok.dry_run);
         }
+    }
+
+    #[test]
+    fn approve_and_deny_take_a_file_and_a_request() {
+        for name in ["approve", "deny"] {
+            let ok = parse_ok(&[name, "n.md", "r3", "--dry-run"]);
+            assert_eq!(ok.command, name);
+            assert!(ok.dry_run);
+            assert_eq!(ok.input["request"], "r3");
+            assert_eq!(parse_err(&[name, "n.md"]).code, ErrorCode::BadInput);
+        }
+    }
+
+    #[test]
+    fn help_agent_is_the_shipped_skill_file() {
+        let shipped =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/SKILL.md")).unwrap();
+        assert_eq!(crate::SKILL, shipped);
+        assert!(crate::SKILL.contains("--dry-run"));
+        assert!(!crate::SKILL.contains('\u{2014}'));
     }
 
     #[test]

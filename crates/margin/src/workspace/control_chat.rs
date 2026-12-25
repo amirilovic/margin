@@ -10,7 +10,7 @@ use gpui::{AppContext as _, Context, Window};
 use margin_agent::chat_store::{Attachment, ChatStore};
 use margin_agent::policy::canonical;
 use margin_control::commands::chat::{
-    ChatCall, ChatOutput, DEFAULT_LAST, SendCall, SendOutput, StopOutput,
+    AnswerCall, AnswerOutput, ChatCall, ChatOutput, DEFAULT_LAST, SendCall, SendOutput, StopOutput,
 };
 use margin_control::{ControlError, ErrorCode, Reply};
 use serde::Serialize;
@@ -256,6 +256,62 @@ impl MarginWindow {
                 dry_run,
                 stopped,
                 state: chat.read(cx).agent_state().to_string(),
+                message,
+            })
+        })();
+        answer(&reply, result);
+    }
+
+    /// `approve` and `deny`: the same code as a click on Allow or Deny.
+    pub(super) fn control_answer(
+        &mut self,
+        call: AnswerCall,
+        dry_run: bool,
+        reply: Sender<Reply>,
+        cx: &mut Context<Self>,
+    ) {
+        let result = (|| {
+            let ix = self.open_tab_for(&call.path)?;
+            let chat = self.tabs[ix].chat.clone();
+            let name = file_name(&call.path);
+            let unknown = || {
+                ControlError::new(
+                    ErrorCode::UnknownRequest,
+                    format!(
+                        "{name} has no pending request {}. It may be answered already.",
+                        call.request
+                    ),
+                )
+            };
+            let (row, request, pending) = chat
+                .read(cx)
+                .permission_row(&call.request)
+                .ok_or_else(unknown)?;
+            if !pending {
+                return Err(unknown());
+            }
+            let (decision, verb) = if call.allow {
+                ("allowed", "allow")
+            } else {
+                ("denied", "deny")
+            };
+            if !dry_run {
+                chat.update(cx, |chat, cx| chat.answer_permission(row, call.allow, cx));
+            }
+            let message = if dry_run {
+                format!("Would {verb} request {} of {name}'s agent.", call.request)
+            } else {
+                format!(
+                    "{} request {} of {name}'s agent.",
+                    if call.allow { "Allowed" } else { "Denied" },
+                    call.request
+                )
+            };
+            to_value(AnswerOutput {
+                path: call.path.to_string_lossy().into_owned(),
+                dry_run,
+                decision: decision.to_string(),
+                request,
                 message,
             })
         })();
