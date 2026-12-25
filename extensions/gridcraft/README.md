@@ -54,6 +54,20 @@ cargo test --target-dir ../../target -p gridcraft-margin -p margin-editor
 - `app/src/tools_json.rs` prints `tools.json`, GridCraft's `tools/list` without the `window` and `doc` arguments, with `"agent": false` on `open_workbook`, `save_workbook`, `new_workbook`, `list_windows`, `screenshot`, `select`, `undo` and `redo`. Every tool sets `readOnlyHint`.
 - `app/src/main.rs` starts the system font scan and redraws every document when it finishes, because GridCraft asks for no frame then.
 
+## Exports
+
+File > Export, the chat's `export_formats` and `margin export <file> --list` offer three formats, from the manifest's `exports`: `pdf` (PDF), `html` (Web page) and `csv` (CSV, current sheet). They go through Margin's shared export, so the menu, the agent and the CLI get the same file and warnings. Each format exports the workbook as it is in memory, so unsaved edits are in it. A cell still being typed into is not, as with a save. None of them saves, marks the file dirty or touches the undo history.
+
+- PDF is GridCraft's own print layout for every visible sheet, so print areas, orientation, scaling, page breaks, headers and footers apply. Charts, pictures, shapes and sparklines are drawn. Form controls and slicers are not, and the export says so.
+- HTML is one offline page with a section per visible sheet and a tab bar of links that switches sheets with no script. It opens on the sheet that is active in the tab. Cells show their calculated, formatted values with fill and font colours and merged cells. Pictures and charts (as inline SVG) sit at their anchors. Shapes, text boxes, sparklines, form controls and slicers are not in the page, and the export warns per sheet. The page has no script, no external address and no CSP of its own, because Margin adds the policy.
+- CSV is the active sheet only, written with the workbook's own separator. A workbook with more sheets gets one warning that names the sheet in the file and says how many others were left out.
+
+The PDF and the page never hold hidden content. A hidden sheet is left out of both, and so are hidden rows and columns, and the warnings say which sheet and how many rows and columns. The CSV is GridCraft's own CSV of the active sheet, so it keeps its hidden rows and columns.
+
+The export runs on a worker thread from a snapshot of the workbook (`Arc<Workbook>`), so a large sheet does not stall frames, and it never touches the editor. GridCraft's PDF writer does not use the system font scan, so the job does not wait for it. `app/src/export.rs` has the three writers and the warnings, and `app/src/editor_export_tests.rs` has the tests.
+
+The page is built from GridCraft's `to_html` for each sheet. That function leaves out hidden columns and counts merged cells over visible lines only for a sheet that has a picture or a chart. So a sheet with neither gets a transparent 1 by 1 picture in a copy of the workbook, which the export removes from the output again and fails if it cannot find. The cell rules are written once in the page's style, scoped to `.sheet`, and have to stay in step with `to_html` in GridCraft's `crates/engine/src/io.rs`.
+
 ## Known limits
 
 - CSV files are retyped on save, as in Excel. GridCraft reads a `.csv` as values, so `01234` becomes the number 1234, and it writes the cells as shown, with CRLF line ends. Any edit rewrites the whole file that way.
@@ -61,5 +75,4 @@ cargo test --target-dir ../../target -p gridcraft-margin -p margin-editor
 
 - Password-protected workbooks don't open: Margin can't ask for the password yet. The tab says so and refuses to save.
 - Clipboard: copy and paste inside GridCraft work, but nothing reaches the macOS pasteboard yet.
-- Printing and PDF export have nowhere to go.
 - Save As is not offered for spreadsheet tabs.
