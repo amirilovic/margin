@@ -245,9 +245,9 @@ fn a_page_export_has_the_policy_first_in_the_head_and_the_editors_bytes_after_it
     let head = "<!doctype html>\n<html><head>";
     assert!(written.starts_with(&format!("{head}{meta}")), "{written}");
     assert_eq!(
-        written.replacen(&meta, "", 1),
+        written.replacen(&format!("{meta}{}", page::VIEWPORT_META), "", 1),
         editors,
-        "the bytes after the policy are the editor's"
+        "the bytes after the policy and the viewport are the editor's"
     );
     assert!(meta.contains(&format!("script-src '{}';", viewer_hash())));
     assert_eq!(meta.matches("sha256-").count(), 1);

@@ -298,7 +298,7 @@ fn the_manifest_lists_pdf_html_and_markdown_in_that_order() {
     );
     let cargo = include_str!("../../Cargo.toml");
     let version = manifest["version"].as_str().unwrap();
-    assert_eq!(version, "0.22.0");
+    assert_eq!(version, "0.22.1");
     assert!(cargo.contains(&format!("version = \"{version}\"")));
 }
 
@@ -347,6 +347,54 @@ fn s1_the_pdf_has_wordcrafts_pages_header_footer_table_and_picture() {
         "the table lines"
     );
     assert!(exported.warnings.is_empty(), "{:?}", exported.warnings);
+}
+
+/// A document with a picture 450 pt wide and a table of 8 columns, wider than a phone.
+fn wide() -> Session {
+    let mut s = fixture();
+    to_start(&mut s);
+    run(
+        &mut s,
+        "insert.picture",
+        json!({"data": base64(&png()), "width": 450, "alt": "A wide picture"}),
+    );
+    type_in(&mut s, "\n");
+    run(&mut s, "insert.table", json!({"rows": 2, "cols": 8}));
+    s
+}
+
+#[test]
+fn s4_the_web_page_has_a_small_screen_style_after_its_own() {
+    let mut editor = editor_on(&wide());
+    let html = text_of(&editor.export("html").unwrap());
+    if let Ok(path) = std::env::var("WORDCRAFT_WIDE_HTML_OUT") {
+        std::fs::write(path, &html).unwrap();
+    }
+    let head = &html[..html.find("</head>").unwrap()];
+    let own = head.find("<style").unwrap();
+    let small = head
+        .rfind("<style>img{max-width:100%;height:auto}")
+        .unwrap();
+    assert!(
+        small > own,
+        "the small-screen style follows the page's own: {head}"
+    );
+    for rule in [
+        "@media(max-width:48em){table{display:block;max-width:100%;overflow-x:auto}}",
+        "pre{overflow-x:auto}",
+        "body{overflow-wrap:break-word}",
+    ] {
+        assert!(head[small..].contains(rule), "{rule}");
+    }
+    assert_eq!(html.matches("img{max-width:100%").count(), 1);
+    let img = html.find("<img ").unwrap();
+    let tag = &html[img..img + html[img..].find('>').unwrap()];
+    assert!(
+        tag.contains("width=") && tag.contains("height="),
+        "{tag:.300}"
+    );
+    assert!(tag.contains("600"), "450 pt is 600 px: {tag:.300}");
+    assert_eq!(html.matches("<table").count(), 2);
 }
 
 #[test]

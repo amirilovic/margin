@@ -107,6 +107,19 @@ fn the_chat_tool_exports_an_unsaved_wordcraft_document_with_the_same_bytes_and_w
         if format != "pdf" {
             let text = String::from_utf8(chat_bytes).unwrap();
             assert!(text.contains("UNSAVEDWORDS"), "{format}: the unsaved text");
+            if format == "html" {
+                let policy = crate::export::page::policy_meta(&[]).unwrap();
+                let viewport = crate::export::page::VIEWPORT_META;
+                assert!(text.contains(&format!("{policy}{viewport}")), "{text:.600}");
+                assert_eq!(text.matches("name=\"viewport\"").count(), 1);
+                assert!(
+                    text.contains("@media(max-width:48em)"),
+                    "the small-screen style"
+                );
+                if let Some(path) = std::env::var_os("MARGIN_TEST_HTML_OUT") {
+                    std::fs::write(path, &text).unwrap();
+                }
+            }
         }
     }
 
