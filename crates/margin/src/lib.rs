@@ -10,6 +10,8 @@ pub mod banner;
 pub mod capture;
 pub mod chat;
 pub mod chrome;
+#[cfg(unix)]
+pub mod command_install;
 pub mod component;
 pub mod control;
 pub mod editors;
@@ -21,6 +23,8 @@ pub mod icons;
 pub mod ipc;
 pub mod keys;
 pub mod languages;
+#[cfg(unix)]
+pub mod launch;
 pub mod localtime;
 pub mod menus;
 pub mod panic_log;

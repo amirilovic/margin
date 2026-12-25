@@ -27,6 +27,19 @@ When nothing answers on the control socket, the CLI starts Margin in the backgro
 
 `--background` is the only app option. Margin then opens its window without focus, does not call `activate`, and does not become the front app. A Margin that already runs is left alone. If Margin does not open its socket in time the error is `start_failed`.
 
+## Installing the command
+
+Margin › Install margin command… (macOS) makes `~/.local/bin/margin` a symlink to `<the app>/Contents/MacOS/margin`. It creates the folder (mode 0755) when it is missing. A rebuilt or updated app is the one the link runs, because the link names the binary and not a copy. The environment variable `MARGIN_BIN_DIR` replaces `~/.local/bin`. It exists for tests and screenshots only; people do not set it.
+
+Margin counts as its own a symlink whose stored target ends in `<x>.app/Contents/MacOS/margin`. The test uses the stored target, resolved against the link's folder when it is relative, so a link to an app that has moved still counts. Choosing the item from the moved app points that link at the new place without asking. Anything else at that path is foreign: a regular file, a shell script, or a link to somewhere else. Margin asks first, naming what is there, with Replace and Cancel. A folder is never removed; Margin says so and stops. A replacement is atomic: the new link gets a temporary name in the same folder and is renamed over the old path.
+
+The alert says where the command is. When the folder is not on the PATH of the login shell (read in the background, up to 5 seconds, as the start-up import does), it also shows the line to add and the file for the person's shell, with a Copy line button. zsh: `~/.zshrc`. bash: `~/.bash_profile`, both with `export PATH="$HOME/.local/bin:$PATH"`. fish: run `fish_add_path ~/.local/bin` once. Other shells: "your shell's startup file" and the export line. When the PATH cannot be read, the alert says so and shows the line anyway. Margin edits no shell startup file.
+
+Started through the link, `current_exe()` is the link's own path, so the bundle's resources would not be found. `crates/margin/src/launch.rs` runs first in `main` and compares `current_exe()` with its canonical path. When they are equal (the app, or `target/debug/margin`), nothing changes. When they differ:
+
+- When the first argument is a command, `mcp-shim`, or starts with `-`, it runs the real binary with `exec` and the same arguments.
+- Otherwise the arguments are files. Margin makes them absolute and sends them to a running Margin. When none answers and the real binary is inside a `.app`, it runs `open -a <bundle> --args <paths>` (with `--env MARGIN_HOME=...` when set), so Margin starts as an app and survives the shell exiting. Outside a bundle it `exec`s the real binary.
+
 ## Connection
 
 Margin listens on `control.sock` in its support folder (`$MARGIN_HOME`, or `~/Library/Application Support/Margin`). It is separate from `margin.sock`, which `margin a.md` still uses. A Unix socket path must stay under 104 bytes on macOS, so a test `MARGIN_HOME` must be short.

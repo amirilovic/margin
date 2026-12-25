@@ -35,6 +35,7 @@ use crate::settings_view::{Section, SettingsDialog, SettingsDialogEvent};
 use crate::theme::{self, CHAT_MAX, CHAT_MIN, CHAT_WIDTH, TITLEBAR_HEIGHT, Tokens};
 use crate::watcher::FileWatcher;
 
+mod command;
 mod control;
 mod control_chat;
 mod control_export;
@@ -79,6 +80,7 @@ actions!(
         ActivateTab9,
         ToggleHistory,
         RemoveExtension,
+        InstallCommand,
         ToggleSource,
     ]
 );
@@ -2926,6 +2928,11 @@ impl Render for MarginWindow {
             .on_action(cx.listener(|this, _: &RemoveExtension, window, cx| {
                 this.prompt_remove_extension(window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &InstallCommand, window, cx| {
+                    this.install_command(window, cx)
+                }),
+            )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 if this.resizing_chat {
                     let x = event.position.x.as_f32();
@@ -3151,6 +3158,7 @@ mod tests {
     use super::*;
     use crate::editors::{TextDocument, TextKind};
 
+    mod command;
     mod control;
     mod control_export;
     mod export;

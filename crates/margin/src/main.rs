@@ -99,6 +99,11 @@ fn run_mcp_shim(socket: Option<std::ffi::OsString>) -> std::process::ExitCode {
 }
 
 fn main() -> std::process::ExitCode {
+    // Started through the `margin` link from Install margin command…: hand over to the real binary.
+    #[cfg(unix)]
+    if let Some(code) = margin::launch::resolve_link() {
+        return code;
+    }
     // `margin open|list|read|schema ...` is the command line for a running Margin.
     if std::env::args_os()
         .nth(1)
