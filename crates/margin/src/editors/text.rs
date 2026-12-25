@@ -32,13 +32,24 @@ pub enum TextEditorEvent {
     Edited,
 }
 
-/// How a file with a rendered mode shows: rendered (formatted blocks, the page), or its source in
-/// the code editor.
+/// How a file with a rendered mode shows: rendered (formatted blocks, the editable page), its
+/// source in the code editor, or, for a page whose editor has a preview, the page as a browser
+/// shows it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ViewMode {
+    /// The blocks, or the editable page ("Edit" when the editor has a preview).
     #[default]
     Rendered,
     Source,
+    /// The page with nothing of Margin on it. Only an editor with a preview has it.
+    Preview,
+}
+
+impl ViewMode {
+    /// Whether the mode shows the rendered page (or blocks) rather than the source.
+    pub fn shows_page(self) -> bool {
+        matches!(self, ViewMode::Rendered | ViewMode::Preview)
+    }
 }
 
 pub struct TextEditor {
@@ -65,6 +76,8 @@ pub struct TextEditor {
     /// Set while ⌘Z from the page is on its way to the source's history.
     undoing: std::rc::Rc<std::cell::Cell<bool>>,
     mode: ViewMode,
+    /// The last mode that showed the page, which Source goes back to and a restart returns to.
+    last_page_mode: ViewMode,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -204,6 +217,7 @@ impl TextEditor {
             mode_chosen: false,
             undoing: Default::default(),
             mode,
+            last_page_mode: ViewMode::Rendered,
             _subscriptions: subscriptions,
         }
     }
@@ -232,12 +246,22 @@ impl TextEditor {
 
     /// Whether a web file shows its rendered page.
     pub fn is_rendered(&self) -> bool {
-        self.page.is_some() && self.mode == ViewMode::Rendered
+        self.page.is_some() && self.mode.shows_page()
+    }
+
+    /// Whether the editor's page has a Preview next to Edit and Source.
+    pub fn has_preview(&self) -> bool {
+        self.page.is_some() && self.rendered_by.as_ref().is_some_and(|e| e.preview_mode)
+    }
+
+    /// The last mode that showed the page: Edit (`Rendered`) or Preview.
+    pub fn last_page_mode(&self) -> ViewMode {
+        self.last_page_mode
     }
 
     /// The element selected in the rendered page, while it shows.
     pub fn element_selection(&self, cx: &App) -> Option<PageSelection> {
-        if !self.is_rendered() {
+        if !self.is_rendered() || self.mode != ViewMode::Rendered {
             return None;
         }
         self.page.as_ref()?.read(cx).selection().cloned()
@@ -289,7 +313,7 @@ impl TextEditor {
         let Some(view) = self.blocks.clone() else {
             return;
         };
-        if mode == self.mode {
+        if mode == self.mode || mode == ViewMode::Preview {
             return;
         }
         let had_focus = self.focus_handle(cx).contains_focused(window, cx);
@@ -306,7 +330,7 @@ impl TextEditor {
                     state.set_cursor_position(position, window, cx);
                 });
             }
-            ViewMode::Rendered => {
+            ViewMode::Rendered | ViewMode::Preview => {
                 view.update(cx, |view, cx| {
                     let offset = view.caret_offset();
                     view.reveal_offset(offset, cx);
@@ -327,7 +351,7 @@ impl TextEditor {
             return;
         };
         page.update(cx, |page, cx| page.restart(cx));
-        self.set_page_mode(ViewMode::Rendered, window, cx);
+        self.set_page_mode(self.last_page_mode, window, cx);
     }
 
     /// Starts the blocks extension again after it stopped, and shows the blocks.
@@ -341,11 +365,22 @@ impl TextEditor {
     }
 
     fn set_page_mode(&mut self, mode: ViewMode, window: &mut Window, cx: &mut Context<Self>) {
-        if mode == self.mode || (mode == ViewMode::Rendered && !self.page_available) {
+        if mode == self.mode
+            || (mode.shows_page() && !self.page_available)
+            || (mode == ViewMode::Preview && !self.has_preview())
+        {
             return;
         }
         let had_focus = self.focus_handle(cx).contains_focused(window, cx);
         self.mode = mode;
+        if mode.shows_page() {
+            self.last_page_mode = mode;
+            if let Some(page) = &self.page {
+                page.update(cx, |page, cx| {
+                    page.set_view(mode == ViewMode::Preview, window, cx)
+                });
+            }
+        }
         if mode == ViewMode::Source {
             self.state.update(cx, |state, cx| {
                 // Moving the cursor scrolls it into view but collapses the selection, so the
@@ -494,9 +529,9 @@ fn clamp_to_char_boundary(text: &str, offset: usize) -> usize {
 
 impl Focusable for TextEditor {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        match (&self.blocks, &self.page, self.mode) {
-            (Some(view), _, ViewMode::Rendered) => view.read(cx).focus_handle(cx),
-            (_, Some(page), ViewMode::Rendered) => page.read(cx).focus_handle(cx),
+        match (&self.blocks, &self.page, self.mode.shows_page()) {
+            (Some(view), _, true) => view.read(cx).focus_handle(cx),
+            (_, Some(page), true) => page.read(cx).focus_handle(cx),
             _ => self.state.read(cx).focus_handle(cx),
         }
     }
@@ -505,7 +540,7 @@ impl Focusable for TextEditor {
 impl Render for TextEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::tokens(cx);
-        if let (Some(page), ViewMode::Rendered) = (&self.page, self.mode) {
+        if let (Some(page), true) = (&self.page, self.mode.shows_page()) {
             // As for the blocks view, the code editor stays in the frame out of sight, and ⌘Z and ⇧⌘Z
             // in the page go to its history: every edit made in the page is one step of it.
             let focus = self.state.read(cx).focus_handle(cx);
@@ -532,7 +567,7 @@ impl Render for TextEditor {
                 )
                 .into_any_element();
         }
-        if let (Some(view), ViewMode::Rendered) = (&self.blocks, self.mode) {
+        if let (Some(view), true) = (&self.blocks, self.mode.shows_page()) {
             // The code editor stays in the frame, out of sight, so its undo and redo can be
             // sent to it while the rendered view has the focus.
             return div()

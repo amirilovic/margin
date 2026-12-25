@@ -34,6 +34,19 @@ export class Model {
     // bytes in the text.
     this.selection = null;
     this.scroll = [0, 0];
+    // "edit" lets the inspector select, edit and delete. "preview" shows the page as a browser
+    // does: the inspector is off and none of its messages change anything.
+    this.view = "edit";
+  }
+
+  // Margin's `view`. Switching to preview clears the selection and turns the inspector off. The
+  // frame is not loaded again, so the scroll position stays.
+  setView(view) {
+    const next = view === "preview" ? "preview" : "edit";
+    if (next === this.view) return [];
+    this.view = next;
+    const effects = next === "preview" ? this.select(null) : [];
+    return [...effects, { kind: "post", message: { t: "configure", command: { inspect: next === "edit" } } }];
   }
 
   // Margin's `init`, `rebase` and `changed`. They return what the page should do.
@@ -73,7 +86,7 @@ export class Model {
   // element to select again, found by its bytes in the text, with its selector as the fallback.
   configureCommand(accent) {
     let path = null;
-    if (this.selection && this.selection.range && this.selection.range[0] !== this.selection.range[1]) {
+    if (this.view === "edit" && this.selection && this.selection.range && this.selection.range[0] !== this.selection.range[1]) {
       const found = source.parse(this.text).pathOf(this.selection.range);
       path = found || null;
     }
@@ -81,8 +94,9 @@ export class Model {
       gen: this.generation,
       accent,
       scroll: this.scroll,
-      select: this.selection ? this.selection.address || "" : null,
+      select: this.view === "edit" && this.selection ? this.selection.address || "" : null,
       path,
+      inspect: this.view === "edit",
     };
   }
 
@@ -99,6 +113,10 @@ export class Model {
   // and a refusal when the edit can not be made.
   inspect(message) {
     const gen = message.gen;
+    const preview = this.view === "preview";
+    // In preview only an edit that was already going on may end and commit.
+    if (preview && (message.t === "select" || message.t === "delete")) return [];
+    if (preview && (message.t === "edit" || message.t === "editgap") && !this.editing) return [];
     switch (message.t) {
       case "select": {
         if (gen !== this.generation) return [];

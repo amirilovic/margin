@@ -44,6 +44,10 @@ pub struct Session {
     // core-names: end
     )]
     pub source_view: Vec<PathBuf>,
+    /// Files whose page was last shown as Preview rather than Edit. A path is in at most one of
+    /// this and `source_view`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preview_view: Vec<PathBuf>,
     /// Where the untitled tabs sit among the tabs. Their text comes back from their drafts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub untitled: Vec<UntitledSlot>,
@@ -153,6 +157,7 @@ mod tests {
                 },
             ],
             source_view: vec![PathBuf::from("/tmp/a.md")],
+            preview_view: vec![PathBuf::from("/tmp/p.html")],
             untitled: vec![UntitledSlot {
                 at: 1,
                 draft: "abc".into(),
@@ -191,6 +196,21 @@ mod tests {
         session.save(dir.path())?;
         let written = std::fs::read_to_string(Session::path(dir.path()))?;
         assert!(written.contains("source_view") && !written.contains("markdown_source"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_without_preview_view_loads_and_does_not_write_it() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(
+            Session::path(dir.path()),
+            br#"{"tabs":["/x/a.html"],"active":0,"chat_width":null,"source_view":["/x/b.html"]}"#,
+        )?;
+        let session = Session::load(dir.path());
+        assert!(session.preview_view.is_empty());
+        session.save(dir.path())?;
+        let written = std::fs::read_to_string(Session::path(dir.path()))?;
+        assert!(!written.contains("preview_view"));
         Ok(())
     }
 

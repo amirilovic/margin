@@ -158,6 +158,9 @@ pub struct FileEditor {
     pub text: bool,
     /// How the core shows the source of the text the editor opens (`textStyle`).
     pub text_style: TextStyle,
+    /// The editor's page has a Preview next to Edit and Source (`preview`). It counts only for a
+    /// web editor with `text: true`.
+    pub preview_mode: bool,
     /// Whether the manifest says this editor is the default for its types.
     pub default: bool,
     pub component: Option<ComponentSpec>,
@@ -341,6 +344,9 @@ struct ManifestEditor {
     /// `"prose"` or `"code"` (the default): how the source of a text editor's files shows.
     #[serde(default)]
     text_style: TextStyle,
+    /// The page can show as a browser does, without the editor's own marks on it.
+    #[serde(default)]
+    preview: bool,
     #[serde(default)]
     default: bool,
     /// The file types the editor creates, for the "+" menu.
@@ -674,6 +680,7 @@ pub fn load_extension(folder: &Path) -> Result<Vec<FileEditor>> {
             folder: folder.to_path_buf(),
             text: editor.text,
             text_style: editor.text_style,
+            preview_mode: editor.preview && editor.text && kind == ExtensionType::Web,
             default: editor.default,
             component: component.clone(),
             web: web.clone(),
@@ -790,6 +797,22 @@ fn read_tools(path: &Path) -> Result<Vec<Value>> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use std::path::Path;
+
+    #[test]
+    fn only_the_html_editor_has_a_preview() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
+        let html = load_extension(&root.join("html")).unwrap();
+        assert!(html.iter().filter(|e| e.text).all(|e| e.preview_mode));
+        // The Markdown extension's module is built, not checked in, so its manifest is read as
+        // JSON: no editor of it asks for a preview.
+        let text = std::fs::read_to_string(root.join("markdown").join(MANIFEST)).unwrap();
+        let json: Value = serde_json::from_str(&text).unwrap();
+        let editors = json["contributes"]["fileEditors"].as_array().unwrap();
+        assert!(!editors.is_empty());
+        assert!(editors.iter().all(|e| e.get("preview").is_none()));
+    }
+
     use super::*;
 
     #[test]

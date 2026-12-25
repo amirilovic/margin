@@ -83,6 +83,11 @@ pub fn theme_message(theme: &Value) -> Value {
     json!({"t": "theme", "theme": theme})
 }
 
+/// Which view of the page the tab shows: Preview, or Edit with the inspector on.
+pub fn view_message(preview: bool) -> Value {
+    json!({"t": "view", "mode": if preview { "preview" } else { "edit" }})
+}
+
 /// A message from the inspector, handed to the page as it is.
 pub fn inspect_message(raw: &str) -> Value {
     json!({"t": "inspect", "message": raw})
@@ -175,6 +180,12 @@ pub fn theme_vars(t: &Tokens) -> Value {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_view_message_names_the_mode() {
+        assert_eq!(view_message(true), json!({"t": "view", "mode": "preview"}));
+        assert_eq!(view_message(false), json!({"t": "view", "mode": "edit"}));
+    }
 
     #[test]
     fn a_change_is_the_bytes_between_the_common_start_and_end() {

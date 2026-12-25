@@ -146,6 +146,8 @@ pub struct WebExtView {
     /// The page stopped answering or its process ended.
     stopped: bool,
     selection: Option<PageSelection>,
+    /// The tab shows Preview: the page is not an editor, and its selection stays empty.
+    preview: bool,
     /// Where the page was last painted, in window coordinates, for offscreen captures.
     bounds: Option<Bounds<Pixels>>,
     /// Snapshots asked for before the page was ready, taken once it is.
@@ -196,6 +198,7 @@ impl WebExtView {
             ready: false,
             stopped: false,
             selection: None,
+            preview: false,
             bounds: None,
             waiting: Vec::new(),
             error: None,
@@ -414,6 +417,26 @@ impl WebExtView {
         let message =
             bridge::init_message(&name, false, self.version, &text, &self.frame_url(), &theme);
         self.send(&message);
+        if self.editor.preview_mode {
+            self.send(&bridge::view_message(self.preview));
+        }
+    }
+
+    /// Shows the page as Preview or as Edit. Preview drops the selection at once, so the chat's
+    /// chip goes without waiting for the page, and tells the page to turn the inspector off. The
+    /// frame is not loaded again.
+    pub fn set_view(&mut self, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editor.preview_mode || self.preview == preview {
+            return;
+        }
+        self.preview = preview;
+        if preview {
+            self.set_selection(None, window, cx);
+        }
+        if self.ready {
+            self.send(&bridge::view_message(preview));
+        }
+        cx.notify();
     }
 
     /// A PNG of the page as it is now. A snapshot asked for before the page is ready waits for it.
@@ -568,6 +591,9 @@ impl WebExtView {
                 label,
                 address,
             } => {
+                if self.preview {
+                    return;
+                }
                 let selection = (range.is_some() || !label.is_empty()).then(|| {
                     let text_len = self.state.read(cx).text().len();
                     PageSelection {

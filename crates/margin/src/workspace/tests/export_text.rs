@@ -170,6 +170,49 @@ fn a_text_tab_lists_the_formats_and_exports_its_unsaved_text(cx: &mut TestAppCon
     assert_eq!(undone, "saved", "the undo history is intact");
 }
 
+#[gpui::test]
+fn an_export_reads_the_tab_text_whatever_the_view_mode(cx: &mut TestAppContext) {
+    use crate::editors::ViewMode;
+    let (o, cx) = open_xexp(cx, "saved");
+    type_text(&o.view, " and unsaved", cx);
+    // The export input is the editor's text (`export_producer`), which takes no view mode. Each
+    // mode is asked for here; a tab without a rendered page keeps the mode it has, and the test
+    // platform has no web view, so what this pins is that the written bytes do not depend on it.
+    let mut written = Vec::new();
+    for (n, mode) in [ViewMode::Preview, ViewMode::Rendered, ViewMode::Source]
+        .into_iter()
+        .enumerate()
+    {
+        cx.update(|window, cx| {
+            let editor = o.view.read(cx).active_text_editor().unwrap();
+            editor.update(cx, |editor, cx| editor.set_view_mode(mode, window, cx));
+        });
+        let target = o.f.dir.path().join(format!("out{n}.out"));
+        cx.update(|window, cx| {
+            window.dispatch_action(
+                Box::new(ExportAs {
+                    format: "text".into(),
+                }),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        o.panels.answer(Some(vec![target.clone()]));
+        o.wait_until(cx, |this, _| this.exporting.is_empty() && target.exists());
+        written.push(std::fs::read_to_string(&target).unwrap());
+    }
+    let text = o.view.read_with(cx, |this, cx| {
+        this.active_text_editor().unwrap().read(cx).text(cx)
+    });
+    assert!(
+        written[0].ends_with(&format!("---\n{text}")),
+        "{}",
+        written[0]
+    );
+    assert_eq!(written[0], written[1]);
+    assert_eq!(written[1], written[2]);
+}
+
 // The CLI: the same checks as for a surface tab, with no editor to wait for.
 
 fn call(tx: &UnboundedSender<ControlRequest>, cx: &mut VisualTestContext, request: Value) -> Reply {

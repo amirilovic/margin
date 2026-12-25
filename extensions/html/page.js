@@ -91,6 +91,9 @@ function receive(message) {
       model.loaded = null;
       run(model.setText(message.text, message.version));
       break;
+    case "view":
+      run(model.setView(message.mode));
+      break;
     case "theme":
       applyTheme(message.theme);
       post({ t: "configure", command: { accent } });
