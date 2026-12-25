@@ -1489,11 +1489,14 @@ dependencies = [
 
 [[package]]
 name = "deckcraft-margin"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "anyhow",
  "deckcraft-engine",
  "deckcraft-mcp",
+ "deckcraft-model",
+ "deckcraft-pdf",
+ "deckcraft-render",
  "deckcraft-ui-egui",
  "egui",
  "env_logger",
@@ -1501,6 +1504,7 @@ dependencies = [
  "margin-editor",
  "png",
  "serde_json",
+ "zip",
 ]
 
 [[package]]

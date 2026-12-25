@@ -326,6 +326,41 @@ impl Editor for DeckcraftEditor {
         })
     }
 
+    /// The snapshot is an `Arc<Presentation>`, the current slide and the file's stem; the render
+    /// runs on a worker thread. The export never touches the app, so the dirty flag, the undo
+    /// stack and the file stay as they were, and nothing asks Margin to save.
+    fn export_job(&mut self, format: &str) -> Option<Result<margin_editor::ExportJob, String>> {
+        if !crate::export::knows(format) {
+            return Some(Err(format!("DeckCraft cannot export to {format}")));
+        }
+        if self.broken {
+            return Some(Err(format!(
+                "{} did not open, so there is nothing to export",
+                self.name
+            )));
+        }
+        if self.app.try_borrow().is_err() {
+            return Some(Err("DeckCraft is busy".to_string()));
+        }
+        let Some((doc, current)) = self.with_doc(|d| (d.doc.clone(), d.selection.slide)) else {
+            return Some(Err(format!("{} is not open", self.name)));
+        };
+        let name = std::path::Path::new(&self.name)
+            .file_stem()
+            .map_or_else(|| self.name.clone(), |s| s.to_string_lossy().into_owned());
+        let format = format.to_string();
+        Some(Ok(Box::new(move || {
+            crate::export::export(&doc, current, &name, &format)
+        })))
+    }
+
+    fn export(&mut self, format: &str) -> Result<margin_editor::Exported, String> {
+        match self.export_job(format) {
+            Some(job) => job?(),
+            None => Err(format!("DeckCraft cannot export to {format}")),
+        }
+    }
+
     fn mcp(&mut self, message: Value) -> Option<Value> {
         let showing = self.app.try_borrow().is_ok_and(|app| app.show.is_some());
         let reply = self.mcp.handle(message);
@@ -458,6 +493,11 @@ fn selected_text(shape: &Shape, a: (usize, usize), b: (usize, usize)) -> Option<
 #[allow(clippy::unwrap_used)]
 #[path = "editor_clipboard_tests.rs"]
 mod clipboard_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "editor_export_tests.rs"]
+mod export_tests;
 
 #[cfg(test)]
 mod tests {

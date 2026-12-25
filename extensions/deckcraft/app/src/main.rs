@@ -12,6 +12,7 @@
 //! JSON lines (index, layout, and each shape's id, name and text), for checking what a save wrote.
 
 mod editor;
+mod export;
 mod files;
 mod mcp;
 

@@ -4,6 +4,20 @@ DeckCraft's presentation editor as a Margin extension. Margin starts `deckcraft-
 
 DeckCraft's crates are git dependencies pinned at the v0.20.0 release, rev `99f845c69138`. One crate, `deckcraft-ui-egui`, is vendored with a patch that adds an embedded editor option; `vendor/PATCHES.md` has the diff. Band's DeckCraft extension pins an older rev (DeckCraft 0.15); this one uses the release the build plan names.
 
+## Exports
+
+File > Export, the chat's `export_formats` and `margin export <file> --list` offer seven formats, from the manifest's `exports`, in this order: `pdf` (PDF), `pdf-notes` (PDF with speaker notes), `pdf-hidden` (PDF with hidden slides), `html` (Web page), `html-hidden` (Web page with hidden slides), `png` (PNG of the current slide) and `png-all` (PNG of all slides, a ZIP). They go through Margin's shared export, so the menu, the agent and the CLI get the same file and warnings. Every format exports the presentation as it is in memory, so unsaved edits are in it. None of them saves, marks the file dirty or touches the undo stack. DeckCraft's own `export` MCP tool stays refused; the agent uses Margin's `export_document`.
+
+- PDF is DeckCraft's PDF writer: one page per slide at the slide's size, with a text layer. Hidden slides are left out, except in `pdf-hidden`. Speaker notes are not in `pdf`, `pdf-hidden` or the web pages.
+- `pdf-notes` is one portrait page per visible slide, the slide above its speaker notes.
+- The web page is one offline file. Each slide is a PNG of about 1920 px in an `<img>`, so text is not selectable, and a 50-slide deck can pass 20 MB. The viewer keeps the slide fitted on a black window. Right, Space and a click go forward, Left goes back, a swipe left or right goes forward or back (at least 40 px), Home and End jump, F and the Full screen button toggle full screen, and the counter reads "N / total". The controls fade after 2.5 seconds without the pointer moving. It has one inline script, allowed by its hash in Margin's CSP, and no network use. The script is `app/src/viewer.js`.
+- The web page shows each slide's final state and plays nothing. It adds a warning for the slides with animations, transitions, videos (shown as a still picture) and audio (left out), naming the slide numbers. The PDF formats and the PNG formats do not.
+- `png` is the slide that is current in Margin, hidden or not, at 2x (DeckCraft's export scale, cut when the slide would pass the renderer's largest picture). `png-all` is a ZIP of `Slide N.png`, N the slide's place in the deck, without hidden slides.
+- A font the presentation uses that is not on this Mac adds one warning that names it, in every format.
+- An empty deck fails with "the presentation has no slides". A format without hidden slides fails when every slide is hidden.
+
+The render runs on a worker thread from a snapshot of the presentation (`Editor::export_job`), so a large deck does not stall frames. `app/src/export.rs` has the formats, the page and the ZIP, and `app/src/editor_export_tests.rs` has the tests. A test checks that the ids in the manifest and in `export.rs` match, because Margin lists formats from the manifest.
+
 ## Build and run
 
 This folder is its own Cargo workspace with DeckCraft's `Cargo.lock`, because DeckCraft pins forks of egui, winit and krilla through `[patch.crates-io]` and a newer egui than the rest of Margin. Build into the root target folder:

@@ -18,11 +18,15 @@ path = "src/tools_json.rs"
 margin-editor.workspace = true
 deckcraft-engine.workspace = true
 deckcraft-mcp.workspace = true
+deckcraft-model.workspace = true
+deckcraft-pdf.workspace = true
+deckcraft-render.workspace = true
 deckcraft-ui-egui.workspace = true
 egui.workspace = true
 anyhow.workspace = true
 log.workspace = true
 png.workspace = true
+zip.workspace = true
 serde_json.workspace = true
 env_logger.workspace = true
 

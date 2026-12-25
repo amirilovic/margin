@@ -8,7 +8,7 @@ members = ["app"]
 exclude = ["vendor"]
 
 [workspace.package]
-version = "0.21.0"
+version = "0.22.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
@@ -17,6 +17,9 @@ publish = false
 [workspace.dependencies]
 margin-editor = { path = "../../editors/margin-editor" }
 deckcraft-engine = { git = "https://github.com/storytold/deckcraft.git", rev = "99f845c691382f9d6e38d224cd19b617ac49096d", package = "deckcraft-engine" }
+deckcraft-pdf = { git = "https://github.com/storytold/deckcraft.git", rev = "99f845c691382f9d6e38d224cd19b617ac49096d", package = "deckcraft-pdf" }
+deckcraft-render = { git = "https://github.com/storytold/deckcraft.git", rev = "99f845c691382f9d6e38d224cd19b617ac49096d", package = "deckcraft-render" }
+deckcraft-model = { git = "https://github.com/storytold/deckcraft.git", rev = "99f845c691382f9d6e38d224cd19b617ac49096d", package = "deckcraft-model" }
 deckcraft-mcp = { git = "https://github.com/storytold/deckcraft.git", rev = "99f845c691382f9d6e38d224cd19b617ac49096d", package = "deckcraft-mcp" }
 deckcraft-ui-egui = { git = "https://github.com/storytold/deckcraft.git", rev = "99f845c691382f9d6e38d224cd19b617ac49096d", package = "deckcraft-ui-egui" }
 # These resolve to the versions in DeckCraft's own Cargo.lock at that rev.
@@ -24,6 +27,7 @@ egui = { version = "0.37", default-features = false }
 anyhow = "1"
 log = "0.4"
 png = "0.18"
+zip = { version = "9", default-features = false }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 
