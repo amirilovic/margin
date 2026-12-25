@@ -2,7 +2,8 @@
 //! The HTML rule: an export whose media type is `text/html` gets a Content-Security-Policy
 //! `<meta>` as the first element of its `<head>`, so a browser that opens the file fetches
 //! nothing, runs no script from the document's content (inline handlers included) and runs only
-//! the viewer scripts whose hashes the editor gave.
+//! the viewer scripts whose hashes the editor gave. A page without a viewport `<meta>` gets one
+//! right after the policy, so a phone lays it out at the screen's width.
 
 /// The media type the rule applies to.
 pub const HTML_MEDIA_TYPE: &str = "text/html";
@@ -14,6 +15,10 @@ pub fn is_page_media_type(media_type: &str) -> bool {
         .next()
         .is_some_and(|essence| essence.trim().eq_ignore_ascii_case(HTML_MEDIA_TYPE))
 }
+
+/// The viewport `<meta>` that the rule gives a page without one.
+pub const VIEWPORT_META: &str =
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">";
 
 /// The `<meta>` element, with `script_hashes` as the only script sources. A hash that is not a
 /// plain `sha256-`, `sha384-` or `sha512-` source is refused, so an editor cannot widen the
@@ -49,17 +54,86 @@ pub fn policy_meta(script_hashes: &[String]) -> Result<String, String> {
 
 /// `bytes` with the policy inserted right after the `<head>` start tag, or right after the
 /// doctype when no `<head>` tag comes before other content (and at the start when there is no
-/// doctype either). The bytes must be UTF-8. Everything after the insertion is the editor's.
+/// doctype either). A page that has no viewport `<meta>` of its own gets [`VIEWPORT_META`] right
+/// after the policy, so a phone lays it out at the screen's width. The bytes must be UTF-8.
+/// Everything after the insertion is the editor's.
 pub fn apply_policy(bytes: &[u8], script_hashes: &[String]) -> Result<Vec<u8>, String> {
     let text =
         std::str::from_utf8(bytes).map_err(|_| "the HTML export is not valid UTF-8".to_string())?;
     let meta = policy_meta(script_hashes)?;
     let at = insertion_point(text);
-    let mut out = Vec::with_capacity(bytes.len() + meta.len());
+    let mut out = Vec::with_capacity(bytes.len() + meta.len() + VIEWPORT_META.len());
     out.extend_from_slice(&bytes[..at]);
     out.extend_from_slice(meta.as_bytes());
+    if !has_viewport(text) {
+        out.extend_from_slice(VIEWPORT_META.as_bytes());
+    }
     out.extend_from_slice(&bytes[at..]);
     Ok(out)
+}
+
+/// Whether the document has a `<meta>` start tag, outside comments, whose `name` attribute is
+/// `viewport`, ignoring case and surrounding spaces.
+fn has_viewport(text: &str) -> bool {
+    let mut at = 0;
+    while let Some(offset) = text[at..].find('<') {
+        at += offset;
+        let rest = &text[at..];
+        if rest.starts_with("<!--") {
+            match rest.find("-->") {
+                Some(end) => at += end + 3,
+                None => return false,
+            }
+        } else if is_start_tag(rest, "meta") {
+            let end = tag_end(rest).unwrap_or(rest.len());
+            if meta_name(&rest["<meta".len()..end])
+                .is_some_and(|name| name.trim().eq_ignore_ascii_case("viewport"))
+            {
+                return true;
+            }
+            at += end;
+        } else {
+            at += 1;
+        }
+    }
+    false
+}
+
+/// The value of the `name` attribute in the attributes of a start tag, quoted or not.
+fn meta_name(attributes: &str) -> Option<&str> {
+    let mut rest = attributes.trim_end_matches('>');
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '/');
+        if rest.is_empty() {
+            return None;
+        }
+        let name_end = rest
+            .find(|c: char| c.is_ascii_whitespace() || matches!(c, '=' | '/'))
+            .unwrap_or(rest.len());
+        let (name, after) = rest.split_at(name_end);
+        let after = after.trim_start();
+        let Some(after) = after.strip_prefix('=') else {
+            rest = after;
+            continue;
+        };
+        let after = after.trim_start();
+        let (value, remaining) = match after.chars().next() {
+            Some(q @ ('"' | '\'')) => match after[1..].find(q) {
+                Some(end) => (&after[1..1 + end], &after[2 + end..]),
+                None => (&after[1..], ""),
+            },
+            _ => {
+                let end = after
+                    .find(|c: char| c.is_ascii_whitespace())
+                    .unwrap_or(after.len());
+                (&after[..end], &after[end..])
+            }
+        };
+        if name.eq_ignore_ascii_case("name") {
+            return Some(value);
+        }
+        rest = remaining;
+    }
 }
 
 /// The byte offset where the policy goes.
@@ -157,6 +231,57 @@ mod tests {
         policy_meta(&hashes).unwrap()
     }
 
+    fn both(hashes: &[&str]) -> String {
+        format!("{}{VIEWPORT_META}", meta(hashes))
+    }
+
+    #[test]
+    fn the_viewport_goes_right_after_the_policy() {
+        let out = apply("<head><style></style></head>", &[]);
+        assert_eq!(out, format!("<head>{}<style></style></head>", both(&[])));
+    }
+
+    #[test]
+    fn a_page_with_its_own_viewport_keeps_only_that_one() {
+        for own in [
+            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">",
+            "<META NAME=Viewport content=\"width=600\">",
+            "<meta content='width=600' name = ' viewport '>",
+            "<meta charset=utf-8 name=viewport>",
+        ] {
+            let html = format!("<head>{own}<title>t</title></head>");
+            let out = apply(&html, &[]);
+            assert_eq!(
+                out,
+                format!("<head>{}{own}<title>t</title></head>", meta(&[]))
+            );
+        }
+        let in_body = apply("<head></head><body><meta name=viewport content=x>", &[]);
+        assert_eq!(in_body.to_lowercase().matches("name=viewport").count(), 1);
+        assert!(!in_body.contains(VIEWPORT_META));
+    }
+
+    #[test]
+    fn a_viewport_in_a_comment_or_another_meta_does_not_count() {
+        let out = apply(
+            "<head><!-- <meta name=\"viewport\" content=\"x\"> --><meta name=\"description\" content=\"viewport\"><meta name=\"viewports\"><metadata name=viewport><meta data-name=viewport></head>",
+            &[],
+        );
+        assert!(
+            out.starts_with(&format!("<head>{}<!--", both(&[]))),
+            "{out}"
+        );
+        assert_eq!(out.matches(VIEWPORT_META).count(), 1);
+    }
+
+    #[test]
+    fn the_viewport_follows_the_policy_without_a_head_or_a_doctype() {
+        let out = apply("<!DOCTYPE html>\n<body></body>", &[]);
+        assert_eq!(out, format!("<!DOCTYPE html>{}\n<body></body>", both(&[])));
+        assert_eq!(apply("<p>hi</p>", &[]), format!("{}<p>hi</p>", both(&[])));
+        assert_eq!(apply("", &[]), both(&[]));
+    }
+
     #[test]
     fn the_policy_goes_right_after_the_head_tag() {
         let out = apply(
@@ -167,7 +292,7 @@ mod tests {
             out,
             format!(
                 "<!doctype html><html><head>{}<title>t</title></head><body></body></html>",
-                meta(&[])
+                both(&[])
             )
         );
     }
@@ -182,7 +307,7 @@ mod tests {
             out,
             format!(
                 "<HEAD lang=\"a>b\" data-x='>'>{}<style></style></HEAD>",
-                meta(&["sha256-abc="])
+                both(&["sha256-abc="])
             )
         );
     }
@@ -194,12 +319,12 @@ mod tests {
             out,
             format!(
                 "<!DOCTYPE html>{}\n<body><script>x()</script></body>",
-                meta(&[])
+                both(&[])
             )
         );
         let out = apply("<!doctype html><html lang=en><body></body></html>", &[]);
         assert!(
-            out.starts_with(&format!("<!doctype html>{}<html", meta(&[]))),
+            out.starts_with(&format!("<!doctype html>{}<html", both(&[]))),
             "{out}"
         );
     }
@@ -207,8 +332,8 @@ mod tests {
     #[test]
     fn without_a_head_or_a_doctype_the_policy_comes_first() {
         let out = apply("<p onclick=\"x()\">hi</p>", &[]);
-        assert_eq!(out, format!("{}<p onclick=\"x()\">hi</p>", meta(&[])));
-        assert_eq!(apply("", &[]), meta(&[]));
+        assert_eq!(out, format!("{}<p onclick=\"x()\">hi</p>", both(&[])));
+        assert_eq!(apply("", &[]), both(&[]));
     }
 
     #[test]
@@ -216,7 +341,7 @@ mod tests {
         let out = apply("<!doctype html><p>a <head> b</p>", &[]);
         assert_eq!(
             out,
-            format!("<!doctype html>{}<p>a <head> b</p>", meta(&[]))
+            format!("<!doctype html>{}<p>a <head> b</p>", both(&[]))
         );
     }
 
@@ -227,7 +352,7 @@ mod tests {
             out,
             format!(
                 "\u{feff}<!-- <head> --><!doctype html><head>{}</head>",
-                meta(&[])
+                both(&[])
             )
         );
     }

@@ -117,12 +117,39 @@ fn text_format(
         .map_err(|e| format!("couldn't export {name}: {e}"))?;
     if format == MD {
         bytes = markdown(&doc, bytes, &mut warnings)?;
+    } else if format == HTML {
+        bytes = with_small_screen_style(bytes);
     }
     Ok(Exported {
         bytes,
         warnings,
         script_hashes: Vec::new(),
     })
+}
+
+/// The rules that let the web page fit a phone. The HTML writer sizes pictures and table cells
+/// in fixed units, so on a screen narrower than they are the page scrolls sideways. The table
+/// rule is limited to the page's own width (48em), because a block table fills its line and
+/// would stretch every table on a wide screen.
+const SMALL_SCREEN_STYLE: &str = "<style>img{max-width:100%;height:auto}\
+pre{overflow-x:auto}body{overflow-wrap:break-word}\
+@media(max-width:48em){table{display:block;max-width:100%;overflow-x:auto}}</style>\n";
+
+/// `html` with [`SMALL_SCREEN_STYLE`] right before the first `</head>`, in any case. A page
+/// without one stays as it is.
+fn with_small_screen_style(html: Vec<u8>) -> Vec<u8> {
+    const END: &[u8] = b"</head>";
+    let Some(at) = html
+        .windows(END.len())
+        .position(|w| w.eq_ignore_ascii_case(END))
+    else {
+        return html;
+    };
+    let mut out = Vec::with_capacity(html.len() + SMALL_SCREEN_STYLE.len());
+    out.extend_from_slice(&html[..at]);
+    out.extend_from_slice(SMALL_SCREEN_STYLE.as_bytes());
+    out.extend_from_slice(&html[at..]);
+    out
 }
 
 /// The Markdown without its picture references, and the warnings for what it keeps no trace of.

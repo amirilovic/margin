@@ -125,10 +125,11 @@ fn an_html_export_gets_the_policy_with_the_editors_hashes() {
     export(&fake, "page", &target, false, T).unwrap();
     let written = std::fs::read_to_string(&target).unwrap();
     let meta = page::policy_meta(&["sha256-VIEWER=".into()]).unwrap();
+    let viewport = page::VIEWPORT_META;
     assert_eq!(
         written,
         format!(
-            "<!doctype html><html><head>{meta}<script>v()</script></head><body><script>evil()</script></body></html>"
+            "<!doctype html><html><head>{meta}{viewport}<script>v()</script></head><body><script>evil()</script></body></html>"
         )
     );
     assert!(meta.contains("script-src 'sha256-VIEWER=';"));
