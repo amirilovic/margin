@@ -87,7 +87,7 @@ impl ChatPanel {
 
     /// What the model side says instead of a list: the agent has not started, or has no model
     /// choice. `None` when there is a list.
-    pub fn picker_models_note(&self, cx: &gpui::App) -> Option<&'static str> {
+    pub fn picker_models_note(&self, cx: &gpui::App) -> Option<String> {
         if self.models.is_some() {
             return None;
         }
@@ -96,10 +96,24 @@ impl ChatPanel {
             .as_deref()
             .is_some_and(|a| AgentHub::global(cx).is_some_and(|h| h.has_no_models(a)));
         Some(if none {
-            "This agent has no model choice."
+            "This agent has no model choice.".to_string()
+        } else if let Some(reason) = &self.start_error {
+            reason.clone()
         } else {
-            "Models appear once the agent has started."
+            "Loading models\u{2026}".to_string()
         })
+    }
+
+    /// Whether the model column offers "Try again": the agent's start failed.
+    pub fn picker_can_retry(&self) -> bool {
+        self.models.is_none() && self.start_error.is_some()
+    }
+
+    /// "Try again": starts the agent again.
+    pub fn picker_retry(&mut self, cx: &mut Context<Self>) {
+        self.start_error = None;
+        self.start_in_background(cx);
+        cx.notify();
     }
 
     /// The highlighted row, if there is one.
@@ -149,6 +163,14 @@ impl ChatPanel {
             self.set_column(PickerColumn::Models);
         }
         self.scroll_highlight();
+        // Only an agent whose models are not known starts: a saved list needs no process.
+        let none = self
+            .agent
+            .as_deref()
+            .is_some_and(|a| AgentHub::global(cx).is_some_and(|h| h.has_no_models(a)));
+        if self.models.is_none() && !none && self.start_error.is_none() {
+            self.start_in_background(cx);
+        }
         cx.notify();
     }
 
@@ -298,7 +320,11 @@ impl ChatPanel {
         }
         self.agent = Some(agent.clone());
         self.canceller = None;
+        self.steerer = None;
+        self.connecting = false;
         self.show_agent_chat(&agent, None, cx);
+        // The new agent starts in the background, so its models and commands show.
+        self.start_in_background(cx);
         // An image chip already in the composer learns whether the new agent takes it.
         self.learn_image_support(cx);
         if let Some(picker) = &mut self.picker {
@@ -622,7 +648,7 @@ impl ChatPanel {
             })
             .collect();
 
-        let message = |text: &'static str| {
+        let message = |text: String| {
             div()
                 .min_h(px(ROW))
                 .flex_none()
@@ -660,7 +686,7 @@ impl ChatPanel {
                     .when(!narrow, |this| this.child("Agent")),
             )
             .when(agent_rows.is_empty() && !narrow, |this| {
-                this.child(message("No ACP agent found on this Mac."))
+                this.child(message("No ACP agent found on this Mac.".into()))
             })
             .child(
                 div()
@@ -699,6 +725,23 @@ impl ChatPanel {
                 // The filter's place stays empty, so the note sits where the first row is.
                 this.child(div().h(px(ROW)).flex_none())
                     .child(message(note))
+            })
+            .when(self.picker_can_retry(), |this| {
+                this.child(
+                    div()
+                        .id("picker-retry")
+                        .h(px(ROW))
+                        .flex_none()
+                        .px(px(8.))
+                        .rounded(px(5.))
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .text_color(t.accent_text)
+                        .hover(|this| this.bg(t.selection))
+                        .child("Try again")
+                        .on_click(cx.listener(|this, _, _, cx| this.picker_retry(cx))),
+                )
             })
             .when(self.models.is_some(), |this| {
                 let before: String = picker.filter.chars().take(picker.cursor).collect();
@@ -763,7 +806,7 @@ impl ChatPanel {
                         .h(px(MODEL_LIST_HEIGHT))
                         .flex_none()
                         .when(models.is_empty(), |this| {
-                            this.child(message("No model matches."))
+                            this.child(message("No model matches.".into()))
                         })
                         .child(
                             div()

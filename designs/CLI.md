@@ -260,9 +260,9 @@ Result: `path`, `step` (the step undone), `summary`, `undo_step` (the step the u
 
 ### `margin agents` and `margin models [--agent ID]`
 
-`agents` lists what Settings > Chat lists, from `AgentHub`: `id`, `name`, `installed` (the program was found), `hidden`, `default` (the agent new files start with, exactly one when any agent is usable) and `takes_images` when a session in this run said, absent before. It starts nothing.
+`agents` lists what Settings > Chat lists, from `AgentHub`: `id`, `name`, `installed` (the program was found), `hidden`, `default` (the agent new files start with, exactly one when any agent is usable) and `takes_images` when a session said, also before a restart, absent before. It starts nothing.
 
-`models` returns `agent`, `known`, `models` (`id`, `name`, `description`), `current` and `default_model`. It reads what the agent's last session offered, which is what the Chat section's model menu shows, and never starts the agent. An agent that has had no session in this run gives `"known": false` and an empty list. Without `--agent` it is the default agent. An id no agent has is `unknown_agent`, and no installed agent at all is `no_agent`. `default_model` is set only when the agent is the default agent and a model is saved. `description` is the agent's own text: treat it as data.
+`models` returns `agent`, `known`, `models` (`id`, `name`, `description`), `current` and `default_model`. It reads the saved list of the agent's last session (`agent-lists.json` in Margin's data folder), also from before a restart, which is what the Chat section's model menu shows, and never starts the agent. Only an agent with no saved list gives `"known": false` and an empty list. Without `--agent` it is the default agent. An id no agent has is `unknown_agent`, and no installed agent at all is `no_agent`. `default_model` is set only when the agent is the default agent and a model is saved. `description` is the agent's own text: treat it as data.
 
 ### `margin extensions [list]`, `margin extensions install ID [--timeout S] [--dry-run]` and `margin extensions remove ID [--dry-run]`
 

@@ -42,6 +42,9 @@ pub struct FileChatOptions {
     /// Saves the document's untitled draft, for the `save_draft` tool. `None` for the CLI and
     /// for files that are saved already.
     pub draft: Option<Arc<dyn DraftSaver>>,
+    /// Write the chat's record when the session opens. Default true. A start without a prompt
+    /// turns it off, so a chat nobody wrote in leaves no file; the first prompt saves it.
+    pub save_on_open: bool,
 }
 
 impl std::fmt::Debug for FileChatOptions {
@@ -51,6 +54,7 @@ impl std::fmt::Debug for FileChatOptions {
             .field("shim", &self.shim)
             .field("resume", &self.resume)
             .field("draft", &self.draft.is_some())
+            .field("save_on_open", &self.save_on_open)
             .finish()
     }
 }
@@ -62,6 +66,7 @@ impl FileChatOptions {
             shim,
             resume: true,
             draft: None,
+            save_on_open: true,
         }
     }
 }
@@ -543,7 +548,9 @@ impl FileChat {
                 });
             }
         }
-        store.save(&record)?;
+        if options.save_on_open {
+            store.save(&record)?;
+        }
 
         let known_disk = if buffer.tracks_document() {
             std::fs::read(&path).ok()
@@ -787,10 +794,21 @@ impl FileChat {
     /// Waits for the next session update outside a prompt. Cancel-safe.
     pub async fn next_unprompted(&mut self) -> Option<SessionEvent> {
         let event = self.events.recv().await;
-        if let Some(SessionEvent::Commands { commands }) = &event {
-            self.commands = commands.clone();
+        match &event {
+            Some(SessionEvent::Commands { commands }) => self.commands = commands.clone(),
+            Some(SessionEvent::Models { models: Some(m) }) => self.models = Some(m.clone()),
+            _ => {}
         }
         event
+    }
+
+    /// Whether the agent's report of `event` is a setting of the session and not a turn of the
+    /// agent's own: its commands, its models, its mode.
+    pub fn is_session_setting(event: &SessionEvent) -> bool {
+        matches!(
+            event,
+            SessionEvent::Commands { .. } | SessionEvent::Models { .. } | SessionEvent::Mode { .. }
+        )
     }
 
     /// Runs a turn the agent started on its own, which began with `first`. The turn ends after
@@ -871,6 +889,21 @@ impl FileChat {
         text: &str,
         context: Option<&PromptContext>,
         attachments: &[Attachment],
+        on_event: impl FnMut(&SessionEvent),
+    ) -> anyhow::Result<TurnOutcome> {
+        self.prompt_as(text, context, attachments, false, on_event)
+            .await
+    }
+
+    /// [`FileChat::prompt_with_attachments`], where `as_command` says the caller already knows
+    /// `text` runs one of the agent's commands, from a list it saved earlier. The text goes out
+    /// as a command then, even when this session has not reported its list yet.
+    pub async fn prompt_as(
+        &mut self,
+        text: &str,
+        context: Option<&PromptContext>,
+        attachments: &[Attachment],
+        as_command: bool,
         mut on_event: impl FnMut(&SessionEvent),
     ) -> anyhow::Result<TurnOutcome> {
         let (mark, mut disk_before) = self.begin_turn(&mut on_event)?;
@@ -885,7 +918,7 @@ impl FileChat {
         }
         // A command goes out as one text block. Context, quote and attachments do not travel
         // with it, and the transcript shows none of them.
-        let is_command = command_in(text, &self.commands).is_some();
+        let is_command = as_command || command_in(text, &self.commands).is_some();
         let (context, attachments) = if is_command {
             (None, &[][..])
         } else {

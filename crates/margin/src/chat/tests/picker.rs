@@ -121,16 +121,11 @@ fn picking_an_agent_switches_the_chat_and_keeps_the_picker_open(cx: &mut TestApp
     assert!(chat.read_with(cx, |c, _| c.picker_open()));
     assert_eq!(row(&chat, cx), agent("fake2"));
     assert_eq!(filter(&chat, cx), "");
-    // The models on the right are the new agent's, which has not started yet.
-    assert!(chat.read_with(cx, |c, _| c.models().is_none()));
-    assert_eq!(
-        chat.read_with(cx, |c, cx| c.picker_models_note(cx)),
-        Some("Models appear once the agent has started.")
-    );
-    // Once its session opens, the list replaces the message, on its current model.
-    send(&chat, "echo there", cx);
-    wait_idle(&chat, cx);
-    assert_eq!(chat.read_with(cx, |c, cx| c.picker_models_note(cx)), None);
+    // Its models arrive with no message sent: the switch started it in the background.
+    wait_for(cx, "the models", |cx| {
+        chat.read_with(cx, |c, cx| c.picker_models_note(cx))
+            .is_none()
+    });
     assert_eq!(chat.read_with(cx, |c, _| c.picker_models().len()), 15);
     assert_eq!(chat.read_with(cx, |c, _| c.picker_row()), agent("fake2"));
     cx.simulate_keystrokes("right");
@@ -261,18 +256,23 @@ fn an_agent_without_a_model_choice_says_so(cx: &mut TestAppContext) {
     let chat = chat(&view, cx);
     cx.update(|window, cx| chat.update(cx, |c, cx| c.toggle_picker(window, cx)));
     assert_eq!(
-        chat.read_with(cx, |c, cx| c.picker_models_note(cx)),
-        Some("Models appear once the agent has started.")
+        chat.read_with(cx, |c, cx| c.picker_models_note(cx))
+            .as_deref(),
+        Some("Loading models\u{2026}")
     );
     // Typing does nothing without a list.
     cx.simulate_keystrokes("a");
     assert_eq!(filter(&chat, cx), "");
     cx.update(|window, cx| chat.update(cx, |c, cx| c.close_picker(window, cx)));
-    send(&chat, "echo hi", cx);
-    wait_idle(&chat, cx);
+    wait_for(cx, "the agent's answer", |cx| {
+        chat.read_with(cx, |c, cx| c.picker_models_note(cx))
+            .as_deref()
+            == Some("This agent has no model choice.")
+    });
     cx.update(|window, cx| chat.update(cx, |c, cx| c.toggle_picker(window, cx)));
     assert_eq!(
-        chat.read_with(cx, |c, cx| c.picker_models_note(cx)),
+        chat.read_with(cx, |c, cx| c.picker_models_note(cx))
+            .as_deref(),
         Some("This agent has no model choice.")
     );
     assert_eq!(row(&chat, cx), agent("fake"));

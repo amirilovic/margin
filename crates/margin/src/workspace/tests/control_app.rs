@@ -246,6 +246,42 @@ fn models_lists_what_the_agent_offered_and_never_starts_it(cx: &mut TestAppConte
     assert_eq!(err.code.as_str(), "unknown_agent");
 }
 
+#[gpui::test]
+fn models_answers_from_the_saved_list_after_a_restart(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    setup_agents(cx, &f);
+    let (id, selector) = offered("fake", "fast", &[("fast", "Fast"), ("deep", "Deep")]);
+    cx.update(|cx| {
+        cx.global_mut::<AgentHub>()
+            .remember_models(&id, Some(selector));
+    });
+    // Margin restarts: a new hub on the same data folder. The agent program is this test
+    // binary, which cannot run as an agent, so an answer proves nothing started.
+    let home = f.home.clone();
+    let none = f.dir.path().join("none");
+    cx.update(|cx| {
+        let shim = margin_agent::mcp::ShimCommand::new(none, Vec::new());
+        AgentHub::new(&home, shim).unwrap().install(cx);
+    });
+    let (tx, cx, _view) = window(cx, &f);
+    let result = ok(call(
+        &tx,
+        cx,
+        command("models", json!({"agent": "fake"}), false),
+    ));
+    assert_eq!(
+        result,
+        json!({"agent": "fake", "known": true, "current": "fast",
+               "models": [{"id": "fast", "name": "Fast"}, {"id": "deep", "name": "Deep"}]})
+    );
+    let result = ok(call(
+        &tx,
+        cx,
+        command("models", json!({"agent": "fake2"}), false),
+    ));
+    assert_eq!(result["known"], false);
+}
+
 /// A catalog of two extensions, both packed under the fixture's folder.
 fn two_extensions(f: &Fixture) -> Catalog {
     catalog_of(vec![

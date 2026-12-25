@@ -8,8 +8,8 @@ use std::time::Duration;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
 use super::{
-    Fixture, NOTES, chat, click, focus_composer, init, open_window, send, switch_to, wait_for,
-    wait_idle,
+    Fixture, NOTES, Timing, chat, click, focus_composer, init, open_window, send, switch_to,
+    wait_for, wait_idle,
 };
 use crate::chat::{ChatItem, ChatPanel};
 
@@ -284,6 +284,8 @@ fn enter_while_the_commands_load_sends_the_text(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn an_agent_without_commands_leaves_no_empty_list(cx: &mut TestAppContext) {
+    // The loading row waits 1.5 s after the session opened, not the usual 30.
+    let _timing = Timing::set(1500, 5 * 60 * 1000, 60_000);
     let f = Fixture::new();
     let (chat, mut cx) = fresh(&f, cx);
     let cx = &mut cx;
@@ -304,7 +306,9 @@ fn an_agent_without_commands_leaves_no_empty_list(cx: &mut TestAppContext) {
 // The failing agent is a shell command, which Windows does not have.
 #[cfg(unix)]
 #[gpui::test]
-fn a_connect_that_fails_closes_the_loading_row(cx: &mut TestAppContext) {
+fn a_connect_that_fails_shows_why_in_both_menus_and_try_again_starts_it_again(
+    cx: &mut TestAppContext,
+) {
     let f = fixture();
     // The agent stops a second after it starts, so the connect fails.
     let agents = serde_json::json!([{"id": "fake", "name": "Fake agent", "command": "/bin/sh", "args": ["-c", "sleep 1; exit 1"]}]);
@@ -316,9 +320,33 @@ fn a_connect_that_fails_closes_the_loading_row(cx: &mut TestAppContext) {
     let (chat, mut cx) = fresh(&f, cx);
     let cx = &mut cx;
     cx.simulate_keystrokes("/");
+    assert!(chat.read_with(cx, |chat, _| chat.slash_loading()));
+    wait_for(cx, "the reason", |cx| {
+        chat.read_with(cx, |chat, _| chat.start_error().is_some())
+    });
+    // The menu stays open with the reason instead of the loading row, and the transcript has
+    // nothing about it.
     assert!(open(&chat, cx));
-    wait_for(cx, "the row to close", |cx| !open(&chat, cx));
+    assert!(!chat.read_with(cx, |chat, _| chat.slash_loading()));
+    let reason = chat.read_with(cx, |chat, _| chat.start_error().map(str::to_string));
+    assert!(reason.unwrap().starts_with("Fake agent did not start"));
+    assert!(chat.read_with(cx, |chat, _| chat.items().is_empty()));
     assert_eq!(text(&chat, cx), "/");
+    // The agent menu shows the same reason, and a way to try again.
+    cx.update(|window, cx| chat.update(cx, |c, cx| c.toggle_picker(window, cx)));
+    let note = chat.read_with(cx, |c, cx| c.picker_models_note(cx));
+    assert!(note.unwrap().starts_with("Fake agent did not start"));
+    assert!(chat.read_with(cx, |c, _| c.picker_can_retry()));
+    cx.update(|_, cx| chat.update(cx, |c, cx| c.picker_retry(cx)));
+    assert_eq!(
+        chat.read_with(cx, |c, cx| c.picker_models_note(cx))
+            .as_deref(),
+        Some("Loading models\u{2026}")
+    );
+    wait_for(cx, "the second failure", |cx| {
+        chat.read_with(cx, |chat, _| chat.start_error().is_some())
+    });
+    assert!(chat.read_with(cx, |chat, _| chat.items().is_empty()));
 }
 
 #[gpui::test]

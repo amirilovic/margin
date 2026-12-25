@@ -39,6 +39,13 @@ impl DataDir {
         self.root.join("chats")
     }
 
+    /// What each agent's last session offered, in one file.
+    pub fn agent_lists(&self) -> PathBuf {
+        // core-names: allow the core's own data file names
+        self.root.join("agent-lists.json")
+        // core-names: end
+    }
+
     /// `agents.json`, extra agents added by the person.
     pub fn agents_config(&self) -> PathBuf {
         // core-names: allow the core's own data file names

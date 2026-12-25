@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
@@ -57,9 +58,34 @@ struct Routes {
     next_token: AtomicU64,
     /// Updates for sessions not registered yet, delivered on registration.
     pending: Mutex<HashMap<String, Vec<SessionNotification>>>,
+    /// When the last route went away; `None` while a route exists.
+    idle_since: Mutex<Option<std::time::Instant>>,
 }
 
 impl Routes {
+    fn new() -> Self {
+        Self {
+            idle_since: Mutex::new(Some(std::time::Instant::now())),
+            ..Self::default()
+        }
+    }
+
+    /// Notes whether any route is left, to know how long the connection has been unused.
+    fn note_idle(&self) {
+        let empty = lock(&self.sessions).is_empty();
+        let mut idle = lock(&self.idle_since);
+        match (empty, idle.is_some()) {
+            (true, false) => *idle = Some(std::time::Instant::now()),
+            (false, _) => *idle = None,
+            _ => {}
+        }
+    }
+
+    /// How long no session has had a route, or `None` while one has.
+    fn idle_for(&self) -> Option<Duration> {
+        lock(&self.idle_since).map(|since| since.elapsed())
+    }
+
     fn get(&self, id: &SessionId) -> Option<Arc<SessionRoute>> {
         lock(&self.sessions)
             .get(id.0.as_ref())
@@ -70,6 +96,7 @@ impl Routes {
         let route = Arc::new(route);
         let token = RouteToken(self.next_token.fetch_add(1, Ordering::Relaxed));
         lock(&self.sessions).insert(session_id.to_string(), (token, route.clone()));
+        self.note_idle();
         let pending = lock(&self.pending).remove(session_id);
         for n in pending.into_iter().flatten() {
             if let Some(event) = SessionEvent::from_update(n.update) {
@@ -82,6 +109,7 @@ impl Routes {
     fn unregister(&self, session_id: &str) {
         lock(&self.sessions).remove(session_id);
         lock(&self.pending).remove(session_id);
+        self.note_idle();
     }
 
     fn unregister_route(&self, session_id: &str, token: RouteToken) {
@@ -90,6 +118,7 @@ impl Routes {
             sessions.remove(session_id);
             drop(sessions);
             lock(&self.pending).remove(session_id);
+            self.note_idle();
         }
     }
 
@@ -168,7 +197,7 @@ impl AgentConnection {
             }
         });
 
-        let routes = Arc::new(Routes::default());
+        let routes = Arc::new(Routes::new());
         let (jobs_tx, mut jobs_rx) = mpsc::unbounded_channel::<Job>();
         let (init_tx, init_rx) = oneshot::channel::<anyhow::Result<InitializeResponse>>();
         // Shared so the task can report a connection error that ends it
@@ -339,6 +368,11 @@ impl AgentConnection {
     /// Whether the agent supports `session/load`.
     pub fn supports_load(&self) -> bool {
         self.init.agent_capabilities.load_session
+    }
+
+    /// How long no session has had a route on this connection, or `None` while one has.
+    pub fn idle_for(&self) -> Option<Duration> {
+        self.routes.idle_for()
     }
 
     /// Whether the connection is still running.
@@ -717,6 +751,37 @@ impl AgentPool {
         let conn = AgentConnection::spawn(agent_id, &launch, self.policy.clone()).await?;
         running.insert(agent_id.to_string(), conn.clone());
         Ok(conn)
+    }
+
+    /// Drops pooled connections that nothing but the pool holds and that no session has used for
+    /// `max_idle`, and ones whose process ended. Dropping the last handle stops the process.
+    /// Returns how many left the pool.
+    pub async fn reap(&self, max_idle: Duration) -> usize {
+        let mut running = self.running.lock().await;
+        let before = running.len();
+        running.retain(|_, conn| {
+            let unused = Arc::strong_count(conn) == 1
+                && conn.idle_for().is_some_and(|idle| idle >= max_idle);
+            conn.is_alive() && !unused
+        });
+        before - running.len()
+    }
+
+    /// Drops `agent`'s pooled connection when nothing but the pool holds it and no session
+    /// uses it, for a start that was aborted.
+    pub async fn release(&self, agent: &str) {
+        let mut running = self.running.lock().await;
+        if running
+            .get(agent)
+            .is_some_and(|conn| Arc::strong_count(conn) == 1 && conn.idle_for().is_some())
+        {
+            running.remove(agent);
+        }
+    }
+
+    /// How many connections the pool holds, for tests.
+    pub async fn pooled(&self) -> usize {
+        self.running.lock().await.len()
     }
 }
 
@@ -1115,6 +1180,17 @@ mod tests {
         routes.deliver(text_update("s", "later"));
         assert!(rx_b.try_recv().is_err());
         assert!(lock(&routes.pending).contains_key("s"));
+    }
+
+    #[test]
+    fn routes_know_how_long_they_have_been_unused() {
+        let routes = Routes::new();
+        assert!(routes.idle_for().is_some());
+        let (route, _rx) = route(Path::new("/doc.md"));
+        let token = routes.register("s", route);
+        assert!(routes.idle_for().is_none(), "a route is in use");
+        routes.unregister_route("s", token);
+        assert!(routes.idle_for().is_some(), "unused again");
     }
 
     #[test]

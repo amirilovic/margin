@@ -652,7 +652,12 @@ impl ChatPanel {
             _ => 376.,
         };
         let list = self.agent_commands.as_deref().unwrap_or_default();
-        let loading = menu.loading_since.is_some();
+        let failure = self
+            .agent_commands
+            .is_none()
+            .then(|| self.start_error.clone())
+            .flatten();
+        let loading = menu.loading_since.is_some() || failure.is_some();
         let selected = menu.selected;
         let rows: Vec<AnyElement> = self
             .slash_rows()
@@ -735,12 +740,13 @@ impl ChatPanel {
                 .p(px(4.))
                 .child(
                     div()
-                        .h(px(28.))
+                        .min_h(px(28.))
                         .px(px(8.))
+                        .py(px(4.))
                         .flex()
                         .items_center()
                         .text_color(t.text_3)
-                        .child("Loading commands\u{2026}"),
+                        .child(failure.unwrap_or_else(|| "Loading commands\u{2026}".into())),
                 )
                 .into_any_element()
         } else {
@@ -986,6 +992,24 @@ impl ChatPanel {
                     .child(
                         div()
                             .debug_selector(|| "composer-box".into())
+                            // Clicking or typing in the composer starts the agent in the background,
+                            // so its models and commands are there when the person needs them.
+                            // Focus alone does not: a tab switch focuses the composer.
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    // After a failed start only "Try again" or `/` retries,
+                                    // so a click or key does not wipe the reason.
+                                    if this.start_error.is_none() {
+                                        this.start_in_background(cx)
+                                    }
+                                }),
+                            )
+                            .on_key_down(cx.listener(|this, _: &gpui::KeyDownEvent, _, cx| {
+                                if this.start_error.is_none() {
+                                    this.start_in_background(cx)
+                                }
+                            }))
                             // While the `/` menu is open its keys come before the input's own
                             // actions: Enter and Tab choose, Up and Down move.
                             .capture_action(cx.listener(|this, action: &Enter, window, cx| {
