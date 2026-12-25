@@ -21,9 +21,28 @@ use crate::settings::{Settings, ThemeChoice};
 /// Sends one request and returns the final answer: the window's own, or the connection thread's
 /// when the window handed over a job. A request the server would refuse never reaches the window.
 fn call(tx: &UnboundedSender<ControlRequest>, cx: &mut VisualTestContext, request: Value) -> Reply {
+    let (answer, waiter) = match send(tx, request) {
+        Ok(pair) => pair,
+        Err(reply) => return reply,
+    };
+    cx.run_until_parked();
+    finish(cx, answer, waiter)
+}
+
+/// Queues one request without running the window.
+fn send(
+    tx: &UnboundedSender<ControlRequest>,
+    request: Value,
+) -> Result<
+    (
+        std::sync::mpsc::Receiver<Reply>,
+        std::sync::mpsc::Receiver<crate::chat::control::Waiter>,
+    ),
+    Reply,
+> {
     let prepared = match prepare(&request.to_string()) {
         Ok(prepared) => prepared,
-        Err(err) => return Reply::Err(err),
+        Err(err) => return Err(Reply::Err(err)),
     };
     let (reply, answer) = std::sync::mpsc::channel();
     let (wait, waiter) = std::sync::mpsc::channel();
@@ -34,7 +53,16 @@ fn call(tx: &UnboundedSender<ControlRequest>, cx: &mut VisualTestContext, reques
         wait,
     })
     .unwrap();
-    cx.run_until_parked();
+    Ok((answer, waiter))
+}
+
+/// The final answer: the window's own, or the connection thread's when the window handed over a
+/// job.
+fn finish(
+    cx: &mut VisualTestContext,
+    answer: std::sync::mpsc::Receiver<Reply>,
+    waiter: std::sync::mpsc::Receiver<crate::chat::control::Waiter>,
+) -> Reply {
     let answered = answer.recv_timeout(Duration::from_secs(5)).unwrap();
     let (Reply::Ok(_), Ok(waiter)) = (&answered, waiter.try_recv()) else {
         return answered;
@@ -636,4 +664,187 @@ fn opens_with_chooses_an_editor_from_the_rows(cx: &mut TestAppContext) {
     // A type with one editor has no choice.
     let err = error(set(&tx, cx, "opens_with.docx", json!(other)));
     assert_eq!(err.code.as_str(), "bad_input");
+}
+
+// The catalog is read again before `extensions` lists or installs.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use crate::extensions::catalog::tests_hook;
+
+/// The JSON of a catalog index listing the extensions of `parts`, as a server would send it.
+fn index_bytes(parts: Vec<Catalog>) -> Vec<u8> {
+    let catalog = catalog_of(parts);
+    let extensions: Vec<Value> = catalog
+        .extensions
+        .iter()
+        .map(|e| {
+            let platforms: serde_json::Map<String, Value> = e
+                .platforms
+                .iter()
+                .map(|(key, a)| {
+                    (
+                        key.clone(),
+                        json!({"url": a.url, "sha256": a.sha256, "size": a.size}),
+                    )
+                })
+                .collect();
+            json!({
+                "id": e.id, "name": e.name, "version": e.version, "selector": e.selector,
+                "create": [{"label": "Document", "extension": "docx"}],
+                "platforms": platforms,
+            })
+        })
+        .collect();
+    serde_json::to_vec(&json!({"extensions": extensions})).unwrap()
+}
+
+/// Both extensions at 0.21.0, with wordcraft at `word`.
+fn live_index(f: &Fixture, word: &str) -> Vec<u8> {
+    index_bytes(vec![
+        packed(f.dir.path(), "gridcraft", "0.21.0", &["*.xlsx"]),
+        packed(f.dir.path(), "wordcraft", word, &["*.docx"]),
+    ])
+}
+
+fn extension<'a>(result: &'a Value, id: &str) -> &'a Value {
+    result["extensions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == id)
+        .unwrap()
+}
+
+fn list(tx: &UnboundedSender<ControlRequest>, cx: &mut VisualTestContext) -> Value {
+    ok(call(tx, cx, command("extensions", json!({}), false)))
+}
+
+/// Wordcraft 0.21.0 installed, and the catalog read from the file at `index`.
+fn refresh_setup(cx: &mut TestAppContext, f: &Fixture, index: &Path) {
+    extension_setup(cx, f, &["wordcraft"]);
+    let url = catalog::file_url(index);
+    cx.update(|cx| ExtensionHost::set_catalog_urls_for_tests(vec![url], cx));
+}
+
+#[gpui::test]
+fn extensions_lists_what_the_catalog_has_now(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    let index = f.dir.path().join("live/index.json");
+    std::fs::create_dir_all(index.parent().unwrap()).unwrap();
+    std::fs::write(&index, live_index(&f, "0.21.0")).unwrap();
+    refresh_setup(cx, &f, &index);
+    let (tx, cx, _view) = window(cx, &f);
+    let result = list(&tx, cx);
+    assert_eq!(extension(&result, "wordcraft")["update_available"], false);
+    // 0.22.0 is published while Margin runs.
+    std::fs::write(&index, live_index(&f, "0.22.0")).unwrap();
+    let result = list(&tx, cx);
+    let word = extension(&result, "wordcraft");
+    assert_eq!(word["installed_version"], "0.21.0");
+    assert_eq!(word["latest_version"], "0.22.0");
+    assert_eq!(word["update_available"], true);
+}
+
+#[gpui::test]
+fn install_takes_the_version_the_catalog_has_now(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    let index = f.dir.path().join("live/index.json");
+    std::fs::create_dir_all(index.parent().unwrap()).unwrap();
+    std::fs::write(&index, live_index(&f, "0.21.0")).unwrap();
+    refresh_setup(cx, &f, &index);
+    let installs = f.home.join("extensions");
+    let (tx, cx, _view) = window(cx, &f);
+    list(&tx, cx);
+    std::fs::write(&index, live_index(&f, "0.22.0")).unwrap();
+    let input = json!({"action": "install", "id": "wordcraft"});
+    let dry = ok(call(&tx, cx, command("extensions", input.clone(), true)));
+    assert_eq!(dry["message"], "Would update Grid from 0.21.0 to 0.22.0.");
+    assert!(!installs.join("wordcraft/0.22.0").exists());
+    let done = ok(call(&tx, cx, command("extensions", input, false)));
+    assert_eq!(done["extension"]["installed_version"], "0.22.0");
+    assert_eq!(done["message"], "Installed Grid 0.22.0.");
+    assert!(
+        installs
+            .join("wordcraft/0.22.0/margin-extension.json")
+            .is_file()
+    );
+}
+
+/// A server for `url` that answers with `index` until `fail` is set. `reads` counts the calls.
+fn serve_index(url: &str, index: Vec<u8>, fail: Arc<AtomicBool>, reads: Arc<AtomicUsize>) {
+    tests_hook::serve(url, move || {
+        reads.fetch_add(1, Ordering::SeqCst);
+        if fail.load(Ordering::SeqCst) {
+            anyhow::bail!("the server is down");
+        }
+        Ok(index.clone())
+    });
+}
+
+#[gpui::test]
+fn a_failed_refresh_keeps_the_last_list_and_says_so(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    let url = "https://refresh-fails.test/index.json";
+    let (fail, reads) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    serve_index(url, live_index(&f, "0.21.0"), fail.clone(), reads);
+    extension_setup(cx, &f, &["wordcraft"]);
+    cx.update(|cx| ExtensionHost::set_catalog_urls_for_tests(vec![url.to_string()], cx));
+    let (tx, cx, _view) = window(cx, &f);
+    let result = list(&tx, cx);
+    assert_eq!(result["catalog_loaded"], true);
+    assert!(result.get("catalog_error").is_none(), "{result}");
+    assert!(result["catalog_age_seconds"].is_u64());
+
+    fail.store(true, Ordering::SeqCst);
+    cx.update(|_, cx| ExtensionHost::expire_catalog_for_tests(cx));
+    let result = list(&tx, cx);
+    assert_eq!(result["catalog_loaded"], true);
+    assert!(result["catalog_error"].as_str().unwrap().contains("down"));
+    assert!(result["catalog_age_seconds"].is_u64());
+    assert_eq!(extension(&result, "wordcraft")["latest_version"], "0.21.0");
+
+    cx.update(|_, cx| ExtensionHost::expire_catalog_for_tests(cx));
+    let input = json!({"action": "install", "id": "wordcraft"});
+    let dry = ok(call(&tx, cx, command("extensions", input, true)));
+    let message = dry["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("Grid 0.21.0 is installed already."),
+        "{message}"
+    );
+    assert!(
+        message.ends_with("the server is down), so a newer version may exist.")
+            && message.contains("Margin could not refresh the extension list ("),
+        "{message}"
+    );
+}
+
+#[gpui::test]
+fn commands_within_a_minute_share_one_read(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    let url = "https://one-read.test/index.json";
+    let reads = Arc::new(AtomicUsize::new(0));
+    serve_index(
+        url,
+        live_index(&f, "0.22.0"),
+        Arc::new(AtomicBool::new(false)),
+        reads.clone(),
+    );
+    extension_setup(cx, &f, &["wordcraft"]);
+    cx.update(|cx| ExtensionHost::set_catalog_urls_for_tests(vec![url.to_string()], cx));
+    let (tx, cx, _view) = window(cx, &f);
+    list(&tx, cx);
+    list(&tx, cx);
+    let input = json!({"action": "install", "id": "wordcraft"});
+    let dry = ok(call(&tx, cx, command("extensions", input, true)));
+    assert_eq!(dry["message"], "Would update Grid from 0.21.0 to 0.22.0.");
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    // An older read is read again.
+    cx.update(|_, cx| ExtensionHost::expire_catalog_for_tests(cx));
+    list(&tx, cx);
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
 }

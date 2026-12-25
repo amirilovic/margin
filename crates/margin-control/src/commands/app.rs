@@ -211,6 +211,11 @@ pub struct ExtensionsOutput {
     /// Why the last read of the catalog failed. With a list only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalog_error: Option<String>,
+    /// How many seconds ago the list in use was read. With a list only. Margin reads the list
+    /// again before it answers, unless a read ended in the last minute. When `catalog_error` is
+    /// set, this is how old the list is that Margin fell back to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_age_seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
