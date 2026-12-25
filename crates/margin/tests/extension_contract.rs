@@ -272,6 +272,122 @@ fn sample(id: &str) -> Option<&'static str> {
     })
 }
 
+// The Markdown extension's exporter, through the core's export service.
+
+fn is_markdown() -> bool {
+    manifest_json().is_some_and(|m| m["id"] == "markdown")
+}
+
+/// The theme JSON an exporter gets, with the values of the core's own tokens.
+fn export_theme(tokens: &theme::Tokens) -> String {
+    let mut json = margin::webext::bridge::theme_vars(tokens);
+    json["sizes"] = serde_json::json!({ "prose": 14, "code": 14 });
+    json["syntax"] = serde_json::json!({ "keyword": "#9b2393", "string": "#c41a16", "number": "#1c00cf", "property": "#0b4f79" });
+    json.to_string()
+}
+
+#[test]
+fn markdown_lists_html_and_pdf_and_exports_a_fixture_through_its_own_module() {
+    use std::sync::Arc;
+
+    use margin::component::imports::Imports;
+    use margin::export::text::{TextProducer, Themes};
+    use margin::export::{ErrorKind, export};
+
+    if !is_markdown() {
+        eprintln!("not the Markdown extension; nothing to check");
+        return;
+    }
+    isolate();
+    let editor = editors().unwrap().remove(0);
+    let formats: Vec<(&str, &str)> = editor
+        .exports
+        .iter()
+        .map(|f| (f.id.as_str(), f.label.as_str()))
+        .collect();
+    assert_eq!(formats, [("html", "Web page"), ("pdf", "PDF")]);
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("pic.png"), png()).unwrap();
+    let document = dir.path().join("note.md");
+    let text = "# Title\n\nSee [the title](#title) and [a site](https://example.com).\n\n\
+![a picture](pic.png)\n\n![cat](cat.png)\n\n![web](https://example.com/a.png)\n\n\
+```json\n{\"a\": 1}\n```\n\n```mermaid\nflowchart LR\n  A --> B\n```\n\n```mermaid\nnot a diagram\n```\n\n\
+<script>alert(1)</script>\n";
+    std::fs::write(&document, "on disk").unwrap();
+
+    let runtime = margin::component::shared().expect("the component runtime");
+    let figures = margin::editors::blocks::view::figure_modules(&editor, &runtime);
+    let diagram_theme = |tokens: theme::Tokens| {
+        let surface = margin::editors::blocks::view::code_surface(&tokens);
+        margin::editors::blocks::diagram::DiagramTheme::from_tokens(&tokens, surface)
+    };
+    let imports = Arc::new(Imports::new(
+        figures,
+        (
+            diagram_theme(theme::Tokens::light()),
+            diagram_theme(theme::Tokens::dark()),
+        ),
+        None,
+        vec![margin::languages::Names::new("json", &["jsonc"], &["json"])],
+    ));
+    let themes = Themes {
+        light: export_theme(&theme::Tokens::light()),
+        dark: export_theme(&theme::Tokens::dark()),
+    };
+    let body = text.to_string();
+    let producer = TextProducer::for_editor(
+        &editor,
+        Some(document.clone()),
+        "note.md".into(),
+        Arc::new(move || body.clone()),
+        themes,
+        Some(imports),
+    )
+    .expect("an exporter");
+
+    let target = dir.path().join("note.html");
+    let done = export(&producer, "html", &target, false, Duration::from_secs(120)).unwrap();
+    let html = std::fs::read_to_string(&target).unwrap();
+    assert_eq!(done.bytes, html.len());
+    assert!(html.starts_with("<!DOCTYPE html>"), "{}", &html[..80]);
+    assert!(html.contains("<h1 id=\"title\""));
+    assert!(html.contains("<a href=\"#title\">the title</a>"));
+    assert!(html.contains("<a href=\"https://example.com\">a site</a>"));
+    assert!(html.contains("<img src=\"data:image/png;base64,"));
+    assert!(html.contains("<span class=\"x-string\">") || html.contains("<span class=\"x-"));
+    // The flowchart is two data images, one for each appearance, and the page loads nothing.
+    assert!(
+        html.contains("<picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"data:image/svg+xml;base64,")
+    );
+    assert_eq!(html.matches("<picture>").count(), 1);
+    for (at, _) in html.match_indices(" src=\"") {
+        assert!(html[at + 6..].starts_with("data:"));
+    }
+    assert!(!html.contains("<script"));
+    assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert!(html.contains("--bg-editor:"));
+    assert!(html.contains("@media (prefers-color-scheme:dark)"));
+    let warnings = &done.warnings;
+    assert_eq!(warnings.len(), 3, "{warnings:?}");
+    assert_eq!(
+        warnings[0],
+        "The image cat.png was not found, so its alt text is shown."
+    );
+    assert_eq!(
+        warnings[1],
+        "The image at https://example.com/a.png is on the web, so it was left out and its alt text is shown."
+    );
+    assert!(
+        warnings[2].starts_with("The mermaid diagram on line 20 could not be drawn ("),
+        "{warnings:?}"
+    );
+    // The file on disk is the person's, and a second export without force is refused.
+    assert_eq!(std::fs::read_to_string(&document).unwrap(), "on disk");
+    let again = export(&producer, "html", &target, false, Duration::from_secs(120)).unwrap_err();
+    assert_eq!(again.kind, ErrorKind::FileExists, "{again}");
+}
+
 // The Media extension's guest, driven through the core's bar.
 
 const SEEK: u32 = 2;

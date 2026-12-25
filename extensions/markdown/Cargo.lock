@@ -489,7 +489,7 @@ dependencies = [
 
 [[package]]
 name = "markdown-guest"
-version = "1.0.3"
+version = "1.1.0"
 dependencies = [
  "html5ever 0.27.0",
  "margin-blocks",
