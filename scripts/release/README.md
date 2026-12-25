@@ -15,9 +15,10 @@ A manual run from any other ref does nothing: every job's `if` requires `refs/he
 |---|---|---|
 | `gate` | Linux | `gate.sh`: the tag, the version, the commit on `main`, the `ci` check run (tag pushes only. A dry run checks the ref and the commit and skips `ci`). Skipped for the `check-secrets` mode. |
 | `check-secrets` | macOS | `check-secrets.sh` and nothing else. Only for the `check-secrets` mode. |
-| `build` | macOS, `environment: release`, needs `gate` | `check-secrets.sh`, `setup-hosted.sh`, `keychain.sh setup`, packs the bundled extensions, `PROFILE=release scripts/bundle.sh` with the identity, `notarize.sh`, uploads the zip and the `.sha256` as an artifact. A final step with `if: always()` runs `keychain.sh cleanup`. |
-| `windows` | Windows, no environment, no secret, `contents: read` and `actions: read`, needs `gate` and `build` | Downloads the `margin-bundled-catalog` artifact that `build` uploads, builds the product `margin.exe` (`windows-core.sh product` and `check-product`), runs `scripts/package-windows.sh`, writes the `.sha256` and uploads `margin-release-windows-x64`. Runs for a tag and for the `dry-run` dispatch. |
-| `release` | Linux, `contents: write`, tag pushes only, needs `gate`, `build` and `windows` | `create.sh`: downloads every `margin-release-*` artifact and runs `gh release create <tag> --draft --verify-tag --generate-notes` with each platform's zip and `.sha256` file, in the order of `platforms`, and the notes from `notes.sh`. |
+| `update-key` | Linux, `environment: release` | `sign.sh check <key id>`: the `UPDATE_SIGNING_KEY` secret is an Ed25519 key that matches the public key file. Runs for a tag and for both dispatch modes, so a bad key fails in a minute. |
+| `build` | macOS, `environment: release`, needs `gate` and `update-key` | `check-secrets.sh`, `setup-hosted.sh`, `keychain.sh setup`, packs the bundled extensions, `PROFILE=release scripts/bundle.sh` with the identity and `MARGIN_RELEASE_BUILD=1`, `notarize.sh`, uploads the zip and the `.sha256` as an artifact. A final step with `if: always()` runs `keychain.sh cleanup`. |
+| `windows` | Windows, no environment, no secret, `contents: read` and `actions: read`, needs `gate`, `update-key` and `build` | Downloads the `margin-bundled-catalog` artifact that `build` uploads, builds the product `margin.exe` with `MARGIN_RELEASE_BUILD=1` (`windows-core.sh product` and `check-product`), runs `scripts/package-windows.sh`, writes the `.sha256` and uploads `margin-release-windows-x64`. Runs for a tag and for the `dry-run` dispatch. |
+| `release` | Linux, `environment: release`, `contents: write`, tag pushes only, needs `gate`, `build` and `windows` | `create.sh`: downloads every `margin-release-*` artifact and runs `gh release create <tag> --draft --verify-tag --generate-notes` with each platform's zip and `.sha256` file, in the order of `platforms`, and the notes from `notes.sh`. Then it reads the draft's notes, runs `manifest.sh` and `sign.sh sign`, and uploads `margin-update.json` with `gh release upload` as its last step. |
 
 Top-level permissions are `contents: read`. Only `release` can write contents. The concurrency group is `release-<ref>` and never cancels a running release.
 
@@ -28,6 +29,8 @@ Top-level permissions are `contents: read`. Only `release` can write contents. T
 - `keychain.sh setup|cleanup` makes and removes a temporary keychain for the identity. It does not depend on the app, so the extension signing can use it.
 - `notarize.sh <app>` submits the app, waits up to 45 minutes, and always reads `notarytool log`. On anything but `Accepted` it prints Apple's issues (message and path) and exits 1. On `Accepted` it prints warnings, staples, validates, runs `spctl`, and writes the zip and `.sha256` again after stapling.
 - `notes.sh <version> <folder>` writes the notes and `create.sh <folder>` creates the draft. Both read `platforms`. `create.sh` exits 1 with one line when a platform's zip or `.sha256` is missing or found twice, and makes no `gh release` call.
+- `manifest.sh <folder> <version> <notes file>` prints the inner update manifest as compact JSON: `version`, `notes` (cut at 4000 characters), `release_url`, and for each platform in `platforms` the `url`, `size` and `sha256` of its zip. It reads the size and hash from the zip and fails when the `.sha256` file says another hash.
+- `sign.sh check <key id>` and `sign.sh sign <inner file> <key id>` check `UPDATE_SIGNING_KEY` and sign the inner manifest. See "The update manifest".
 - `lib.sh` holds what the scripts share.
 
 Test them with `scripts/ci/release-test.sh`. It uses stubs and fake values and never touches a real secret or Apple.
@@ -59,6 +62,41 @@ All five are secrets of the `release` environment. They appear only in step-leve
 A 401 from Apple means the key id, the issuer id and the `.p8` do not belong together. Apple does not say which one is wrong. A 403 means the key's role cannot notarize.
 
 The scripts write decoded values only into files under `$RUNNER_TEMP` (a `mktemp -d` when run locally) with mode 0600, and delete them on exit. `keychain.sh cleanup` deletes the keychain and the rest. No script turns on `set -x`, and none uses `::add-mask::` with a secret value. The temporary keychain password and the re-encoded p12 are random throwaway values and appear on a command line, because `security` has no other way to take them.
+
+## The update manifest
+
+The last asset of a release is `margin-update.json`. Margin downloads it from `releases/latest/download/margin-update.json`, checks the signature with a public key built into the app, and tells the user when a newer version is out. It is a JSON object with `format`, `key` (the key id), `signature` (base64) and `manifest` (the inner manifest as a string, the exact bytes that were signed). The inner manifest has the version, the notes, the release page and the URL, size and sha256 of each platform's zip. `crates/margin/tests/fixtures/update/README.md` shows how the fixture is made, and `release-test.sh` checks that `sign.sh` reproduces it byte for byte.
+
+The `release` job writes it after `create.sh`, because the file is only valid once the draft and its assets exist. The notes are the draft's body from `## What changed` on, so they include GitHub's generated list. Editing the notes of the draft later does not change the manifest. To change the notes in the manifest, make and upload a new `margin-update.json` by hand with `manifest.sh` and `sign.sh`, replacing the old asset with `gh release upload --clobber`.
+
+Release builds are compiled with `MARGIN_RELEASE_BUILD=1`, which turns the update check on. A build without it checks only when `MARGIN_UPDATE_URL` is set.
+
+### The signing key
+
+`UPDATE_SIGNING_KEY` is a secret of the `release` environment. It holds an Ed25519 private key as PEM text or base64 of the PEM file. It appears only in the step `env` of `update-key` and `release`, never in `ci.yml`, and `release-test.sh` checks both. The public half is `crates/margin/update-keys/<id>.pub`, and `crates/margin/src/update/keys.rs` lists it. The id the workflow signs with is `UPDATE_KEY_ID` at the top of `release.yml`.
+
+`sign.sh check` exits 1 with one line, `sign: UPDATE_SIGNING_KEY: <reason>`, when the secret is empty, is not a PEM or base64 of one, is not an Ed25519 key, or does not match the public key file. It never prints the key. `sign.sh` writes the decoded key only under `$RUNNER_TEMP`, with mode 0600, and deletes it on exit. `KEY_FILE` names a PEM file to use instead of the secret, for tests.
+
+To make a key, in a private folder and with the private key never printed:
+
+```sh
+umask 077
+dir=$(mktemp -d)
+openssl genpkey -algorithm ed25519 -out "$dir/key.pem"
+openssl pkey -in "$dir/key.pem" -pubout -out crates/margin/update-keys/<id>.pub
+gh secret set UPDATE_SIGNING_KEY --env release < "$dir/key.pem"
+rm -rf "$dir"
+```
+
+The maintainer keeps the private key offline.
+
+### Rotating the key
+
+Installed copies of Margin trust only the keys built into them, so a new key has to ship in an app version before it signs anything.
+
+1. Make the new key and add its public file `crates/margin/update-keys/<new id>.pub`. Add it to the list in `keys.rs`, next to the old one. Release that version, still signed with the old key.
+2. Once users have it, set `UPDATE_SIGNING_KEY` to the new private key and change `UPDATE_KEY_ID` in `release.yml` to the new id.
+3. After the old key no longer needs to verify any release, remove it from `keys.rs` in a later version.
 
 ## Entitlements
 
