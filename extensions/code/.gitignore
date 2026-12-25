@@ -1,3 +1,5 @@
 grammars/*.wasm
 grammars/.stamp*
 node_modules/
+/target
+/export.wasm

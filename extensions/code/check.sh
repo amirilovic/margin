@@ -3,9 +3,13 @@
 # --no-grammars (or SKIP_GRAMMARS=1) skips the .wasm files. Run by scripts/ci/extension.sh.
 set -euo pipefail
 cd "$(dirname "$0")"
+command -v jq >/dev/null || { echo "check.sh: needs jq" >&2; exit 1; }
+# The exporter: the manifest names the module and the two formats of the editor.
+jq -e '.exporter.module == "export.wasm" and .exporter.world == "margin:ext/exporter@0.1.0"
+  and ([.contributes.fileEditors[0].exports[].id] == ["html", "pdf"])' margin-extension.json >/dev/null \
+  || { echo "check.sh: the manifest must name the exporter and the formats html and pdf" >&2; exit 1; }
 skip=${SKIP_GRAMMARS:-0}
 [ "${1:-}" = --no-grammars ] && skip=1
-command -v jq >/dev/null || { echo "check.sh: needs jq" >&2; exit 1; }
 bad=0
 while IFS=$'\t' read -r id kind file; do
   [ -n "$file" ] || continue

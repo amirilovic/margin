@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Builds grammars/<id>.wasm for every line of grammars.lock. Needs the tree-sitter CLI 0.27.3
+# Builds grammars/<id>.wasm for every line of grammars.lock, then export.wasm (the exporter for
+# File > Export, built from this folder's crate; it needs the wasm32-wasip2 Rust target, which this
+# script adds with rustup when rustup is there). Needs the tree-sitter CLI 0.27.3
 # (override the command with TREE_SITTER). The CLI fetches wasi-sdk on first use, so
 # it needs no emscripten and no docker. Reruns skip a grammar whose output exists and whose lock line is unchanged.
 set -euo pipefail
@@ -89,3 +91,12 @@ while read -r crate version sha; do
   TMP=
 done <<<"$CRATES"
 echo "grammars: done"
+
+if command -v rustup >/dev/null 2>&1; then
+  rustup target add wasm32-wasip2 >/dev/null
+fi
+TARGET_DIR=${CARGO_TARGET_DIR:-$EXT/target}
+# The crate is an rlib so that its tests run on this machine. The component is a cdylib.
+(cd "$EXT" && cargo rustc --lib --release --locked --target wasm32-wasip2 --target-dir "$TARGET_DIR" --crate-type cdylib)
+cp "$TARGET_DIR/wasm32-wasip2/release/code_guest.wasm" "$EXT/export.wasm"
+echo "export.wasm: $(stat -f%z "$EXT/export.wasm") bytes"

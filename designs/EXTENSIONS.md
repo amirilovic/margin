@@ -672,6 +672,9 @@ When a splice does not fit the core's blocks (its first block is past the end), 
 - The table column alignment menu shows the default Left as checked.
 - Without the extension a `.md` file opens as source.
 
+### Code exports
+
+The Code extension has one module, `export.wasm`, built by `extensions/code/build.sh` from the crate `code-guest`. Its editor lists two formats, "Web page" (`html`) and "PDF" (`pdf`), for every file the selector covers. The module picks the language from the request's `name` by the `selector` of each entry in the embedded manifest (an exact name such as `Cargo.lock` or `.bashrc`, or `*.ext` in any case; the first match wins, else the file's own extension), then asks the host's `highlight` for the captures and colours each range with the `syntax` map of the request's theme, falling back from a dotted name to its prefix. A file with no grammar (`.js`) has numbered lines and no colours. The page uses `bg-editor`, `text`, `mono-font` and `sizes.code`, and the light and dark colours of the request through `prefers-color-scheme`. Line numbers are CSS generated content (a counter in `::before`) in `text-2`, right-aligned in at least three digits, with 24px (the gutter's 6px gap and the 18px fold lane) before the code, as the editor draws them, so selecting and copying the code gives the source with no numbers, and the numbering is the editor's: one number for each line feed, so a file that ends in a line feed shows a last empty line. In the web page each line is an inline span and a long line scrolls inside the code box. In the PDF each line is a block that wraps (`pre-wrap`, `overflow-wrap:anywhere`) and continuation lines start at the code column with no number. The module reads no files and the page loads nothing from the network.
 
 ## Phase B plan
 
