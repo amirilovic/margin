@@ -11,7 +11,7 @@ use margin_control::Reply;
 use margin_control::transport::{Peer, prepare};
 use serde_json::{Value, json};
 
-use super::export::{Open, open_xtest, open_xtest_with};
+use super::export::{Open, open_empty_xtest, open_xtest, open_xtest_with};
 use super::*;
 use crate::chat::control::run_waiter;
 use crate::control::ControlRequest;
@@ -363,4 +363,165 @@ fn a_format_with_the_documents_extension_gets_its_id_in_the_default_name(cx: &mu
     ));
     assert_eq!(err.code.as_str(), "bad_path");
     assert_eq!(std::fs::read(&o.file).unwrap(), b"front");
+}
+
+/// A tab for `name` that was never shown: pushed behind the front tab with no layout and no
+/// `open_in_background`, which is what a session restore leaves for every tab but the front one.
+fn add_never_shown(o: &Open, name: &str, text: &[u8], cx: &mut VisualTestContext) -> PathBuf {
+    let file = o.f.file(name, text);
+    cx.update(|window, cx| {
+        o.view.update(cx, |this, cx| {
+            let ix = this.open_file_tab(&file, false, window, cx).unwrap();
+            this.settle_background_tab(ix, cx);
+        })
+    });
+    cx.run_until_parked();
+    file
+}
+
+fn front(o: &Open, cx: &mut VisualTestContext) -> Option<usize> {
+    o.view.read_with(cx, |this, _| this.active)
+}
+
+fn view_of(o: &Open, file: &Path, cx: &mut VisualTestContext) -> Entity<ExtensionView> {
+    o.view.read_with(cx, |this, _| {
+        let ix = this.tab_for_path(file).unwrap();
+        this.extension_view_at(ix).unwrap()
+    })
+}
+
+#[gpui::test]
+fn a_tab_that_was_never_shown_exports_and_the_front_tab_stays(cx: &mut TestAppContext) {
+    let (o, cx) = open_xtest(cx, "front");
+    let tx = attach(&o, cx);
+    let back = add_never_shown(&o, "back.xtest", b"never shown", cx);
+    let started = Instant::now();
+    let result = ok(call(
+        &tx,
+        cx,
+        request(&back, json!({"format": "text", "timeout": 10}), false),
+    ));
+    assert_eq!(result["opened"], false);
+    assert_eq!(
+        std::fs::read_to_string(o.f.dir.path().join("back.txt")).unwrap(),
+        "never shown"
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(front(&o, cx), Some(0));
+    assert_eq!(tab_names(&o, cx), ["note.xtest", "back.xtest"]);
+}
+
+#[gpui::test]
+fn a_hidden_tab_whose_editor_restarted_exports(cx: &mut TestAppContext) {
+    let (o, cx) = open_xtest(cx, "shown first");
+    let tx = attach(&o, cx);
+    // A second tab comes to the front, so the first one is hidden after it was shown.
+    let second = o.f.file("second.xtest", b"second");
+    cx.update(|window, cx| {
+        o.view.update(cx, |this, cx| {
+            this.open_file_tab(&second, true, window, cx).unwrap();
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(front(&o, cx), Some(1));
+    // What an extension update does to a hidden tab.
+    let first = view_of(&o, &o.file, cx);
+    cx.update(|window, cx| first.update(cx, |view, cx| view.restart(window, cx)));
+    cx.run_until_parked();
+    let result = ok(call(
+        &tx,
+        cx,
+        request(&o.file, json!({"format": "text", "timeout": 10}), false),
+    ));
+    assert_eq!(result["opened"], false);
+    assert_eq!(
+        std::fs::read_to_string(o.f.dir.path().join("note.txt")).unwrap(),
+        "shown first"
+    );
+    assert_eq!(front(&o, cx), Some(1));
+}
+
+#[gpui::test]
+fn a_never_shown_tab_whose_editor_stopped_answers_at_once(cx: &mut TestAppContext) {
+    let (o, cx) = open_xtest(cx, "front");
+    let tx = attach(&o, cx);
+    let back = add_never_shown(&o, "back.xtest", b"never shown", cx);
+    let view = view_of(&o, &back, cx);
+    view.update(cx, |view, _| view.kill_process());
+    o.wait_until(cx, |_, cx| {
+        matches!(view.read(cx).status(), Status::Stopped(_))
+    });
+    let started = Instant::now();
+    let err = error(call(
+        &tx,
+        cx,
+        request(&back, json!({"format": "text", "timeout": 20}), false),
+    ));
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(err.code.as_str(), "export_failed", "{}", err.message);
+    assert_eq!(front(&o, cx), Some(0));
+}
+
+#[gpui::test]
+fn the_flag_for_an_opening_editor_lives_from_start_to_ready(cx: &mut TestAppContext) {
+    let (o, cx) = open_xtest(cx, "front");
+    let back = add_never_shown(&o, "back.xtest", b"never shown", cx);
+    let view = view_of(&o, &back, cx);
+    let link = view.read_with(cx, |view, _| view.link());
+    // Hidden and not asked to open: waiting would not help.
+    assert!(!link.is_opening());
+    view.update(cx, |view, cx| view.open_in_background(cx));
+    assert!(link.is_opening());
+    o.wait_until(cx, |_, _| link.get().is_some());
+    assert!(!link.is_opening());
+    view.update(cx, |view, _| view.kill_process());
+    o.wait_until(cx, |_, _| link.get().is_none());
+    assert!(!link.is_opening());
+}
+
+/// Resizes the test window to nothing, so the view gets no layout and so no size, as the window
+/// of a Margin that is covered or hidden does when it draws no frames.
+fn draw_nothing(cx: &mut VisualTestContext) {
+    let handle = cx.windows()[0];
+    cx.simulate_window_resize(handle, gpui::size(gpui::px(0.0), gpui::px(0.0)));
+    cx.run_until_parked();
+}
+
+/// Opens `note.xtest` in a window that draws nothing and exports it, with a list first or not.
+fn export_from_a_window_without_layout(list_first: bool, cx: &mut TestAppContext) {
+    let (o, cx) = open_empty_xtest(cx, "no layout");
+    let tx = attach(&o, cx);
+    draw_nothing(cx);
+    if list_first {
+        // The list opens nothing.
+        ok(call(
+            &tx,
+            cx,
+            request(&o.file, json!({"list": true}), false),
+        ));
+        assert!(tab_names(&o, cx).is_empty());
+    }
+    let started = Instant::now();
+    let result = ok(call(
+        &tx,
+        cx,
+        request(&o.file, json!({"format": "text", "timeout": 20}), false),
+    ));
+    assert_eq!(result["opened"], true);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(
+        std::fs::read_to_string(o.f.dir.path().join("note.txt")).unwrap(),
+        "no layout"
+    );
+    assert_eq!(front(&o, cx), Some(0));
+}
+
+#[gpui::test]
+fn a_front_tab_that_gets_no_layout_exports_after_a_list(cx: &mut TestAppContext) {
+    export_from_a_window_without_layout(true, cx);
+}
+
+#[gpui::test]
+fn a_front_tab_that_gets_no_layout_exports_without_a_list(cx: &mut TestAppContext) {
+    export_from_a_window_without_layout(false, cx);
 }

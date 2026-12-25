@@ -34,6 +34,11 @@ const UNDO_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a screenshot after `--focus` waits for the window to draw the tab it switched to.
 const DRAW_WAIT: Duration = Duration::from_millis(600);
 
+/// How long a picture of a tab that was never shown waits for its editor's first frame, and how
+/// often it looks.
+const FRAME_WAIT: Duration = Duration::from_secs(3);
+const FRAME_POLL: Duration = Duration::from_millis(50);
+
 /// Where a picture came from.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
@@ -249,22 +254,59 @@ impl MarginWindow {
             );
         }
         let bring_front = !in_front && focus;
-        // An extension tab behind keeps its last frame: say now when it has none.
+        // An extension tab behind keeps its last frame. One that was never shown has none, so
+        // Margin starts its editor behind the front tab and waits a moment for the first frame.
         if !in_front
             && !focus
             && let TabEditor::Extension(view) = &self.tabs[ix].editor
             && view.read(cx).frame_rgba().is_none()
         {
-            return answer(
-                &reply,
-                Err(ControlError::new(
+            let view = view.clone();
+            let no_frame = move |hint: &'static str| {
+                ControlError::new(
                     ErrorCode::NotSupported,
                     format!("The editor of {name} has not drawn a frame yet."),
                 )
-                .with_hint(
-                    "Add `--focus` to bring the tab to the front, or wait for it to start.",
-                )),
-            );
+                .with_hint(hint)
+            };
+            if !dry_run {
+                self.start_editor(ix, cx);
+            }
+            let link = view.read(cx).link();
+            if dry_run || !link.is_opening() {
+                return answer(
+                    &reply,
+                    Err(no_frame("Add `--focus` to bring the tab to the front.")),
+                );
+            }
+            let id = self.tabs[ix].id;
+            let meta = ShotMeta {
+                path: path.to_string_lossy().into_owned(),
+                out: out.to_string_lossy().into_owned(),
+                focused: false,
+            };
+            cx.spawn_in(window, async move |this, cx| {
+                let deadline = std::time::Instant::now() + FRAME_WAIT;
+                while view.read_with(cx, |view, _| view.frame_rgba().is_none())
+                    && link.is_opening_or_running()
+                    && std::time::Instant::now() < deadline
+                {
+                    cx.background_executor().timer(FRAME_POLL).await;
+                }
+                this.update_in(cx, |this, window, cx| {
+                    let result = if view.read(cx).frame_rgba().is_some() {
+                        this.take_picture(id, Source::Frame, window, cx)
+                    } else {
+                        Err(no_frame(
+                            "Margin started its editor behind the front tab. Try again in a moment, or add `--focus`.",
+                        ))
+                    };
+                    this.write_picture(result, out, meta, reply, cx);
+                })
+                .ok();
+            })
+            .detach();
+            return;
         }
         let source = if in_front || bring_front {
             Source::Window

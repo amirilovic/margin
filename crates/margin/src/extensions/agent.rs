@@ -26,13 +26,55 @@ const ENCODE_TIMEOUT: Duration = Duration::from_secs(30);
 /// A running process and the id of a document it serves.
 type Running = (Arc<ExtensionProcess>, String);
 
-/// The process and document id a tab's editor runs as, or `None` while it is not running.
+/// How long a caller that needs the running editor waits for one that is starting.
+pub const START_WAIT: Duration = Duration::from_secs(30);
+
+/// How often [`DocLink::wait_running`] looks again.
+const POLL: Duration = Duration::from_millis(20);
+
+/// The process and document id a tab's editor runs as, or `None` while it is not running. It
+/// also says whether the editor is opening its document, so a caller knows whether waiting can
+/// help.
 #[derive(Clone, Default)]
-pub struct DocLink(Arc<Mutex<Option<Running>>>);
+pub struct DocLink {
+    link: Arc<Mutex<Option<Running>>>,
+    opening: Arc<AtomicBool>,
+}
 
 impl DocLink {
     pub fn set(&self, link: Option<Running>) {
         *self.lock() = link;
+    }
+
+    /// The tab's editor is starting and will open its document without further help.
+    pub fn set_opening(&self, opening: bool) {
+        self.opening.store(opening, Ordering::SeqCst);
+    }
+
+    pub fn is_opening(&self) -> bool {
+        self.opening.load(Ordering::SeqCst)
+    }
+
+    /// The editor runs or is starting: a frame may still come.
+    pub fn is_opening_or_running(&self) -> bool {
+        self.is_opening() || self.get().is_some()
+    }
+
+    /// The link once the editor runs. Answers at once when it runs, or when it is not starting
+    /// and so will not run by itself. Otherwise polls until it runs, stops starting, or
+    /// `timeout` passes. Blocks: never call it on an executor thread.
+    pub fn wait_running(&self, timeout: Duration) -> Option<Running> {
+        let started = std::time::Instant::now();
+        loop {
+            if let Some(link) = self.get() {
+                return Some(link);
+            }
+            if !self.is_opening() || started.elapsed() >= timeout {
+                // `Ready` may have set the link between the two reads above.
+                return self.get();
+            }
+            std::thread::sleep(POLL);
+        }
     }
 
     pub fn get(&self) -> Option<Running> {
@@ -40,9 +82,16 @@ impl DocLink {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<Running>> {
-        self.0
+        self.link
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The link once the editor runs, waiting while it is starting. For the agent core's own
+    /// threads only: it blocks.
+    fn running_after_start(&self) -> Result<Running> {
+        self.wait_running(START_WAIT);
+        self.running()
     }
 
     fn running(&self) -> Result<Running> {
@@ -70,9 +119,11 @@ impl EditorTools for ExtensionTools {
     }
 
     fn call(&self, name: &str, args: Value) -> Result<Value, ToolError> {
+        // A tool call runs on the agent's own thread, so it may wait for an editor that is
+        // opening its document.
         let (process, doc) = self
             .link
-            .running()
+            .running_after_start()
             .map_err(|e| ToolError::new(e.to_string()))?;
         let mut args = match args {
             Value::Object(map) => map,
@@ -136,7 +187,10 @@ fn tool_result(reply: &Value) -> Result<Value, ToolError> {
     Ok(Value::String(text))
 }
 
-/// The tab's document as the agent core sees it: bytes, not text.
+/// The tab's document as the agent core sees it: bytes, not text. A turn reads the document
+/// when it starts, right after `margin send` opened the tab, so each call waits for an editor
+/// that is still starting. The wait is bounded by [`START_WAIT`] and ends at once for an editor
+/// that is not starting.
 pub struct ExtensionBuffer {
     link: DocLink,
     /// What the agent reads when it asks for the file as text.
@@ -172,7 +226,7 @@ impl TextBuffer for ExtensionBuffer {
     }
 
     fn bytes(&self) -> Result<Vec<u8>> {
-        let (process, doc) = self.link.running()?;
+        let (process, doc) = self.link.running_after_start()?;
         process.encode(&doc, ENCODE_TIMEOUT)
     }
 
@@ -181,13 +235,13 @@ impl TextBuffer for ExtensionBuffer {
     }
 
     fn set_bytes(&self, bytes: &[u8]) -> Result<()> {
-        let (process, doc) = self.link.running()?;
+        let (process, doc) = self.link.running_after_start()?;
         process.send(HostMessage::Reload { doc }, Some(bytes.to_vec()));
         Ok(())
     }
 
     fn bytes_to_save(&self) -> Result<Vec<u8>> {
-        let (process, doc) = self.link.running()?;
+        let (process, doc) = self.link.running_after_start()?;
         let bytes = process.save_for_agent(&doc, ENCODE_TIMEOUT)?;
         self.save_pending.store(true, Ordering::SeqCst);
         Ok(bytes)
@@ -235,6 +289,27 @@ mod tests {
         assert_eq!(tool_result(&failed).unwrap_err().0, "no node 9:9");
         let error = json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32601, "message": "unknown tool"}});
         assert_eq!(tool_result(&error).unwrap_err().0, "unknown tool");
+    }
+
+    #[test]
+    fn waiting_ends_when_the_editor_is_not_opening() {
+        let link = DocLink::default();
+        let started = std::time::Instant::now();
+        assert!(link.wait_running(Duration::from_secs(20)).is_none());
+        assert!(started.elapsed() < Duration::from_secs(1));
+        link.set_opening(true);
+        let started = std::time::Instant::now();
+        assert!(link.wait_running(Duration::from_millis(100)).is_none());
+        assert!(started.elapsed() >= Duration::from_millis(100));
+        let other = link.clone();
+        let stop = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            other.set_opening(false);
+        });
+        let started = std::time::Instant::now();
+        assert!(link.wait_running(Duration::from_secs(20)).is_none());
+        assert!(started.elapsed() < Duration::from_secs(5));
+        stop.join().unwrap();
     }
 
     #[test]

@@ -22,7 +22,6 @@ use crate::export::{ErrorKind, ExportError, Producer, export, write};
 use crate::extensions::ExtensionHost;
 use crate::extensions::catalog::human_size;
 use crate::extensions::manifest::ExportFormat;
-use crate::extensions::view::Status;
 
 /// How the handler ends: with the answer, or with a job whose answer comes later.
 enum Started {
@@ -177,22 +176,13 @@ impl MarginWindow {
                     .map_err(|err| ControlError::internal(format!("{err:#}")))?
             }
         };
-        // Behind the front tab nothing lays the editor out, and it opens its document only then.
-        if opened
-            && self.active != Some(ix)
-            && let Some(view) = self.extension_view_at(ix)
-        {
-            view.update(cx, |view, cx| view.open_in_background(cx));
-        }
+        // An editor opens its document only once a frame has laid it out. A tab behind the front
+        // tab gets none (never shown, or restarted while hidden), and neither does the front tab
+        // of a window that draws no frames, so every extension tab gets its editor started.
+        self.start_editor(ix, cx);
         // A surface tab's editor may still be starting. A text tab has the text already, which
         // the producer takes here, on the GPUI thread.
-        let (starting, link) = match self.extension_view_at(ix) {
-            Some(view) => (
-                matches!(view.read(cx).status(), Status::Starting),
-                Some(view.read(cx).link()),
-            ),
-            None => (false, None),
-        };
+        let link = self.extension_view_at(ix).map(|view| view.read(cx).link());
         let Some(tab_id) = self.tabs.get(ix).map(|tab| tab.id) else {
             return Err(ControlError::internal("The tab closed before the export."));
         };
@@ -215,7 +205,6 @@ impl MarginWindow {
             let result = run_export(
                 producer.as_ref(),
                 link.as_ref(),
-                starting || opened,
                 &chosen,
                 &out,
                 overwrite,
@@ -249,28 +238,26 @@ impl MarginWindow {
     }
 }
 
-/// Waits for the editor to start when the tab is new, then exports. The wait counts against
-/// `timeout`. It blocks, so it runs on a thread of its own, never on an executor.
+/// Waits for the editor to start while it is starting, then exports. The wait counts against
+/// `timeout`, and ends at once when the editor is not starting: the export then answers that the
+/// editor is not running. It blocks, so it runs on a thread of its own, never on an executor.
 fn run_export(
     producer: &dyn Producer,
     link: Option<&crate::extensions::agent::DocLink>,
-    wait_for_editor: bool,
     format: &ExportFormat,
     out: &Path,
     overwrite: bool,
     timeout: Duration,
 ) -> Result<crate::export::Exported, ExportError> {
     let started = Instant::now();
-    if let (true, Some(link)) = (wait_for_editor, link) {
-        while link.get().is_none() {
-            if started.elapsed() >= timeout {
-                return Err(ExportError::new(
-                    ErrorKind::Timeout,
-                    "the editor did not start in time",
-                ));
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+    if let Some(link) = link
+        && link.wait_running(timeout).is_none()
+        && link.is_opening()
+    {
+        return Err(ExportError::new(
+            ErrorKind::Timeout,
+            "the editor did not start in time",
+        ));
     }
     let left = timeout.saturating_sub(started.elapsed());
     export(producer, &format.id, out, overwrite, left)
