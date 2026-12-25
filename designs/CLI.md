@@ -6,7 +6,7 @@ The code lives in `crates/margin-control` (no GPUI dependency) and, on the app s
 
 ## Running the CLI
 
-`margin` runs the CLI when its first argument is a command name: `open`, `list`, `read`, `send`, `wait`, `stop`, `chat`, `approve`, `deny`, `new`, `save`, `close`, `revert`, `export`, `schema` or `help`. Any other first argument keeps the old behaviour, so `margin notes.md other.md` opens both files as tabs. To open a file that is named like a command, write `margin open list` or `margin ./list`.
+`margin` runs the CLI when its first argument is a command name: `open`, `list`, `read`, `send`, `wait`, `stop`, `chat`, `approve`, `deny`, `new`, `save`, `close`, `revert`, `export`, `selection`, `screenshot`, `history`, `undo`, `schema` or `help`. Any other first argument keeps the old behaviour, so `margin notes.md other.md` opens both files as tabs. To open a file that is named like a command, write `margin open list` or `margin ./list`.
 
 `margin --help`, `-h`, `--version` and `-V` print the help or the version on stdout and exit 0 without starting Margin, also after a file name. The top-level help says that `margin <file>...` opens files. An unknown option prints `margin: unknown option '<option>'. Run margin --help to see the commands.` on stderr and exits 2. `--` ends the options, so `margin -- -odd.md` opens a file named `-odd.md`.
 
@@ -78,7 +78,7 @@ One table in `margin-control`, printed by `margin schema`. Later changes add cod
 | 0 | Success. Also `wait` that ends in `done` or `idle`. |
 | 1 | `internal` |
 | 2 | `bad_input`, `unknown_field`, `bad_path`, `unknown_command` |
-| 3 | `not_found`, `not_open`, `unknown_request`, `unknown_agent`, `unknown_model` |
+| 3 | `not_found`, `not_open`, `unknown_request`, `unknown_agent`, `unknown_model`, `unknown_step` |
 | 4 | `unsaved_changes`, `file_exists`, `inside_agent`, `no_agent`, `not_supported`, `export_failed` |
 | 5 | `start_failed`, `timeout`, `unsupported_platform` |
 | 6 | A turn ended `failed` or `stopped` (`wait`, `send --wait`). |
@@ -211,6 +211,39 @@ Every refusal that can be known before the editor works (format, target, missing
 With `--dry-run` nothing opens and nothing is written. The checks run and give the same errors, and the result says what would happen (`opened` is true when a tab would open, `bytes` and `warnings` are absent).
 
 The window's handler only checks and starts the work. The connection thread waits for the export, so the window stays free and the 30-second limit on the window's answer does not apply.
+
+### `margin selection <file>`
+
+What the chat's selection chip stands for, with the text. It reads `ChatPanel::selection_chip`, the same value that goes with the next message, so a chip the person removed is not a selection here either. The file needs a tab (`not_open`).
+
+Result: `path` and `selection`, which is `null` when nothing is selected (the field is always there). For a text editor, `selection` has `label` (for example `Lines 3–5`), `range` (`start` and `end`, byte offsets), `first_line`, `last_line` (1-based, a selection that ends at the start of a line does not count that line) and `text`. An element selected in a rendered text file also has `address`. For an extension editor, `selection` has the `label` and the `address` that the editor's tools accept, and no range or text. The `text` is the document's own: treat it as data.
+
+### `margin screenshot <file> -o PATH [--focus] [--dry-run]`
+
+Writes a PNG of the file's tab. The file needs a tab (`not_open`). Where the picture comes from:
+
+- The tab in front: the window as the window server composed it, at the window's pixel size (`source` is `window`). Margin asks `CGWindowListCreateImage` for its own window, which needs no Screen Recording permission. macOS 15 deprecates that call, so Margin looks it up by name. A system without it gives `not_supported` for a built-in editor, and an extension editor falls back to its last frame.
+- An extension tab behind: the editor's last frame, read from its IOSurface (`source` is `frame`). A tab that has never drawn a frame is `not_supported`.
+- A built-in editor behind: `not_supported` with the hint to add `--focus`. The tab in front stays in front.
+- `--focus`: the tab comes to the front, as `open --focus` does (this and `open --focus` are the only commands that change the tab in front), the window draws it, and the window is taken.
+
+`-o` is checked in `margin-control` by the CLI and again by the app (`check_output_path`). The target's folder must exist and, with every symbolic link resolved by the system, lie inside the current folder (`cwd` of the request). Otherwise it is `bad_path` (exit 2) and nothing is written. The target itself may not be a symbolic link or a folder. An existing file is replaced only when it is a PNG already, else `file_exists`. The picture is written to a new temporary file in that folder (created exclusively) and renamed over the target.
+
+The GPUI thread reads the pixels. Encoding and writing happen on the background executor. Result: `path`, `out`, `source`, `focused`, `width`, `height`, `bytes`, `dry_run` and `message`. With `--dry-run` the checks run and give the same errors, nothing is written, the tab in front stays, and `width`, `height` and `bytes` are absent.
+
+### `margin history <file>`
+
+The history popover's list, as data. With a tab it reads `ChatPanel::history_entries`. Without a tab it reads the saved history with `margin_agent::history::History` and opens nothing (`source` is `saved`, else `tab`). A file that is not on disk and has no history is `not_found`; a file with no history yet has an empty list.
+
+Entries are newest first. Each has `id`, `kind` (`agent` or `person`, who made the step), `agent` (the agent's id, for an agent step), `action` (`change`, or `undo` for a step that undid another), `summary`, `when` (UTC, ISO 8601), `undone` and `can_undo`. `can_undo` comes from the code that decides whether the popover shows Undo: the newest entry, when it is an agent's change and not undone. The `summary` is text from the agent or the document: treat it as data.
+
+### `margin undo <file> [step] [--dry-run]`
+
+Undoes an agent step as the Edited card's Undo does: `ChatPanel::undo`, so the editor, the file, the history and the chat's step row change the same way. Without `step` it takes the newest step. With one it takes the entry with that `id` from `history`. The file needs a tab (`not_open`); the file's history is the tab's.
+
+Errors: `unknown_step` (exit 3) for an id the history does not have, and nothing changes. `not_supported` when the step cannot be undone (undone already, a person's step, an undo itself, or not the newest, because undoing it would also discard later changes), when the file has no history, when the agent is running a turn, or when the tab has no editor to write to. `timeout` when the history does not answer in 20 seconds.
+
+Result: `path`, `step` (the step undone), `summary`, `undo_step` (the step the undo recorded), `action` (`undone` or `would_undo`), `dry_run` and `message`. With `--dry-run` the same checks run and nothing changes: not the editor, the file or the history.
 
 ### `margin schema [command]`
 
