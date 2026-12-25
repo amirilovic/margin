@@ -114,3 +114,85 @@ fn the_agent_exports_unsaved_text_and_the_tab_stays_dirty_and_unsaved(cx: &mut T
     assert!(said.contains("file_exists"), "{said}");
     assert!(said.contains("overwrite: true"), "{said}");
 }
+
+/// The real FigCraft extension, when its binary is built (`cargo build -p figcraft-margin` in
+/// `extensions/figcraft`, which puts it in the root target folder). The test is skipped without it.
+fn figcraft_binary() -> Option<PathBuf> {
+    find_bin("figcraft-margin")
+}
+
+#[gpui::test]
+fn the_chat_tool_exports_a_figcraft_board_with_the_same_bytes_and_warnings_as_the_service(
+    cx: &mut TestAppContext,
+) {
+    let Some(binary) = figcraft_binary() else {
+        eprintln!("skipped: figcraft-margin is not built");
+        return;
+    };
+    let f = Fixture::new();
+    init(cx, &f.home);
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/figcraft");
+    let extension = f.dir.path().join("extensions/figcraft");
+    std::fs::create_dir_all(extension.join("bin")).unwrap();
+    for name in ["margin-extension.json", "tools.json"] {
+        std::fs::copy(source.join(name), extension.join(name)).unwrap();
+    }
+    std::fs::copy(&binary, extension.join("bin/figcraft-margin")).unwrap();
+    let editor = load_extension(&extension).unwrap().remove(0);
+    let ids: Vec<_> = editor.exports.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, ["png", "svg", "pdf"]);
+    let board = f.dir.path().join("retro.figcraft");
+    let made = std::process::Command::new(&binary)
+        .args(["--new-board", "retrospective"])
+        .arg(&board)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    cx.update(|cx| ExtensionHost::init_with(vec![editor.clone()], cx));
+    let (view, cx) = open_window(cx, &f.home, vec![board.clone()]);
+    let ext = view
+        .read_with(cx, |this, _| this.extension_view_at(0))
+        .unwrap();
+    let link = ext.read_with(cx, |view, _| view.link());
+    wait_for(cx, "the editor to start", |_| {
+        link.get()
+            .is_some_and(|(process, _)| process.has_capability("export"))
+    });
+
+    // The chat's tool, and the service the menu and the CLI call.
+    let untitled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let tools = crate::export::agent::wrap(
+        std::sync::Arc::new(crate::preview::agent::NoTools),
+        &editor,
+        &link,
+        &board,
+        &untitled,
+    );
+    let producer = crate::export::surface::SurfaceProducer::new(
+        editor.exports.clone(),
+        link.clone(),
+        Some(board.clone()),
+    );
+    for format in ["png", "svg", "pdf"] {
+        let chat_out = f.dir.path().join(format!("chat.{format}"));
+        let reply = tools
+            .call(
+                "export_document",
+                json!({"format": format, "path": chat_out.file_name().unwrap().to_str().unwrap()}),
+            )
+            .unwrap();
+        let service_out = f.dir.path().join(format!("service.{format}"));
+        let done = crate::export::export(
+            &producer,
+            format,
+            &service_out,
+            false,
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        let chat_bytes = std::fs::read(&chat_out).unwrap();
+        assert!(!chat_bytes.is_empty(), "{format}");
+        assert_eq!(chat_bytes, std::fs::read(&service_out).unwrap(), "{format}");
+        assert_eq!(reply["warnings"], json!(done.warnings), "{format}");
+    }
+}

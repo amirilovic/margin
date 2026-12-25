@@ -61,6 +61,37 @@ pub fn ago(time: SystemTime, now: SystemTime) -> String {
     }
 }
 
+/// Where a step of the history stands: undone already, and whether Undo works on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StepState {
+    pub undone: bool,
+    pub can_undo: bool,
+}
+
+/// The state of each step of `entries`, which are newest first. Undo works only on the newest
+/// step, when it is the agent's and not undone. Every other version gets Restore, which records a
+/// new step and loses nothing. The popover and `margin history` both read this.
+pub fn step_states(entries: &[HistoryEntry]) -> Vec<StepState> {
+    let undone: Vec<&str> = entries
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntryKind::Undo { undoes } => Some(undoes.as_str()),
+            EntryKind::Change => None,
+        })
+        .collect();
+    entries
+        .iter()
+        .enumerate()
+        .map(|(ix, entry)| {
+            let undone = undone.contains(&entry.id.as_str());
+            StepState {
+                undone,
+                can_undo: ix == 0 && entry.kind == EntryKind::Change && entry.is_agent() && !undone,
+            }
+        })
+        .collect()
+}
+
 fn entry_time(entry: &HistoryEntry) -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_millis(entry.time_ms)
 }
@@ -71,23 +102,12 @@ impl ChatPanel {
         let t = theme::tokens(cx).clone();
         let entries = self.history_entries(cx);
         let now = SystemTime::now();
-        let undone: Vec<&str> = entries
-            .iter()
-            .filter_map(|e| match &e.kind {
-                EntryKind::Undo { undoes } => Some(undoes.as_str()),
-                EntryKind::Change => None,
-            })
-            .collect();
+        let states = step_states(&entries);
         let mut rows: Vec<AnyElement> = Vec::new();
         // Entries are newest first, so the first one is the file as it is now.
         let current = entries.first().and_then(|e| e.after_hash.clone());
-        // Undo only where it can work: the newest step, when it is the agent's and not undone.
-        // Every other version gets Restore, which records a new step and loses nothing.
-        let undoable = entries.first().filter(|e| {
-            e.kind == EntryKind::Change && e.is_agent() && !undone.contains(&e.id.as_str())
-        });
         for (ix, entry) in entries.iter().enumerate() {
-            let can_undo = ix == 0 && undoable.is_some();
+            let can_undo = states[ix].can_undo;
             let can_restore = ix > 0
                 && entry.kind == EntryKind::Change
                 && entry.after_hash.is_some()
@@ -103,7 +123,7 @@ impl ChatPanel {
                 "{who} \u{00b7} {} \u{00b7} {size}",
                 ago(entry_time(entry), now)
             );
-            if undone.contains(&entry.id.as_str()) {
+            if states[ix].undone {
                 meta.push_str(" \u{00b7} undone");
             }
             let id = entry.id.clone();

@@ -1,8 +1,8 @@
 # FigCraft patches
 
-Margin carries one FigCraft crate with a change, `figcraft-ui-egui`, vendored from FigCraft v0.21.0 (rev `8484515ecdaa`, `crates/ui-egui`). The extension workspace swaps it in with `[patch."https://github.com/storytold/figcraft.git"]`. Every other FigCraft crate is the git dependency at that rev. This file is the change, written so it can go upstream to storytold.
+Margin carries two FigCraft crates with changes, vendored from FigCraft v0.21.0 (rev `8484515ecdaa`): `figcraft-ui-egui` (`crates/ui-egui`) and `figcraft-svg` (`crates/svg`). The extension workspace swaps them in with `[patch."https://github.com/storytold/figcraft.git"]`. Every other FigCraft crate is the git dependency at that rev. This file is the change, written so it can go upstream to storytold.
 
-## What the patch does
+## figcraft-ui-egui: the embedded editor option
 
 It adds an embedded editor option, `FigApp::set_embedded(true)`, for a host application that has its own tabs, files and agent and shows FigCraft as the editor of one file. When it is on:
 
@@ -24,7 +24,24 @@ The host still opens its file through the control channel (`engine.execute` with
 - In the diff, the changes to `build.rs`, `framework.rs`, `theme.rs` and the icon line in `lib.rs` are these paths only. They are not part of the change for upstream.
 - `gen-patches.sh` regenerates the diff below from the cargo checkout.
 
+## figcraft-svg: exports draw two cases as pixels
+
+Without this patch, an SVG export of an angular or diamond gradient has the wrong colours, and a colour emoji in text is dropped. SVG has no angular or diamond gradient, so the writer falls back to the first stop. Text is written as outlines, and no font has outlines for a colour emoji. The canvas draws both correctly, so an SVG opened in a browser differed from the canvas.
+
+`SvgWriter::raster_whole` already draws some layers with FigCraft's renderer and embeds the result as a PNG `<image>` at the same place in the layer order (textures, shaders, progressive blur). The patch adds two cases to it, only when `SvgOptions::clipboard_name` is `None`:
+
+- A node with a visible fill or stroke paint whose gradient kind is `Angular` or `Diamond`.
+- A text node with a colour emoji in its characters: a code point from U+1F000 to U+1FAFF (this includes the flags, U+1F1E6 to U+1F1FF), or one from U+2300 to U+23FF, U+2600 to U+27BF or U+2B00 to U+2BFF followed by U+FE0F.
+
+The clipboard path (Copy as SVG, `clipboard_name` is `Some`) is unchanged, so a paste into another editor keeps gradients and text editable. The raster uses the writer's `RASTER_SCALE` (2x), so those layers get soft when zoomed far in. Every other layer stays vector.
+
+The change is in `src/lib.rs` (`has_angular_or_diamond_paint`, `has_colour_emoji` and one condition in `raster_whole`). `src/margin_tests.rs` is new and tests it.
+
+The vendoring notes for `figcraft-ui-egui` apply here too. `Cargo.toml` lists the workspace dependencies explicitly and has no `[lints]` table, and `rustfmt.toml` is FigCraft's. In the diff, nothing outside `src/lib.rs` and `src/margin_tests.rs` changed.
+
 ## The diff
+
+### figcraft-ui-egui
 
 ```diff
 --- a/crates/ui-egui/build.rs
@@ -873,5 +890,148 @@ The host still opens its file through the control channel (`engine.execute` with
 +            assert!(!refuses(id), "{id}");
 +        }
 +    }
++}
+```
+
+### figcraft-svg
+
+```diff
+--- a/crates/svg/src/lib.rs
++++ b/crates/svg/src/lib.rs
+@@ -140,6 +140,37 @@
+     dashoffset: Option<String>,
+ }
+ 
++/// Whether `n` has a visible fill or stroke that is an angular or diamond gradient.
++fn has_angular_or_diamond_paint(n: &Node) -> bool {
++    n.fills
++        .iter()
++        .chain(n.strokes.iter())
++        .any(|p| p.visible && matches!(&p.kind, PaintKind::Gradient(g) if matches!(g.kind, GradientKind::Angular | GradientKind::Diamond)))
++}
++
++/// Whether `c` is drawn as a colour emoji: the pictograph blocks, regional indicators (flags),
++/// and the symbol blocks only with the emoji variation selector `next` after them.
++fn is_colour_emoji(c: char, next: Option<char>) -> bool {
++    match u32::from(c) {
++        // Includes the regional indicators, U+1F1E6 to U+1F1FF.
++        0x1F000..=0x1FAFF => true,
++        0x2600..=0x27BF | 0x2B00..=0x2BFF | 0x2300..=0x23FF => next == Some('\u{FE0F}'),
++        _ => false,
++    }
++}
++
++/// Whether `n` is a text layer with a colour emoji in its characters.
++fn has_colour_emoji(n: &Node) -> bool {
++    let NodeKind::Text(text) = &n.kind else { return false };
++    let mut chars = text.characters.chars().peekable();
++    while let Some(c) = chars.next() {
++        if is_colour_emoji(c, chars.peek().copied()) {
++            return true;
++        }
++    }
++    false
++}
++
+ /// A stroke's path as `d` values, each with its dash attributes. A dashed one takes a `<path>` for
+ /// each subpath, as each fits the pattern to its own length (see
+ /// [`figcraft_pathops::width::line_dashes`]), so a viewer draws what the canvas does.
+@@ -1072,7 +1103,11 @@
+         // sampled pixels of an individual image layer, keeping its siblings and parent editable.
+         let image_leaf =
+             self.opts.clipboard_name.is_some() && n.children.is_empty() && n.fills.iter().any(|p| p.visible && matches!(p.kind, PaintKind::Image(_)));
+-        let whole = image_leaf || has(&|k| matches!(k, EffectKind::Texture(_) | EffectKind::Shader(_)))
++        // Margin: an export (not the clipboard, where the paste stays editable) draws these two
++        // cases as pixels: SVG has no angular or diamond gradient, and no font draws a colour emoji
++        // as an outline.
++        let pixels_only = self.opts.clipboard_name.is_none() && (has_angular_or_diamond_paint(n) || has_colour_emoji(n));
++        let whole = image_leaf || pixels_only || has(&|k| matches!(k, EffectKind::Texture(_) | EffectKind::Shader(_)))
+             || has(&|k| matches!(k, EffectKind::LayerBlur(b) if b.is_progressive()))
+             || (has(&|k| matches!(k, EffectKind::Noise(_))) && has(&|k| matches!(k, EffectKind::LayerBlur(_))))
+             // A group's inner shadows are cast by its layers' pixels, over them; an image fill's by
+@@ -1498,6 +1533,8 @@
+ #[cfg(test)]
+ mod image_shadow_tests;
+ #[cfg(test)]
++mod margin_tests;
++#[cfg(test)]
+ mod mask_export_tests;
+ #[cfg(test)]
+ mod pattern_depth_tests;
+--- /dev/null
++++ b/crates/svg/src/margin_tests.rs
+@@ -0,0 +1,73 @@
++//! Margin's change: an export draws an angular or diamond gradient layer and a colour emoji text
++//! layer as pixels, and the clipboard SVG does not.
++
++use super::*;
++use figcraft_color::{Color, Gradient, GradientKind, Paint};
++use figcraft_doc::{Document, NodeKind, TextData};
++
++fn rect(d: &mut Document, kind: Option<GradientKind>, x: f64) -> NodeId {
++    let page = d.first_page().unwrap();
++    let id = d.create(page, NodeKind::Rectangle, "R", x, 0.0, 100.0, 100.0).unwrap();
++    let red = Color::from_hex("FF0000").unwrap();
++    d.get_mut(id).unwrap().fills = vec![match kind {
++        Some(k) => Paint::gradient(Gradient::default_for(k, red)),
++        None => Paint::solid(red),
++    }];
++    id
++}
++
++fn count(svg: &str, needle: &str) -> usize {
++    svg.matches(needle).count()
++}
++
++#[test]
++fn an_export_embeds_an_angular_gradient_layer_as_an_image_under_the_solid_one() {
++    let mut d = Document::new("t");
++    let angular = rect(&mut d, Some(GradientKind::Angular), 0.0);
++    let solid = rect(&mut d, None, 50.0);
++    let svg = export_svg(&d, &[angular, solid], &SvgOptions::default()).unwrap();
++    assert_eq!(count(&svg, "<image"), 1, "{svg}");
++    let image = svg.find("<image").unwrap();
++    let path = svg.rfind("<path").or_else(|| svg.rfind("<rect")).unwrap();
++    assert!(image < path, "the solid layer comes after the gradient image");
++    assert!(svg.contains("data:image/png;base64,"));
++}
++
++#[test]
++fn a_diamond_gradient_is_an_image_and_a_linear_one_stays_vector() {
++    let mut d = Document::new("t");
++    let diamond = rect(&mut d, Some(GradientKind::Diamond), 0.0);
++    let linear = rect(&mut d, Some(GradientKind::Linear), 200.0);
++    assert_eq!(count(&export_svg(&d, &[diamond], &SvgOptions::default()).unwrap(), "<image"), 1);
++    assert_eq!(count(&export_svg(&d, &[linear], &SvgOptions::default()).unwrap(), "<image"), 0);
++}
++
++#[test]
++fn the_clipboard_svg_keeps_the_angular_gradient_as_vectors() {
++    let mut d = Document::new("t");
++    let angular = rect(&mut d, Some(GradientKind::Angular), 0.0);
++    let opts = SvgOptions { clipboard_name: Some("Selection".into()), ..SvgOptions::default() };
++    assert_eq!(count(&export_svg(&d, &[angular], &opts).unwrap(), "<image"), 0);
++}
++
++fn text(d: &mut Document, characters: &str) -> NodeId {
++    let page = d.first_page().unwrap();
++    d.create(page, NodeKind::Text(TextData::new(characters).into()), "Text", 0.0, 0.0, 200.0, 40.0).unwrap()
++}
++
++#[test]
++fn a_colour_emoji_text_layer_is_an_image_in_an_export_only() {
++    figcraft_text::scan_system_fonts();
++    let mut d = Document::new("t");
++    let emoji = text(&mut d, "Done \u{1F642}");
++    let plain = text(&mut d, "Done");
++    let heart = text(&mut d, "\u{2764}\u{FE0F}");
++    let bare_heart = text(&mut d, "\u{2764}");
++    let opts = SvgOptions::default();
++    assert_eq!(count(&export_svg(&d, &[emoji], &opts).unwrap(), "<image"), 1);
++    assert_eq!(count(&export_svg(&d, &[heart], &opts).unwrap(), "<image"), 1);
++    assert_eq!(count(&export_svg(&d, &[plain], &opts).unwrap(), "<image"), 0);
++    assert_eq!(count(&export_svg(&d, &[bare_heart], &opts).unwrap(), "<image"), 0);
++    let clip = SvgOptions { clipboard_name: Some("Selection".into()), ..SvgOptions::default() };
++    assert_eq!(count(&export_svg(&d, &[emoji], &clip).unwrap(), "<image"), 0);
 +}
 ```

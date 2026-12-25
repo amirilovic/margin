@@ -37,6 +37,7 @@ use crate::watcher::FileWatcher;
 
 mod control;
 mod control_chat;
+mod control_document;
 mod control_export;
 mod export;
 mod install;
@@ -959,6 +960,7 @@ impl MarginWindow {
                 ChatPanelEvent::OpenPath(path) => {
                     this.open_paths(vec![path.clone()], window, cx);
                 }
+                ChatPanelEvent::UndoFinished(_) => {}
             },
         );
         let key = path.as_deref().map(margin_agent::policy::canonical);
@@ -3152,6 +3154,7 @@ mod tests {
     use crate::editors::{TextDocument, TextKind};
 
     mod control;
+    mod control_document;
     mod control_export;
     mod export;
     mod install_card;

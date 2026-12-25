@@ -1,13 +1,15 @@
 //! The window's side of `margin export`. The handler on the GPUI thread checks everything that can
-//! be refused, opens the file when it has no tab, and starts the export on the background
-//! executor. The connection thread waits for the result (`WaitPlan::Job`), so the window is never
-//! blocked and a slow editor does not hit the handler's own time limit.
+//! be refused, opens the file when it has no tab, and starts the export on its own thread. The job
+//! may wait for the editor to start, and that wait must not block an executor thread: in tests the
+//! background executor runs on the thread that handles the editor's `ready` message. The
+//! connection thread waits for the result (`WaitPlan::Job`), so the window is never blocked and a
+//! slow editor does not hit the handler's own time limit.
 
 use std::path::Path;
 use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 
-use gpui::{AppContext as _, Context, Window};
+use gpui::{Context, Window};
 use margin_control::commands::export::{ExportCall, ExportOutput, FormatInfo};
 use margin_control::{ControlError, ErrorCode, Reply};
 use serde_json::Value;
@@ -19,6 +21,7 @@ use crate::editors::EditorKind;
 use crate::export::surface::SurfaceProducer;
 use crate::export::{ErrorKind, ExportError, export, write};
 use crate::extensions::ExtensionHost;
+use crate::extensions::catalog::human_size;
 use crate::extensions::manifest::ExportFormat;
 use crate::extensions::view::Status;
 
@@ -198,7 +201,7 @@ impl MarginWindow {
             o.out = Some(out.to_string_lossy().into_owned());
             o.opened = opened;
         })?;
-        cx.background_spawn(async move {
+        let job = move || {
             let result = run_export(
                 &producer,
                 &link,
@@ -214,9 +217,10 @@ impl MarginWindow {
                     value["bytes"] = done.bytes.into();
                     value["warnings"] = done.warnings.into();
                     value["message"] = format!(
-                        "Exported {name} as {} to {}.",
+                        "Exported {name} as {} to {} ({}).",
                         chosen.label,
-                        done.path.display()
+                        done.path.display(),
+                        human_size(done.bytes as u64)
                     )
                     .into();
                     Reply::Ok(value)
@@ -224,14 +228,19 @@ impl MarginWindow {
                 Err(err) => Reply::Err(control_error(&err, &name, &chosen.label)),
             };
             let _ = tx.send(reply);
-        })
-        .detach();
+        };
+        std::thread::Builder::new()
+            .name("margin-export".into())
+            .spawn(job)
+            .map_err(|err| {
+                ControlError::internal(format!("Couldn't start the export job: {err}."))
+            })?;
         Ok(Started::Job(rx))
     }
 }
 
 /// Waits for the editor to start when the tab is new, then exports. The wait counts against
-/// `timeout`.
+/// `timeout`. It blocks, so it runs on a thread of its own, never on an executor.
 fn run_export(
     producer: &SurfaceProducer,
     link: &crate::extensions::agent::DocLink,

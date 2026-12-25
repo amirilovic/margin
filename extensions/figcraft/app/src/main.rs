@@ -16,6 +16,7 @@
 //! JSON lines (id, type, name, text, bounds), for checking what a save wrote.
 
 mod editor;
+mod export;
 mod mcp;
 mod services;
 

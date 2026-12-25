@@ -19,6 +19,7 @@ margin-editor.workspace = true
 figcraft-doc.workspace = true
 figcraft-engine.workspace = true
 figcraft-mcp.workspace = true
+figcraft-pdf.workspace = true
 figcraft-ui-egui.workspace = true
 figcraft-text.workspace = true
 egui.workspace = true

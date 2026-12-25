@@ -508,13 +508,16 @@ impl ExtensionView {
         cx.notify();
     }
 
+    /// The frame on screen as RGBA rows: the editor's last frame, also while the tab is hidden.
+    /// `None` until the editor has drawn one.
+    pub fn frame_rgba(&self) -> Option<Result<(u32, u32, Vec<u8>)>> {
+        let surface = self.displayed.and_then(|id| self.surfaces.get(&id))?;
+        Some(surface.read_rgba())
+    }
+
     /// Writes the frame on screen as a PNG. For evidence.
     pub fn write_png(&self, path: &Path) -> Result<()> {
-        let surface = self
-            .displayed
-            .and_then(|id| self.surfaces.get(&id))
-            .context("no frame on screen")?;
-        let (width, height, rgba) = surface.read_rgba()?;
+        let (width, height, rgba) = self.frame_rgba().context("no frame on screen")??;
         write_png(path, width, height, &rgba)
     }
 
