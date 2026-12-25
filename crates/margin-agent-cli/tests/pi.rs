@@ -4,10 +4,10 @@
 //! `MARGIN_TEST_PI` at the unpacked folder (the one that holds the `pi` executable):
 //!
 //! ```text
-//! curl -LO https://github.com/earendil-works/pi/releases/download/v1.11.0/pi-darwin-arm64.tar.gz
-//! shasum -a 256 pi-darwin-arm64.tar.gz   # 44628583b354ea6ed3652befc8fbedffdea637086cd845d2e10e8347f2436621
-//! mkdir pi-1.11.0 && tar -xzf pi-darwin-arm64.tar.gz -C pi-1.11.0
-//! MARGIN_TEST_PI=$PWD/pi-1.11.0/pi cargo test -p margin-agent-cli --test pi -- --ignored --nocapture
+//! curl -LO https://github.com/earendil-works/pi/releases/download/v1.12.0/pi-darwin-arm64.tar.gz
+//! shasum -a 256 pi-darwin-arm64.tar.gz   # fbf4a8baf545d3f020c75f69bc4a4222ccad5c30a526c17d54716d7c7069f208
+//! mkdir pi-1.12.0 && tar -xzf pi-darwin-arm64.tar.gz -C pi-1.12.0
+//! MARGIN_TEST_PI=$PWD/pi-1.12.0/pi cargo test -p margin-agent-cli --test pi -- --ignored --nocapture
 //! ```
 //!
 //! The fake model answers the first request of a turn with a call to
@@ -233,10 +233,16 @@ impl Setup {
     }
 
     fn pool(&self) -> AgentPool {
+        self.pool_with(&[("PI_OFFLINE", "1".into())])
+    }
+
+    fn pool_with(&self, env: &[(&str, String)]) -> AgentPool {
         let mut spec = self.home.spec();
         spec.env
             .insert("HOME".into(), self.user_home.to_string_lossy().into_owned());
-        spec.env.insert("PI_OFFLINE".into(), "1".into());
+        for (k, v) in env {
+            spec.env.insert((*k).into(), v.clone());
+        }
         let mut registry = Registry::default();
         registry.add(spec);
         AgentPool::new(registry, Arc::new(AutoPolicy))
@@ -399,4 +405,78 @@ async fn the_endpoint_reaches_the_process_by_environment_only() {
     let _ = pool.connect_for("plain", Some(prepared.endpoint())).await;
     let env = std::fs::read_to_string(&out).unwrap();
     assert!(!env.contains("MARGIN_MCP_TOKEN") && !env.contains(&token));
+}
+
+/// A fake `npm` that records each run in `ran` and answers `npm view` with a version far above
+/// Pi's. Returns the folder to put first on `PATH`.
+fn fake_npm(dir: &Path, ran: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join("fake-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let npm = bin.join("npm");
+    std::fs::write(
+        &npm,
+        format!(
+            "#!/bin/sh\necho \"$@\" >> '{}'\necho 99.0.0\n",
+            ran.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&npm, std::fs::Permissions::from_mode(0o755)).unwrap();
+    bin
+}
+
+/// Every event the chat reports on its own for a moment after it opened, as text.
+async fn startup_events(chat: &mut FileChat) -> String {
+    let mut seen = String::new();
+    while let Ok(Some(event)) =
+        tokio::time::timeout(std::time::Duration::from_secs(3), chat.next_unprompted()).await
+    {
+        seen += &format!("{event:?}\n");
+    }
+    seen
+}
+
+/// The launcher's `PI_SKIP_VERSION_CHECK` keeps pi-acp from running `npm view` and from posting
+/// "New version available" as the first message. `PI_OFFLINE` is not set, because it would turn
+/// the check off too and hide the result. A launcher without the export is the control: it must
+/// run the fake `npm` and show the notice, or the test would pass for the wrong reason.
+#[tokio::test]
+#[ignore = "needs the real Pi release, see the top of this file"]
+async fn a_new_chat_starts_without_the_update_notice() {
+    let setup = Setup::new().await;
+    let ran = setup.root.path().join("npm-ran.txt");
+    let bin = fake_npm(setup.root.path(), &ran);
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let pool = setup.pool_with(&[("PATH", path.clone())]);
+    let (file, doc) = file_with(&setup, "a.md", "# A\n");
+
+    let mut chat = setup.open(&pool, &file, &doc).await;
+    let seen = startup_events(&mut chat).await;
+    println!("events: {seen}");
+    assert!(!ran.exists(), "the fake npm ran");
+    assert!(!seen.contains("New version available"), "{seen}");
+    assert!(
+        !seen.contains("AgentMessage"),
+        "the chat is not empty: {seen}"
+    );
+
+    // Control: the same setup with the export removed.
+    let launcher = std::fs::read_to_string(setup.home.launcher()).unwrap();
+    std::fs::write(
+        setup.home.launcher(),
+        launcher.replace("export PI_SKIP_VERSION_CHECK=1\n", ""),
+    )
+    .unwrap();
+    let pool = setup.pool_with(&[("PATH", path)]);
+    let (file, doc) = file_with(&setup, "b.md", "# B\n");
+    let mut chat = setup.open(&pool, &file, &doc).await;
+    let seen = startup_events(&mut chat).await;
+    println!("control events: {seen}");
+    assert!(ran.exists(), "the control did not run the fake npm");
+    assert!(seen.contains("New version available"), "{seen}");
 }

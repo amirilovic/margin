@@ -27,10 +27,10 @@ use crate::mcp::{SERVER_NAME, SOCKET_ENV, ShimCommand, TOKEN_ENV};
 use crate::registry::{AgentSpec, Launch};
 
 /// The pinned Pi release.
-pub const PI_VERSION: &str = "1.11.0";
+pub const PI_VERSION: &str = "1.12.0";
 
 /// Where the pinned release is downloaded from.
-pub const PI_RELEASE_URL: &str = "https://github.com/earendil-works/pi/releases/download/v1.11.0";
+pub const PI_RELEASE_URL: &str = "https://github.com/earendil-works/pi/releases/download/v1.12.0";
 
 /// One archive of the pinned release.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,15 +49,15 @@ impl PiArchive {
 /// The Apple silicon archive. Margin targets Apple silicon.
 pub const PI_ARCHIVE_ARM64: PiArchive = PiArchive {
     file: "pi-darwin-arm64.tar.gz",
-    bytes: 48_239_450,
-    sha256: "44628583b354ea6ed3652befc8fbedffdea637086cd845d2e10e8347f2436621",
+    bytes: 48_242_670,
+    sha256: "fbf4a8baf545d3f020c75f69bc4a4222ccad5c30a526c17d54716d7c7069f208",
 };
 
 /// The Intel archive. Pinned, not run.
 pub const PI_ARCHIVE_X64: PiArchive = PiArchive {
     file: "pi-darwin-x64.tar.gz",
-    bytes: 50_744_902,
-    sha256: "7a3dd4a2cc6ff92cca33553004b7137ed085c014eb6df0e902f9d0fe046f72ef",
+    bytes: 50_749_610,
+    sha256: "9f80ba641a765dbc97279397f41b635e0a2888094fca70031c132852756e6bcb",
 };
 
 /// The archive for the CPU this build runs on.
@@ -207,13 +207,15 @@ pub fn wrapper_script(home: &PiHome) -> String {
 }
 
 /// The text of the launcher. It holds paths and no secret: the MCP token is in the environment
-/// Margin gives the process.
+/// Margin gives the process. `PI_SKIP_VERSION_CHECK` is set because Margin pins its own Pi, so
+/// pi-acp's npm check and its `npm i -g` advice do not apply.
 pub fn launcher_script(home: &PiHome) -> String {
     format!(
         "#!/bin/sh\n\
          export BUN_BE_BUN=1\n\
          export PI_ACP_PI_COMMAND={}\n\
          export PI_CODING_AGENT_DIR={}\n\
+         export PI_SKIP_VERSION_CHECK=1\n\
          exec {} {}\n",
         sh_quote(&home.wrapper().to_string_lossy()),
         sh_quote(&home.agent_dir().to_string_lossy()),
@@ -273,7 +275,8 @@ fn write_if_changed(path: &Path, bytes: &[u8], executable: bool) -> anyhow::Resu
 
 /// Write the files Margin owns in the Pi folder: pi-acp, the wrapper, `agent/mcp.json` and
 /// `agent/APPEND_SYSTEM.md`. Safe to call on every start. Only the `margin` entry of `mcp.json`
-/// is Margin's. The launcher is not written here: it marks Pi as set up.
+/// is Margin's. The launcher is rewritten only when it exists, so an older setup picks up new
+/// exports. It is never created here: it marks Pi as set up.
 pub fn write_runtime_files(home: &PiHome, shim: &ShimCommand) -> anyhow::Result<()> {
     write_if_changed(&home.pi_acp(), PI_ACP.as_bytes(), false)?;
     write_if_changed(&home.wrapper(), wrapper_script(home).as_bytes(), true)?;
@@ -293,6 +296,9 @@ pub fn write_runtime_files(home: &PiHome, shim: &ShimCommand) -> anyhow::Result<
         APPEND_SYSTEM.as_bytes(),
         false,
     )?;
+    if home.launcher().exists() {
+        write_if_changed(&home.launcher(), launcher_script(home).as_bytes(), true)?;
+    }
     Ok(())
 }
 
@@ -326,6 +332,7 @@ mod tests {
         assert!(text.contains(
             "export PI_CODING_AGENT_DIR='/Users/a b/Library/Application Support/Margin/pi/agent'\n"
         ));
+        assert!(text.contains("export PI_SKIP_VERSION_CHECK=1\n"));
         assert!(text.contains("exec '/Users/a b/Library/Application Support/Margin/pi/pi/pi' '"));
         assert!(!text.contains(TOKEN_ENV));
         assert!(!text.to_lowercase().contains("key"));
@@ -410,11 +417,49 @@ mod tests {
         assert!(spec.env.is_empty());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn an_older_launcher_is_rewritten_with_the_version_check_off() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let home = PiHome::new(dir.path());
+        std::fs::create_dir_all(home.launcher().parent().unwrap()).unwrap();
+        std::fs::write(home.launcher(), "#!/bin/sh\nexec true\n").unwrap();
+        write_runtime_files(&home, &shim()).unwrap();
+        let text = std::fs::read_to_string(home.launcher()).unwrap();
+        assert!(text.contains("export PI_SKIP_VERSION_CHECK=1\n"));
+        let mode = std::fs::metadata(home.launcher())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o111, 0o111);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_launcher_gives_pi_the_version_check_switch() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let home = PiHome::new(dir.path());
+        std::fs::create_dir_all(home.pi_binary().parent().unwrap()).unwrap();
+        std::fs::write(
+            home.pi_binary(),
+            "#!/bin/sh\nprintf %s \"$PI_SKIP_VERSION_CHECK\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(home.pi_binary(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_launcher(&home).unwrap();
+        let out = std::process::Command::new(home.launcher())
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "1");
+    }
+
     #[test]
     fn pinned_archive_urls_name_the_release() {
         assert_eq!(
             PI_ARCHIVE_ARM64.url(),
-            "https://github.com/earendil-works/pi/releases/download/v1.11.0/pi-darwin-arm64.tar.gz"
+            "https://github.com/earendil-works/pi/releases/download/v1.12.0/pi-darwin-arm64.tar.gz"
         );
         assert!(PI_RELEASE_URL.ends_with(&format!("v{PI_VERSION}")));
     }
