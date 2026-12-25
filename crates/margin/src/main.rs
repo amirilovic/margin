@@ -11,6 +11,8 @@ use std::time::Instant;
 use gpui::{App, AppContext, Bounds, WindowBounds, WindowOptions, px, size};
 use gpui_component::Root;
 
+use margin_control::app_args::AppArgs;
+
 use margin::agents::Settings;
 use margin::agents::{AgentHub, SHIM_ARG};
 use margin::workspace::{self, MarginWindow, Quit};
@@ -117,6 +119,24 @@ fn main() -> std::process::ExitCode {
     if args.next().is_some_and(|a| a == SHIM_ARG) {
         return run_mcp_shim(args.next());
     }
+    // Help, version and a bad option end here, before the log, the panic hook and the shell
+    // import, so they write nothing and start nothing.
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let (background, paths) = match margin_control::app_args::classify(&args) {
+        AppArgs::Help => {
+            return std::process::ExitCode::from(margin_control::cli::run(vec!["--help".into()]));
+        }
+        AppArgs::Version => {
+            return std::process::ExitCode::from(margin_control::cli::run(vec![
+                "--version".into(),
+            ]));
+        }
+        AppArgs::UnknownOption(option) => {
+            eprintln!("margin: unknown option '{option}'. Run margin --help to see the commands.");
+            return std::process::ExitCode::from(2);
+        }
+        AppArgs::Start { background, paths } => (background, paths),
+    };
     START.get_or_init(Instant::now);
     let _ = log::set_logger(&LOGGER);
     log::set_max_level(log::LevelFilter::Info);
@@ -127,24 +147,10 @@ fn main() -> std::process::ExitCode {
         shell_env::import_login_shell_env();
     }
 
-    // Started by the CLI for a command: no focus, and Margin does not become the front app.
-    let background = std::env::args_os().skip(1).any(|arg| arg == "--background");
+    // Started by the CLI for a command: `background` means no focus, and Margin does not become
+    // the front app.
     let cwd = std::env::current_dir().unwrap_or_default();
-    let paths: Vec<PathBuf> = std::env::args_os()
-        .skip(1)
-        .filter(|arg| {
-            if arg == "--background" {
-                return false;
-            }
-            // Margin takes no options yet; never open one as a new file.
-            let is_option = arg.to_string_lossy().starts_with('-');
-            if is_option {
-                log::warn!("ignoring option {}", arg.to_string_lossy());
-            }
-            !is_option
-        })
-        .map(|arg| cwd.join(PathBuf::from(arg)))
-        .collect();
+    let paths: Vec<PathBuf> = paths.into_iter().map(|arg| cwd.join(arg)).collect();
     let support_dir = session::support_dir();
     if let Some(path) = session::log_path(&support_dir)
         && std::fs::create_dir_all(&support_dir).is_ok()

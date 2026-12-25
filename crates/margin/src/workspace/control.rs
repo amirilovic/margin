@@ -69,6 +69,7 @@ impl MarginWindow {
             Call::Wait { path, timeout } => self.control_wait(path, timeout, reply, wait, cx),
             Call::Stop { path } => self.control_stop(path, dry_run, reply, window, cx),
             Call::Chat(call) => self.control_chat(call, reply, wait, cx),
+            Call::Answer(call) => self.control_answer(call, dry_run, reply, cx),
             Call::New { path } => {
                 let result = self.control_new(&path, dry_run, window, cx);
                 answer(&reply, result);
