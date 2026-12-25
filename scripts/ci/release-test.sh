@@ -47,16 +47,19 @@ STUB_LOG=$TMP/stub.log
 export STUB_LOG
 cat > "$STUBS/gh" <<'STUB'
 #!/usr/bin/env bash
-# gh api: answer with check-runs.<n>.json, n counting the calls (the last file repeats).
+# gh api: answer with check-runs.<n>.json, n counting the calls (the last file repeats). The ci
+# workflow runs endpoint is answered the same way from ci-runs.<n>.json (empty when absent).
 # gh release create: log the arguments and keep a copy of the notes file.
 echo "gh $*" >> "$STUB_LOG"
 case "$1 $2" in
   "api repos"*)
-    n=$(($(cat "$FAKE/api-count" 2>/dev/null || echo 0) + 1))
-    echo "$n" > "$FAKE/api-count"
-    f=$FAKE/check-runs.$n.json
-    [ -f "$f" ] || f=$(ls "$FAKE"/check-runs.*.json | sort -V | tail -1)
-    cat "$f" ;;
+    kind=check-runs
+    case "$2" in */actions/workflows/ci.yml/runs?head_sha=*) kind=ci-runs ;; esac
+    n=$(($(cat "$FAKE/$kind-count" 2>/dev/null || echo 0) + 1))
+    echo "$n" > "$FAKE/$kind-count"
+    f=$FAKE/$kind.$n.json
+    [ -f "$f" ] || f=$(ls "$FAKE"/$kind.*.json 2>/dev/null | sort -V | tail -1)
+    if [ -z "$f" ]; then echo '{"workflow_runs":[]}'; else cat "$f"; fi ;;
   "release create")
     while [ $# -gt 0 ]; do
       [ "$1" != --notes-file ] || cp "$2" "$FAKE/notes.md"
@@ -178,8 +181,51 @@ out=$(PATH=$STUBS:$PATH GATE_MODE=branch GITHUB_REF=refs/heads/other GATE_REPO=$
 check "S2 a dispatch from another branch fails" 1 "$GATE_RC"
 contains "S2 it names the ref" "$out" "refs/heads/other"
 GATE_RC=0
-PATH=$STUBS:$PATH GATE_MODE=branch GITHUB_REF=refs/heads/main GATE_REPO=$GATE_REPO_DIR GITHUB_SHA=$MAIN_SHA GITHUB_REPOSITORY=amirilovic/margin "$REL/gate.sh" > /dev/null 2>&1 || GATE_RC=$?
-check "S2 a dispatch from main passes" 0 "$GATE_RC"
+out=$(PATH=$STUBS:$PATH GATE_MODE=branch GITHUB_REF=refs/heads/main GATE_REPO=$GATE_REPO_DIR GITHUB_SHA=$SIDE_SHA GITHUB_REPOSITORY=amirilovic/margin "$REL/gate.sh" 2>&1) || GATE_RC=$?
+check "S2 a dispatch of a commit that is not on main fails" 1 "$GATE_RC"
+contains "S2 it says not on main" "$out" "is not on main"
+
+# A dry run from main does not look at ci: the stub fails on any gh call.
+fresh
+mkdir -p "$TMP/stubs-fail"
+cat > "$TMP/stubs-fail/gh" <<'STUB'
+#!/usr/bin/env bash
+echo "gh $*" >> "$STUB_LOG"
+exit 9
+STUB
+chmod +x "$TMP/stubs-fail/gh"
+GATE_RC=0
+GH_OUT=$TMP/dry-output
+: > "$GH_OUT"
+out=$(PATH=$TMP/stubs-fail:$PATH GATE_MODE=branch GITHUB_REF=refs/heads/main GATE_REPO=$GATE_REPO_DIR GITHUB_SHA=$MAIN_SHA GITHUB_REPOSITORY=amirilovic/margin GITHUB_OUTPUT=$GH_OUT "$REL/gate.sh" 2>&1) || GATE_RC=$?
+check "S1 a dry run from main passes without ci" 0 "$GATE_RC"
+contains "S1 it says ci is not checked" "$out" "gate: ok, version 0.1.0, dry run from main at $MAIN_SHA; ci is not checked for a dry run"
+check "S1 it writes the version" "version=0.1.0" "$(cat "$GH_OUT")"
+check "S1 it makes no gh call" "" "$(cat "$STUB_LOG")"
+
+# S3: a tag on a commit whose ci workflow run is still going waits for its check run.
+ci_run() { jq -n --arg s "$1" --argjson id "${2:-1}" '{workflow_runs: [{id: $id, status: $s}]}'; }
+for st in queued waiting pending in_progress; do
+  fresh
+  echo '{"total_count":0,"check_runs":[]}' > "$FAKE/check-runs.1.json"
+  ci_run "$st" > "$FAKE/ci-runs.1.json"
+  runs completed success > "$FAKE/check-runs.2.json"
+  out=$(gate v0.1.0 "$MAIN_SHA")
+  gate_rc
+  check "S3 a $st ci workflow run is waited for" 0 "$GATE_RC"
+  contains "S3 $st says it waits" "$out" "gate: ci is $st on $MAIN_SHA, waiting 1s"
+done
+fresh
+echo '{"total_count":0,"check_runs":[]}' > "$FAKE/check-runs.1.json"
+ci_run in_progress > "$FAKE/ci-runs.1.json"
+gate_fails "S3 a ci workflow run that never makes a check run" v0.1.0 "$MAIN_SHA" "still in_progress"
+fresh
+echo '{"total_count":0,"check_runs":[]}' > "$FAKE/check-runs.1.json"
+gate_fails "S3 no ci workflow run" v0.1.0 "$MAIN_SHA" "has no ci check run; tag a commit whose ci ran"
+fresh
+echo '{"total_count":0,"check_runs":[]}' > "$FAKE/check-runs.1.json"
+ci_run completed > "$FAKE/ci-runs.1.json"
+gate_fails "S3 a completed ci workflow run without a check run" v0.1.0 "$MAIN_SHA" "has no ci check run; tag a commit whose ci ran"
 
 # ---------------------------------------------------------------------------------------------
 # S3: release.yml.
@@ -211,6 +257,10 @@ lint() {
     /^    [a-z-]+:/ { perm = 0 }
     perm && /^      [a-z-]+: write/ { k = $1; sub(/:$/, "", k); print "write\t" job "\t" k }
   ' "$file")
+  # The gate has exactly contents: read, checks: read and actions: read.
+  local gateperm
+  gateperm=$(awk '/^  gate:/ { g = 1; next } /^  [a-z-]+:/ { g = 0 } g && /^    permissions:/ { p = 1; next } g && /^    [a-z-]+:/ { p = 0 } g && p && /^      [a-z-]+:/ { gsub(/^ +/, ""); printf "%s;", $0 }' "$file")
+  [ "$gateperm" = "contents: read;checks: read;actions: read;" ] || complain "gate: permissions are not exactly contents: read, checks: read, actions: read"
   local kind job a jobs=""
   while IFS=$'\t' read -r kind job a; do
     case $kind in
@@ -297,6 +347,7 @@ if [ -z "${RELEASE_WORKFLOW:-}" ]; then
   lint_fails "S3 top-level contents: write" "$(copy topw $'permissions:\n  contents: read\n' $'permissions:\n  contents: write\n')" "top-level permissions"
   lint_fails "S3 an extra top-level permission" "$(copy topx $'permissions:\n  contents: read\n' $'permissions:\n  contents: read\n  actions: read\n')" "top-level permissions"
   lint_fails "S3 contents: write on the gate" "$(copy gatew $'      checks: read\n' $'      contents: write\n')" "gate: has contents: write"
+  lint_fails "S4 the gate without actions: read" "$(copy gatenoa $'      actions: read\n    outputs:' $'    outputs:')" "gate: permissions are not exactly"
   lint_fails "S3 a dispatch job without the main condition" "$(copy nomain " && github.ref == 'refs/heads/main' && inputs.mode == 'check-secrets'" " && inputs.mode == 'check-secrets'")" "does not refuse a workflow_dispatch"
   lint_fails "S3 release that does not need the build" "$(copy needs 'needs: [gate, build]' 'needs: [gate]')" "release: needs"
   lint_fails "S3 release for any event" "$(copy relif "github.event_name == 'push' && (" "github.event_name != 'x' && (")" "does not require a tag push"

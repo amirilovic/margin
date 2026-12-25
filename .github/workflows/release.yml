@@ -35,6 +35,7 @@ jobs:
     permissions:
       contents: read
       checks: read
+      actions: read
     outputs:
       version: ${{ steps.gate.outputs.version }}
     steps:

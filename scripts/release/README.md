@@ -4,8 +4,8 @@ Pushing a tag `v<version>` runs `.github/workflows/release.yml`. It builds `Marg
 
 ## What triggers it
 
-- A push of a tag that starts with `v`. The tag must be `v<version>`, where `<version>` is the version of the `margin` package in `Cargo.toml`. The tagged commit must be on `main` and have a `ci` check run that succeeded.
-- A manual run (`workflow_dispatch`) from `main`, with one of two modes. `check-secrets` runs only `check-secrets.sh` on a Mac, in about a minute. `dry-run` runs the gate, the build, signing and notarization, and keeps the zip as an artifact for 3 days. It creates no release.
+- A push of a tag that starts with `v`. The tag must be `v<version>`, where `<version>` is the version of the `margin` package in `Cargo.toml`. The tagged commit must be on `main` and have a `ci` check run that succeeded. The `ci` check run is required for a tag push only. If the commit's `ci` workflow is still running, the gate waits for it.
+- A manual run (`workflow_dispatch`) from `main`, with one of two modes. `check-secrets` runs only `check-secrets.sh` on a Mac, in about a minute. `dry-run` runs the gate, the build, signing and notarization, and keeps the zip as an artifact for 3 days. It creates no release. Its gate does not look at `ci`. The `ci` job needs every other job, so its check run appears about 2 hours after a push to `main`, and `main` moves with every merge. A dry run publishes nothing and runs `main`'s own workflow, so the check protects nothing there.
 
 A manual run from any other ref does nothing: every job's `if` requires `refs/heads/main` for a dispatch. The workflow has no `pull_request` trigger, so pull requests never see the secrets. Local builds and pull requests keep the ad hoc signature of `scripts/bundle.sh`.
 
@@ -13,7 +13,7 @@ A manual run from any other ref does nothing: every job's `if` requires `refs/he
 
 | Job | Runs on | What it does |
 |---|---|---|
-| `gate` | Linux | `gate.sh`: the tag, the version, the commit on `main`, the `ci` check run. Skipped for the `check-secrets` mode. |
+| `gate` | Linux | `gate.sh`: the tag, the version, the commit on `main`, the `ci` check run (tag pushes only. A dry run checks the ref and the commit and skips `ci`). Skipped for the `check-secrets` mode. |
 | `check-secrets` | macOS | `check-secrets.sh` and nothing else. Only for the `check-secrets` mode. |
 | `build` | macOS, `environment: release`, needs `gate` | `check-secrets.sh`, `setup-hosted.sh`, `keychain.sh setup`, packs the bundled extensions, `PROFILE=release scripts/bundle.sh` with the identity, `notarize.sh`, uploads the zip and the `.sha256` as an artifact. A final step with `if: always()` runs `keychain.sh cleanup`. |
 | `release` | Linux, `contents: write`, tag pushes only, needs `gate` and `build` | `create.sh`: downloads the artifact and runs `gh release create <tag> --draft --verify-tag --generate-notes` with the zip, the `.sha256` file and the notes from `notes.sh`. |
@@ -22,7 +22,7 @@ Top-level permissions are `contents: read`. Only `release` can write contents. T
 
 ## Scripts
 
-- `gate.sh` prints `gate: <reason>` and exits 1 when the tag is not `v<version>`, the version differs from `Cargo.toml`, the commit is not an ancestor of `origin/main`, or the newest `ci` check run on the commit failed, was cancelled or does not exist. A run that is queued or in progress is waited for (`GATE_POLL_SECONDS`, `GATE_TIMEOUT_SECONDS`).
+- `gate.sh` prints `gate: <reason>` and exits 1 when the tag is not `v<version>`, the version differs from `Cargo.toml`, the commit is not an ancestor of `origin/main`, or, for a tag, the newest `ci` check run on the commit failed or was cancelled. A check run that is queued or in progress is waited for (`GATE_POLL_SECONDS`, `GATE_TIMEOUT_SECONDS`). A commit with no `ci` check run is waited for while its `ci` workflow run is queued, waiting, pending, requested or in progress, and fails with `has no ci check run; tag a commit whose ci ran` when there is no such run or it ended without one. A dry run (`GATE_MODE=branch`) fails for a ref other than `refs/heads/main` or a commit not on `main`, then passes without calling `gh`.
 - `check-secrets.sh` checks the five secrets and prints `check-secrets: <SECRET>: <reason>` for every problem. On macOS it also imports the certificate into a temporary keychain and calls `notarytool history` once, so Apple confirms the API key. It never prints a value or decoded content.
 - `keychain.sh setup|cleanup` makes and removes a temporary keychain for the identity. It does not depend on the app, so the extension signing can use it.
 - `notarize.sh <app>` submits the app, waits up to 45 minutes, and always reads `notarytool log`. On anything but `Accepted` it prints Apple's issues (message and path) and exits 1. On `Accepted` it prints warnings, staples, validates, runs `spctl`, and writes the zip and `.sha256` again after stapling.
