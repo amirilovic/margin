@@ -27,7 +27,7 @@ The file is `Margin-<version>-macos-arm64.zip`, for Macs with Apple silicon. To 
 
 The app is signed with a Developer ID certificate and notarized by Apple. A copy you build from source has a different signature, so macOS may ask again for permissions that the downloaded app already had.
 
-The Mac app updates itself. It downloads a newer version in the background, checks it, and shows "Restart to update" in a banner; quitting installs it too. To turn this off, clear Settings > Updates > Update automatically.
+Margin updates itself on macOS and Windows. It downloads a newer version in the background, checks it, and shows "Restart to update" in a banner; quitting installs it too. On Windows this works when the `Margin` folder is in your own user folder. A copy in `C:\Program Files` is not writable for Margin, so the banner offers the release page and you update it by hand. To turn this off, clear Settings > Updates > Update automatically.
 
 ### Windows
 
