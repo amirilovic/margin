@@ -1,0 +1,54 @@
+# A Linux build, test and screenshot environment for work on the Linux version. It runs only when
+# a branch named linux-ci/<name> is pushed. A name ending in --<step> runs that step of
+# scripts/linux/dev.sh (linux-ci/feat-2-linux-core--core runs `core`); without it, every step runs.
+# See scripts/linux/README.md.
+name: linux-dev
+
+on:
+  push:
+    branches: ['linux-ci/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-dev-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Pick the step
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          step=all
+          case "$BRANCH" in
+            *--*) step=${BRANCH##*--} ;;
+          esac
+          echo "STEP=$step" >> "$GITHUB_ENV"
+      - name: Install packages and Rust
+        run: scripts/linux/setup.sh
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ github.ref_name }}
+          cache-on-failure: true
+      - name: Run the step
+        run: scripts/linux/dev.sh "$STEP"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: linux-dev-${{ matrix.os }}
+          path: dist/linux-dev/**
+          if-no-files-found: warn
