@@ -1,0 +1,12 @@
+# Spike: frames shared between two processes on Linux, through a dma-buf or a memfd.
+# Its own workspace and lock, because a [patch] for the renderer cannot apply to one member of the
+# root workspace. The root Cargo.toml excludes this folder.
+[workspace]
+resolver = "3"
+members = ["vk", "child", "host"]
+
+# The vendored gpui widened to Linux (SharedSurface, paint_surface), and the spike's own copy of
+# gpui_renderer_wgpu 0.3.0 that draws those surfaces. The root [patch.crates-io] is not changed.
+[patch.crates-io]
+gpui = { path = "../../vendor/gpui" }
+gpui_renderer_wgpu = { path = "renderer" }

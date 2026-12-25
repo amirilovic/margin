@@ -1,0 +1,17 @@
+[package]
+name = "linux-surface-vk"
+description = "Raw Vulkan helpers shared by the host and the child: a BGRA8 image whose memory is a dma-buf"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+ash = "0.38"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"

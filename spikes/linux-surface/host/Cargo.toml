@@ -1,0 +1,28 @@
+[package]
+name = "linux-surface-host"
+description = "The host of the Linux surface trial: a GPUI window that shows a child's frames"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "surface-host"
+path = "src/main.rs"
+
+[dependencies]
+linux-surface-vk = { path = "../vk" }
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }
+# Resolves to ../renderer through [patch.crates-io] in the workspace.
+gpui_renderer_wgpu = "=0.3.0"
+# GPUI's Linux renderer uses wgpu 31. The child uses 30, as margin-editor does.
+wgpu = { version = "31", default-features = false, features = ["std", "vulkan", "gles", "wgsl", "wgpu-core"] }
+futures = "0.3"
+pollster = "0.4"
+log = "0.4"
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"

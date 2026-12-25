@@ -1172,8 +1172,8 @@ pub struct PaintSurface {
     pub content_mask: ContentMask<ScaledPixels>,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
-    /// Margin: the shared Direct3D texture to draw.
-    #[cfg(target_os = "windows")]
+    /// Margin: the shared texture to draw (Direct3D on Windows, dma-buf or memfd on Linux).
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     pub shared: SharedSurface,
 }
 
@@ -1191,6 +1191,40 @@ pub struct SharedSurface {
     pub width: u32,
     /// The texture's height in pixels.
     pub height: u32,
+}
+
+/// Margin: a BGRA frame another process draws, on Linux. The renderer imports or maps it on its own
+/// device and caches the result by `id`, so a new surface needs a new `id`. The file descriptor
+/// stays owned by the caller, which keeps it open for as long as the surface is painted. The
+/// renderer duplicates it when it needs to keep one.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SharedSurface {
+    /// Unique among the surfaces of the process.
+    pub id: u64,
+    /// The dma-buf or memfd, as a raw descriptor value valid in this process.
+    pub fd: i32,
+    /// The surface's width in pixels.
+    pub width: u32,
+    /// The surface's height in pixels.
+    pub height: u32,
+    /// How the descriptor is read.
+    pub mode: SharedSurfaceMode,
+    /// Row pitch in bytes. Rows are `width * 4` bytes for [`SharedSurfaceMode::Memfd`].
+    pub stride: u32,
+    /// Counts up each time the other process finished a new picture. A memfd surface is uploaded
+    /// again when it changes.
+    pub frame: u64,
+}
+
+/// Margin: what a Linux [`SharedSurface`]'s descriptor is.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SharedSurfaceMode {
+    /// A linear BGRA8 Vulkan image's memory, exported as a dma-buf.
+    DmaBuf,
+    /// A memfd of `stride * height` bytes holding BGRA8 rows.
+    Memfd,
 }
 
 impl From<PaintSurface> for Primitive {

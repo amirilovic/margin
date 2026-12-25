@@ -27,6 +27,9 @@ libwebkit2gtk-4.1-dev
 libunwind-dev
 libgstreamer1.0-dev
 libgstreamer-plugins-base1.0-dev
+# GPUI's font stack, for the dmabuf-trial step (it builds GPUI)
+libfontconfig-dev
+libfreetype-dev
 
 # Session: headless compositors, screenshots, software GPU drivers, portals
 sway
@@ -44,6 +47,7 @@ xdg-desktop-portal-gtk
 # Small clients for screenshots and smoke runs
 foot
 x11-apps
+x11-utils
 
 # Media test
 gstreamer1.0-plugins-base

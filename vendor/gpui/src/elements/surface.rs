@@ -14,12 +14,12 @@ pub enum SurfaceSource {
     /// A CoreVideo image buffer
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     Surface(CFRetained<CVPixelBuffer>),
-    /// Margin: a shared Direct3D texture.
-    #[cfg(target_os = "windows")]
+    /// Margin: a shared texture (Direct3D on Windows, dma-buf or memfd on Linux).
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     Shared(crate::SharedSurface),
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 impl From<crate::SharedSurface> for SurfaceSource {
     fn from(value: crate::SharedSurface) -> Self {
         SurfaceSource::Shared(value)
@@ -41,7 +41,12 @@ pub struct Surface {
 }
 
 /// Create a new surface element.
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "linux"
+))]
 pub fn surface(source: impl Into<SurfaceSource>) -> Surface {
     Surface {
         source: source.into(),
@@ -99,14 +104,24 @@ impl Element for Surface {
         _global_id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
         #[cfg_attr(
-            not(any(target_os = "macos", target_os = "ios", target_os = "windows")),
+            not(any(
+                target_os = "macos",
+                target_os = "ios",
+                target_os = "windows",
+                target_os = "linux"
+            )),
             allow(unused_variables)
         )]
         bounds: Bounds<Pixels>,
         _: &mut Self::RequestLayoutState,
         _: &mut Self::PrepaintState,
         #[cfg_attr(
-            not(any(target_os = "macos", target_os = "ios", target_os = "windows")),
+            not(any(
+                target_os = "macos",
+                target_os = "ios",
+                target_os = "windows",
+                target_os = "linux"
+            )),
             allow(unused_variables)
         )]
         window: &mut Window,
@@ -123,7 +138,7 @@ impl Element for Surface {
                 // TODO: Add support for corner_radii
                 window.paint_surface(new_bounds, surface.clone());
             }
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
             SurfaceSource::Shared(shared) => {
                 let size = crate::size(shared.width.into(), shared.height.into());
                 let new_bounds = self.object_fit.get_bounds(bounds, size);
