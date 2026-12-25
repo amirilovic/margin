@@ -68,7 +68,7 @@ block2 = "0.6"
 
 [target.'cfg(windows)'.dependencies]
 gpui_platform_windows.workspace = true
-image = { version = "0.25", default-features = false, features = ["png", "bmp", "tiff"] }
+image = { version = "0.25", default-features = false, features = ["png", "bmp", "tiff", "ico", "pnm"] }
 windows-core = "0.61"
 webview2-com = "0.39"
 # The version webview2-com and wry build against, for the few calls that take their types.
