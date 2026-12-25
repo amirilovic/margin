@@ -21,7 +21,9 @@ mkdir -p "$CARGO_HOME" "$CARGO_TARGET_DIR"
 
 # ci_run <command...> runs a heavy command through buildslot when this machine has it (the
 # self-hosted runner does, hosted runners and other machines do not), and directly otherwise.
+# It prints `ci_run: <command>` to stderr first, so a job log shows which commands ran.
 ci_run() {
+  echo "ci_run: $*" >&2
   if command -v buildslot >/dev/null 2>&1; then
     buildslot -- "$@"
   else

@@ -1,6 +1,10 @@
 # CI scripts
 
-Every pull request and every push to `main` runs `.github/workflows/ci.yml`. While the repository is public, the `changes` and `ci` jobs run on a GitHub-hosted Linux runner (`ubuntu-24.04`) and the build and publish jobs run on a GitHub-hosted macOS runner (`macos-26`, Apple silicon). While it is private, all of them run on a self-hosted runner instead (see "Runner rule" and "Private mode"). The `changes` job decides which parts the change affects. Only those parts are formatted, linted, tested and built. The last job, `ci`, always runs and is the only required check on `main`.
+Every pull request and every push to `main` runs `.github/workflows/ci.yml`. While the repository is public, the `changes` and `ci` jobs run on a GitHub-hosted Linux runner (`ubuntu-24.04`) and the build and publish jobs run on a GitHub-hosted macOS runner (`macos-26`, Apple silicon). While it is private, all of them run on a self-hosted runner instead (see "Runner rule" and "Private mode"). The `changes` job decides which parts the change affects. Only those parts are formatted, linted, tested and built.
+
+## Jobs
+
+A full round runs six Mac build jobs. `core` checks the root workspace and the four extensions that have a `type` in their manifest (`code`, `html`, `markdown`, `media`). One `extension` job each checks the five surface extensions (`deckcraft`, `figcraft`, `gridcraft`, `pdfcraft`, `wordcraft`). When `editors/margin-editor` is affected, the `figcraft` job also runs `margin-editor.sh` after `extension.sh figcraft`, in the same target folder. There is no `margin-editor` job. `core` runs when the core or any of those four extensions is affected, and checks only the affected parts. An `extension` job runs for each affected surface extension. `changes` and `ci` run on Linux. The last job, `ci`, always runs and is the only required check on `main`.
 
 ## Windows jobs
 
@@ -8,7 +12,7 @@ Every pull request and every push to `main` runs `.github/workflows/ci.yml`. Whi
 
 ## Scripts
 
-- `affected.sh` prints `{"core":bool,"editor":bool,"extensions":[...]}` for a change. It takes `--base <sha> --head <sha>`, `--before <sha> --after <sha>` for a push, or `--paths` with one path per line on stdin. With `GITHUB_OUTPUT` set it also writes `core=`, `editor=`, `extensions=` and `any=` lines.
+- `affected.sh` prints `{"core":bool,"editor":bool,"extensions":[...]}` for a change. It takes `--base <sha> --head <sha>`, `--before <sha> --after <sha>` for a push, or `--paths` with one path per line on stdin. With `GITHUB_OUTPUT` set it also writes `core=`, `editor=`, `extensions=` and `any=` lines, and `core_extensions=` (the affected extensions with a `type`, which the `core` job checks), `surface_extensions=` (the affected extensions without one, one `extension` job each) and `windows_extensions=`. It exits 1 when the editor is affected and `extensions/figcraft/margin-extension.json` does not exist, because the editor checks run in the figcraft job.
 - `affected.sh --windows` prints `{"core":bool,"extensions":[...]}` for the Windows jobs: the surface extensions (no `type` in the manifest) among the affected ones. With `GITHUB_OUTPUT` set it also writes `windows_extensions=`.
 - `windows-core.sh product|check-product|build|check` is the Windows core job for `x86_64-pc-windows-msvc`, without the three macOS-only spikes. `product` builds the product `margin.exe` (release, no `capture` feature) and the workflow uploads it as `margin-windows-x64-product` first. `check-product` runs `windows-binary-check.sh --gui` on it. `build` then makes the capture `margin.exe` (release, with the screenshot hook and a console; staged in `dist/capture`) and `margin-fake-agent`, uploaded as `margin-windows-x64` for the checks on the VM. `check` runs clippy and every test, so the binaries exist even when a check fails. rustfmt runs on the Mac only.
 - `windows-binary-check.sh [--gui] <exe>...` fails when an exe imports a DLL that a stock Windows 11 does not ship (an allowlist plus `api-ms-win-*`) or, with `--gui`, does not use the GUI subsystem. `pe_imports.py` reads the headers. `.cargo/config.toml` links the C runtime statically (`crt-static`), so no Visual C++ redistributable is needed. Run it on any Windows exe from the Mac too.
@@ -19,10 +23,10 @@ Every pull request and every push to `main` runs `.github/workflows/ci.yml`. Whi
 - `setup-hosted.sh` prepares a hosted runner (see "Hosted runners").
 - `affected-test.sh` tests `affected.sh` and `verdict.sh`. The `changes` job runs it before deciding anything.
 - `verdict.sh` reads `toJSON(needs)` on stdin. It exits 1 if any job result is not `success` or `skipped` (for example `failure` or `cancelled`), and 0 otherwise.
-- `env.sh <part>` sets the Cargo home, target folder and flags. Every job script sources it. It also defines `ci_run <command...>`, which runs the command through `buildslot --` when `buildslot` is on the PATH and directly otherwise.
-- `core.sh` checks the root workspace: `cargo fmt --check`, clippy with `-D warnings`, tests, and a build of the `margin` binary. It then builds each bundled extension and runs the contract target on it. The core's own tests never read `extensions/`.
-- `margin-editor.sh` checks `editors/margin-editor` through the FigCraft workspace, because the crate has no lockfile of its own. It runs rustfmt, clippy through clippy-driver, and its tests.
-- `extension.sh <name>` checks one extension: `cargo fmt --check` (without `--all`, so vendored crates and margin-editor stay out), clippy, tests, then `check.sh` if the extension has one (for a component or web extension, without the `.wasm` files), then `scripts/package-extensions.sh` with `PROFILE=debug` into a temporary catalog folder. For a component or web extension it also runs `cargo test -p margin --test extension_contract` with `MARGIN_EXTENSION_DIR` set, in the core's target folder, after the package step has built the extension's files.
+- `env.sh <part>` sets the Cargo home, target folder and flags. Every job script sources it. It also defines `ci_run <command...>`, which prints `ci_run: <command>` to stderr, then runs the command through `buildslot --` when `buildslot` is on the PATH and directly otherwise.
+- `core.sh` reads `CI_CORE` (default `true`) and `CI_CORE_EXTENSIONS` (a JSON list, default every extension with a `type`). With `CI_CORE` true it runs `cargo fmt --check`, clippy with `-D warnings`, `cargo tree`, tests, and a build of the `margin` binary. It runs `extension.sh <name>` with `CI_SKIP_CONTRACT=1` for each name in `CI_CORE_EXTENSIONS`, as a child process. Then it runs the contract target once for each bundled extension (when `CI_CORE` is true) and each name in `CI_CORE_EXTENSIONS`, running `build.sh` first for those `extension.sh` did not package. It ends with `df -h /`. The core's own tests never read `extensions/`.
+- `margin-editor.sh` checks `editors/margin-editor` through the FigCraft workspace, because the crate has no lockfile of its own. The figcraft `extension` job runs it after `extension.sh figcraft` when the editor is affected, and reuses that step's `ext-figcraft` build. It runs rustfmt, clippy through clippy-driver, and its tests.
+- `extension.sh <name>` checks one extension: `cargo fmt --check` (without `--all`, so vendored crates and margin-editor stay out), clippy, tests, then `check.sh` if the extension has one (for a component or web extension, without the `.wasm` files), then `scripts/package-extensions.sh` with `PROFILE=debug` into a temporary catalog folder. For a component or web extension it also runs `cargo test -p margin --test extension_contract` with `MARGIN_EXTENSION_DIR` set, in the core's target folder, after the package step has built the extension's files. `CI_SKIP_CONTRACT=1` skips that run; `core.sh` sets it and runs the contract itself.
 - `publish-extensions.sh [--dry-run]` publishes new extension versions to the `extensions` GitHub release (see "Publishing extensions"). `publish-test.sh` tests it against a fake GitHub backend and a stub packager, offline and without cargo. The `changes` job runs it next to `affected-test.sh`.
 - `trim-cache.sh <dir> <limit-GB>` runs `scripts/sweep-build.sh` on a folder over its limit, and deletes it if it is still over.
 - `install-runner.sh` installs a self-hosted runner as a LaunchAgent, and tree-sitter-cli 0.27.3 into `$HOME/.local`. It skips steps that are already done. Run it as `RUNNER_NAME=<name> scripts/ci/install-runner.sh`; there is no default name.
@@ -96,7 +100,7 @@ The job scripts use the CI Cargo home and target folders below, never `~/.cargo/
 | Folder | Limit |
 |---|---|
 | `$CI_ROOT/target/core` | 40 GB |
-| `$CI_ROOT/target/ext-<name>` (margin-editor uses `ext-figcraft`) | 15 GB each |
+| `$CI_ROOT/target/ext-<name>` (margin-editor uses `ext-figcraft`; the `core` job also trims the folder of each extension in `CI_CORE_EXTENSIONS`) | 15 GB each |
 | `$CI_ROOT/cargo-home` | 10 GB |
 
 On the self-hosted runner each job trims its folders at the end, even when it failed. A hosted runner starts empty, so there is nothing to trim. The first run clones the extensions' git dependencies into the CI Cargo home and is slow.
@@ -109,7 +113,7 @@ Two expressions are in use. The `changes` and `ci` jobs only read the repository
 runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","macOS","ARM64","margin"]') || 'ubuntu-24.04' }}
 ```
 
-`core`, `margin-editor`, `extension` and `publish-extensions` need macOS, so they use the macOS one:
+`core`, `extension` and `publish-extensions` need macOS, so they use the macOS one:
 
 ```yaml
 runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","macOS","ARM64","margin"]') || 'macos-26' }}
@@ -122,7 +126,7 @@ When the repository is private both resolve to the four self-hosted labels. Othe
 - a job resolves to a label set that contains `self-hosted` while the repository is public;
 - a macOS job does not resolve to exactly `self-hosted, macOS, ARM64, margin` while it is private, or any job resolves to a hosted macOS label while it is private;
 - the macOS jobs do not use the same expression, or the hosted label is not `macos-<number>` (so never `macos-latest`, `-large`, `-xlarge` or `-intel`);
-- a job other than `changes` and `ci` resolves to a Linux label while public, or `core`, `margin-editor`, `extension` or `publish-extensions` does not resolve to `macos-<number>`;
+- a job other than `changes` and `ci` resolves to a Linux label while public, or `core`, `extension` or `publish-extensions` does not resolve to `macos-<number>`;
 - `changes` and `ci` do not use the same expression, or the hosted label is not `ubuntu-<number>.<number>` (so never `ubuntu-latest` or `ubuntu-24.04-arm`), or they do not resolve to exactly the four self-hosted labels while private;
 - a job other than `publish-extensions` can write, `publish-extensions` can run for anything but a push to `refs/heads/main`, or the top-level permissions are not `contents: read`;
 - a `uses:` is not pinned to a 40-character commit SHA with a `# vX.Y.Z` comment.
@@ -145,7 +149,7 @@ Each job then runs, only when the repository is public:
 
 `setup-hosted.sh` refuses to run unless `RUNNER_ENVIRONMENT` is `github-hosted`. It prints disk and memory, and when less than 30 GB is free it deletes the Xcode versions that are not selected and the simulator runtimes. It installs the stable Rust toolchain with clippy and rustfmt, the `wasm32-wasip2` target and tree-sitter-cli 0.27.3, and checks that `cmake` and `jq` exist. It is safe to run again.
 
-The cache key is `cargo-<part>-<hash of that part's Cargo.lock>`. Only the downloaded sources are cached. There is no cache of the target folder, because the repository's 10 GB cache limit cannot hold it, so every hosted job builds from scratch. The trim-cache steps run only on a private run.
+The cache key is `cargo-<part>-<hash of that part's Cargo.lock>`; the `core` key also hashes the Markdown and media lockfiles, because that job builds both guests. Only the downloaded sources are cached. There is no cache of the target folder, because the repository's 10 GB cache limit cannot hold it, so every hosted job builds from scratch. The trim-cache steps run only on a private run.
 
 ### Tests that need a window session, a pasteboard or a GPU
 
