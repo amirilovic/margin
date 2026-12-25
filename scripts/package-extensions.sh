@@ -18,6 +18,11 @@
 #   PROFILE            cargo profile: release, debug or another profile (default: release, built
 #                      without debug info, as the catalog ships it).
 #   CATALOG_DIR        output folder (default: dist/catalog).
+#   SIGN_IDENTITY      the codesign identity for the macOS executables (default: -, an ad hoc
+#                      signature). A Developer ID hash or name signs with the hardened runtime and
+#                      a secure timestamp.
+#   HARDENED_RUNTIME   1 adds the hardened runtime also to an ad hoc signature, to test it locally.
+#   SIGN_KEYCHAIN      the keychain that holds SIGN_IDENTITY (default: the user's search list).
 #
 # Every archive also carries a licenses/ folder: the root licences, THIRD-PARTY-NOTICES.md, the
 # full texts in the root licenses/ folder, and the licence and NOTICE files of each vendored crate
@@ -33,6 +38,7 @@ PROFILE=${PROFILE:-release}
 # What ships needs no debug info, and it would only grow the build folder.
 export CARGO_PROFILE_RELEASE_DEBUG=${CARGO_PROFILE_RELEASE_DEBUG:-0}
 OUT=${CATALOG_DIR:-$ROOT/dist/catalog}
+SIGN_IDENTITY=${SIGN_IDENTITY:--}
 case "$(uname -s)" in
   Darwin) PLATFORM=macos-arm64 ;;
   MINGW* | MSYS*) PLATFORM=windows-x64 ;;
@@ -157,7 +163,19 @@ for name in "${names[@]}"; do
       # signature, so sign again: Apple silicon runs no unsigned code.
       if [ $PLATFORM = macos-arm64 ]; then
         strip -S -x "$pkg/$exe"
-        codesign --force --sign - "$pkg/$exe" 2>/dev/null
+        sign_args=(--force --sign "$SIGN_IDENTITY")
+        if [ "$SIGN_IDENTITY" != - ] || [ "${HARDENED_RUNTIME:-0}" = 1 ]; then
+          sign_args+=(--options runtime)
+        fi
+        # An ad hoc signature has no certificate to timestamp.
+        if [ "$SIGN_IDENTITY" != - ]; then
+          sign_args+=(--timestamp)
+        fi
+        if [ -n "${SIGN_KEYCHAIN:-}" ]; then
+          sign_args+=(--keychain "$SIGN_KEYCHAIN")
+        fi
+        codesign "${sign_args[@]}" "$pkg/$exe" || die "codesign failed for $exe"
+        codesign --verify --strict "$pkg/$exe" || die "$exe does not verify after signing"
       fi
     done < <(jq -r --arg p "$PLATFORM" '[.contributes.fileEditors[].executable[$p] // empty] | unique | .[]' "$manifest")
     [ $exes -gt 0 ] || die "$id has no $PLATFORM executable"

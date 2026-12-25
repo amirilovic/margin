@@ -122,6 +122,7 @@ cat > "$TMP/fake-package.sh" <<'PKG'
 set -euo pipefail
 name=$1
 echo "$name" >> "$STATE/package.log"
+echo "$name identity=${SIGN_IDENTITY-unset} keychain=${SIGN_KEYCHAIN-unset}" >> "$STATE/sign.log"
 for f in ${FAKE_FAIL_BUILD:-}; do
   if [ "$f" = "$name" ]; then echo "stub packager: $name fails" >&2; exit 1; fi
 done
@@ -550,6 +551,24 @@ WIN=$TMP/win-w4 publish
 check "W4 exit status" 0 "$RC"
 check "W4 wordcraft is reported" "publish-extensions: wordcraft 1.0.0 has no windows-x64 archive yet; not added" "$ERR"
 check "W4 four windows uploads" 4 "$(grep -c '^POST upload .*-windows-x64.tar.gz' <<< "$LOG")"
+
+# Signing: the packager gets SIGN_IDENTITY and SIGN_KEYCHAIN as the job sets them, and without them
+# they stay unset, so the packager signs ad hoc.
+new_fixture sg
+: > "$STATE/sign.log"
+SIGN_IDENTITY=0123ABCD SIGN_KEYCHAIN=/tmp/margin-test.keychain-db publish
+check "SG exit status" 0 "$RC"
+check "SG the packager of every surface extension got the identity and the keychain" \
+  "deckcraft identity=0123ABCD keychain=/tmp/margin-test.keychain-db
+figcraft identity=0123ABCD keychain=/tmp/margin-test.keychain-db
+gridcraft identity=0123ABCD keychain=/tmp/margin-test.keychain-db
+pdfcraft identity=0123ABCD keychain=/tmp/margin-test.keychain-db
+wordcraft identity=0123ABCD keychain=/tmp/margin-test.keychain-db" \
+  "$(grep -E '^(deck|fig|grid|pdf|word)craft ' "$STATE/sign.log")"
+new_fixture sg2
+: > "$STATE/sign.log"
+publish
+check "SG without the variables the packager sees none" "deckcraft identity=unset keychain=unset" "$(grep '^deckcraft ' "$STATE/sign.log")"
 
 # The job-level condition of publish-extensions needs a status function. Without one GitHub
 # adds success(), which is false when an earlier build job was skipped.

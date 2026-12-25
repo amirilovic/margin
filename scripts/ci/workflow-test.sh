@@ -26,6 +26,10 @@
 #      `${{ github.event_name == 'pull_request' }}`, `publish-extensions` keeps its job-level group
 #      `publish-extensions` with `cancel-in-progress: false`, and a push takes `--before` from
 #      `scripts/ci/push-base.sh`, never from `github.event.before`.
+#   9. Secrets. Only `publish-extensions` may name DEVELOPER_ID_P12 and DEVELOPER_ID_P12_PASSWORD, only in
+#      the `env:` of a step, and it has `environment: release` and a step `if: ${{ always() }}`
+#      that runs keychain.sh cleanup. No job names a notary secret or any secret but GITHUB_TOKEN
+#      and those two. A job that runs for a pull request therefore names no secret except GITHUB_TOKEN.
 #   8. `extension-versions` runs on pull requests only, has no write permission, and is in the
 #      `needs` of `ci`.
 set -euo pipefail
@@ -210,6 +214,47 @@ lint() {
   if grep -E 'push-base\.sh' "$file" | grep -qE 'PUSH_BEFORE|github\.event\.before'; then
     complain "changes: push-base.sh is given github.event.before"
   fi
+  # Rule 9.
+  local sjob sname swhere
+  while IFS=$'\t' read -r sjob sname swhere; do
+    [ -n "$sname" ] || continue
+    case $sname in
+      GITHUB_TOKEN) ;;
+      DEVELOPER_ID_P12 | DEVELOPER_ID_P12_PASSWORD)
+        if [ "$sjob" != "$PUBLISH_JOB" ]; then
+          complain "$sjob: names secrets.$sname outside $PUBLISH_JOB"
+        elif [ "$swhere" != step-env ]; then
+          complain "$sjob: names secrets.$sname outside the env: of a step"
+        fi
+        ;;
+      *) complain "$sjob: names secrets.$sname; only GITHUB_TOKEN, DEVELOPER_ID_P12 and DEVELOPER_ID_P12_PASSWORD may be named, and the notary secrets never" ;;
+    esac
+  done < <(awk '
+    /^  [A-Za-z0-9_-]+:[ \t]*$/ { job = $0; sub(/^  /, "", job); sub(/:.*/, "", job); in_env = 0; next }
+    /^        env:[ \t]*$/ || /^      - env:[ \t]*$/ { in_env = 1; next }
+    /^[ ]*[A-Za-z-]/ { match($0, /^ */); if (RLENGTH <= 8 && $0 !~ /^      - env:/) in_env = 0 }
+    {
+      line = $0
+      while (match(line, /\{\{ *secrets\.[A-Za-z0-9_]+/)) {
+        name = substr(line, RSTART, RLENGTH)
+        sub(/^.*secrets\./, "", name)
+        printf "%s\t%s\t%s\n", job, name, (in_env && $0 ~ /^          [A-Za-z0-9_]+:/ ? "step-env" : "other")
+        line = substr(line, RSTART + RLENGTH)
+      }
+    }
+  ' "$file")
+  awk -v job="  $PUBLISH_JOB:" '
+    /^  [A-Za-z0-9_-]+:[ \t]*$/ { in_job = ($0 == job) }
+    in_job && /^    environment: release[ \t]*$/ { env = 1 }
+    END { exit !env }
+  ' "$file" || complain "$PUBLISH_JOB: needs environment: release"
+  awk -v job="  $PUBLISH_JOB:" '
+    /^  [A-Za-z0-9_-]+:[ \t]*$/ { in_job = ($0 == job); always = 0 }
+    /^      - / { always = 0 }
+    in_job && /^        if: .*always\(\)/ { always = 1 }
+    in_job && /^        run: scripts\/release\/keychain\.sh cleanup[ \t]*$/ && always { ok = 1 }
+    END { exit !ok }
+  ' "$file" || complain "$PUBLISH_JOB: needs a step with if: always() that runs keychain.sh cleanup"
   [ "$seen_versions" = 1 ] || complain "there is no $VERSIONS_JOB job"
   [[ $versions_if == *"github.event_name == 'pull_request'"* ]] || complain "$VERSIONS_JOB: its if: does not require a pull_request event"
   needs_words=${ci_needs//[\[\],]/ }
@@ -342,6 +387,26 @@ if [ -z "${CI_WORKFLOW:-}" ]; then
     "$(mutate core '      - uses:' '      - uses: actions/checkout@v4')" "is not pinned"
   expect_fail "S5 a SHA without a version comment" \
     "$(mutate core '      - uses:' '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1')" "is not pinned"
+
+  # Rule 9: secrets.
+  expect_fail "S7 the P12 in another job" \
+    "$(mutate core '    needs:' $'    env:\n      DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}\n    needs: changes')" "core: names secrets.DEVELOPER_ID_P12 outside $PUBLISH_JOB"
+  expect_fail "S7 the P12 password in the job that checks pull requests" \
+    "$(mutate "$VERSIONS_JOB" '    permissions:' $'    env:\n      DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}\n    permissions:')" "$VERSIONS_JOB: names secrets.DEVELOPER_ID_P12_PASSWORD outside"
+  expect_fail "S7 a notary secret in the publish job" \
+    "$(mutate "$PUBLISH_JOB" '          SIGN_KEYCHAIN:' $'          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}\n          SIGN_KEYCHAIN:')" "names secrets.NOTARY_KEY_P8"
+  expect_fail "S7 a notary secret in another job" \
+    "$(mutate core '    needs:' $'    env:\n      NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}\n    needs: changes')" "core: names secrets.NOTARY_KEY_ID"
+  expect_fail "S7 the P12 at the level of the publish job" \
+    "$(mutate "$PUBLISH_JOB" '    environment:' $'    env:\n      DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}\n    environment: release')" "names secrets.DEVELOPER_ID_P12 outside the env: of a step"
+  expect_fail "S7 the P12 in a run line" \
+    "$(mutate "$PUBLISH_JOB" '        run: scripts/release/keychain.sh setup' '        run: echo ${{ secrets.DEVELOPER_ID_P12 }}')" "names secrets.DEVELOPER_ID_P12 outside the env: of a step"
+  expect_fail "S7 another secret in the publish job" \
+    "$(mutate "$PUBLISH_JOB" '          SIGN_KEYCHAIN:' $'          OTHER_TOKEN: ${{ secrets.OTHER_TOKEN }}\n          SIGN_KEYCHAIN:')" "names secrets.OTHER_TOKEN"
+  expect_fail "S7 the publish job without environment: release" \
+    "$(mutate "$PUBLISH_JOB" '    environment:' '    timeout-minutes: 600')" "$PUBLISH_JOB: needs environment: release"
+  expect_fail "S7 the keychain cleanup without always()" \
+    "$(mutate "$PUBLISH_JOB" '        if: ${{ always() }}' '        if: ${{ success() }}')" "needs a step with if: always() that runs keychain.sh cleanup"
 
   # Rule 7: runs on main queue.
   sed "s/format('push-{0}', github.ref_name)/github.run_id/" "$WORKFLOW" > "$TMP/q-runid.yml"

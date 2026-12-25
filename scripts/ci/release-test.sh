@@ -312,7 +312,12 @@ lint() {
         }
       }' "$file")
     [ -z "$misplaced" ] || complain "$name appears outside the step-level env of a macOS job (line $(head -1 <<< "$misplaced"))"
-    if grep -Eq "(^|[^A-Za-z0-9_])$name([^A-Za-z0-9_]|$)" "$ci"; then complain "ci.yml names $name"; fi
+    # ci.yml publishes extensions signed with the certificate. It may name the two certificate secrets
+    # (workflow-test.sh limits them to one job and to the env: of a step), never the notary secrets.
+    case $name in
+      DEVELOPER_ID_P12 | DEVELOPER_ID_P12_PASSWORD) ;;
+      *) if grep -Eq "(^|[^A-Za-z0-9_])$name([^A-Za-z0-9_]|$)" "$ci"; then complain "ci.yml names $name"; fi ;;
+    esac
   done
   # Pinned actions.
   while IFS= read -r line; do
@@ -361,11 +366,11 @@ if [ -z "${RELEASE_WORKFLOW:-}" ]; then
   lint_fails "S3 a Mac job on a large label" "$(copy xl 'runs-on: macos-26' 'runs-on: macos-26-xlarge')" "macos-<number>"
   lint_fails "S3 a Linux job on ubuntu-latest" "$(copy ul 'runs-on: ubuntu-24.04' 'runs-on: ubuntu-latest')" "ubuntu-<number>"
   lint_fails "S3 a self-hosted runner" "$(copy sh 'runs-on: macos-26' 'runs-on: [self-hosted, macOS]')" "self-hosted"
-  { cat "$CI_WORKFLOW_FILE"; echo "# DEVELOPER_ID_P12 is not named here"; } > "$TMP/ci-named.yml"
+  { cat "$CI_WORKFLOW_FILE"; echo "# NOTARY_KEY_P8 is not named here"; } > "$TMP/ci-named.yml"
   rc=0
   res=$(lint "$WORKFLOW" "$TMP/ci-named.yml") || rc=$?
   check "S3 ci.yml naming a secret fails" 1 "$rc"
-  contains "S3 ci.yml naming a secret" "$res" "ci.yml names DEVELOPER_ID_P12"
+  contains "S3 ci.yml naming a secret" "$res" "ci.yml names NOTARY_KEY_P8"
 fi
 
 # ---------------------------------------------------------------------------------------------
@@ -514,6 +519,24 @@ secrets_run "an EC P-384 key" 1 "check-secrets: NOTARY_KEY_P8: is not an EC P-25
 secrets_run "a key that lost its line breaks" 1 "check-secrets: NOTARY_KEY_P8: lost its line breaks" NOTARY_KEY_P8="$(tr '\n' ' ' < "$FK/p256.p8")"
 secrets_run "two bad secrets in one run" 1 "check-secrets: NOTARY_KEY_ID:" NOTARY_KEY_ID=lower-key NOTARY_ISSUER_ID=not-a-uuid-at-all
 contains "S4 both problems are reported" "$OUT" "check-secrets: NOTARY_ISSUER_ID:"
+# --certificate-only: the publish job of the extensions has no notary secrets.
+cert_only() { # name expected-status needle [VAR=value ...]   sets $OUT
+  local rc=0 name=$1 want=$2 needle=$3
+  shift 3
+  OUT=$(env -u NOTARY_KEY_ID -u NOTARY_ISSUER_ID -u NOTARY_KEY_P8 DEVELOPER_ID_P12="$GOOD_P12" DEVELOPER_ID_P12_PASSWORD="$GOOD_PW" "$@" \
+    PATH="$STUBS:$PATH" TEAM_ID=XL5W32NQ9P "$REL/check-secrets.sh" --certificate-only 2>&1) || rc=$?
+  check "S7 $name exits $want" "$want" "$rc"
+  [ -z "$needle" ] || contains "S7 $name" "$OUT" "$needle"
+}
+: > "$STUB_LOG"
+cert_only "the certificate alone" 0 "the two certificate secrets look right"
+lacks "S7 the certificate alone makes no Apple call" "$(cat "$STUB_LOG")" "notarytool"
+cert_only "the certificate alone with a wrong password" 1 "check-secrets: DEVELOPER_ID_P12_PASSWORD: does not open" DEVELOPER_ID_P12_PASSWORD=wrong-password-123
+cert_only "the certificate alone with an empty p12" 1 "check-secrets: DEVELOPER_ID_P12: is empty" DEVELOPER_ID_P12=
+lacks "S7 the certificate alone never names a notary secret" "$OUT" "NOTARY"
+OUT=$("$REL/check-secrets.sh" --bogus 2>&1) && rc=0 || rc=$?
+check "S7 an unknown argument exits 2" 2 "$rc"
+
 if [ "$OS" = Darwin ]; then
   before=$(security list-keychains -d user)
   : > "$STUB_LOG"
