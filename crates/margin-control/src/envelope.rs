@@ -89,10 +89,12 @@ pub enum ErrorCode {
     Timeout,
     UnsupportedPlatform,
     ExportFailed,
+    UnknownExtension,
+    InstallFailed,
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 19] = [
+    pub const ALL: [ErrorCode; 21] = [
         ErrorCode::Internal,
         ErrorCode::BadInput,
         ErrorCode::UnknownField,
@@ -112,6 +114,8 @@ impl ErrorCode {
         ErrorCode::Timeout,
         ErrorCode::UnsupportedPlatform,
         ErrorCode::ExportFailed,
+        ErrorCode::UnknownExtension,
+        ErrorCode::InstallFailed,
     ];
 
     /// The code as it appears in JSON.
@@ -136,6 +140,8 @@ impl ErrorCode {
             ErrorCode::Timeout => "timeout",
             ErrorCode::UnsupportedPlatform => "unsupported_platform",
             ErrorCode::ExportFailed => "export_failed",
+            ErrorCode::UnknownExtension => "unknown_extension",
+            ErrorCode::InstallFailed => "install_failed",
         }
     }
 
@@ -151,13 +157,15 @@ impl ErrorCode {
             | ErrorCode::NotOpen
             | ErrorCode::UnknownRequest
             | ErrorCode::UnknownAgent
-            | ErrorCode::UnknownModel => 3,
+            | ErrorCode::UnknownModel
+            | ErrorCode::UnknownExtension => 3,
             ErrorCode::UnsavedChanges
             | ErrorCode::FileExists
             | ErrorCode::InsideAgent
             | ErrorCode::NoAgent
             | ErrorCode::NotSupported
-            | ErrorCode::ExportFailed => 4,
+            | ErrorCode::ExportFailed
+            | ErrorCode::InstallFailed => 4,
             ErrorCode::StartFailed | ErrorCode::Timeout | ErrorCode::UnsupportedPlatform => 5,
         }
     }
@@ -188,6 +196,8 @@ impl ErrorCode {
                 "The control connection does not exist on this system."
             }
             ErrorCode::ExportFailed => "The file's editor could not export the file.",
+            ErrorCode::UnknownExtension => "No extension has this id, or it is not installed.",
+            ErrorCode::InstallFailed => "The extension could not be installed.",
         }
     }
 
@@ -218,6 +228,10 @@ impl ErrorCode {
             }
             ErrorCode::ExportFailed => {
                 "Read the message. Fix the file, or try another format with `margin export <file> --list`."
+            }
+            ErrorCode::UnknownExtension => "Run `margin extensions` to list the extensions.",
+            ErrorCode::InstallFailed => {
+                "Read the message. The download or its checksum failed, so run the command again."
             }
         }
     }
@@ -367,6 +381,8 @@ mod tests {
             (ErrorCode::Timeout, 5),
             (ErrorCode::UnsupportedPlatform, 5),
             (ErrorCode::ExportFailed, 4),
+            (ErrorCode::UnknownExtension, 3),
+            (ErrorCode::InstallFailed, 4),
         ];
         assert_eq!(table.len(), ErrorCode::ALL.len());
         for (code, exit) in table {

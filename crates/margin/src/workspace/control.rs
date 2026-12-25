@@ -84,6 +84,12 @@ impl MarginWindow {
                 answer(&reply, result);
             }
             Call::Export(call) => self.control_export(call, dry_run, reply, wait, window, cx),
+            Call::Agents => answer(&reply, self.control_agents(cx)),
+            Call::Models(agent) => answer(&reply, self.control_models(agent, cx)),
+            Call::Extensions(call) => {
+                self.control_extensions(call, dry_run, reply, wait, window, cx)
+            }
+            Call::Settings(call) => answer(&reply, self.control_settings(call, dry_run, cx)),
         }
     }
 
@@ -521,11 +527,11 @@ fn file_output(
     })
 }
 
-fn to_value<T: Serialize>(value: T) -> Result<Value, ControlError> {
+pub(super) fn to_value<T: Serialize>(value: T) -> Result<Value, ControlError> {
     serde_json::to_value(value).map_err(|err| ControlError::internal(err.to_string()))
 }
 
-fn answer(reply: &Sender<Reply>, result: Result<Value, ControlError>) {
+pub(super) fn answer(reply: &Sender<Reply>, result: Result<Value, ControlError>) {
     let _ = reply.send(match result {
         Ok(value) => Reply::Ok(value),
         Err(err) => Reply::Err(err),

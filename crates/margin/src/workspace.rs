@@ -36,6 +36,7 @@ use crate::theme::{self, CHAT_MAX, CHAT_MIN, CHAT_WIDTH, TITLEBAR_HEIGHT, Tokens
 use crate::watcher::FileWatcher;
 
 mod control;
+mod control_app;
 mod control_chat;
 mod control_export;
 mod export;
@@ -3152,6 +3153,7 @@ mod tests {
     use crate::editors::{TextDocument, TextKind};
 
     mod control;
+    mod control_app;
     mod control_export;
     mod export;
     mod install_card;

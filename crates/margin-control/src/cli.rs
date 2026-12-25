@@ -13,6 +13,7 @@ use std::time::Instant;
 use clap::{ArgMatches, Args, CommandFactory, Parser, Subcommand, error::ErrorKind};
 use serde_json::Value;
 
+use crate::commands::app::{AgentsInput, ExtensionsInput, ModelsInput, SettingsInput};
 use crate::commands::chat::{
     AnswerInput, ChatInput, DEFAULT_TIMEOUT, SendInput, StopInput, WaitInput, exit_code_for,
 };
@@ -167,6 +168,38 @@ enum Cmd {
     Export {
         #[command(flatten)]
         input: ExportInput,
+        #[command(flatten)]
+        dry: DryRun,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// List the agents Margin can use, as Settings > Chat lists them
+    Agents {
+        #[command(flatten)]
+        input: AgentsInput,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// List the models an agent offered in its last session
+    Models {
+        #[command(flatten)]
+        input: ModelsInput,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// List extensions, or install or remove one, as Settings > Extensions does. Installing runs downloaded code
+    Extensions {
+        #[command(flatten)]
+        input: ExtensionsInput,
+        #[command(flatten)]
+        dry: DryRun,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Read or change a setting, as Settings does
+    Settings {
+        #[command(flatten)]
+        input: SettingsInput,
         #[command(flatten)]
         dry: DryRun,
         #[command(flatten)]
@@ -410,6 +443,34 @@ fn parse(argv: &[OsString]) -> Result<Parsed, ParseFailure> {
             fields: common.fields,
             sender: common.sender,
         },
+        Cmd::Agents { input, common } => Parsed {
+            command: "agents",
+            input: to_value(&input)?,
+            dry_run: false,
+            fields: common.fields,
+            sender: common.sender,
+        },
+        Cmd::Models { input, common } => Parsed {
+            command: "models",
+            input: to_value(&input)?,
+            dry_run: false,
+            fields: common.fields,
+            sender: common.sender,
+        },
+        Cmd::Extensions { input, dry, common } => Parsed {
+            command: "extensions",
+            input: to_value(&input)?,
+            dry_run: dry.dry_run,
+            fields: common.fields,
+            sender: common.sender,
+        },
+        Cmd::Settings { input, dry, common } => Parsed {
+            command: "settings",
+            input: to_value(&input)?,
+            dry_run: dry.dry_run,
+            fields: common.fields,
+            sender: common.sender,
+        },
         Cmd::Schema { input, common } => Parsed {
             command: "schema",
             input: to_value(&input)?,
@@ -559,6 +620,9 @@ fn reply_timeout(parsed: &Parsed) -> Option<Duration> {
         }
         "export" if parsed.input["list"] != true => {
             Some(Duration::from_secs(seconds.unwrap_or(export::DEFAULT_TIMEOUT)) + margin)
+        }
+        "extensions" if parsed.input["action"] == "install" => {
+            Some(Duration::from_secs(seconds.unwrap_or(DEFAULT_TIMEOUT)) + margin)
         }
         _ => Some(REPLY_TIMEOUT),
     }
@@ -814,6 +878,110 @@ fn print_result(command: &str, result: &Value, json: bool) {
                 let _ = writeln!(out, "Warning: {}", warning.as_str().unwrap_or_default());
             }
             Ok(())
+        }
+        "agents" => {
+            for agent in result["agents"].as_array().into_iter().flatten() {
+                let mut notes: Vec<&str> = Vec::new();
+                if agent["default"] == true {
+                    notes.push("default");
+                }
+                if agent["installed"] != true {
+                    notes.push("not installed");
+                }
+                if agent["hidden"] == true {
+                    notes.push("hidden");
+                }
+                match agent["takes_images"].as_bool() {
+                    Some(true) => notes.push("takes images"),
+                    Some(false) => notes.push("no images"),
+                    None => {}
+                }
+                let _ = writeln!(
+                    out,
+                    "{}  {}  ({})",
+                    agent["id"].as_str().unwrap_or_default(),
+                    agent["name"].as_str().unwrap_or_default(),
+                    notes.join(", ")
+                );
+            }
+            Ok(())
+        }
+        "models" => {
+            if result["known"] != true {
+                writeln!(
+                    out,
+                    "The models of {} are not known yet. They show once the agent has started in a chat.",
+                    result["agent"].as_str().unwrap_or_default()
+                )
+            } else {
+                for model in result["models"].as_array().into_iter().flatten() {
+                    let id = model["id"].as_str().unwrap_or_default();
+                    let mark = if result["current"].as_str() == Some(id) {
+                        "*"
+                    } else {
+                        " "
+                    };
+                    let _ = writeln!(
+                        out,
+                        "{mark} {id}  {}",
+                        model["name"].as_str().unwrap_or_default()
+                    );
+                }
+                Ok(())
+            }
+        }
+        "extensions" => {
+            if let Some(list) = result["extensions"].as_array() {
+                for ext in list {
+                    let installed = ext["installed_version"].as_str();
+                    let latest = ext["latest_version"].as_str().unwrap_or("?");
+                    let state = match installed {
+                        Some(v) if ext["update_available"] == true => {
+                            format!("installed {v}, update {latest}")
+                        }
+                        Some(v) => format!("installed {v}"),
+                        None => format!("not installed, {latest} available"),
+                    };
+                    let types: Vec<&str> = ext["file_types"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect();
+                    let opens = if types.is_empty() {
+                        "no file types".to_string()
+                    } else {
+                        types.join(" ")
+                    };
+                    let _ = writeln!(
+                        out,
+                        "{}  {}  {state}  opens: {opens}",
+                        ext["id"].as_str().unwrap_or_default(),
+                        ext["name"].as_str().unwrap_or_default(),
+                    );
+                }
+                if let Some(error) = result["catalog_error"].as_str() {
+                    let _ = writeln!(out, "The catalog could not be read: {error}");
+                }
+                Ok(())
+            } else {
+                writeln!(out, "{}", result["message"].as_str().unwrap_or("Done."))
+            }
+        }
+        "settings" => {
+            if let Some(settings) = result["settings"].as_object() {
+                for (key, value) in settings {
+                    let text = match value {
+                        Value::String(s) => s.clone(),
+                        Value::Null => "(agent's own)".to_string(),
+                        other => other.to_string(),
+                    };
+                    let _ = writeln!(out, "{key} = {text}");
+                }
+                Ok(())
+            } else {
+                writeln!(out, "{}", result["message"].as_str().unwrap_or("Done."))
+            }
         }
         "send" | "wait" => {
             if let Some(message) = result["message"].as_str() {
@@ -1072,6 +1240,57 @@ mod tests {
         assert_eq!(
             reply_timeout(&bare),
             Some(Duration::from_secs(commands::export::DEFAULT_TIMEOUT + 30))
+        );
+    }
+
+    #[test]
+    fn the_app_commands_become_input_objects() {
+        let agents = parse_ok(&["agents"]);
+        assert_eq!(agents.command, "agents");
+        assert_eq!(agents.input, json!({}));
+        let models = parse_ok(&["models", "--agent", "fake"]);
+        assert_eq!(models.input, json!({"agent": "fake"}));
+        let list = parse_ok(&["extensions"]);
+        assert_eq!(
+            list.input,
+            json!({"action": null, "id": null, "timeout": null})
+        );
+        let install = parse_ok(&["extensions", "install", "wordcraft", "--dry-run"]);
+        assert_eq!(
+            install.input,
+            json!({"action": "install", "id": "wordcraft", "timeout": null})
+        );
+        assert!(install.dry_run);
+        assert_eq!(
+            reply_timeout(&install),
+            Some(Duration::from_secs(DEFAULT_TIMEOUT + 30))
+        );
+        assert_eq!(
+            reply_timeout(&parse_ok(&["extensions"])),
+            Some(REPLY_TIMEOUT)
+        );
+        let remove = parse_ok(&["extensions", "remove", "wordcraft"]);
+        assert_eq!(remove.input["action"], "remove");
+        let set = parse_ok(&["settings", "set", "theme", "dark"]);
+        assert_eq!(
+            set.input,
+            json!({"action": "set", "key": "theme", "value": "dark"})
+        );
+        let get = parse_ok(&["settings", "get"]);
+        assert_eq!(get.input["action"], "get");
+        let from_json = parse_ok(&[
+            "settings",
+            "--input",
+            r#"{"action":"set","key":"text_size","value":16}"#,
+        ]);
+        assert_eq!(from_json.input["value"], 16);
+        assert_eq!(
+            parse_err(&["extensions", "frobnicate"]).code,
+            ErrorCode::BadInput
+        );
+        assert_eq!(
+            parse_err(&["settings", "set", "theme", "dark", "--input", "{}"]).code,
+            ErrorCode::BadInput
         );
     }
 
