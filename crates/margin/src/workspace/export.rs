@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use gpui::{AppContext, Context, PromptLevel, Window};
 use margin_editor_protocol::protocol::{FileFilter, PickKind};
 
-use super::{MarginWindow, TabId, absolute};
+use super::{MarginWindow, TabId, absolute, file_name};
 use crate::export::surface::SurfaceProducer;
 use crate::export::{EXPORT_TIMEOUT, export};
+use crate::extensions::catalog::human_size;
 use crate::extensions::manifest::ExportFormat;
 use crate::extensions::panels::{self, PanelRequest};
 
@@ -129,12 +130,21 @@ impl MarginWindow {
             this.update_in(cx, |this, window, cx| {
                 this.finish_export(tab_id, cx);
                 let (message, detail, level) = match result {
-                    Ok(done) if done.warnings.is_empty() => return,
-                    Ok(done) => (
-                        format!("Exported \"{name}\"."),
-                        done.warnings.join("\n"),
-                        PromptLevel::Info,
-                    ),
+                    Ok(done) => {
+                        let size = human_size(done.bytes as u64);
+                        let notice = format!("Exported {} ({size}).", file_name(&done.path));
+                        if let Some(tab) = this.tabs.iter().find(|tab| tab.id == tab_id) {
+                            tab.chat.update(cx, |chat, cx| chat.push_notice(notice, cx));
+                        }
+                        if done.warnings.is_empty() {
+                            return;
+                        }
+                        (
+                            format!("Exported \"{name}\" ({size})."),
+                            done.warnings.join("\n"),
+                            PromptLevel::Info,
+                        )
+                    }
                     Err(error) => (
                         format!("Couldn't export \"{name}\" as {}.", chosen.label),
                         error.message,

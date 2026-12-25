@@ -8,7 +8,7 @@ pub mod actor;
 pub mod buffer;
 mod commands;
 pub mod control;
-mod history;
+pub(crate) mod history;
 mod links;
 mod picker;
 pub use picker::{PickerColumn, PickerRow};
@@ -79,6 +79,8 @@ pub enum ChatPanelEvent {
     Moved(PathBuf),
     /// The agent asks to save the untitled tab at a path. The window answers the request.
     SaveUntitled(SaveRequest),
+    /// An undo or a restore ended, with the step it recorded or the reason it failed.
+    UndoFinished(Result<HistoryEntry, String>),
 }
 
 /// The editor a chat works on.
@@ -984,41 +986,45 @@ impl ChatPanel {
                 outcome,
                 generation,
             } => self.steer_answered(id, outcome, generation, window, cx),
-            Update::Undone(result) | Update::Restored(result) => match result {
-                Ok(entry) => {
-                    self.undo_turn = None;
-                    self.redo_turn = None;
-                    let text = self
-                        .editor
-                        .as_ref()
-                        .and_then(PanelEditor::text)
-                        .map(|editor| editor.read(cx).text(cx));
-                    match (self.pending_turn_op.take(), text) {
-                        // ⇧⌘Z now puts the turn back, until the next edit.
-                        (Some(TurnOp::Undo { after }), Some(text)) => {
-                            self.redo_turn = Some((after, text))
+            Update::Undone(result) | Update::Restored(result) => {
+                let finished = result.clone();
+                match result {
+                    Ok(entry) => {
+                        self.undo_turn = None;
+                        self.redo_turn = None;
+                        let text = self
+                            .editor
+                            .as_ref()
+                            .and_then(PanelEditor::text)
+                            .map(|editor| editor.read(cx).text(cx));
+                        match (self.pending_turn_op.take(), text) {
+                            // ⇧⌘Z now puts the turn back, until the next edit.
+                            (Some(TurnOp::Undo { after }), Some(text)) => {
+                                self.redo_turn = Some((after, text))
+                            }
+                            // The turn is back; ⌘Z undoes it again.
+                            (Some(TurnOp::Redo { after }), Some(_)) => {
+                                self.undo_turn = Some((entry.id.clone(), after))
+                            }
+                            _ => {}
                         }
-                        // The turn is back; ⌘Z undoes it again.
-                        (Some(TurnOp::Redo { after }), Some(_)) => {
-                            self.undo_turn = Some((entry.id.clone(), after))
+                        self.history_message = None;
+                        self.items.push(ChatItem::Step {
+                            text: step_text(&entry),
+                        });
+                        cx.emit(ChatPanelEvent::FileSaved);
+                    }
+                    Err(err) => {
+                        self.pending_turn_op = None;
+                        let text = format!("Can't do that: {}.", err.trim_end_matches('.'));
+                        if self.history_open {
+                            self.history_message = Some(text.clone());
                         }
-                        _ => {}
+                        self.items.push(ChatItem::Notice { text });
                     }
-                    self.history_message = None;
-                    self.items.push(ChatItem::Step {
-                        text: step_text(&entry),
-                    });
-                    cx.emit(ChatPanelEvent::FileSaved);
                 }
-                Err(err) => {
-                    self.pending_turn_op = None;
-                    let text = format!("Can't do that: {}.", err.trim_end_matches('.'));
-                    if self.history_open {
-                        self.history_message = Some(text.clone());
-                    }
-                    self.items.push(ChatItem::Notice { text });
-                }
-            },
+                cx.emit(ChatPanelEvent::UndoFinished(finished));
+            }
             Update::Switched => {}
             Update::Permission(request) => self.push_permission(request),
             Update::Moved(path) => {

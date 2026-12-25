@@ -157,7 +157,8 @@ impl AgentConnection {
     ) -> anyhow::Result<Arc<Self>> {
         let config = AcpAgentConfig::new(launch.program.clone())
             .args(launch.args.clone())
-            .envs(launch.env.clone());
+            .envs(launch.env.clone())
+            .env("MARGIN_AGENT", "1");
         let log_id = agent_id.clone();
         let agent = AcpAgent::new(config).with_debug(move |line, direction| {
             if matches!(direction, LineDirection::Stderr) {

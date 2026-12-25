@@ -5,6 +5,7 @@
 //! transport and the command line parser. The app serves the same validation on what arrives, so
 //! a request sent straight to the socket is checked exactly like one from the CLI.
 
+pub mod app_args;
 pub mod cli;
 pub mod commands;
 pub mod envelope;
@@ -24,6 +25,9 @@ use std::path::PathBuf;
 
 pub use commands::Call;
 pub use envelope::{Client, ControlError, ErrorCode, Reply, Request};
+
+/// The guide for agents. `margin help agent` prints it and the app bundle ships it as `SKILL.md`.
+pub const SKILL: &str = include_str!("../SKILL.md");
 
 /// The file name of the control socket in the support folder.
 pub const SOCKET_NAME: &str = "control.sock";
