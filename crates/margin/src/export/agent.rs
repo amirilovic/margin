@@ -96,7 +96,9 @@ impl ExportTools {
         let document = (!self.untitled.load(Ordering::SeqCst)).then(|| self.document.clone());
         let producer = SurfaceProducer::new(self.formats.clone(), self.link.clone(), document);
         match export(&producer, format, &target, overwrite, EXPORT_TIMEOUT) {
-            Ok(done) => Ok(json!({"path": done.path, "warnings": done.warnings})),
+            Ok(done) => {
+                Ok(json!({"path": done.path, "bytes": done.bytes, "warnings": done.warnings}))
+            }
             Err(error) => {
                 let hint = if error.kind == ErrorKind::FileExists {
                     " Pass `overwrite: true` to replace it."
@@ -127,8 +129,8 @@ fn tool_definitions() -> [Value; 2] {
             "name": EXPORT_DOCUMENT,
             "description": "Export the document, with its unsaved changes, to a new file in one \
                 of the formats from export_formats, for sharing or publishing. It changes neither \
-                the document nor its own file. Returns the absolute path of the file and \
-                `warnings`, sentences about what could not be exported faithfully. Pass every \
+                the document nor its own file. Returns the absolute path of the file, its size in \
+                `bytes` and `warnings`, sentences about what could not be exported faithfully. Pass every \
                 warning on to the person in your answer.",
             "inputSchema": {
                 "type": "object",
