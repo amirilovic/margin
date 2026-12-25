@@ -1,10 +1,10 @@
 # CI scripts
 
-Every pull request and every push to `main` runs `.github/workflows/ci.yml`. While the repository is public, the `changes` and `ci` jobs run on a GitHub-hosted Linux runner (`ubuntu-24.04`) and the build and publish jobs run on a GitHub-hosted macOS runner (`macos-26`, Apple silicon). While it is private, all of them run on a self-hosted runner instead (see "Runner rule" and "Private mode"). The `changes` job decides which parts the change affects. Only those parts are formatted, linted, tested and built.
+Every pull request and every push to `main` runs `.github/workflows/ci.yml`. While the repository is public, the `changes`, `extension-versions` and `ci` jobs run on a GitHub-hosted Linux runner (`ubuntu-24.04`) and the build and publish jobs run on a GitHub-hosted macOS runner (`macos-26`, Apple silicon). While it is private, all of them run on a self-hosted runner instead (see "Runner rule" and "Private mode"). The `changes` job decides which parts the change affects. Only those parts are formatted, linted, tested and built.
 
 ## Jobs
 
-A full round runs six Mac build jobs. `core` checks the root workspace and the four extensions that have a `type` in their manifest (`code`, `html`, `markdown`, `media`). One `extension` job each checks the five surface extensions (`deckcraft`, `figcraft`, `gridcraft`, `pdfcraft`, `wordcraft`). When `editors/margin-editor` is affected, the `figcraft` job also runs `margin-editor.sh` after `extension.sh figcraft`, in the same target folder. There is no `margin-editor` job. `core` runs when the core or any of those four extensions is affected, and checks only the affected parts. An `extension` job runs for each affected surface extension. `changes` and `ci` run on Linux. The last job, `ci`, always runs and is the only required check on `main`.
+A full round runs six Mac build jobs. `core` checks the root workspace and the four extensions that have a `type` in their manifest (`code`, `html`, `markdown`, `media`). One `extension` job each checks the five surface extensions (`deckcraft`, `figcraft`, `gridcraft`, `pdfcraft`, `wordcraft`). When `editors/margin-editor` is affected, the `figcraft` job also runs `margin-editor.sh` after `extension.sh figcraft`, in the same target folder. There is no `margin-editor` job. `core` runs when the core or any of those four extensions is affected, and checks only the affected parts. An `extension` job runs for each affected surface extension. `changes`, `extension-versions` and `ci` run on Linux. `extension-versions` runs on pull requests only and fails a pull request that changes a published extension without raising its version (see "Publishing extensions"). It is in the `ci` job's `needs`. The last job, `ci`, always runs and is the only required check on `main`.
 
 ## Windows jobs
 
@@ -67,18 +67,18 @@ A replaced run never tested its changes. So a push run does not compare with `gi
 
 The `publish-extensions` job runs after the `ci` job, only for a push to `refs/heads/main` whose `ci` result is `success`, also when some build jobs were skipped because the change did not affect them. Its condition starts with `!cancelled()`. Without a status function GitHub applies `success()`, which is false when any earlier job in the chain was skipped. It never runs for a pull request. It is the only job with `permissions: contents: write`, and its token is `secrets.GITHUB_TOKEN`. It is not in the `ci` job's `needs`, so `ci` stays the only required check. The workflow-level group (see "Runs on main") keeps two main runs, and so two publishes, from overlapping, and a job-level group `publish-extensions` with `cancel-in-progress: false` stays as well.
 
-`scripts/ci/publish-extensions.sh` reads the release with the tag `extensions` and its `index.json`, then decides for each extension, before it builds or uploads anything:
+`scripts/ci/publish-extensions.sh` reads the release with the tag `extensions` and its `index.json`, then decides for each extension, before it builds or uploads anything. A failed check stops only that extension:
 
 - Not in the index, or a higher version than the index: publish.
 - Same version and same `source` fingerprint: skip.
-- Same version and a different fingerprint (or an entry with no fingerprint): fail, naming the extension. Raise its version. The fingerprint is the sha256 of `git ls-tree -r HEAD -- extensions/<name>` without `*.md` paths.
-- Lower version than the index: fail.
+- Same version and a different fingerprint (or an entry with no fingerprint): fail, naming the extension, and publish nothing for it. Raise its version. The fingerprint is the sha256 of `git ls-tree -r HEAD -- extensions/<name>` without `*.md` paths.
+- Lower version than the index: fail, and publish nothing for it.
 
-With nothing to publish it exits 0. Otherwise it creates the release if it is missing (prerelease, not the latest release) and publishes the extensions one at a time, in name order. For each one it packages the new version with `scripts/package-extensions.sh` (release profile, one target folder per extension through `env.sh`), uploads its archives, and replaces `index.json` with one that also lists it. The swap uploads the index as `index.json.new`, deletes the old `index.json`, and renames the new file, trying the rename up to 3 times. Nothing else runs between the delete and the rename, so `index.json` is missing for two requests. A run that fails or is cancelled keeps the extensions it already published, and the next run continues with the rest. An archive that is already in the release, left by a run cut before its index, is not uploaded again; its sha256 and size go into the index. A published archive is never replaced or deleted. Only an asset whose `state` is `uploaded` counts. An archive or `index.json.new` left half uploaded is deleted and uploaded again. If a run was cut between the delete and the rename, the release has an uploaded `index.json.new` and no `index.json`. The next run reads that file as the published index and renames it first, even when a version check then fails. An extension that fails to build is named on stderr (`publish-extensions: <name> failed to build`) and writes nothing. The others are still published, and the job ends red. The first run builds all nine extensions one after another and is slow, but each one is published as soon as it is built.
+A failed check does not block the others. Every extension that passes is still published, and the run ends with exit status 1 and a last stderr line `publish-extensions: needs a new version: <ids>`. With nothing to publish and no failed check it exits 0. Otherwise it creates the release if it is missing (prerelease, not the latest release) and publishes the extensions one at a time, in name order. For each one it packages the new version with `scripts/package-extensions.sh` (release profile, one target folder per extension through `env.sh`), uploads its archives, and replaces `index.json` with one that also lists it. The swap uploads the index as `index.json.new`, deletes the old `index.json`, and renames the new file, trying the rename up to 3 times. Nothing else runs between the delete and the rename, so `index.json` is missing for two requests. A run that fails or is cancelled keeps the extensions it already published, and the next run continues with the rest. An archive that is already in the release, left by a run cut before its index, is not uploaded again; its sha256 and size go into the index. A published archive is never replaced or deleted. Only an asset whose `state` is `uploaded` counts. An archive or `index.json.new` left half uploaded is deleted and uploaded again. If a run was cut between the delete and the rename, the release has an uploaded `index.json.new` and no `index.json`. The next run reads that file as the published index and renames it first, even when a version check then fails. An extension that fails to build is named on stderr (`publish-extensions: <name> failed to build`) and writes nothing. The others are still published, and the job ends red. The first run builds all nine extensions one after another and is slow, but each one is published as soon as it is built.
 
 The job runs on the same runner kind as the other build jobs. On a hosted runner it runs `setup-hosted.sh` first and has no cache of compiled code.
 
-Because the version rule applies to every merge to `main`, a change to an extension's files without a version bump fails this job on `main`.
+A change to an extension's files without a version bump fails this job on `main`, but the other extensions are still published. The `extension-versions` job runs the same dry run on every pull request, on Linux, with `github.token` (`contents: read` is enough to read the release). On a pull request `actions/checkout` checks out the merge commit, so it checks what `main` will hold after the merge, and the rule is in this script only.
 
 To see what a run would do without writing anything:
 
@@ -116,7 +116,7 @@ On the self-hosted runner each job trims its folders at the end, even when it fa
 
 ## Runner rule
 
-Two expressions are in use. The `changes` and `ci` jobs only read the repository and run shell scripts, so they use the Linux one:
+Two expressions are in use. The `changes`, `extension-versions` and `ci` jobs only read the repository and run shell scripts, so they use the Linux one:
 
 ```yaml
 runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","macOS","ARM64","margin"]') || 'ubuntu-24.04' }}
@@ -135,9 +135,10 @@ When the repository is private both resolve to the four self-hosted labels. Othe
 - a job resolves to a label set that contains `self-hosted` while the repository is public;
 - a macOS job does not resolve to exactly `self-hosted, macOS, ARM64, margin` while it is private, or any job resolves to a hosted macOS label while it is private;
 - the macOS jobs do not use the same expression, or the hosted label is not `macos-<number>` (so never `macos-latest`, `-large`, `-xlarge` or `-intel`);
-- a job other than `changes` and `ci` resolves to a Linux label while public, or `core`, `extension` or `publish-extensions` does not resolve to `macos-<number>`;
-- `changes` and `ci` do not use the same expression, or the hosted label is not `ubuntu-<number>.<number>` (so never `ubuntu-latest` or `ubuntu-24.04-arm`), or they do not resolve to exactly the four self-hosted labels while private;
+- a job other than `changes`, `extension-versions` and `ci` resolves to a Linux label while public, or `core`, `extension` or `publish-extensions` does not resolve to `macos-<number>`;
+- `changes`, `extension-versions` and `ci` do not use the same expression, or the hosted label is not `ubuntu-<number>.<number>` (so never `ubuntu-latest` or `ubuntu-24.04-arm`), or they do not resolve to exactly the four self-hosted labels while private;
 - a job other than `publish-extensions` can write, `publish-extensions` can run for anything but a push to `refs/heads/main`, or the top-level permissions are not `contents: read`;
+- `extension-versions` is missing, can run for anything but a pull request, or is not in the `needs` of `ci`;
 - a `uses:` is not pinned to a 40-character commit SHA with a `# vX.Y.Z` comment.
 
 It then checks each rule against a scratch copy of the workflow that breaks it. Set `CI_WORKFLOW` to check another file; the scratch copies are skipped then.
