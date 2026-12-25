@@ -1,0 +1,48 @@
+# Linux dev environment
+
+Builds, tests and screenshots Margin on Linux without a Linux machine. GitHub's hosted ubuntu-22.04 and ubuntu-24.04 runners run `scripts/linux/dev.sh`, and the results come back as an artifact.
+
+## Run a step from a branch
+
+Push your branch under the name `linux-ci/<branch name with / as ->`:
+
+```sh
+git push origin HEAD:refs/heads/linux-ci/feat-2-linux-core
+```
+
+Add `--<step>` to run one step: `linux-ci/feat-2-linux-core--core` runs `scripts/linux/steps/core.sh`. Without it the step is `all`, which runs every step in name order. The step comes from the branch name, so no file in the branch picks it.
+
+The push runs `.github/workflows/linux-dev.yml` on both Ubuntu versions, 2 jobs per push. That is the only trigger. A second push to the same branch name cancels the first run. Never force-push; push to a new name with a `-2` suffix instead. Delete the branch when you are done:
+
+```sh
+git push origin --delete linux-ci/feat-2-linux-core
+```
+
+Read the result:
+
+```sh
+gh run list --branch linux-ci/feat-2-linux-core
+gh run watch <run id>
+gh run download <run id> -D /tmp/linux-dev      # one folder per Ubuntu version
+```
+
+The artifact holds `dist/linux-dev/<step>-<session>/`: the step's own files (screenshots, `vulkan-info.txt`) and the compositor log (`wayland.log` or `x11.log`). Cargo's `target` folder is cached between runs of the same branch name.
+
+## Scripts
+
+- `setup.sh` installs the packages in `packages.txt` with apt and the Rust toolchain (from `rust-toolchain.toml`, or stable when there is none). A second run changes nothing.
+- `session.sh wayland|x11 -- <command>` starts a headless sway (`WLR_BACKENDS=headless`, `WLR_RENDERER=pixman`) or Xvfb, plus a D-Bus session bus and a private `XDG_RUNTIME_DIR`. It runs the command with `WAYLAND_DISPLAY` or `DISPLAY` set, then stops everything. Its exit code is the command's. Take screenshots inside it with `grim out.png` on Wayland or `import -window root out.png` on X11.
+- `vulkan-info.sh` prints the Vulkan driver, the Mesa version, three Vulkan extensions (`VK_KHR_external_memory_fd`, `VK_EXT_external_memory_dma_buf`, `VK_EXT_image_drm_format_modifier`) and the GL renderer.
+- `dev.sh <step>` runs `setup.sh`, then `steps/<step>.sh` inside a Wayland session and an X11 session. A step file can narrow that with a line `# sessions: wayland`. A step finds `LINUX_DEV_SESSION` and `LINUX_DEV_OUT` (its output folder) in the environment.
+- `steps/smoke.sh` prints `uname -a`, the session type and the `vulkan-info.sh` output, takes a screenshot of a small client, and builds and runs a small Rust program.
+
+To add a step, add `steps/<name>.sh`. Nothing else changes.
+
+## What the runners lack
+
+- No GPU. Vulkan is lavapipe and GL is llvmpipe, both on the CPU, so timing and driver behaviour say nothing about real hardware. The extension list differs from a real driver's.
+- No real compositor. sway with the headless backend and pixman stands in for GNOME and KDE. There are no portals backed by a real desktop, no fractional scaling, no input methods and no screen reader.
+- On ubuntu-22.04 in a Wayland session, `vulkan-info.sh` prints `GL renderer: unknown`, because Mesa 23.2's `eglinfo` fails to initialise EGL there (both the wayland and surfaceless platforms). The X11 session on the same image reports llvmpipe, and ubuntu-24.04 reports it in both sessions.
+- No real display server features such as a second monitor or a changing scale.
+
+State in each task's notes what was not tried on a real Linux desktop or GPU.

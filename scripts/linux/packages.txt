@@ -1,0 +1,51 @@
+# Packages for the Linux dev environment. One name per line; setup.sh installs them with apt.
+# Every name exists on ubuntu-22.04 and ubuntu-24.04 unless a line says otherwise.
+
+# Build
+build-essential
+pkg-config
+clang
+cmake
+jq
+libssl-dev
+libxkbcommon-dev
+libxkbcommon-x11-dev
+libwayland-dev
+libx11-xcb-dev
+libxcb1-dev
+libxcb-render0-dev
+libxcb-shape0-dev
+libxcb-xfixes0-dev
+libxcb-xkb-dev
+libxcb-randr0-dev
+libxcb-xinput-dev
+libvulkan-dev
+libgtk-3-dev
+libwebkit2gtk-4.1-dev
+# libunwind-dev is a dependency of libgstreamer1.0-dev; the ubuntu-22.04 runner image has a conflicting
+# libunwind-14-dev, which setup.sh removes first.
+libunwind-dev
+libgstreamer1.0-dev
+libgstreamer-plugins-base1.0-dev
+
+# Session: headless compositors, screenshots, software GPU drivers, portals
+sway
+grim
+xvfb
+imagemagick
+mesa-vulkan-drivers
+libgl1-mesa-dri
+vulkan-tools
+mesa-utils
+dbus-x11
+xdg-desktop-portal
+xdg-desktop-portal-gtk
+
+# Small clients for screenshots and smoke runs
+foot
+x11-apps
+
+# Media test
+gstreamer1.0-plugins-base
+gstreamer1.0-plugins-good
+gstreamer1.0-libav

@@ -433,5 +433,87 @@ if [ -z "${CI_WORKFLOW:-}" ]; then
   expect_fail "S5 push-base.sh given PUSH_BEFORE" "$TMP/q-pb.yml" "push-base.sh is given"
 fi
 
+# linux-dev.yml runs on scratch branches only. This check keeps it narrow: one trigger, read-only
+# token, no secrets, no environment, ubuntu runners and a timeout on every job.
+LINUX_DEV=$ROOT/.github/workflows/linux-dev.yml
+lint_linux_dev() {
+  local file=$1 bad=0 top triggers j n_jobs n_timeouts os
+  complain() { echo "  $*"; bad=1; }
+  # Top-level keys under `on:`.
+  triggers=$(awk '/^on:/ { t = 1; next } /^[A-Za-z]/ { t = 0 } t && /^  [A-Za-z_-]+:/ { sub(/^  /, ""); sub(/:.*/, ""); print }' "$file" | tr '\n' ' ')
+  [ "$triggers" = "push " ] || complain "linux-dev: on: must have only push, found: ${triggers:-nothing}"
+  awk '/^on:/ { t = 1; next } /^[A-Za-z]/ { t = 0 } t' "$file" | grep -qE "^    branches: \['linux-ci/\*\*'\]$" \
+    || complain "linux-dev: push must list only branches: ['linux-ci/**']"
+  if awk '/^on:/ { t = 1; next } /^[A-Za-z]/ { t = 0 } t' "$file" | grep -qE '^    (tags|paths|branches-ignore|tags-ignore|paths-ignore):'; then
+    complain "linux-dev: push has a tags or paths filter"
+  fi
+  top=$(awk '/^permissions:/ { p = 1; next } /^[A-Za-z]/ { p = 0 } p && NF { sub(/^  /, ""); print }' "$file" | tr '\n' ' ')
+  top=${top%" "}
+  [ "$top" = "contents: read" ] || complain "linux-dev: top-level permissions must be exactly contents: read, found: $top"
+  if awk '/^jobs:/ { j = 1; next } /^[A-Za-z]/ { j = 0 } j' "$file" | grep -qE '^    (permissions|environment):'; then
+    complain "linux-dev: a job has permissions: or environment:"
+  fi
+  if grep -vE '^[[:space:]]*#' "$file" | grep -qE 'secrets\.|environment:|secrets: inherit'; then
+    complain "linux-dev: uses a secret or an environment"
+  fi
+  grep -qE '^  group: linux-dev-\$\{\{ github\.ref \}\}$' "$file" || complain "linux-dev: concurrency group must be linux-dev-\${{ github.ref }}"
+  grep -qE '^  cancel-in-progress: true$' "$file" || complain "linux-dev: concurrency must set cancel-in-progress: true"
+  # Runners: every runs-on is the matrix, and the matrix lists only ubuntu-<number>.<number>.
+  while IFS= read -r os; do
+    [ "$os" = '${{ matrix.os }}' ] || [[ $os =~ ^ubuntu-[0-9]+\.[0-9]+$ ]] || complain "linux-dev: runs-on must be ubuntu-<number>.<number>, found: $os"
+  done < <(grep -E '^    runs-on:' "$file" | sed 's/^    runs-on:[[:space:]]*//')
+  while IFS= read -r os; do
+    [[ $os =~ ^ubuntu-[0-9]+\.[0-9]+$ ]] || complain "linux-dev: matrix os must be ubuntu-<number>.<number>, found: $os"
+  done < <(grep -E '^        os:' "$file" | sed -e 's/^        os:[[:space:]]*\[//' -e 's/\][[:space:]]*$//' | tr ',' '\n' | sed 's/[[:space:]]//g')
+  n_jobs=$(awk '/^jobs:/ { j = 1; next } /^[A-Za-z]/ { j = 0 } j && /^  [A-Za-z0-9_-]+:[ \t]*$/' "$file" | grep -c . || true)
+  n_timeouts=$(awk '/^jobs:/ { j = 1; next } /^[A-Za-z]/ { j = 0 } j && /^    timeout-minutes: [0-9]+$/' "$file" | grep -c . || true)
+  [ "$n_jobs" -gt 0 ] && [ "$n_jobs" = "$n_timeouts" ] || complain "linux-dev: every job needs timeout-minutes ($n_jobs jobs, $n_timeouts timeouts)"
+  while IFS= read -r j; do
+    [[ $j =~ ^[A-Za-z0-9._/-]+@[0-9a-f]{40}\ \#\ v[0-9]+\.[0-9]+\.[0-9]+$ ]] || complain "linux-dev: \"$j\" is not pinned to a 40-character SHA with a # vX.Y.Z comment"
+  done < <(grep -E '^[[:space:]]*(- )?uses:' "$file" | sed -E 's/^[[:space:]]*(- )?uses:[[:space:]]*//')
+  return $bad
+}
+
+if [ -z "${CI_WORKFLOW:-}" ]; then
+  if out=$(lint_linux_dev "$LINUX_DEV"); then rc=0; else rc=$?; fi
+  if [ "$rc" = 0 ]; then
+    pass=$((pass + 1))
+  else
+    fail=$((fail + 1))
+    echo "FAIL: $LINUX_DEV breaks these rules:"
+    echo "$out"
+  fi
+  # linux_mutant <name> <needle> <perl substitution>: the file after the edit must fail with needle.
+  linux_mutant() {
+    local name=$1 needle=$2 copy rc=0 res
+    copy=$TMP/linux-dev.$RANDOM.yml
+    perl -pe "$3" "$LINUX_DEV" > "$copy"
+    cmp -s "$copy" "$LINUX_DEV" && { echo "workflow-test: mutation \"$name\" matched nothing" >&2; exit 2; }
+    res=$(lint_linux_dev "$copy") || rc=$?
+    check "linux-dev $name fails" 1 "$rc"
+    if [[ $res != *"$needle"* ]]; then
+      fail=$((fail + 1))
+      echo "FAIL: linux-dev $name does not say \"$needle\""
+      echo "$res"
+    else
+      pass=$((pass + 1))
+    fi
+  }
+  linux_mutant "a pull_request trigger" "on: must have only push" 's/^  push:$/  pull_request:\n  push:/'
+  linux_mutant "a workflow_dispatch trigger" "on: must have only push" 's/^  push:$/  workflow_dispatch:\n  push:/'
+  linux_mutant "a tags trigger" "push has a tags or paths filter" 's/^    branches: .*$/$&\n    tags: ["v*"]/'
+  linux_mutant "main as a branch" "push must list only" 's/^    branches: .*$/    branches: ["linux-ci\/**", main]/'
+  linux_mutant "a secret" "uses a secret or an environment" 's/^  CARGO_TERM_COLOR: always/$&\n  TOKEN: \${{ secrets.TOKEN }}/'
+  linux_mutant "an environment" "has permissions: or environment:" 's/^    timeout-minutes: 90/$&\n    environment: release/'
+  linux_mutant "a job permission" "has permissions: or environment:" 's/^    timeout-minutes: 90/$&\n    permissions:/'
+  linux_mutant "a macOS runner" "matrix os must be ubuntu" 's/ubuntu-24\.04\]/macos-26]/'
+  linux_mutant "ubuntu-latest" "matrix os must be ubuntu" 's/ubuntu-24\.04\]/ubuntu-latest]/'
+  linux_mutant "a Windows runs-on" "runs-on must be ubuntu" 's/^    runs-on: .*/    runs-on: windows-2025/'
+  linux_mutant "no timeout" "every job needs timeout-minutes" '$_ = "" if /^    timeout-minutes:/'
+  linux_mutant "write permission" "top-level permissions must be exactly" 's/^  contents: read/  contents: write/'
+  linux_mutant "no cancellation" "cancel-in-progress: true" 's/^  cancel-in-progress: true/  cancel-in-progress: false/'
+  linux_mutant "an unpinned action" "is not pinned" 's/(actions\/checkout)\@[0-9a-f]{40}/$1\@v4/'
+fi
+
 echo "workflow-test: $pass passed, $fail failed"
 [ $fail = 0 ]
