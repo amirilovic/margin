@@ -1,20 +1,23 @@
 #!/usr/bin/env bash
-# The checks before anything is built: the tag, the version, the commit and the `ci` check run.
+# The checks before anything is built: the tag, the version, the commit and, for a tag, the `ci`
+# check run.
 # On failure it prints one line, `gate: <reason>`, and exits 1.
 #
 # Environment:
 #   GITHUB_REF_NAME, GITHUB_REF, GITHUB_SHA, GITHUB_REPOSITORY   set by GitHub Actions
-#   GH_TOKEN                 for `gh api` (needs checks: read)
-#   GATE_MODE                tag (default): a v<version> tag. branch: a dispatch from main, where
-#                            the tag and version checks are skipped.
+#   GH_TOKEN                 for `gh api` (needs checks: read and actions: read)
+#   GATE_MODE                tag (default): a v<version> tag. branch: a dry run dispatched from
+#                            main. It skips the tag, version and ci checks: it publishes nothing,
+#                            and main's `ci` check run appears only about 2 hours after a push.
 #   GATE_REPO                the checkout to read (default: this repository; tests use a scratch one)
 #   MAIN_REF                 the ref the commit must be on (default origin/main)
 #   GATE_POLL_SECONDS        wait between looks at a ci run that is not finished (default 30)
 #   GATE_TIMEOUT_SECONDS     longest wait for it (default 5400)
 #   GITHUB_OUTPUT            when set, receives version=<version>
 #
-# A ci run that is queued or in progress is waited for. One that failed, was cancelled, or is
-# missing fails the gate.
+# In tag mode a ci run that is queued or in progress is waited for, and so is a commit whose ci
+# workflow run is still going and has not made its `ci` check run yet. One that failed, was
+# cancelled, or is missing fails the gate.
 set -euo pipefail
 ROOT=${GATE_REPO:-$(cd "$(dirname "$0")/../.." && pwd)}
 die() {
@@ -45,15 +48,36 @@ esac
 
 git -C "$ROOT" merge-base --is-ancestor "$SHA" "$MAIN_REF" 2>/dev/null || die "commit $SHA is not on main"
 
+if [ "$MODE" = branch ]; then
+  echo "gate: ok, version $VERSION, dry run from main at $SHA; ci is not checked for a dry run"
+  if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "version=$VERSION" >> "$GITHUB_OUTPUT"; fi
+  exit 0
+fi
+
 REPO=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}
 waited=0
+reread=0
 while :; do
   reply=$(gh api "repos/$REPO/commits/$SHA/check-runs?check_name=ci") || die "cannot read the check runs of $SHA"
   # The newest run named ci, as "<status> <conclusion>".
   run=$(jq -r '[.check_runs[]? | select(.name == "ci")] | sort_by(.id) | last // empty | "\(.status) \(.conclusion // "none")"' <<< "$reply")
-  [ -n "$run" ] || die "commit $SHA has no ci check run"
-  status=${run% *}
-  conclusion=${run#* }
+  if [ -n "$run" ]; then
+    status=${run% *}
+    conclusion=${run#* }
+  else
+    # The ci job needs every other job, so its check run exists only once they finish. While the
+    # ci workflow run for the commit is going, wait for it.
+    runs=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$SHA&event=push") || die "cannot read the ci workflow runs of $SHA"
+    status=$(jq -r '[.workflow_runs[]?] | sort_by(.id) | last // empty | .status' <<< "$runs")
+    case $status in
+      queued | waiting | pending | requested | in_progress) conclusion=none ;;
+      completed)
+        # The check run may have appeared between the two reads: look once more before failing.
+        if [ "$reread" = 0 ]; then reread=1; continue; fi
+        die "commit $SHA has no ci check run; tag a commit whose ci ran" ;;
+      *) die "commit $SHA has no ci check run; tag a commit whose ci ran" ;;
+    esac
+  fi
   if [ "$status" = completed ]; then
     [ "$conclusion" = success ] || die "the ci check run of $SHA ended with $conclusion, not success"
     break
