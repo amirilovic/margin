@@ -1,0 +1,52 @@
+[package]
+name = "linux-webview"
+description = "Spike: WebKitGTK renders offscreen in a helper process and a GPUI window shows the frames"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Its own workspace and lock: the root workspace, the Mac gates and the Windows job never see it.
+[workspace]
+
+[lib]
+name = "linux_webview"
+path = "src/lib.rs"
+
+[[bin]]
+name = "linux-webview-host"
+path = "src/bin/host.rs"
+
+[[bin]]
+name = "linux-webview-helper"
+path = "src/bin/helper.rs"
+
+[dependencies]
+anyhow = "1"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+async-channel = "2"
+futures = "0.3"
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+# The versions wry 0.58 links.
+wry = { version = "0.58", default-features = false, features = ["linux-body"] }
+gtk = "0.19"
+webkit2gtk = { version = "3", features = ["v2_40"] }
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+# The root's [patch.crates-io], with paths from this folder.
+[patch.crates-io]
+gpui_platform_apple = { path = "../../vendor/gpui_platform_apple" }
+gpui_platform_macos = { path = "../../vendor/gpui_platform_macos" }
+gpui_platform_windows = { path = "../../vendor/gpui_platform_windows" }
+gpui = { path = "../../vendor/gpui" }
+gpui_renderer_d3d11 = { path = "../../vendor/gpui_renderer_d3d11" }
