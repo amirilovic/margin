@@ -628,6 +628,7 @@ mod tests {
                 kind: ExtensionType::Component,
                 text: true,
                 text_style: TextStyle::Code,
+                preview_mode: false,
                 component: component.then(|| ComponentSpec {
                     module: "e.wasm".into(),
                     world: "margin:ext/blocks-editor@0.1.0".into(),

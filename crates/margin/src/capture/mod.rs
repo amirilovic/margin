@@ -354,7 +354,11 @@ async fn run(
                     .await;
             }
             "mode" => {
-                let rendered = arg == "rendered";
+                let mode = match arg {
+                    "preview" => crate::editors::ViewMode::Preview,
+                    "rendered" | "edit" => crate::editors::ViewMode::Rendered,
+                    _ => crate::editors::ViewMode::Source,
+                };
                 let view = view.clone();
                 cx.update_window(window, move |_, window, cx| {
                     if let Some(editor) = view
@@ -362,11 +366,6 @@ async fn run(
                         .ok()
                         .flatten()
                     {
-                        let mode = if rendered {
-                            crate::editors::ViewMode::Rendered
-                        } else {
-                            crate::editors::ViewMode::Source
-                        };
                         editor.update(cx, |editor, cx| editor.set_view_mode(mode, window, cx));
                     }
                 })?;

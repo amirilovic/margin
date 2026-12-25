@@ -229,6 +229,69 @@ impl Tab {
     }
 }
 
+/// The buttons of the tab-bar switch, as (element id, the mode it shows). A page whose editor
+/// has a preview gets Preview, Edit and Source. Any other tab with a rendered mode gets Rendered
+/// and Source.
+fn view_switch_buttons(has_preview: bool) -> &'static [(&'static str, ViewMode)] {
+    if has_preview {
+        &[
+            ("view-preview", ViewMode::Preview),
+            ("view-edit", ViewMode::Rendered),
+            ("view-source", ViewMode::Source),
+        ]
+    } else {
+        &[
+            ("view-rendered", ViewMode::Rendered),
+            ("view-source", ViewMode::Source),
+        ]
+    }
+}
+
+/// The mode a tab opens in. A file the person left as source opens as source, one left in
+/// Preview opens in Preview (a tab without a preview ignores that), and a new untitled page
+/// starts in source. Any other file opens rendered, which is Edit for a page with a preview.
+fn opening_mode(
+    path: Option<&Path>,
+    source_view: &[PathBuf],
+    preview_view: &[PathBuf],
+    new_page: bool,
+) -> ViewMode {
+    let listed = |list: &[PathBuf]| path.is_some_and(|p| list.iter().any(|s| s == p));
+    if listed(source_view) || new_page {
+        ViewMode::Source
+    } else if listed(preview_view) {
+        ViewMode::Preview
+    } else {
+        ViewMode::Rendered
+    }
+}
+
+/// Records `mode` for `path`, which is in at most one of the two lists.
+fn remember_view(
+    source_view: &mut Vec<PathBuf>,
+    preview_view: &mut Vec<PathBuf>,
+    path: &Path,
+    mode: ViewMode,
+) {
+    source_view.retain(|p| p != path);
+    preview_view.retain(|p| p != path);
+    match mode {
+        ViewMode::Source => source_view.push(path.to_path_buf()),
+        ViewMode::Preview => preview_view.push(path.to_path_buf()),
+        ViewMode::Rendered => {}
+    }
+}
+
+/// The mode the Show Source command goes to: Source from a page mode, and from Source back to
+/// the page mode the tab came from (`last_page_mode`), or Rendered when it has none.
+fn next_after_toggle(current: ViewMode, last_page_mode: ViewMode) -> ViewMode {
+    match current {
+        ViewMode::Rendered | ViewMode::Preview => ViewMode::Source,
+        ViewMode::Source if last_page_mode.shows_page() => last_page_mode,
+        ViewMode::Source => ViewMode::Rendered,
+    }
+}
+
 fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -309,6 +372,8 @@ pub struct MarginWindow {
     start: start::StartScreen,
     /// Files with a rendered mode that are shown as source, remembered between openings.
     source_view: Vec<PathBuf>,
+    /// Files whose page is shown as Preview, remembered between openings.
+    preview_view: Vec<PathBuf>,
     /// View › Hide Chat.
     chat_hidden: bool,
     /// What the menu bar shows now, so it is set again only when that changes.
@@ -392,6 +457,7 @@ impl MarginWindow {
             recent: session.recent.clone(),
             start: start::StartScreen::new(window, cx),
             source_view: session.source_view.clone(),
+            preview_view: session.preview_view.clone(),
             chat_hidden: false,
             menu_state: None,
             exporting: Vec::new(),
@@ -839,13 +905,15 @@ impl MarginWindow {
                 // A page never sends a `mode` message, so a new untitled tab with a page view
                 // would open Rendered on an empty file: it starts in Source. A file the person
                 // last left as source opens so.
-                let source = path
-                    .as_ref()
-                    .is_some_and(|p| self.source_view.iter().any(|s| s == p))
-                    || (path.is_none()
+                let opening = opening_mode(
+                    path.as_deref(),
+                    &self.source_view,
+                    &self.preview_view,
+                    path.is_none()
                         && rendered
                             .as_ref()
-                            .is_some_and(|e| e.kind == ExtensionType::Web));
+                            .is_some_and(|e| e.kind == ExtensionType::Web),
+                );
                 let dir = path
                     .as_ref()
                     .and_then(|p| p.parent())
@@ -854,8 +922,8 @@ impl MarginWindow {
                     let mut editor = TextEditor::with_extensions(kind, text, rendered, window, cx);
                     editor.set_dir(dir, cx);
                     editor.set_path(path.clone(), cx);
-                    if source {
-                        editor.set_view_mode(ViewMode::Source, window, cx);
+                    if opening != ViewMode::Rendered {
+                        editor.set_view_mode(opening, window, cx);
                     }
                     editor
                 });
@@ -1327,15 +1395,21 @@ impl MarginWindow {
         let path = absolute(&path).unwrap_or(path);
         if let Some(old) = self.tabs[ix].path.replace(path.clone()) {
             self.watcher.unwatch(&old);
-            // A file shown as source stays so under its new name.
-            if self.source_view.contains(&old) {
-                self.source_view.retain(|p| p != &old);
-                self.source_view.push(path.clone());
+            // A file shown as source or as a preview stays so under its new name.
+            for list in [&mut self.source_view, &mut self.preview_view] {
+                if list.contains(&old) {
+                    list.retain(|p| p != &old);
+                    list.push(path.clone());
+                }
             }
-        } else if let TabEditor::Text(editor) = &self.tabs[ix].editor
-            && editor.read(cx).view_mode() == Some(ViewMode::Source)
-        {
-            self.source_view.push(path.clone());
+        } else if let TabEditor::Text(editor) = &self.tabs[ix].editor {
+            let mode = editor.read(cx).view_mode();
+            remember_view(
+                &mut self.source_view,
+                &mut self.preview_view,
+                &path,
+                mode.unwrap_or_default(),
+            );
         }
         self.watcher.watch(&path);
         if let TabEditor::Text(editor) = &self.tabs[ix].editor {
@@ -1964,6 +2038,7 @@ impl MarginWindow {
             chat_width: Some(self.chat_width),
             recent: self.recent.clone(),
             source_view: self.source_view.clone(),
+            preview_view: self.preview_view.clone(),
             untitled,
         };
         if let Err(err) = session.save(&self.support_dir) {
@@ -2042,11 +2117,11 @@ impl MarginWindow {
         let Some(mode) = self.active_view_mode(cx) else {
             return;
         };
-        let next = match mode {
-            ViewMode::Rendered => ViewMode::Source,
-            ViewMode::Source => ViewMode::Rendered,
+        let last = match &self.tabs[ix].editor {
+            TabEditor::Text(editor) => editor.read(cx).last_page_mode(),
+            _ => ViewMode::Rendered,
         };
-        self.set_view_mode(ix, next, window, cx);
+        self.set_view_mode(ix, next_after_toggle(mode, last), window, cx);
     }
 
     fn set_view_mode(
@@ -2061,11 +2136,17 @@ impl MarginWindow {
             return;
         };
         editor.update(cx, |editor, cx| editor.set_view_mode(mode, window, cx));
+        // A tab that cannot show a preview (no preview mode, or no page yet) does not take
+        // Preview, so it is not remembered as one.
+        let mode = if mode == ViewMode::Preview
+            && editor.read(cx).view_mode() != Some(ViewMode::Preview)
+        {
+            ViewMode::Rendered
+        } else {
+            mode
+        };
         if let Some(path) = tab.path.clone() {
-            self.source_view.retain(|p| p != &path);
-            if mode == ViewMode::Source {
-                self.source_view.push(path);
-            }
+            remember_view(&mut self.source_view, &mut self.preview_view, &path, mode);
             self.save_session();
         }
         cx.notify();
@@ -2326,34 +2407,27 @@ impl MarginWindow {
                         }
                     }))
             };
-        let rendered = mode == ViewMode::Rendered;
         let color = |active: bool| if active { t.text } else { t.text_2 };
-        div()
-            .flex()
-            .gap(px(2.))
-            .child(button(
-                "view-rendered",
-                rendered,
-                gpui::svg()
-                    .path(crate::assets::RENDERED)
-                    .size(px(15.))
-                    .text_color(color(rendered))
-                    .into_any_element(),
-                "Rendered".to_string(),
-                ViewMode::Rendered,
-            ))
-            .child(button(
-                "view-source",
-                !rendered,
-                gpui::svg()
-                    .path(crate::assets::SOURCE)
-                    .size(px(15.))
-                    .text_color(color(!rendered))
-                    .into_any_element(),
-                format!("{source_tip} source"),
-                ViewMode::Source,
-            ))
-            .into_any_element()
+        let has_preview = self
+            .active_text_editor()
+            .is_some_and(|e| e.read(cx).has_preview());
+        let mut row = div().flex().gap(px(2.));
+        for &(id, target) in view_switch_buttons(has_preview) {
+            let active = mode == target;
+            let (icon, tip) = match id {
+                "view-preview" => (crate::assets::EYE, "Preview".to_string()),
+                "view-edit" => (crate::assets::PENCIL, "Edit".to_string()),
+                "view-source" => (crate::assets::SOURCE, format!("{source_tip} source")),
+                _ => (crate::assets::RENDERED, "Rendered".to_string()),
+            };
+            let icon = gpui::svg()
+                .path(icon)
+                .size(px(15.))
+                .text_color(color(active))
+                .into_any_element();
+            row = row.child(button(id, active, icon, tip, target));
+        }
+        row.into_any_element()
     }
 
     /// The zoom level, for a moment after it changes, as Chrome's zoom bubble.
@@ -3234,6 +3308,62 @@ mod tests {
         // The media guest answers on a thread of its own.
         cx.executor().allow_parking();
         cx.update(|cx| crate::extensions::init_fixtures(&["media"], cx));
+    }
+
+    #[test]
+    fn the_switch_has_three_buttons_with_a_preview_and_two_without() {
+        use ViewMode::*;
+        assert_eq!(
+            view_switch_buttons(true)
+                .iter()
+                .map(|b| b.1)
+                .collect::<Vec<_>>(),
+            [Preview, Rendered, Source]
+        );
+        assert_eq!(
+            view_switch_buttons(false)
+                .iter()
+                .map(|b| b.1)
+                .collect::<Vec<_>>(),
+            [Rendered, Source]
+        );
+    }
+
+    #[test]
+    fn the_toggle_returns_to_the_mode_the_tab_came_from() {
+        use ViewMode::*;
+        assert_eq!(next_after_toggle(Rendered, Rendered), Source);
+        assert_eq!(next_after_toggle(Preview, Preview), Source);
+        assert_eq!(next_after_toggle(Source, Preview), Preview);
+        assert_eq!(next_after_toggle(Source, Rendered), Rendered);
+        assert_eq!(next_after_toggle(Source, Source), Rendered);
+    }
+
+    #[test]
+    fn a_file_opens_in_the_mode_it_was_left_in() {
+        use ViewMode::*;
+        let (a, b) = (PathBuf::from("/x/a.html"), PathBuf::from("/x/b.html"));
+        let (source, preview) = (vec![a.clone()], vec![b.clone()]);
+        assert_eq!(opening_mode(Some(&a), &source, &preview, false), Source);
+        assert_eq!(opening_mode(Some(&b), &source, &preview, false), Preview);
+        // Opened for the first time: Edit.
+        let c = PathBuf::from("/x/c.html");
+        assert_eq!(opening_mode(Some(&c), &source, &preview, false), Rendered);
+        // A new untitled page is written, so it starts as source.
+        assert_eq!(opening_mode(None, &source, &preview, true), Source);
+    }
+
+    #[test]
+    fn a_path_is_in_at_most_one_of_source_and_preview() {
+        use ViewMode::*;
+        let path = PathBuf::from("/x/a.html");
+        let (mut source, mut preview) = (Vec::new(), Vec::new());
+        remember_view(&mut source, &mut preview, &path, Preview);
+        assert_eq!((source.len(), preview.len()), (0, 1));
+        remember_view(&mut source, &mut preview, &path, Source);
+        assert_eq!((source.len(), preview.len()), (1, 0));
+        remember_view(&mut source, &mut preview, &path, Rendered);
+        assert_eq!((source.len(), preview.len()), (0, 0));
     }
 
     #[gpui::test]
@@ -5057,6 +5187,7 @@ mod tests {
             chat_width: None,
             recent: Vec::new(),
             source_view: Vec::new(),
+            preview_view: Vec::new(),
             untitled: Vec::new(),
         }
         .save(&f.home)

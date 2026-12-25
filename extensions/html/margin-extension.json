@@ -1,7 +1,7 @@
 {
   "id": "html",
   "name": "HTML",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "type": "web",
   "marginApi": 2,
   "bundled": true,
@@ -23,6 +23,7 @@
           "*.htm"
         ],
         "default": true,
+        "preview": true,
         "text": true,
         "textStyle": "code",
         "tools": "tools.json",

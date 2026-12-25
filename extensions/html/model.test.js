@@ -117,7 +117,7 @@ test("the inspector is configured with the load, scroll and the selection's path
   });
   model.inspect({ t: "scroll", x: 0, y: 240 });
   assert.deepEqual(model.configureCommand("#007aff"), {
-    gen: 1, accent: "#007aff", scroll: [0, 240], select: "p", path: [["body", 1], ["p", 1]],
+    gen: 1, accent: "#007aff", scroll: [0, 240], select: "p", path: [["body", 1], ["p", 1]], inspect: true,
   });
 });
 
@@ -132,4 +132,69 @@ test("a selection moves with an edit before it and grows with one inside it", ()
   assert.deepEqual(shiftSelection([10, 40], [0, 2], 0), [8, 38]);
   assert.deepEqual(shiftSelection([10, 40], [20, 25], 11), [10, 46]);
   assert.deepEqual(shiftSelection([10, 40], [50, 60], 0), [10, 40]);
+});
+
+const H1 = { path: [["body", 1], ["h1", 1]], sig: { tag: "h1", id: "", class: "t" } };
+
+test("in preview, select, edit, editgap and delete give no effects", () => {
+  const model = loaded();
+  model.setView("preview");
+  assert.deepEqual(model.inspect({ t: "select", gen: 1, ...H1, label: "h1", selector: "h1" }), []);
+  assert.equal(model.selection, null);
+  assert.deepEqual(model.inspect({ t: "edit", gen: 1, ...H1, old: "Title", new: "X" }), []);
+  assert.deepEqual(model.inspect({ t: "editgap", gen: 1, ...H1, gap: 0, old: "Title", new: "X" }), []);
+  assert.deepEqual(model.inspect({ t: "delete", gen: 1, ...H1 }), []);
+});
+
+test("in preview, links and scroll still work", () => {
+  const model = loaded();
+  model.setView("preview");
+  assert.deepEqual(posts(model.inspect({ t: "link", gen: 1, href: "https://example.com/" })), [
+    { t: "open", url: "https://example.com/" },
+  ]);
+  model.inspect({ t: "scroll", x: 0, y: 40 });
+  assert.deepEqual(model.scroll, [0, 40]);
+});
+
+test("an edit in progress when switching to preview still commits", () => {
+  const model = loaded();
+  model.inspect({ t: "editing", gen: 1, on: true });
+  model.setView("preview");
+  const effects = model.inspect({ t: "edit", gen: 1, ...H1, old: "Title", new: "Heading" });
+  assert.deepEqual(posts(effects), [
+    { t: "replace", base: 3, range: [at("Title"), at("Title") + 5], text: "Heading" },
+  ]);
+  // The edit ends: the page reloads with the change.
+  assert.deepEqual(model.inspect({ t: "editing", gen: 1, on: false }), [{ kind: "scheduleReload", now: true }]);
+});
+
+test("switching to preview clears the selection and turns the inspector off, without a load", () => {
+  const model = loaded();
+  model.inspect({ t: "select", gen: 1, ...H1, label: "h1.t", selector: "h1.t" });
+  const effects = model.setView("preview");
+  assert.deepEqual(posts(effects), [
+    { t: "selection", range: null, label: "" },
+    { t: "configure", command: { inspect: false } },
+  ]);
+  assert.equal(model.selection, null);
+  assert.ok(!effects.some((e) => e.kind === "load" || e.kind === "scheduleReload"));
+  assert.deepEqual(model.setView("preview"), []);
+});
+
+test("switching back to edit turns the inspector on, without a load", () => {
+  const model = loaded();
+  model.setView("preview");
+  const effects = model.setView("edit");
+  assert.deepEqual(posts(effects), [{ t: "configure", command: { inspect: true } }]);
+  assert.ok(!effects.some((e) => e.kind === "load" || e.kind === "scheduleReload"));
+});
+
+test("a load in preview configures the inspector off with no selection", () => {
+  const model = loaded();
+  model.inspect({ t: "select", gen: 1, ...H1, label: "h1.t", selector: "h1.t" });
+  model.setView("preview");
+  const command = model.configureCommand("#007aff");
+  assert.equal(command.inspect, false);
+  assert.equal(command.select, null);
+  assert.equal(command.path, null);
 });

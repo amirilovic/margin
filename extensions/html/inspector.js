@@ -25,6 +25,9 @@
   // Only real input counts: events a page script dispatches cross into this world too, and
   // must not select, edit, delete or open anything.
   var trustedOnly = true;
+  // Off in the editor's Preview: the page behaves as in a browser and nothing is drawn on it.
+  // On by default, so a core that never sends `inspect` behaves as before.
+  var inspecting = true;
   // @capture-begin
   // Evidence runs drive the page with synthetic events.
   trustedOnly = false;
@@ -247,19 +250,22 @@
   }
 
   document.addEventListener("mousemove", function (e) {
-    if (!real(e)) return;
+    if (!inspecting || !real(e)) return;
     var el = e.target;
     if (el.nodeType !== 1 || isOurs(el) || el === document.documentElement) el = null;
     if (el !== hovered) { hovered = el; ensureOverlay(); redraw(); }
   }, { capture: true, passive: true });
 
-  document.addEventListener("mouseleave", function () { hovered = null; redraw(); }, true);
+  document.addEventListener("mouseleave", function () {
+    if (!inspecting) return;
+    hovered = null; redraw();
+  }, true);
 
   document.addEventListener("click", function (e) {
     if (!real(e)) return;
     var el = e.target;
     if (el.nodeType !== 1 || isOurs(el)) return;
-    if (editing) {
+    if (inspecting && editing) {
       if (editing.contains(el)) return;
       finishEdit(true);
     }
@@ -274,12 +280,13 @@
       post({ t: "link", href: href });
       return;
     }
+    if (!inspecting) return;
     if (el === document.documentElement || el === document.body) { select(null, true); return; }
     select(el, true);
   }, true);
 
   document.addEventListener("dblclick", function (e) {
-    if (!real(e)) return;
+    if (!inspecting || !real(e)) return;
     var el = e.target;
     if (el.nodeType !== 1 || isOurs(el) || editing) return;
     if (editable(el)) { startEdit(el); return; }
@@ -293,7 +300,7 @@
   }, true);
 
   document.addEventListener("keydown", function (e) {
-    if (!real(e)) return;
+    if (!inspecting || !real(e)) return;
     if (editing) {
       if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.stopPropagation(); finishEdit(true); }
       else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finishEdit(false); }
@@ -362,8 +369,21 @@
     return null;
   }
 
+  // Preview: commit an edit in progress, then drop the hover and the selection and hide the overlay.
+  // Nothing is reported to Margin, which clears its own selection when the view changes.
+  function setInspecting(on) {
+    if (on === inspecting) return;
+    inspecting = on;
+    if (on) return;
+    finishEdit(true);
+    hovered = null; selected = null;
+    pendingSelect = null; pendingPath = null;
+    redraw();
+  }
+
   // After a load: the element Margin found in the source by its bytes, or else by selector.
   function applySelect() {
+    if (!inspecting) { pendingSelect = null; pendingPath = null; return; }
     if (pendingSelect === null && pendingPath === null) return;
     var target = pendingPath ? elementAtPath(pendingPath) : null;
     if (!target && pendingSelect) {
@@ -373,10 +393,11 @@
     select(target, true);
   }
 
-  document.addEventListener("DOMContentLoaded", function () { ensureOverlay(); applySelect(); });
+  document.addEventListener("DOMContentLoaded", function () { if (inspecting) ensureOverlay(); applySelect(); });
 
   Object.defineProperty(window, "__marginConfigure", {
     value: function (command) {
+      if (command.inspect !== undefined) setInspecting(!!command.inspect);
       if (command.gen !== undefined) gen = command.gen;
       if (command.path !== undefined) pendingPath = command.path;
       if (command.accent) { accent = command.accent; if (host) host.style.setProperty("--a", accent); }
