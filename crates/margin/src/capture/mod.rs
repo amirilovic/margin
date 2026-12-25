@@ -56,6 +56,10 @@
 //!   add; `sheetwait` waits until the check ended (at most 20 s).
 //! - `menufilter:<text>` types into the agent menu's model filter.
 //! - `draft:<text>` puts text in the active chat's composer and focuses it.
+//! - `pastetext:<label>,<file>` pastes the file's text into the active chat's composer as a
+//!   paste does: through `ChatPanel::paste`, and when that does not take it, inserted as the
+//!   input would. It then draws a frame and appends `{label, paste_ms, frame_ms}` to
+//!   `MARGIN_MEM_OUT`.
 //! - `slash:<query>` puts `/<query>` in the composer and focuses it, which opens the `/` menu.
 //! - `resize:<width>,<height>` resizes the window's content to that many points.
 //! - `filter:<text>` sets the start screen's recent files filter, as typing in it does.
@@ -508,6 +512,36 @@ async fn run(
                         });
                     }
                 })?;
+            }
+            "pastetext" => {
+                let (label, file) = arg
+                    .split_once(',')
+                    .context("pastetext needs <label>,<file>")?;
+                let text =
+                    std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
+                let view = view.clone();
+                let started = std::time::Instant::now();
+                cx.update_window(window, move |_, window, cx| {
+                    let chat = view
+                        .read_with(cx, |this, _| this.active_chat())
+                        .ok()
+                        .flatten();
+                    if let Some(chat) = chat {
+                        let item = gpui::ClipboardItem::new_string(text.clone());
+                        let taken = chat.update(cx, |chat, cx| chat.paste(&item, cx));
+                        if !taken {
+                            let composer = chat.read(cx).composer().clone();
+                            composer.update(cx, |composer, cx| composer.insert(text, window, cx));
+                        }
+                    }
+                })?;
+                let paste_ms = started.elapsed().as_secs_f64() * 1000.;
+                let started = std::time::Instant::now();
+                draw_frame(window, cx)?;
+                let frame_ms = started.elapsed().as_secs_f64() * 1000.;
+                append_mem_line(&serde_json::json!({
+                    "label": label, "paste_ms": paste_ms, "frame_ms": frame_ms,
+                }))?;
             }
             "resize" => {
                 let (w, h) = arg
