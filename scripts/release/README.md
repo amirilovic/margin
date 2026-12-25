@@ -1,0 +1,73 @@
+# Release scripts
+
+Pushing a tag `v<version>` runs `.github/workflows/release.yml`. It builds `Margin.app` for macOS on Apple silicon, signs it with the Developer ID certificate and the hardened runtime, notarizes and staples it, and creates a draft GitHub release with `Margin-<version>-macos-arm64.zip`, `Margin-<version>-macos-arm64.zip.sha256` and notes. The workflow never publishes. A person publishes the draft.
+
+## What triggers it
+
+- A push of a tag that starts with `v`. The tag must be `v<version>`, where `<version>` is the version of the `margin` package in `Cargo.toml`. The tagged commit must be on `main` and have a `ci` check run that succeeded.
+- A manual run (`workflow_dispatch`) from `main`, with one of two modes. `check-secrets` runs only `check-secrets.sh` on a Mac, in about a minute. `dry-run` runs the gate, the build, signing and notarization, and keeps the zip as an artifact for 3 days. It creates no release.
+
+A manual run from any other ref does nothing: every job's `if` requires `refs/heads/main` for a dispatch. The workflow has no `pull_request` trigger, so pull requests never see the secrets. Local builds and pull requests keep the ad hoc signature of `scripts/bundle.sh`.
+
+## Jobs
+
+| Job | Runs on | What it does |
+|---|---|---|
+| `gate` | Linux | `gate.sh`: the tag, the version, the commit on `main`, the `ci` check run. Skipped for the `check-secrets` mode. |
+| `check-secrets` | macOS | `check-secrets.sh` and nothing else. Only for the `check-secrets` mode. |
+| `build` | macOS, `environment: release`, needs `gate` | `check-secrets.sh`, `setup-hosted.sh`, `keychain.sh setup`, packs the bundled extensions, `PROFILE=release scripts/bundle.sh` with the identity, `notarize.sh`, uploads the zip and the `.sha256` as an artifact. A final step with `if: always()` runs `keychain.sh cleanup`. |
+| `release` | Linux, `contents: write`, tag pushes only, needs `gate` and `build` | `create.sh`: downloads the artifact and runs `gh release create <tag> --draft --verify-tag --generate-notes` with the zip, the `.sha256` file and the notes from `notes.sh`. |
+
+Top-level permissions are `contents: read`. Only `release` can write contents. The concurrency group is `release-<ref>` and never cancels a running release.
+
+## Scripts
+
+- `gate.sh` prints `gate: <reason>` and exits 1 when the tag is not `v<version>`, the version differs from `Cargo.toml`, the commit is not an ancestor of `origin/main`, or the newest `ci` check run on the commit failed, was cancelled or does not exist. A run that is queued or in progress is waited for (`GATE_POLL_SECONDS`, `GATE_TIMEOUT_SECONDS`).
+- `check-secrets.sh` checks the five secrets and prints `check-secrets: <SECRET>: <reason>` for every problem. On macOS it also imports the certificate into a temporary keychain and calls `notarytool history` once, so Apple confirms the API key. It never prints a value or decoded content.
+- `keychain.sh setup|cleanup` makes and removes a temporary keychain for the identity. It does not depend on the app, so the extension signing can use it.
+- `notarize.sh <app>` submits the app, waits up to 45 minutes, and always reads `notarytool log`. On anything but `Accepted` it prints Apple's issues (message and path) and exits 1. On `Accepted` it prints warnings, staples, validates, runs `spctl`, and writes the zip and `.sha256` again after stapling.
+- `notes.sh` and `create.sh` write the notes and create the draft.
+- `lib.sh` holds what the scripts share.
+
+Test them with `scripts/ci/release-test.sh`. It uses stubs and fake values and never touches a real secret or Apple.
+
+## Secrets
+
+All five are secrets of the `release` environment. They appear only in step-level `env` of the macOS jobs, never in `ci.yml`, and `release-test.sh` checks that.
+
+| Secret | Contents | Accepted forms |
+|---|---|---|
+| `DEVELOPER_ID_P12` | The "Developer ID Application" certificate and its private key for team `XL5W32NQ9P`, as a `.p12` file | base64 of the file, with or without line breaks |
+| `DEVELOPER_ID_P12_PASSWORD` | The password of that file | plain text |
+| `NOTARY_KEY_ID` | The App Store Connect API key id | 10 upper-case letters or digits |
+| `NOTARY_ISSUER_ID` | The issuer id | a UUID |
+| `NOTARY_KEY_P8` | The API key (`AuthKey_<id>.p8`, an EC P-256 key) | the PEM text with its line breaks, or base64 of the file |
+
+A 401 from Apple means the key id, the issuer id and the `.p8` do not belong together. Apple does not say which one is wrong. A 403 means the key's role cannot notarize.
+
+The scripts write decoded values only into files under `$RUNNER_TEMP` (a `mktemp -d` when run locally) with mode 0600, and delete them on exit. `keychain.sh cleanup` deletes the keychain and the rest. No script turns on `set -x`, and none uses `::add-mask::` with a secret value. The temporary keychain password and the re-encoded p12 are random throwaway values and appear on a command line, because `security` has no other way to take them.
+
+## Entitlements
+
+`crates/margin/macos/Margin.entitlements` is used when the hardened runtime is on. It holds `com.apple.security.cs.allow-jit` and `com.apple.security.cs.allow-unsigned-executable-memory`. The test is a build with `HARDENED_RUNTIME=1` (an ad hoc signature), a temporary `MARGIN_HOME` and sample files: open a Markdown, a Rust, an HTML, an image, a sound and a video file, send a message to `margin-fake-agent`, run `margin extensions install figcraft` and open a `.figcraft` file.
+
+- With both entitlements every step worked.
+- With only `allow-jit`, opening a Markdown file made Margin exit while wasmtime ran the Markdown component. macOS reported `EXC_BAD_ACCESS` with `SIGKILL (Code Signature Invalid)`. So `allow-unsigned-executable-memory` is needed.
+- `allow-jit` is kept but not yet proven. The runs without it (`allow-unsigned-executable-memory` alone, and no entitlements) got no answer from Margin, but the window session stopped answering for every build soon after, including a plain ad hoc build, so those runs show nothing. Repeat them in a logged-in terminal before relying on this entitlement, and remove it if Markdown, code and media files open without it.
+
+The need comes from wasmtime, which compiles WebAssembly components (Markdown, code, media) to machine code in memory and also loads the cached `.cwasm` files that way. Add an entitlement only after a run with it removed fails.
+
+## Running the hardened build locally
+
+```sh
+HARDENED_RUNTIME=1 scripts/bundle.sh
+codesign -dv --entitlements - dist/Margin.app
+```
+
+This signs ad hoc with the hardened runtime and the entitlements, takes no timestamp and needs no certificate. Open the app with a temporary `MARGIN_HOME` and the sample files, as above. `scripts/bundle.sh` with no variables stays as before: an ad hoc signature and no runtime flag.
+
+To sign with a certificate, set `SIGN_IDENTITY` to its SHA-1 hash or name and `SIGN_KEYCHAIN` to the keychain that holds it. `bundle.sh` then turns on the hardened runtime and `--timestamp`, signs every Mach-O other than the main executable first, then the main executable, then the app, and runs `codesign --verify --strict --deep`. Sign last: a change to a file in the bundle after signing breaks the signature. Stapling does not.
+
+## What is not tested before a release
+
+Pull requests cannot read the secrets, so the real certificate, Apple's notary service and the timestamp server are first used by a run after merge. Start with the `check-secrets` dispatch, then the `dry-run` dispatch, then a tag.

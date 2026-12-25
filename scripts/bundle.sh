@@ -1,6 +1,7 @@
 #!/bin/bash
 # Builds dist/Margin.app: the margin binary, Info.plist with the document types of every built-in
-# format and every format an extension in the catalog opens, and the icon. Signed ad hoc.
+# format and every format an extension in the catalog opens, and the icon. Signed ad hoc, or with a
+# Developer ID identity and the hardened runtime when SIGN_IDENTITY is set.
 #
 # Usage: scripts/bundle.sh
 #
@@ -11,6 +12,12 @@
 #   DIST               output folder (default: dist).
 #   BUNDLE_ID, APP_NAME  default dev.margin.Margin and Margin; an evidence build uses others, so
 #                      Finder never offers it in place of the real app.
+#   SIGN_IDENTITY      codesign identity (default -, ad hoc). A Developer ID identity (its SHA-1 hash
+#                      or its name) turns on the hardened runtime and a secure timestamp.
+#   HARDENED_RUNTIME   1 signs with --options runtime and crates/margin/macos/Margin.entitlements
+#                      (default 0, or 1 when SIGN_IDENTITY is not -). With - the signature stays
+#                      ad hoc and takes no timestamp, so the run needs no network.
+#   SIGN_KEYCHAIN      keychain that holds the identity (optional; default is the search list).
 #
 # The licences (LICENSE-MIT, LICENSE-APACHE, THIRD-PARTY-NOTICES.md and licenses/) are copied into
 # Contents/Resources, and each default extension's archive carries its own.
@@ -157,8 +164,40 @@ $types
 PLIST
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
 
-codesign --force --sign - "$APP" 2>/dev/null
-codesign --verify "$APP"
+SIGN_IDENTITY=${SIGN_IDENTITY:--}
+if [ "$SIGN_IDENTITY" = - ]; then HARDENED_RUNTIME=${HARDENED_RUNTIME:-0}; else HARDENED_RUNTIME=${HARDENED_RUNTIME:-1}; fi
+SIGN_KEYCHAIN=${SIGN_KEYCHAIN:-}
+if [ "$SIGN_IDENTITY" = - ] && [ "$HARDENED_RUNTIME" = 0 ]; then
+  codesign --force --sign - "$APP" 2>/dev/null
+  codesign --verify "$APP"
+else
+  ENTITLEMENTS=$ROOT/crates/margin/macos/Margin.entitlements
+  [ -f "$ENTITLEMENTS" ] || die "$ENTITLEMENTS is missing"
+  # Signing writes into the bundle, so any quarantine or resource-fork attribute goes first.
+  xattr -cr "$APP"
+  sign_args=(--force --sign "$SIGN_IDENTITY")
+  if [ -n "$SIGN_KEYCHAIN" ]; then sign_args+=(--keychain "$SIGN_KEYCHAIN"); fi
+  runtime_args=()
+  if [ "$HARDENED_RUNTIME" = 1 ]; then runtime_args+=(--options runtime); fi
+  if [ "$SIGN_IDENTITY" != - ]; then runtime_args+=(--timestamp); fi
+  # Inside out: every other Mach-O first (the bundled extensions hold none today), then the main
+  # executable with its entitlements, then the app. Anything changed after this breaks the seal.
+  while IFS= read -r -d '' file; do
+    [ "$file" != "$APP/Contents/MacOS/margin" ] || continue
+    kind=$(file -b "$file")
+    if [[ $kind == *Mach-O* ]]; then
+      echo "bundle: signing $file"
+      codesign "${sign_args[@]}" ${runtime_args[@]+"${runtime_args[@]}"} "$file" || die "codesign failed for $file"
+    fi
+  done < <(find "$APP" -type f -print0)
+  entitlement_args=()
+  if [ "$HARDENED_RUNTIME" = 1 ]; then entitlement_args+=(--entitlements "$ENTITLEMENTS"); fi
+  codesign "${sign_args[@]}" ${runtime_args[@]+"${runtime_args[@]}"} ${entitlement_args[@]+"${entitlement_args[@]}"} \
+    "$APP/Contents/MacOS/margin" || die "codesign failed for the main executable"
+  codesign "${sign_args[@]}" ${runtime_args[@]+"${runtime_args[@]}"} ${entitlement_args[@]+"${entitlement_args[@]}"} \
+    "$APP" || die "codesign failed for the app"
+  codesign --verify --strict --deep -vv "$APP" || die "the signature does not verify"
+fi
 echo "bundle: $APP ($VERSION, $PROFILE${FEATURES:+, features $FEATURES})"
 plutil -extract CFBundleDocumentTypes json -o - "$APP/Contents/Info.plist" |
   jq -r '.[] | "  \(.CFBundleTypeName): \(.CFBundleTypeExtensions | join(" "))"'

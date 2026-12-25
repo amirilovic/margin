@@ -41,6 +41,7 @@ jobs:
           scripts/ci/publish-test.sh
           scripts/ci/workflow-test.sh
           scripts/ci/core-names-test.sh
+          scripts/ci/release-test.sh
       - name: Decide what the change affects
         id: affected
         env:
