@@ -19,7 +19,7 @@ use gpui_component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use margin_agent::registry::{DetectedAgent, ResolvedLaunch, find_program};
 
-use crate::agents::{AgentHub, CustomAgent, badge_for, display_path};
+use crate::agents::{AgentHub, CustomAgent, StartState, badge_for, display_path};
 use crate::chat::agent_tile;
 use crate::settings::{
     self, AccentChoice, ChatSide, TEXT_SIZE_DEFAULT, TEXT_SIZE_MAX, TEXT_SIZE_MIN, ThemeChoice,
@@ -178,7 +178,45 @@ impl SettingsDialog {
 
     pub fn set_default_agent(&mut self, agent: &str, cx: &mut Context<Self>) {
         apply_default_agent(agent, cx);
+        self.start_default_agent(cx);
         cx.notify();
+    }
+
+    /// Starts the default agent in the background when Margin saved no models for it, so the
+    /// model dropdown fills. A failed start stays failed until [`Self::retry_default_agent`]. The session belongs to no file.
+    pub fn start_default_agent(&mut self, cx: &mut Context<Self>) {
+        self.start_default(false, cx);
+    }
+
+    /// "Try again" in the model dropdown: starts the default agent again after a failed start.
+    pub fn retry_default_agent(&mut self, cx: &mut Context<Self>) {
+        self.start_default(true, cx);
+    }
+
+    fn start_default(&mut self, again: bool, cx: &mut Context<Self>) {
+        let Some(hub) = AgentHub::global(cx) else {
+            return;
+        };
+        let Some(agent) = hub.default_agent(&settings::get(cx)) else {
+            return;
+        };
+        if hub.models_for(&agent).is_some() || hub.has_no_models(&agent) {
+            return;
+        }
+        if again {
+            AgentHub::retry_for_settings(&agent, cx);
+        } else {
+            AgentHub::start_for_settings(&agent, cx);
+        }
+        cx.notify();
+    }
+
+    /// What the model dropdown says instead of a list, and whether it offers "Try again".
+    /// `None` when the default agent's models are known.
+    pub fn models_note(&self, cx: &App) -> Option<(String, bool)> {
+        let hub = AgentHub::global(cx)?;
+        let agent = hub.default_agent(&settings::get(cx))?;
+        models_note(hub, &agent)
     }
 
     /// `None` is the agent's own default model.
@@ -1149,6 +1187,11 @@ impl SettingsDialog {
                 .collect()
         });
         let chosen_model = s.default_model.clone();
+        let note = default_agent
+            .as_deref()
+            .and_then(|a| hub.and_then(|h| models_note(h, a)))
+            .unwrap_or_else(|| ("Loading models\u{2026}".into(), false));
+        let opened = cx.entity().downgrade();
         let model_button = dropdown_button("default-model", None, model_label, t)
             .min_w(px(180.))
             .dropdown_menu(move |menu, _, _| {
@@ -1181,10 +1224,39 @@ impl SettingsDialog {
                         }
                     }
                     None => {
-                        menu = menu.label("Models show once the agent has started in a chat");
+                        let (text, retry) = &note;
+                        // A failure's reason is long: it wraps inside the menu.
+                        let text = text.clone();
+                        menu = menu.item(
+                            PopupMenuItem::element(move |_, _| {
+                                div()
+                                    .max_w(px(260.))
+                                    .whitespace_normal()
+                                    .child(text.clone())
+                            })
+                            .disabled(true),
+                        );
+                        if *retry {
+                            let again = view.clone();
+                            menu = menu.item(PopupMenuItem::new("Try again").on_click(
+                                move |_, _, cx| {
+                                    again
+                                        .update(cx, |this, cx| this.retry_default_agent(cx))
+                                        .ok();
+                                },
+                            ));
+                        }
                     }
                 }
                 menu.min_w(px(200.))
+            })
+            // Opening the list starts the agent when Margin saved no models for it.
+            .on_open_change(move |open, _, cx| {
+                if *open {
+                    opened
+                        .update(cx, |this, cx| this.start_default_agent(cx))
+                        .ok();
+                }
             });
         let rows: Vec<AnyElement> = self
             .agent_rows(cx)
@@ -1765,6 +1837,20 @@ fn dropdown_button(
             this.child(agent_tile(glyph, color, 16.))
         })
         .child(div().flex_1().text_left().child(label))
+}
+
+/// What the model dropdown of `agent` says instead of a list, and whether it offers "Try again".
+fn models_note(hub: &AgentHub, agent: &str) -> Option<(String, bool)> {
+    if hub.models_for(agent).is_some() {
+        return None;
+    }
+    if hub.has_no_models(agent) {
+        return Some(("This agent has no model choice.".into(), false));
+    }
+    Some(match hub.settings_start_state(agent) {
+        Some(StartState::Failed(reason)) => (reason.clone(), true),
+        _ => ("Loading models\u{2026}".into(), false),
+    })
 }
 
 /// Makes `agent` the one new files start with. The model goes back to the agent's own when the

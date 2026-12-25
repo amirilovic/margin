@@ -39,6 +39,14 @@ impl DataDir {
         self.root.join("chats")
     }
 
+    /// The folder of sessions Margin starts for no file, such as the one Settings starts to learn
+    /// an agent's models. The agent's working folder for those.
+    pub fn agent_start_dir(&self) -> PathBuf {
+        // core-names: allow the core's own data file names
+        self.root.join("agent-start")
+        // core-names: end
+    }
+
     /// What each agent's last session offered, in one file.
     pub fn agent_lists(&self) -> PathBuf {
         // core-names: allow the core's own data file names
