@@ -1042,7 +1042,7 @@ impl ChatPanel {
                 // A start of an agent the person has left since says nothing about this one.
                 if self.agent.as_deref() == Some(agent.as_str()) {
                     self.connecting = false;
-                    self.start_error = Some(self.start_failure(&reason, cx));
+                    self.start_error = Some(self.start_failure(&reason));
                     self.slash_connect_failed(cx);
                 }
             }
@@ -1386,14 +1386,10 @@ impl ChatPanel {
         }
     }
 
-    /// What the menus say when the agent did not start.
-    fn start_failure(&self, reason: &str, cx: &App) -> String {
-        let name = self
-            .agent
-            .as_deref()
-            .map(|a| AgentHub::global(cx).map_or(a.to_string(), |h| h.agent_name(a)))
-            .unwrap_or_else(|| "The agent".into());
-        format!("{name} did not start: {}", reason.trim())
+    /// What the menus say when the agent did not start. The actor builds the sentence from the
+    /// pool's error with [`crate::agents::failure_sentence`], and the pool has logged the rest.
+    fn start_failure(&self, sentence: &str) -> String {
+        sentence.trim().to_string()
     }
 
     /// Starts the agent and opens its session without a prompt, so its models, commands and

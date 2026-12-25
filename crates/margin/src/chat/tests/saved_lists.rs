@@ -379,10 +379,9 @@ fn a_start_that_fails_says_why_and_try_again_starts_it_again(cx: &mut TestAppCon
     wait_for(cx, "the reason", |cx| {
         chat.read_with(cx, |c, _| c.start_error().is_some())
     });
-    assert!(
-        note(&chat, cx)
-            .unwrap()
-            .starts_with("Fake agent did not start")
+    assert_eq!(
+        note(&chat, cx).as_deref(),
+        Some("Fake agent did not start.")
     );
     assert!(chat.read_with(cx, |c, _| c.picker_can_retry()));
     assert!(chat.read_with(cx, |c, _| c.items().is_empty()));
@@ -394,12 +393,13 @@ fn a_start_that_fails_says_why_and_try_again_starts_it_again(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn choosing_another_agent_aborts_the_start_of_the_first(cx: &mut TestAppContext) {
+fn choosing_another_agent_leaves_the_start_of_the_first_to_finish(cx: &mut TestAppContext) {
+    let _timing = Timing::set(30_000, 1500, 300);
     let (_log_dir, log) = start_log();
     // `fake` starts slowly, `fake2` at once.
     let f = Fixture::with_agent_env(
         &[("MARGIN_FAKE_AGENT_START_LOG", &log)],
-        &[("MARGIN_FAKE_AGENT_START_DELAY_MS", "5000")],
+        &[("MARGIN_FAKE_AGENT_START_DELAY_MS", "3000")],
         &[],
     );
     let (chat, mut cx) = open_chat(&f, "notes.md", cx, true);
@@ -417,7 +417,9 @@ fn choosing_another_agent_aborts_the_start_of_the_first(cx: &mut TestAppContext)
         chat.read_with(cx, |c, _| c.canceller.is_some())
     });
     assert_eq!(current_agent_of(&chat, cx).as_deref(), Some("fake2"));
-    // The first process is gone.
+    // The first start is not interrupted, because a download may be half way. Nothing waits for
+    // it, so the pool stops its process once it has started and sat unused.
+    assert!(alive(first_pid));
     wait_for(cx, "the first process to exit", |_| !alive(first_pid));
 }
 

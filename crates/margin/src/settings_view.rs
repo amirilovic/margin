@@ -418,6 +418,7 @@ impl SettingsDialog {
             program,
             args: args.clone(),
             env: env.clone(),
+            npx_package: None,
         };
         let probe = hub.probe(launch, PROBE_TIMEOUT);
         let check = cx.spawn(async move |this, cx| {

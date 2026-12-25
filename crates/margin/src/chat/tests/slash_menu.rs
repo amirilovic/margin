@@ -329,13 +329,13 @@ fn a_connect_that_fails_shows_why_in_both_menus_and_try_again_starts_it_again(
     assert!(open(&chat, cx));
     assert!(!chat.read_with(cx, |chat, _| chat.slash_loading()));
     let reason = chat.read_with(cx, |chat, _| chat.start_error().map(str::to_string));
-    assert!(reason.unwrap().starts_with("Fake agent did not start"));
+    assert_eq!(reason.as_deref(), Some("Fake agent did not start."));
     assert!(chat.read_with(cx, |chat, _| chat.items().is_empty()));
     assert_eq!(text(&chat, cx), "/");
     // The agent menu shows the same reason, and a way to try again.
     cx.update(|window, cx| chat.update(cx, |c, cx| c.toggle_picker(window, cx)));
     let note = chat.read_with(cx, |c, cx| c.picker_models_note(cx));
-    assert!(note.unwrap().starts_with("Fake agent did not start"));
+    assert_eq!(note.as_deref(), Some("Fake agent did not start."));
     assert!(chat.read_with(cx, |c, _| c.picker_can_retry()));
     cx.update(|_, cx| chat.update(cx, |c, cx| c.picker_retry(cx)));
     assert_eq!(

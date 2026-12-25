@@ -6,10 +6,16 @@
 //! `session/update` notifications, `fs/*` requests and permission requests
 //! reach the right file.
 //!
+//! [`AgentPool`] keeps one process per agent. A start runs in its own task and every caller
+//! that wants the agent while it runs joins it, so a download that takes minutes happens once,
+//! whoever asks and whoever stops waiting. An agent that goes through `npx` gets
+//! [`NPX_START_LIMIT`] instead of [`START_LIMIT`], and a start that failed because npx left a
+//! half-installed package is repaired and tried once more (see [`crate::npx`]).
+//!
 //! The write guard lives here: `fs/write_text_file` to the open document's
 //! path edits the in-memory document instead of the disk.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -27,6 +33,7 @@ use agent_client_protocol::v1::schema::{
     TextContent, TextResourceContents, WriteTextFileRequest, WriteTextFileResponse,
 };
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, Client, LineDirection};
+use futures::future::{BoxFuture, FutureExt, Shared};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::chat_store::Attachment;
@@ -189,9 +196,17 @@ impl AgentConnection {
             .envs(launch.env.clone())
             .env("MARGIN_AGENT", "1");
         let log_id = agent_id.clone();
+        // The last lines the agent wrote to stderr, for the error when it does not start.
+        let stderr_tail: Arc<Mutex<VecDeque<String>>> = Arc::default();
+        let tail = stderr_tail.clone();
         let agent = AcpAgent::new(config).with_debug(move |line, direction| {
             if matches!(direction, LineDirection::Stderr) {
                 log::debug!("[{log_id} stderr] {line}");
+                let mut tail = lock(&tail);
+                if tail.len() >= STDERR_LINES {
+                    tail.pop_front();
+                }
+                tail.push_back(line.to_string());
             } else {
                 log::trace!("[{log_id} {direction:?}] {line}");
             }
@@ -309,6 +324,15 @@ impl AgentConnection {
             }
         });
 
+        let with_stderr = |text: String| -> String {
+            let tail = lock(&stderr_tail);
+            if tail.is_empty() {
+                text
+            } else {
+                let lines: Vec<&str> = tail.iter().map(String::as_str).collect();
+                format!("{text}\n{}", lines.join("\n"))
+            }
+        };
         let waited = match timeout {
             Some(limit) => tokio::time::timeout(limit, init_rx).await.ok(),
             None => Some(init_rx.await),
@@ -318,20 +342,24 @@ impl AgentConnection {
             Some(Ok(Err(err))) => {
                 // Aborting the connection future kills the agent's process group.
                 task.abort();
-                return Err(err);
+                return Err(anyhow::anyhow!(with_stderr(format!("{err:#}"))));
             }
             Some(Err(_)) => {
                 task.abort();
-                anyhow::bail!(
+                anyhow::bail!(with_stderr(format!(
                     "agent {agent_id} exited before answering initialize; is it installed and signed in?"
-                )
+                )))
             }
             None => {
                 task.abort();
-                anyhow::bail!(
-                    "agent {agent_id} did not answer initialize within {} seconds",
-                    timeout.map_or(0, |t| t.as_secs())
-                )
+                let limit = timeout.unwrap_or_default();
+                return Err(anyhow::Error::new(StartError {
+                    kind: StartErrorKind::Timeout(limit),
+                    detail: with_stderr(format!(
+                        "agent {agent_id} did not answer initialize within {} seconds",
+                        limit.as_secs()
+                    )),
+                }));
             }
         };
         Ok(Arc::new(Self {
@@ -689,12 +717,114 @@ fn parse_version(version: &str) -> Option<(u32, u32, u32)> {
     parts.next().is_none().then_some((major, minor, patch))
 }
 
+/// How many lines of an agent's stderr a start error keeps.
+const STDERR_LINES: usize = 20;
+
+/// How long a start may take before it counts as failed.
+pub const START_LIMIT: Duration = Duration::from_secs(60);
+
+/// How long a start through `npx` may take. npx downloads the package on the first run.
+pub const NPX_START_LIMIT: Duration = Duration::from_secs(5 * 60);
+
+/// The longest the pool lets a start take, whatever the launch.
+pub const LONGEST_START_LIMIT: Duration = NPX_START_LIMIT;
+
+/// How long the pool lets `launch` take to answer `initialize`.
+pub fn start_limit(launch: &ResolvedLaunch) -> Duration {
+    if launch.npx_package.is_some() {
+        NPX_START_LIMIT
+    } else {
+        START_LIMIT
+    }
+}
+
+/// Why an agent did not start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartErrorKind {
+    /// It did not answer `initialize` within the limit.
+    Timeout(Duration),
+    /// No launch of it is installed.
+    NotInstalled,
+    /// Anything else.
+    Failed,
+}
+
+/// An agent that did not start. Clonable, so every caller that joined one start gets it, and a
+/// plain error type, so callers find the kind with `anyhow::Error::downcast_ref`. `detail` is
+/// the full text for the log. [`start_sentence`] is what the person reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartError {
+    pub kind: StartErrorKind,
+    pub detail: String,
+}
+
+impl StartError {
+    fn failed(detail: impl Into<String>) -> Self {
+        Self {
+            kind: StartErrorKind::Failed,
+            detail: detail.into(),
+        }
+    }
+
+    fn of(err: &anyhow::Error) -> Self {
+        match err.downcast_ref::<Self>() {
+            Some(known) => known.clone(),
+            None => Self::failed(format!("{err:#}")),
+        }
+    }
+
+    /// The one sentence for the person, for the agent called `name`.
+    pub fn sentence(&self, name: &str) -> String {
+        match &self.kind {
+            StartErrorKind::NotInstalled => format!("{name} is not installed."),
+            StartErrorKind::Timeout(limit) => {
+                let secs = limit.as_secs();
+                if secs >= 60 {
+                    let minutes = secs.div_ceil(60);
+                    let unit = if minutes == 1 { "minute" } else { "minutes" };
+                    format!("{name} did not start within {minutes} {unit}.")
+                } else {
+                    let unit = if secs == 1 { "second" } else { "seconds" };
+                    format!("{name} did not start within {secs} {unit}.")
+                }
+            }
+            StartErrorKind::Failed => format!("{name} did not start."),
+        }
+    }
+}
+
+impl std::fmt::Display for StartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.detail)
+    }
+}
+
+impl std::error::Error for StartError {}
+
+/// The one sentence the menus show when the agent called `name` did not start. The full error
+/// goes to the log, from the pool.
+pub fn start_sentence(name: &str, err: &anyhow::Error) -> String {
+    StartError::of(err).sentence(name)
+}
+
+type StartResult = Result<Arc<AgentConnection>, StartError>;
+
+/// A start in flight, shared by everyone who wants the agent meanwhile.
+type Starting = Shared<BoxFuture<'static, StartResult>>;
+
+#[derive(Default)]
+struct PoolState {
+    running: HashMap<String, Arc<AgentConnection>>,
+    starting: HashMap<String, Starting>,
+}
+
 /// Agent processes by agent id. One process serves every session of an
 /// agent when its spec allows several sessions.
 pub struct AgentPool {
     registry: Mutex<crate::registry::Registry>,
     policy: Arc<dyn PermissionPolicy>,
-    running: tokio::sync::Mutex<HashMap<String, Arc<AgentConnection>>>,
+    /// Held briefly. Never while a process starts.
+    state: Arc<tokio::sync::Mutex<PoolState>>,
 }
 
 impl AgentPool {
@@ -702,7 +832,7 @@ impl AgentPool {
         Self {
             registry: Mutex::new(registry),
             policy,
-            running: tokio::sync::Mutex::new(HashMap::new()),
+            state: Arc::default(),
         }
     }
 
@@ -725,6 +855,10 @@ impl AgentPool {
 
     /// [`Self::connect`] for one file's chat. An agent whose spec has `mcp_env` gets
     /// `endpoint`'s socket and token in its environment, so it always starts a new process.
+    ///
+    /// A pooled agent starts in a task of its own. Callers that come while it starts wait for
+    /// that start, and the start goes on when a caller stops waiting: the connection then
+    /// waits in the pool until [`Self::reap`] drops it. A failure is an [`StartError`].
     pub async fn connect_for(
         &self,
         agent_id: &str,
@@ -734,55 +868,179 @@ impl AgentPool {
             .get(agent_id)
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("unknown agent `{agent_id}`"))?;
-        let mut launch = spec
-            .resolve()
-            .ok_or_else(|| anyhow::anyhow!("{} is not installed", spec.name))?;
+        let mut launch = spec.resolve().ok_or_else(|| {
+            let detail = format!("{} is not installed", spec.name);
+            log::warn!("{agent_id} did not start: {detail}");
+            anyhow::Error::new(StartError {
+                kind: StartErrorKind::NotInstalled,
+                detail,
+            })
+        })?;
         let own_process = !spec.multi_session || spec.mcp_env;
         if let Some(endpoint) = endpoint.filter(|_| spec.mcp_env) {
             launch.env.extend(endpoint.env());
         }
         if own_process {
-            return AgentConnection::spawn(agent_id, &launch, self.policy.clone()).await;
+            return AgentConnection::spawn(agent_id, &launch, self.policy.clone())
+                .await
+                .inspect_err(|err| log::warn!("{agent_id} did not start: {err:#}"));
         }
-        let mut running = self.running.lock().await;
-        if let Some(conn) = running.get(agent_id).filter(|c| c.is_alive()) {
-            return Ok(conn.clone());
-        }
-        let conn = AgentConnection::spawn(agent_id, &launch, self.policy.clone()).await?;
-        running.insert(agent_id.to_string(), conn.clone());
-        Ok(conn)
+        let start = {
+            let mut state = self.state.lock().await;
+            if let Some(conn) = state.running.get(agent_id).filter(|c| c.is_alive()) {
+                return Ok(conn.clone());
+            }
+            match state.starting.get(agent_id) {
+                Some(start) => start.clone(),
+                None => {
+                    let handle = tokio::spawn(run_start(
+                        self.state.clone(),
+                        agent_id.to_string(),
+                        launch,
+                        self.policy.clone(),
+                    ));
+                    let pool = self.state.clone();
+                    let id = agent_id.to_string();
+                    let start: Starting = async move {
+                        match handle.await {
+                            Ok(result) => result,
+                            Err(err) => {
+                                // The start task ended without clearing its entry.
+                                pool.lock().await.starting.remove(&id);
+                                Err(StartError::failed(format!("the start stopped: {err}")))
+                            }
+                        }
+                    }
+                    .boxed()
+                    .shared();
+                    state.starting.insert(agent_id.to_string(), start.clone());
+                    start
+                }
+            }
+        };
+        start.await.map_err(anyhow::Error::new)
     }
 
     /// Drops pooled connections that nothing but the pool holds and that no session has used for
     /// `max_idle`, and ones whose process ended. Dropping the last handle stops the process.
     /// Returns how many left the pool.
     pub async fn reap(&self, max_idle: Duration) -> usize {
-        let mut running = self.running.lock().await;
-        let before = running.len();
-        running.retain(|_, conn| {
+        let mut state = self.state.lock().await;
+        let before = state.running.len();
+        state.running.retain(|_, conn| {
             let unused = Arc::strong_count(conn) == 1
                 && conn.idle_for().is_some_and(|idle| idle >= max_idle);
             conn.is_alive() && !unused
         });
-        before - running.len()
+        before - state.running.len()
     }
 
     /// Drops `agent`'s pooled connection when nothing but the pool holds it and no session
-    /// uses it, for a start that was aborted.
+    /// uses it, for a start that was aborted. A start in flight is left alone: it finishes and
+    /// the connection waits in the pool for [`Self::reap`].
     pub async fn release(&self, agent: &str) {
-        let mut running = self.running.lock().await;
-        if running
+        let mut state = self.state.lock().await;
+        if state.starting.contains_key(agent) {
+            return;
+        }
+        if state
+            .running
             .get(agent)
             .is_some_and(|conn| Arc::strong_count(conn) == 1 && conn.idle_for().is_some())
         {
-            running.remove(agent);
+            state.running.remove(agent);
         }
     }
 
     /// How many connections the pool holds, for tests.
     pub async fn pooled(&self) -> usize {
-        self.running.lock().await.len()
+        self.state.lock().await.running.len()
     }
+}
+
+/// One start of a pooled agent, run in its own task. Puts the connection in the pool before it
+/// leaves the starts in flight, so a caller that comes in between finds one or the other.
+async fn run_start(
+    state: Arc<tokio::sync::Mutex<PoolState>>,
+    agent_id: String,
+    launch: ResolvedLaunch,
+    policy: Arc<dyn PermissionPolicy>,
+) -> StartResult {
+    let result = start_repairing(&agent_id, &launch, policy).await;
+    let mut state = state.lock().await;
+    if let Ok(conn) = &result {
+        state.running.insert(agent_id.clone(), conn.clone());
+    }
+    state.starting.remove(&agent_id);
+    result
+}
+
+/// Texts of an npx failure that a half-installed package causes.
+const BROKEN_INSTALL_TEXTS: [&str; 3] = [
+    "Missing optional dependency",
+    "Cannot find module",
+    "ERR_MODULE_NOT_FOUND",
+];
+
+/// Starts the agent within its limit. When it goes through npx and the start failed with an
+/// install that was broken off, removes that install and starts once more.
+async fn start_repairing(
+    agent_id: &str,
+    launch: &ResolvedLaunch,
+    policy: Arc<dyn PermissionPolicy>,
+) -> StartResult {
+    let limit = start_limit(launch);
+    let first = match AgentConnection::spawn_within(agent_id, launch, policy.clone(), limit).await {
+        Ok(conn) => return Ok(conn),
+        Err(err) => StartError::of(&err),
+    };
+    // A timeout is a slow download, not a broken one: npx resumes it on the next start.
+    let broken = if matches!(first.kind, StartErrorKind::Timeout(_)) {
+        Vec::new()
+    } else {
+        broken_installs(launch, &first.detail)
+    };
+    if broken.is_empty() {
+        log::warn!("{agent_id} did not start: {}", first.detail);
+        return Err(first);
+    }
+    log::warn!(
+        "{agent_id} did not start, so Margin removes {} and starts it again: {}",
+        broken
+            .iter()
+            .map(|dir| dir.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", "),
+        first.detail
+    );
+    crate::npx::remove(&broken);
+    match AgentConnection::spawn_within(agent_id, launch, policy, limit).await {
+        Ok(conn) => Ok(conn),
+        Err(err) => {
+            let err = StartError::of(&err);
+            log::warn!("{agent_id} did not start again: {}", err.detail);
+            Err(err)
+        }
+    }
+}
+
+/// The npx folders to remove after `launch` failed with `detail`: the installs that were broken
+/// off, or, when the error reads like one, every install of the package.
+fn broken_installs(launch: &ResolvedLaunch, detail: &str) -> Vec<PathBuf> {
+    let Some(package) = launch.npx_package.as_deref() else {
+        return Vec::new();
+    };
+    let Some(cache) = crate::npx::cache_dir(&launch.env) else {
+        return Vec::new();
+    };
+    let incomplete = crate::npx::incomplete_folders(&cache, package);
+    if !incomplete.is_empty() {
+        return incomplete;
+    }
+    if BROKEN_INSTALL_TEXTS.iter().any(|t| detail.contains(t)) {
+        return crate::npx::folders_for(&cache, package);
+    }
+    Vec::new()
 }
 
 fn handle_read(
@@ -979,6 +1237,58 @@ fn document_block(path: &Path) -> ContentBlock {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
+    fn launch_of(npx_package: Option<&str>) -> ResolvedLaunch {
+        ResolvedLaunch {
+            program: PathBuf::from("agent"),
+            args: Vec::new(),
+            env: Default::default(),
+            npx_package: npx_package.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn a_launch_through_npx_gets_five_minutes_and_any_other_one_minute() {
+        assert_eq!(
+            start_limit(&launch_of(Some("@agentclientprotocol/codex-acp"))),
+            Duration::from_secs(300)
+        );
+        assert_eq!(start_limit(&launch_of(None)), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn a_failed_start_is_one_sentence() {
+        let failed = anyhow::anyhow!("agent codex exited before answering initialize");
+        assert_eq!(start_sentence("Codex", &failed), "Codex did not start.");
+        let not_installed = anyhow::Error::new(StartError {
+            kind: StartErrorKind::NotInstalled,
+            detail: "Codex is not installed".into(),
+        });
+        assert_eq!(
+            start_sentence("Codex", &not_installed),
+            "Codex is not installed."
+        );
+        let timeout = |secs| {
+            anyhow::Error::new(StartError {
+                kind: StartErrorKind::Timeout(Duration::from_secs(secs)),
+                detail: "no answer".into(),
+            })
+        };
+        assert_eq!(
+            start_sentence("Codex", &timeout(300)),
+            "Codex did not start within 5 minutes."
+        );
+        assert_eq!(
+            start_sentence("Codex", &timeout(60)),
+            "Codex did not start within 1 minute."
+        );
+        assert_eq!(
+            start_sentence("Codex", &timeout(45)),
+            "Codex did not start within 45 seconds."
+        );
+        // The sentence never carries the detail.
+        assert!(!start_sentence("Codex", &timeout(300)).contains("no answer"));
+    }
+
     use super::*;
 
     #[test]
