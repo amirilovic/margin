@@ -46,6 +46,7 @@ fn the_export_tools_come_after_the_text_tools_and_export_the_buffers_current_tex
         &untitled,
         source,
         crate::export::text::Themes::default(),
+        None,
     );
     let after = names(tools.as_ref());
     assert_eq!(after[..before.len()], before[..], "the text tools stay");
@@ -115,6 +116,7 @@ fn an_editor_without_an_exporter_or_formats_gets_no_export_tools() {
         &Arc::new(AtomicBool::new(false)),
         Arc::new(String::new),
         crate::export::text::Themes::default(),
+        None,
     );
     assert_eq!(names(tools.as_ref()), before);
 }

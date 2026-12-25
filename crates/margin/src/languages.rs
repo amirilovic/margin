@@ -97,10 +97,21 @@ pub fn register(language: &manifest::Language) -> Result<()> {
 }
 
 /// What a fence may call a language: its id, its aliases and its file extensions.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Names {
     id: String,
     aliases: Vec<String>,
     extensions: Vec<String>,
+}
+
+impl Names {
+    pub fn new(id: &str, aliases: &[&str], extensions: &[&str]) -> Self {
+        Self {
+            id: id.to_string(),
+            aliases: aliases.iter().map(|a| a.to_ascii_lowercase()).collect(),
+            extensions: extensions.iter().map(|e| e.to_ascii_lowercase()).collect(),
+        }
+    }
 }
 
 struct LanguageNames(Vec<Names>);
@@ -111,16 +122,27 @@ impl gpui::Global for LanguageNames {}
 /// else an alias, else a file extension (`rs`, `sh`). Case does not matter. `None` when no
 /// loaded extension contributes the language.
 pub fn resolve(name: &str, cx: &App) -> Option<String> {
+    resolve_in(&cx.try_global::<LanguageNames>()?.0, name)
+}
+
+/// [`resolve`] against a table taken earlier with [`names`], for a thread with no `App`.
+pub fn resolve_in(table: &[Names], name: &str) -> Option<String> {
     let name = name.trim().to_ascii_lowercase();
     if name.is_empty() {
         return None;
     }
-    let table = &cx.try_global::<LanguageNames>()?.0;
     let by =
         |matches: &dyn Fn(&Names) -> bool| table.iter().find(|n| matches(n)).map(|n| n.id.clone());
     by(&|n| n.id.eq_ignore_ascii_case(&name))
         .or_else(|| by(&|n| n.aliases.contains(&name)))
         .or_else(|| by(&|n| n.extensions.contains(&name)))
+}
+
+/// The languages known now, to resolve names with [`resolve_in`] on another thread.
+pub fn names(cx: &App) -> Vec<Names> {
+    cx.try_global::<LanguageNames>()
+        .map(|table| table.0.clone())
+        .unwrap_or_default()
 }
 
 /// Registers the languages of every loaded extension. For a language more than one extension

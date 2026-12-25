@@ -404,7 +404,7 @@ pub fn apply(appearance: Appearance, cx: &mut App) {
 
 /// Syntax colours close to Xcode's defaults, on the editor background from
 /// the tokens. Document headings use `title`, which is bold.
-fn highlight_theme(t: &Tokens) -> Arc<HighlightTheme> {
+pub(crate) fn highlight_theme(t: &Tokens) -> Arc<HighlightTheme> {
     let fallback = if t.is_dark() {
         HighlightTheme::default_dark()
     } else {
@@ -482,6 +482,82 @@ fn highlight_theme(t: &Tokens) -> Arc<HighlightTheme> {
             fallback
         }
     }
+}
+
+/// The capture names a highlighter reports, which the highlight theme gives a colour. A name
+/// with a dot and no entry of its own takes the colour of the part before the first dot.
+pub const CAPTURE_NAMES: [&str; 41] = [
+    "attribute",
+    "boolean",
+    "comment",
+    "comment.doc",
+    "constant",
+    "constructor",
+    "embedded",
+    "emphasis",
+    "emphasis.strong",
+    "enum",
+    "function",
+    "hint",
+    "keyword",
+    "label",
+    "link_text",
+    "link_uri",
+    "number",
+    "operator",
+    "predictive",
+    "preproc",
+    "primary",
+    "property",
+    "punctuation",
+    "punctuation.bracket",
+    "punctuation.delimiter",
+    "punctuation.list_marker",
+    "punctuation.special",
+    "string",
+    "string.escape",
+    "string.regex",
+    "string.special",
+    "string.special.symbol",
+    "tag",
+    "tag.doctype",
+    "text.code.span",
+    "text.literal",
+    "title",
+    "type",
+    "variable",
+    "variable.special",
+    "variant",
+];
+
+/// A colour as `#rrggbb`, or `#rrggbbaa` when it is not opaque.
+pub fn css_hex(color: Hsla) -> String {
+    let c = Rgba::from(color);
+    let byte = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
+    if byte(c.a) == 255 {
+        format!("#{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b))
+    } else {
+        format!(
+            "#{:02x}{:02x}{:02x}{:02x}",
+            byte(c.r),
+            byte(c.g),
+            byte(c.b),
+            byte(c.a)
+        )
+    }
+}
+
+/// The colour `theme` gives each capture name, as a JSON object of name to hex colour. A name the
+/// theme leaves uncoloured is left out.
+pub fn syntax_colors(theme: &HighlightTheme) -> serde_json::Value {
+    use gpui_base::input::HighlightStyleResolver;
+    let mut map = serde_json::Map::new();
+    for name in CAPTURE_NAMES {
+        if let Some(color) = theme.style(name).and_then(|s| s.color) {
+            map.insert(name.to_string(), css_hex(color).into());
+        }
+    }
+    map.into()
 }
 
 #[cfg(test)]

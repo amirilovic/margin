@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use margin::component::imports::Imports;
 use margin::export::text::{TextProducer, Themes};
 use margin::export::{ErrorKind, ExportError, Exported, export};
 use margin::extensions::manifest::{FileEditor, load_extension};
@@ -44,6 +45,15 @@ impl Case {
     }
 
     fn producer(&self, text: &str, document: Option<&Path>) -> TextProducer {
+        self.producer_with(text, document, None)
+    }
+
+    fn producer_with(
+        &self,
+        text: &str,
+        document: Option<&Path>,
+        imports: Option<Arc<Imports>>,
+    ) -> TextProducer {
         let text = text.to_string();
         TextProducer::for_editor(
             &self.editor,
@@ -54,6 +64,7 @@ impl Case {
                 light: "{\"mode\":\"light\"}".into(),
                 dark: "{\"mode\":\"dark\"}".into(),
             },
+            imports,
         )
         .expect("an exporter")
     }
@@ -242,15 +253,133 @@ fn read_follows_the_rules_of_the_blocks_view_and_the_permission() {
     );
 }
 
+/// What the `host` format reports for the calls in `calls`, one per line.
+fn host_report(case: &Case, imports: Option<Arc<Imports>>, calls: &str) -> String {
+    let producer = case.producer_with(calls, Some(&case.document), imports);
+    let target = case.dir.path().join("host.txt");
+    export(&producer, "host", &target, true, LONG).unwrap();
+    std::fs::read_to_string(target).unwrap()
+}
+
+/// The imports of the test extension: its figure module and one language, `json`, which the
+/// highlighter has built in.
+fn imports_of(case: &Case) -> Arc<Imports> {
+    use margin::theme::Tokens;
+    let runtime = margin::component::shared().expect("the component runtime");
+    let figures = margin::editors::blocks::view::figure_modules(&case.editor, &runtime);
+    let theme = |tokens: Tokens| {
+        let surface = margin::editors::blocks::view::code_surface(&tokens);
+        margin::editors::blocks::diagram::DiagramTheme::from_tokens(&tokens, surface)
+    };
+    Arc::new(Imports::new(
+        figures,
+        (theme(Tokens::light()), theme(Tokens::dark())),
+        None,
+        vec![margin::languages::Names::new("json", &["jsonc"], &["json"])],
+    ))
+}
+
+fn figure_case() -> Case {
+    Case::new(Setup {
+        figure: true,
+        ..Setup::default()
+    })
+}
+
 #[test]
-fn the_figure_and_highlight_imports_answer_as_stubs() {
+fn without_imports_figure_and_highlight_say_nothing_is_available() {
     let case = Case::new(Setup::default());
-    case.export("x", "host", "host.txt", LONG).unwrap();
-    let report = std::fs::read_to_string(case.dir.path().join("host.txt")).unwrap();
+    let report = host_report(
+        &case,
+        None,
+        "figure diagram light a --> b\nhighlight json {}",
+    );
     assert_eq!(
         report,
-        "figure=Err(\"figures are not available to exporters yet\")\nhighlight=false\n"
+        "figure err this export has no figure modules to draw with\nhighlight none\n"
     );
+}
+
+#[test]
+fn figure_draws_with_the_extensions_module_in_light_and_dark() {
+    let case = figure_case();
+    let imports = imports_of(&case);
+    // The module's name matches in any case.
+    let report = host_report(
+        &case,
+        Some(imports),
+        "figure diagram light a --> b\nfigure DIAGRAM dark a --> b",
+    );
+    let lines: Vec<&str> = report.lines().collect();
+    assert_eq!(lines.len(), 2, "{report}");
+    assert!(lines[0].starts_with("figure ok <svg "), "{}", lines[0]);
+    assert!(lines[1].starts_with("figure ok <svg "), "{}", lines[1]);
+    assert!(lines[0].contains("data-dark=\"false\""), "{}", lines[0]);
+    assert!(lines[1].contains("data-dark=\"true\""), "{}", lines[1]);
+    assert!(lines[0].contains("a --&gt; b") || lines[0].contains("a --> b"));
+    assert_ne!(lines[0], lines[1]);
+}
+
+#[test]
+fn figure_errors_end_the_call_and_the_export_goes_on() {
+    let case = figure_case();
+    let imports = imports_of(&case);
+    let report = host_report(
+        &case,
+        Some(imports),
+        "figure nothing light a\nfigure diagram light this is bad\nfigure diagram light fine\nhighlight json {\"a\": 1}",
+    );
+    let lines: Vec<&str> = report.lines().collect();
+    assert_eq!(
+        lines[0],
+        "figure err this extension has no figure module named nothing"
+    );
+    assert_eq!(lines[1], "figure err line 1: unexpected token `bad`");
+    assert!(lines[2].starts_with("figure ok <svg "), "{report}");
+    assert!(lines[3].starts_with("highlight some "), "{report}");
+}
+
+#[test]
+fn a_figure_that_takes_too_long_gives_an_error_sentence_after_the_deadline() {
+    let case = figure_case();
+    let imports = imports_of(&case);
+    let started = Instant::now();
+    let report = host_report(
+        &case,
+        Some(imports),
+        "figure diagram light slow\nhighlight json 1",
+    );
+    let took = started.elapsed();
+    assert_eq!(
+        report.lines().next().unwrap(),
+        "figure err drawing diagram took longer than 5 seconds"
+    );
+    assert!(
+        report.contains("highlight some "),
+        "the export went on: {report}"
+    );
+    assert!(
+        took >= Duration::from_secs(5) && took < Duration::from_secs(30),
+        "{took:?}"
+    );
+}
+
+#[test]
+fn highlight_gives_named_captures_in_byte_offsets_for_a_language_by_id_alias_or_extension() {
+    let case = Case::new(Setup::default());
+    let imports = imports_of(&case);
+    // `é` is two bytes, so the offsets are bytes and not characters.
+    let report = host_report(
+        &case,
+        Some(imports),
+        "highlight json {\"é\": 12}\nhighlight JSONC {\"é\": 12}\nhighlight klingon x\nhighlight json ",
+    );
+    let lines: Vec<&str> = report.lines().collect();
+    assert_eq!(lines[0], lines[1], "an alias gives what the id gives");
+    assert!(lines[0].contains("property:1..5"), "{}", lines[0]);
+    assert!(lines[0].contains("number:7..9"), "{}", lines[0]);
+    assert_eq!(lines[2], "highlight none");
+    assert_eq!(lines[3], "highlight none", "empty code");
 }
 
 #[test]

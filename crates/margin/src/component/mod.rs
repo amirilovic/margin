@@ -12,6 +12,7 @@
 pub mod blocks;
 pub mod exporter;
 pub mod figure;
+pub mod imports;
 pub mod media;
 pub mod runtime;
 pub mod worker;
