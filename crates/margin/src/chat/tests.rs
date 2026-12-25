@@ -359,6 +359,7 @@ mod pi_setup;
 mod picker;
 mod saved_lists;
 mod scroll;
+mod settings_models;
 mod slash_menu;
 mod steering;
 mod unprompted;

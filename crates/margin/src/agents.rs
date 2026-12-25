@@ -129,7 +129,43 @@ pub struct AgentHub {
     detected: Vec<DetectedAgent>,
     /// What each agent's last session offered, kept across restarts.
     lists: AgentLists,
+    /// The one session Settings keeps to learn an agent's models, when it has started one.
+    settings_start: Option<SettingsStartSlot>,
+    /// Tells a message of an older Settings start from one of the current start.
+    start_generation: u64,
 }
+
+/// Where Settings' start of an agent stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartState {
+    /// The agent is starting.
+    Loading,
+    /// The agent did not start. The text says why, for the menu.
+    Failed(String),
+    /// The agent started and reported its models.
+    Ready,
+}
+
+struct SettingsStartSlot {
+    agent: String,
+    state: StartState,
+    generation: u64,
+    task: tokio::task::JoinHandle<()>,
+}
+
+/// What a Settings start tells the hub.
+enum StartMessage {
+    Opened {
+        models: Option<margin_agent::events::ModelSelector>,
+        images: bool,
+    },
+    Models(Option<margin_agent::events::ModelSelector>),
+    Failed(String),
+    Dropped,
+}
+
+/// How long a Settings start may take before it counts as failed.
+const SETTINGS_START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// How long a background start may sit without a message before its session is dropped, in
 /// milliseconds. The pool also stops a process nothing has used for this long. Tests set it
@@ -184,6 +220,8 @@ impl AgentHub {
             shim,
             detected: registry.detect(),
             lists,
+            settings_start: None,
+            start_generation: 0,
         })
     }
 
@@ -351,11 +389,174 @@ impl AgentHub {
         }
     }
 
+    /// Where Settings' start of `agent` stands. `None` when Settings has none for it: it never
+    /// started one, or dropped it after the idle time.
+    pub fn settings_start_state(&self, agent: &str) -> Option<&StartState> {
+        self.settings_start
+            .as_ref()
+            .filter(|slot| slot.agent == agent)
+            .map(|slot| &slot.state)
+    }
+
+    /// Starts `agent` in the background for Settings, which has no document: the session belongs
+    /// to no file, gets no prompt and leaves no chat. Settings keeps one such start. A start of
+    /// another agent replaces it, and the replaced agent's process stops when nothing else uses
+    /// it. The agent's models and image support are saved when it reports them, and the global
+    /// updates so observers redraw. After the idle time without use the session is dropped.
+    /// Does nothing while a start of `agent` runs, is ready or failed; [`Self::retry_for_settings`]
+    /// starts a failed one again.
+    pub fn start_for_settings(agent: &str, cx: &mut App) {
+        Self::start_settings(agent, false, cx);
+    }
+
+    /// "Try again": starts `agent` for Settings, also when its last start failed.
+    pub fn retry_for_settings(agent: &str, cx: &mut App) {
+        Self::start_settings(agent, true, cx);
+    }
+
+    fn start_settings(agent: &str, again: bool, cx: &mut App) {
+        let Some(hub) = cx.try_global::<Self>() else {
+            return;
+        };
+        if !hub.installed().any(|a| a.spec.id == agent) {
+            return;
+        }
+        if hub.settings_start.as_ref().is_some_and(|slot| {
+            slot.agent == agent && !(again && matches!(slot.state, StartState::Failed(_)))
+        }) {
+            return;
+        }
+        let name = hub.agent_name(agent);
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let hub = cx.global_mut::<Self>();
+        let previous = hub.settings_start.take();
+        hub.start_generation += 1;
+        let generation = hub.start_generation;
+        let task = hub.runtime.spawn(run_settings_start(
+            hub.pool.clone(),
+            agent.to_string(),
+            hub.data.agent_start_dir(),
+            tx,
+        ));
+        hub.settings_start = Some(SettingsStartSlot {
+            agent: agent.to_string(),
+            state: StartState::Loading,
+            generation,
+            task,
+        });
+        if let Some(previous) = previous {
+            let pool = hub.pool.clone();
+            hub.runtime.spawn(async move {
+                previous.task.abort();
+                // The aborted task has dropped its session when this returns.
+                let _ = previous.task.await;
+                pool.release(&previous.agent).await;
+            });
+        }
+        let agent = agent.to_string();
+        cx.spawn(async move |cx| {
+            use futures::StreamExt as _;
+            while let Some(message) = rx.next().await {
+                let (agent, name) = (agent.clone(), name.clone());
+                cx.update(|cx| Self::apply_start_message(generation, &agent, &name, message, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn apply_start_message(
+        generation: u64,
+        agent: &str,
+        name: &str,
+        message: StartMessage,
+        cx: &mut App,
+    ) {
+        let Some(hub) = cx.try_global::<Self>() else {
+            return;
+        };
+        if hub
+            .settings_start
+            .as_ref()
+            .is_none_or(|slot| slot.generation != generation)
+        {
+            return;
+        }
+        let hub = cx.global_mut::<Self>();
+        match message {
+            StartMessage::Opened { models, images } => {
+                hub.remember_models(agent, models);
+                hub.remember_images(agent, images);
+                if let Some(slot) = hub.settings_start.as_mut() {
+                    slot.state = StartState::Ready;
+                }
+            }
+            StartMessage::Models(models) => hub.remember_models(agent, models),
+            StartMessage::Failed(reason) => {
+                if let Some(slot) = hub.settings_start.as_mut() {
+                    slot.state =
+                        StartState::Failed(format!("{name} did not start: {}", reason.trim()));
+                }
+            }
+            StartMessage::Dropped => hub.settings_start = None,
+        }
+    }
+
     fn save_lists(&self) {
         if let Err(err) = self.lists.save(&self.data) {
             log::warn!("cannot save the agent lists: {err:#}");
         }
     }
+}
+
+/// Opens `agent`'s session for Settings, reports what it offers, and keeps it until the idle
+/// time has passed. Ends by dropping the session.
+async fn run_settings_start(
+    pool: Arc<AgentPool>,
+    agent: String,
+    folder: PathBuf,
+    tx: futures::channel::mpsc::UnboundedSender<StartMessage>,
+) {
+    use margin_agent::bare_session::BareSession;
+    let opened = tokio::time::timeout(
+        SETTINGS_START_TIMEOUT,
+        BareSession::open(&pool, &agent, &folder),
+    )
+    .await;
+    let mut session = match opened {
+        Ok(Ok(session)) => session,
+        Ok(Err(err)) => {
+            let _ = tx.unbounded_send(StartMessage::Failed(format!("{err:#}")));
+            pool.release(&agent).await;
+            return;
+        }
+        Err(_) => {
+            let _ = tx.unbounded_send(StartMessage::Failed(format!(
+                "it did not answer within {} s.",
+                SETTINGS_START_TIMEOUT.as_secs()
+            )));
+            // The timeout dropped the open half way, which can leave its connection in the pool.
+            pool.release(&agent).await;
+            return;
+        }
+    };
+    let _ = tx.unbounded_send(StartMessage::Opened {
+        models: session.models().cloned(),
+        images: session.takes_images(),
+    });
+    let until = tokio::time::Instant::now() + background_idle();
+    loop {
+        tokio::select! {
+            () = tokio::time::sleep_until(until) => break,
+            models = session.next_models() => match models {
+                Some(models) => {
+                    let _ = tx.unbounded_send(StartMessage::Models(models));
+                }
+                None => break,
+            },
+        }
+    }
+    drop(session);
+    let _ = tx.unbounded_send(StartMessage::Dropped);
 }
 
 /// The built-in agents, Pi from Margin's own folder, and the extras of `agents.json`. An extra
