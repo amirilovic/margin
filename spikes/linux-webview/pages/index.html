@@ -1,0 +1,44 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>spike</title>
+<style>
+  html, body { margin: 0; background: #fbfbf8; font: 16px sans-serif; color: #222; }
+  #btn { position: absolute; left: 20px; top: 20px; width: 160px; height: 40px; font-size: 16px; }
+  #field { position: absolute; left: 20px; top: 80px; width: 300px; height: 36px; font-size: 16px; box-sizing: border-box; }
+  #sel { position: absolute; left: 20px; top: 140px; width: 420px; font-size: 20px; }
+  #status { position: absolute; left: 20px; top: 220px; font-family: monospace; }
+  #size { position: absolute; left: 20px; top: 260px; font-family: monospace; }
+  select { position: absolute; left: 360px; top: 20px; height: 40px; }
+</style>
+</head>
+<body>
+<button id="btn">Click me</button>
+<select id="menu"><option>one</option><option>two</option></select>
+<input id="field" type="text" placeholder="type here">
+<p id="sel">Selected text from the page, copied with Ctrl+C.</p>
+<input id="file" type="file" style="position:absolute;left:20px;top:330px">
+<div id="status">no events yet</div>
+<div id="size"></div>
+<script>
+  function post(o) { window.ipc.postMessage(JSON.stringify(o)); }
+  var statusEl = document.getElementById('status');
+  var size = document.getElementById('size');
+  function showSize() {
+    size.textContent = 'viewport ' + window.innerWidth + ' x ' + window.innerHeight;
+    post({ type: 'size', w: window.innerWidth, h: window.innerHeight });
+  }
+  document.getElementById('btn').addEventListener('click', function () {
+    statusEl.textContent = 'button clicked';
+    post({ type: 'click', id: 'btn' });
+  });
+  document.getElementById('field').addEventListener('input', function (e) {
+    statusEl.textContent = 'field: ' + e.target.value;
+    post({ type: 'input', value: e.target.value });
+  });
+  window.addEventListener('resize', showSize);
+  window.addEventListener('load', function () { showSize(); post({ type: 'loaded', page: 'index' }); });
+</script>
+</body>
+</html>
