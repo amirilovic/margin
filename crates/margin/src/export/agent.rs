@@ -219,7 +219,8 @@ pub fn wrap(
 
 /// `tools` with the export tools added for a text tab whose `editor` declares formats and has an
 /// exporter module, else `tools` itself. `text` reads the tab's text when an export starts, so
-/// the file holds the unsaved changes. `themes` are the themes as the chat opened.
+/// the file holds the unsaved changes. `themes` are the themes and `imports` as the chat opened.
+#[allow(clippy::too_many_arguments)]
 pub fn wrap_text(
     tools: Arc<dyn EditorTools>,
     editor: &crate::extensions::manifest::FileEditor,
@@ -228,6 +229,7 @@ pub fn wrap_text(
     untitled: &Arc<AtomicBool>,
     text: TextSource,
     themes: Themes,
+    imports: Option<Arc<crate::component::imports::Imports>>,
 ) -> Arc<dyn EditorTools> {
     if editor.exports.is_empty() || editor.exporter.is_none() {
         return tools;
@@ -242,6 +244,7 @@ pub fn wrap_text(
             name.clone(),
             text.clone(),
             themes.clone(),
+            imports.clone(),
         )
         .map(|p| Box::new(p) as Box<dyn Producer>)
     });

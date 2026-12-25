@@ -71,12 +71,16 @@ impl MarginWindow {
             }
             TabEditor::Text(editor) => {
                 let text = editor.read(cx).text(cx);
+                let exporter = tab.exporter.as_ref()?;
                 let producer = TextProducer::for_editor(
-                    tab.exporter.as_ref()?,
+                    exporter,
                     document,
                     tab.name(),
                     std::sync::Arc::new(move || text.clone()),
                     Themes::current(cx),
+                    Some(std::sync::Arc::new(
+                        crate::component::imports::Imports::current(exporter, cx),
+                    )),
                 )?;
                 Some(Box::new(producer))
             }

@@ -53,21 +53,7 @@ impl BlocksEnv {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let figures = spec
-            .modules
-            .iter()
-            .filter(|(_, m)| m.world.starts_with("margin:ext/figure@"))
-            .map(|(name, m)| {
-                let figure = shared_figure(
-                    &runtime,
-                    &editor.extension,
-                    &version,
-                    editor.folder.join(&m.module),
-                    spec.memory_mb,
-                );
-                (name.clone(), figure)
-            })
-            .collect();
+        let figures = figure_modules(editor, &runtime);
         Some(Self {
             runtime,
             env: Env {
@@ -80,6 +66,38 @@ impl BlocksEnv {
             figures,
         })
     }
+}
+
+/// The figure modules of the component editor `editor`, by module name, each shared with every
+/// other user of the same module (a blocks tab, an export). Empty for an editor with no
+/// component.
+pub fn figure_modules(
+    editor: &crate::extensions::manifest::FileEditor,
+    runtime: &Arc<Runtime>,
+) -> Vec<(String, Arc<crate::component::figure::Figure>)> {
+    let Some(spec) = editor.component.as_ref() else {
+        return Vec::new();
+    };
+    // `<extensions folder>/<id>/<version>`, as `Runtime::load` keys its cache.
+    let version = editor
+        .folder
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    spec.modules
+        .iter()
+        .filter(|(_, m)| m.world.starts_with("margin:ext/figure@"))
+        .map(|(name, m)| {
+            let figure = shared_figure(
+                runtime,
+                &editor.extension,
+                &version,
+                editor.folder.join(&m.module),
+                spec.memory_mb,
+            );
+            (name.clone(), figure)
+        })
+        .collect()
 }
 
 /// The renderer for one extension, version and module path, shared by every tab through a weak

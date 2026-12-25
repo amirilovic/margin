@@ -775,6 +775,9 @@ impl ChatPanel {
                         &self.untitled,
                         source,
                         crate::export::text::Themes::current(cx),
+                        Some(Arc::new(crate::component::imports::Imports::current(
+                            exporter, cx,
+                        ))),
                     )
                 });
                 (buffer as Arc<dyn margin_agent::TextBuffer>, tools, None)

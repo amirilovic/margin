@@ -13,6 +13,7 @@ use serde_json::json;
 
 use super::{ErrorKind, ExportError, Producer};
 use crate::component::exporter::{ExportFailure, Exporter, HostState, Output, Request};
+use crate::component::imports::Imports;
 use crate::extensions::manifest::{ExportFormat, FileEditor};
 use crate::extensions::process::Produced;
 
@@ -22,8 +23,9 @@ pub const READ_PERMISSION: &str = "files.read-sibling";
 /// The document's text at the moment an export reads it. It runs on the export thread.
 pub type TextSource = Arc<dyn Fn() -> String + Send + Sync>;
 
-/// The light and the dark theme as the JSON an exporter module gets: `{ mode, vars, sizes }`, with
-/// the person's accent and text size.
+/// The light and the dark theme as the JSON an exporter module gets: `{ mode, vars, sizes,
+/// syntax }`, with the person's accent and text size. `syntax` maps each highlight capture name
+/// to the `#rrggbb` colour Margin's highlight theme gives it in that appearance.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Themes {
     pub light: String,
@@ -42,6 +44,7 @@ impl Themes {
                 "prose": tokens.prose_size.as_f32(),
                 "code": tokens.code_size.as_f32(),
             });
+            theme["syntax"] = crate::theme::syntax_colors(&crate::theme::highlight_theme(&tokens));
             theme.to_string()
         };
         Self {
@@ -60,19 +63,22 @@ pub struct TextProducer {
     themes: Themes,
     exporter: Arc<Exporter>,
     may_read: bool,
+    imports: Option<Arc<Imports>>,
 }
 
 impl TextProducer {
     /// The producer for a tab of `editor`, or `None` when the editor exports nothing, has no
     /// exporter module or the component runtime did not start. `document` is the tab's file,
     /// `None` for an untitled tab, and `name` is the tab's name. `text` gives the document's text
-    /// when the export starts.
+    /// when the export starts. `imports` is what `figure` and `highlight` use, taken on the
+    /// GPUI thread with [`Imports::current`]. Without it both answer as if nothing is available.
     pub fn for_editor(
         editor: &FileEditor,
         document: Option<PathBuf>,
         name: String,
         text: TextSource,
         themes: Themes,
+        imports: Option<Arc<Imports>>,
     ) -> Option<Self> {
         let spec = editor.exporter.as_ref()?;
         if editor.exports.is_empty() {
@@ -99,6 +105,7 @@ impl TextProducer {
             themes,
             exporter,
             may_read: editor.permissions.iter().any(|p| p == READ_PERMISSION),
+            imports,
         })
     }
 }
@@ -120,14 +127,14 @@ impl Producer for TextProducer {
             light: self.themes.light.clone(),
             dark: self.themes.dark.clone(),
         };
-        let host = HostState {
-            folder: self
-                .document
+        let host = HostState::new(
+            self.document
                 .as_deref()
                 .and_then(std::path::Path::parent)
                 .map(std::path::Path::to_path_buf),
-            may_read: self.may_read,
-        };
+            self.may_read,
+            self.imports.clone(),
+        );
         match self.exporter.export(&request, host, timeout) {
             Ok(Output::File {
                 bytes,

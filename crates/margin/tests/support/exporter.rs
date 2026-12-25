@@ -29,30 +29,47 @@ pub fn module() -> &'static PathBuf {
     static MODULE: OnceLock<PathBuf> = OnceLock::new();
     MODULE.get_or_init(|| {
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/exporter");
-        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/exporter-fixture");
-        // Adds the target when rustup is there. Without rustup it must be installed already.
-        let _ = std::process::Command::new("rustup")
-            .args(["target", "add", "wasm32-wasip2"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        let status = std::process::Command::new(cargo)
-            .args([
-                "build",
-                "--release",
-                "--locked",
-                "--target",
-                "wasm32-wasip2",
-            ])
-            .arg("--manifest-path")
-            .arg(manifest.join("Cargo.toml"))
-            .arg("--target-dir")
-            .arg(&target)
-            .status()
-            .unwrap();
-        assert!(status.success(), "building the test exporter failed");
-        target.join("wasm32-wasip2/release/test_exporter.wasm")
+        build(&manifest);
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/exporter-fixture/wasm32-wasip2/release/test_exporter.wasm")
+    })
+}
+
+/// Builds the fixture crate in `manifest` for `wasm32-wasip2`.
+fn build(manifest: &Path) {
+    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/exporter-fixture");
+    // Adds the target when rustup is there. Without rustup it must be installed already.
+    let _ = std::process::Command::new("rustup")
+        .args(["target", "add", "wasm32-wasip2"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let status = std::process::Command::new(cargo)
+        .args([
+            "build",
+            "--release",
+            "--locked",
+            "--target",
+            "wasm32-wasip2",
+        ])
+        .arg("--manifest-path")
+        .arg(manifest.join("Cargo.toml"))
+        .arg("--target-dir")
+        .arg(&target)
+        .status()
+        .unwrap();
+    assert!(status.success(), "building {} failed", manifest.display());
+}
+
+/// The compiled test figure module, built on the first call.
+pub fn figure_module() -> &'static PathBuf {
+    static MODULE: OnceLock<PathBuf> = OnceLock::new();
+    MODULE.get_or_init(|| {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/figure");
+        build(&manifest);
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/exporter-fixture/wasm32-wasip2/release/test_figure.wasm")
     })
 }
 
@@ -65,6 +82,8 @@ pub struct Setup {
     pub memory_mb: Option<u32>,
     /// Add the `fail` format.
     pub fail: bool,
+    /// Add a `component` block with the figure module `diagram`, which `host.figure` draws with.
+    pub figure: bool,
 }
 
 impl Default for Setup {
@@ -73,6 +92,7 @@ impl Default for Setup {
             read: true,
             memory_mb: None,
             fail: true,
+            figure: false,
         }
     }
 }
@@ -97,7 +117,7 @@ pub fn manifest(setup: &Setup) -> serde_json::Value {
     if let Some(mb) = setup.memory_mb {
         exporter["memoryMb"] = mb.into();
     }
-    serde_json::json!({
+    let mut manifest = serde_json::json!({
         "id": "xexp",
         "name": "Test exporter",
         "version": "1.0.0",
@@ -115,7 +135,15 @@ pub fn manifest(setup: &Setup) -> serde_json::Value {
                 "exports": exports,
             }],
         },
-    })
+    });
+    if setup.figure {
+        manifest["component"] = serde_json::json!({
+            "module": "exporter.wasm",
+            "world": "margin:ext/text-editor@0.1.0",
+            "modules": {"diagram": {"module": "figure.wasm", "world": "margin:ext/figure@0.1.0"}},
+        });
+    }
+    manifest
 }
 
 /// The extension's folder for `setup`, made once and shared by every test of the process: the
@@ -140,6 +168,9 @@ pub fn install(setup: &Setup) -> PathBuf {
             let extension = root.join("xexp");
             std::fs::create_dir_all(&extension).unwrap();
             std::fs::copy(module, extension.join("exporter.wasm")).unwrap();
+            if setup.figure {
+                std::fs::copy(figure_module(), extension.join("figure.wasm")).unwrap();
+            }
             std::fs::write(extension.join("margin-extension.json"), manifest).unwrap();
             extension
         })

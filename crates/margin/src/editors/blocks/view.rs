@@ -35,7 +35,7 @@ use crate::theme::{self, PROSE_WIDTH, Tokens};
 mod link;
 mod table_ui;
 
-pub use link::BlocksEnv;
+pub use link::{BlocksEnv, figure_modules};
 use link::{GuestLink, Intent, Slash};
 pub use table_ui::AlignColumnCenter;
 
@@ -2698,7 +2698,7 @@ fn diagram_title(kind: &str) -> &'static str {
 }
 
 /// The background of a code block, which a diagram sits on too.
-fn code_surface(t: &Tokens) -> Hsla {
+pub fn code_surface(t: &Tokens) -> Hsla {
     if t.is_dark() {
         gpui::rgb(0x252527).into()
     } else {
@@ -3216,7 +3216,7 @@ thread_local! {
 }
 
 /// The tree-sitter edit that replaces all of `old` with `new`.
-fn replace_all(old: &Rope, new: &Rope) -> tree_sitter::InputEdit {
+pub(crate) fn replace_all(old: &Rope, new: &Rope) -> tree_sitter::InputEdit {
     let end = |text: &Rope| {
         let text = text.to_string();
         let row = text.matches('\n').count();

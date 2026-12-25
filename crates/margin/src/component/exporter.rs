@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use wasmtime::component::{Component, HasSelf};
 
+use super::imports::{Capture, Highlighters, Imports};
 use super::runtime::{Ctx, GuestError, Runtime, ticks};
 
 mod bindings {
@@ -68,16 +69,44 @@ pub enum ExportFailure {
     Failed(String),
 }
 
-/// What the module's `read` call may do: the document's place and the extension's permission.
-#[derive(Clone, Debug, Default)]
+/// What the module's calls into the core may do: the document's place, the extension's
+/// permission and the core's figure and highlighting. One per export.
+#[derive(Default)]
 pub struct HostState {
     /// The document's folder, or `None` for an untitled document.
     pub folder: Option<PathBuf>,
     /// The manifest lists `files.read-sibling`.
     pub may_read: bool,
+    /// What `figure` and `highlight` use. Without it both answer as if nothing is available.
+    pub imports: Option<Arc<Imports>>,
+    highlighters: Highlighters,
 }
 
 impl HostState {
+    pub fn new(folder: Option<PathBuf>, may_read: bool, imports: Option<Arc<Imports>>) -> Self {
+        Self {
+            folder,
+            may_read,
+            imports,
+            highlighters: Highlighters::default(),
+        }
+    }
+
+    /// The SVG of a diagram for the module's `figure` call, or the sentence that says why not.
+    pub fn figure(&self, lang: &str, source: &str, dark: bool) -> Result<String, String> {
+        match &self.imports {
+            Some(imports) => imports.figure(lang, source, dark),
+            None => Err("this export has no figure modules to draw with".into()),
+        }
+    }
+
+    /// The captures of `code` for the module's `highlight` call.
+    pub fn highlight(&mut self, lang: &str, code: &str) -> Option<Vec<Capture>> {
+        self.imports
+            .as_ref()?
+            .highlight(&mut self.highlighters, lang, code)
+    }
+
     /// The bytes of `path` for the module, or the sentence that says why not.
     pub fn read(&self, path: &str) -> Result<Vec<u8>, String> {
         if !self.may_read {
@@ -246,15 +275,28 @@ impl bindings::margin::ext::host::Host for Ctx {
         }
     }
 
-    fn figure(&mut self, _lang: String, _source: String, _dark: bool) -> Result<String, String> {
-        Err("figures are not available to exporters yet".into())
+    fn figure(&mut self, lang: String, source: String, dark: bool) -> Result<String, String> {
+        match &self.host {
+            Some(host) => host.figure(&lang, &source, dark),
+            None => Err("this call has no figure modules to draw with".into()),
+        }
     }
 
     fn highlight(
         &mut self,
-        _lang: String,
-        _code: String,
+        lang: String,
+        code: String,
     ) -> Option<Vec<bindings::margin::ext::host::Capture>> {
-        None
+        let captures = self.host.as_mut()?.highlight(&lang, &code)?;
+        Some(
+            captures
+                .into_iter()
+                .map(|c| bindings::margin::ext::host::Capture {
+                    start: c.start,
+                    end: c.end,
+                    name: c.name,
+                })
+                .collect(),
+        )
     }
 }

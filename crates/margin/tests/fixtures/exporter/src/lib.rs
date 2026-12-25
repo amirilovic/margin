@@ -3,7 +3,9 @@
 //! - `text`: a file with the request's format, name, themes and text.
 //! - `page`: an HTML file with a script, to check the HTML policy.
 //! - `read`: reads each line of the text as a path with `host.read` and reports every answer.
-//! - `host`: reports the answers of `host.figure` and `host.highlight`.
+//! - `host`: reads each line of the text as a call and reports every answer. `figure <lang>
+//!   <light|dark> <source>` calls `host.figure`, and `highlight <lang> <code>` calls
+//!   `host.highlight`. In both, `\n` in the source or code stands for a line break.
 //! - `print`: a page for the core to print.
 //! - `trap`: traps. `hang`: never returns. `fail`: returns an error sentence.
 
@@ -49,12 +51,41 @@ impl Guest for Component {
                 Ok(file(out, vec![]))
             }
             "host" => {
-                let figure = host::figure("diagram", "a --> b", false);
-                let highlight = host::highlight("rust", "fn main() {}");
-                Ok(file(
-                    format!("figure={figure:?}\nhighlight={}\n", highlight.is_some()),
-                    vec![],
-                ))
+                let mut out = String::new();
+                for line in request.text.lines() {
+                    let mut parts = line.splitn(2, ' ');
+                    let call = parts.next().unwrap_or_default();
+                    let rest = parts.next().unwrap_or_default();
+                    match call {
+                        "figure" => {
+                            let mut parts = rest.splitn(3, ' ');
+                            let lang = parts.next().unwrap_or_default();
+                            let dark = parts.next() == Some("dark");
+                            let source = parts.next().unwrap_or_default().replace("\\n", "\n");
+                            match host::figure(lang, &source, dark) {
+                                Ok(svg) => out.push_str(&format!("figure ok {svg}\n")),
+                                Err(message) => out.push_str(&format!("figure err {message}\n")),
+                            }
+                        }
+                        "highlight" => {
+                            let mut parts = rest.splitn(2, ' ');
+                            let lang = parts.next().unwrap_or_default();
+                            let code = parts.next().unwrap_or_default().replace("\\n", "\n");
+                            match host::highlight(lang, &code) {
+                                Some(captures) => {
+                                    let list: Vec<String> = captures
+                                        .iter()
+                                        .map(|c| format!("{}:{}..{}", c.name, c.start, c.end))
+                                        .collect();
+                                    out.push_str(&format!("highlight some {}\n", list.join(" ")));
+                                }
+                                None => out.push_str("highlight none\n"),
+                            }
+                        }
+                        other => out.push_str(&format!("unknown call {other}\n")),
+                    }
+                }
+                Ok(file(out, vec![]))
             }
             "print" => Ok(Output::Print(Page {
                 markup: format!("<p>{}</p>", request.text),
