@@ -153,7 +153,7 @@ fn an_html_output_gets_the_policy_of_a_surface_export() {
     let case = Case::new(Setup::default());
     case.export("<b>hi</b>", "page", "out.html", LONG).unwrap();
     let html = std::fs::read_to_string(case.dir.path().join("out.html")).unwrap();
-    let meta = margin::export::html::policy_meta(&[]).unwrap();
+    let meta = margin::export::page::policy_meta(&[]).unwrap();
     assert!(
         html.starts_with(&format!("<!doctype html><html><head>{meta}")),
         "{html}"
