@@ -142,6 +142,7 @@ pub fn to_png(bytes: &[u8], format: gpui::ImageFormat) -> Result<Vec<u8>, String
         F::Tiff => image::ImageFormat::Tiff,
         F::Svg => return Err("a vector picture".into()),
         F::Ico => image::ImageFormat::Ico,
+        F::Pnm => image::ImageFormat::Pnm,
     };
     // core-names: end
     let decoded = image::load_from_memory_with_format(bytes, format).map_err(|e| e.to_string())?;
