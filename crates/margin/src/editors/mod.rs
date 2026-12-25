@@ -60,6 +60,9 @@ pub struct EditorSpec {
     /// For a text editor, the index of the extension editor that renders the text (blocks or a
     /// page) next to the source. `None`: the source is all there is.
     pub view: Option<usize>,
+    /// For a text editor, the index of the extension editor that claimed the file, whether or
+    /// not it has a view. It holds the file's export formats. `None` for any other kind.
+    pub claimed_by: Option<usize>,
 }
 
 impl EditorSpec {
@@ -69,6 +72,7 @@ impl EditorSpec {
             id: id.into(),
             kind,
             view: None,
+            claimed_by: None,
         }
     }
 }
@@ -113,6 +117,8 @@ struct Entry {
     kind: EditorKind,
     /// For a text entry, the extension editor that renders the text.
     view: Option<usize>,
+    /// For a text entry, the extension editor that registered it.
+    claimed_by: Option<usize>,
     /// For a preview entry, the media types it shows. An extension of the entry that is not
     /// here is not claimed.
     media: Vec<MediaType>,
@@ -247,6 +253,7 @@ impl EditorRegistry {
                 file_names: editor.file_names.clone(),
                 kind: EditorKind::Text(text_kind),
                 view,
+                claimed_by: Some(*index),
                 media: Vec::new(),
             };
             match editor.kind {
@@ -256,6 +263,7 @@ impl EditorRegistry {
                     file_names: editor.file_names.clone(),
                     kind: EditorKind::Extension(*index),
                     view: None,
+                    claimed_by: None,
                     media: Vec::new(),
                 }),
                 // An editor of a component extension that has no module shows the text in the
@@ -273,6 +281,7 @@ impl EditorRegistry {
                         file_names: Vec::new(),
                         kind: EditorKind::Preview(MediaKind::Image),
                         view: None,
+                        claimed_by: None,
                         media: media_types(editor),
                     },
                 ),
@@ -340,6 +349,7 @@ impl EditorRegistry {
             id: entry.id.clone(),
             kind,
             view: entry.view,
+            claimed_by: entry.claimed_by,
         }
     }
 
@@ -603,6 +613,45 @@ mod tests {
         assert_eq!(
             registry.resolve(Path::new("a.md"), None).kind,
             EditorKind::Text(TextKind::Prose("markdown"))
+        );
+    }
+
+    #[test]
+    fn a_text_entry_records_the_editor_that_claimed_it_with_or_without_a_view() {
+        use crate::extensions::manifest::{ComponentSpec, ExtensionType, TextStyle};
+        let text_editor = |id: &str, ext: &str, component: bool| {
+            Arc::new(FileEditor {
+                id: id.into(),
+                extension: id.split('.').next().unwrap_or(id).into(),
+                label: id.into(),
+                extensions: vec![ext.into()],
+                kind: ExtensionType::Component,
+                text: true,
+                text_style: TextStyle::Code,
+                component: component.then(|| ComponentSpec {
+                    module: "e.wasm".into(),
+                    world: "margin:ext/blocks-editor@0.1.0".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+        };
+        // A text editor with no module has no view. A blocks editor has one.
+        let editors = vec![
+            (4, text_editor("plain.editor", "zzz", false)),
+            (7, text_editor("rich.editor", "yyy", true)),
+        ];
+        let registry = EditorRegistry::empty().with_extensions(&editors);
+        let code = registry.resolve(Path::new("a.zzz"), None);
+        assert_eq!(code.view, None);
+        assert_eq!(code.claimed_by, Some(4));
+        let rich = registry.resolve(Path::new("a.yyy"), None);
+        assert_eq!(rich.view, Some(7));
+        assert_eq!(rich.claimed_by, Some(7));
+        // Plain text and a surface editor have no claiming text editor.
+        assert_eq!(
+            registry.resolve(Path::new("a.txt"), Some(b"x")).claimed_by,
+            None
         );
     }
 

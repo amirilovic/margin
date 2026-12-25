@@ -76,7 +76,8 @@ Every extension has `margin-extension.json` at the root of its folder. Two field
 - `component` (component type) names the WebAssembly module and the interface world it implements, extra modules the core loads on demand (`modules`, each with its own world), and the memory it asks for. The core clamps `memoryMb` to its maximum (512). A component extension that only contributes languages, such as Code, has no `component` block. Deadlines are the core's and not the extension's to set.
 - `web` (web type) names the entry page, for example `{ "entry": "index.html" }`.
 - `permissions` lists capabilities beyond the type's defaults (see each type). Margin shows them on the extension's row before install.
-- `contributes.fileEditors[].exports` lists the formats an editor can export its document to. Every extension type may declare it, but only surface extensions produce exports so far. Each entry is `{ "id", "label", "extension", "mediaType" }`. `id` is lowercase letters, digits and `-`, unique in the editor, and it is what the protocol, the chat tool and `margin export --format` use. `label` is what the File menu and listings show, `extension` is the file extension without the dot and `mediaType` is required. An entry with a missing or bad field, or a duplicate id, is skipped with a warning and the others load. The protocol is in `PROTOCOL.md`, section 8. A component or web editor that lists `exports` loads with the warning "exports need a surface extension for now" and the field is ignored. The first component or web extension that exports adds its carrier behind the same export service, without changing the menu, the tool or the command.
+- `contributes.fileEditors[].exports` lists the formats an editor can export its document to. Each entry is `{ "id", "label", "extension", "mediaType" }`. `id` is lowercase letters, digits and `-`, unique in the editor, and it is what the protocol, the chat tool and `margin export --format` use. `label` is what the File menu and listings show, `extension` is the file extension without the dot and `mediaType` is required. An entry with a missing or bad field, or a duplicate id, is skipped with a warning and the others load. A surface editor makes the bytes in its own process (`PROTOCOL.md`, section 8). A component or web editor makes them in an exporter module (see "Exporter module"), so it keeps its formats only when it is a text editor (`text: true`) and its extension has an `exporter`. Otherwise the editor loads with the warning "<editor>: exports need an exporter module; ignored" (or one that names the missing `text: true`) and the field is ignored.
+- `exporter` (component and web types) names the exporter module: `{ "module": "export.wasm", "world": "margin:ext/exporter@0.1.0", "memoryMb": 256 }`. One module serves every text editor of the extension that lists `exports`. The file must exist in the archive, and `scripts/package-extensions.sh` checks it. `memoryMb` is optional and clamped like the editor's. A surface extension that names an `exporter` loads with a warning that its exports are ignored.
 - `contributes.languages` declares a language contribution (see "Language contributions").
 - `contributes.fileTypes` says how the core labels a file type (see "File types").
 - `contributes.keybindings` binds keys to action ids inside the extension's own key context (see "Focus and shortcuts" under each type).
@@ -302,6 +303,35 @@ The core sends the theme tokens (colours, fonts, sizes from `crates/margin/src/t
 - Margin compiles on first use, not at install, so one archive serves every Mac. The compile happens once per version and engine.
 - The default extensions' archives are also copied into the app (see "Default extensions").
 - Size matters. The spike's Markdown guest is 369 KB without Mermaid. With the Mermaid renderer in it the module is 22 MB, and its first compile is slow (see "Measurements"). The Markdown extension therefore ships Mermaid as a separate module that the manifest names under `component.modules`. The core instantiates it lazily, on a background thread, under the 5 s deadline, the first time a diagram needs rendering, and caches the SVG by source and theme. A file without diagrams never pays for it. The core's diagram dialog uses the same module, so the dialog stays in the core and needs no panel description.
+
+### Exporter module
+
+A component or web extension exports its text formats through an exporter module: a WebAssembly component, separate from its editor module, that implements the `exporter` world of `margin:ext`. A text format needs no running editor for this, because the core already holds the whole document. The module turns that text into a file, in a store of its own, so Code (no editor module at all), Markdown and HTML all export the same way. The core's export service (`crates/margin/src/export`) runs it for File > Export, the chat's `export_formats` and `export_document` tools and `margin export`. Surface extensions keep the protocol path.
+
+The world imports `host` and exports `document-export`.
+
+```wit
+interface document-export {
+    record request { format: string, text: string, name: string, light: string, dark: string }
+    record file { bytes: list<u8>, warnings: list<string>, script-hashes: list<string> }
+    record page { markup: string, warnings: list<string> }
+    variant output { file(file), print(page) }
+    export: func(request: request) -> result<output, string>;
+}
+```
+
+- `format` is an id from the editor's `exports`. `text` is the whole document as the tab holds it when the export starts, unsaved changes included. For the menu the core reads it after the Save panel closes, for the command in the window's handler and for the chat tool through the chat's text buffer. `name` is the file's name, or the tab's name when it is untitled.
+- `light` and `dark` are the two themes as JSON, built from the person's settings (accent and text size): `{ "mode": "light", "vars": { ... }, "sizes": { "prose": 14, "code": 14 } }`. `vars` are the values of the CSS variables the web editors get (`webext::bridge::theme_vars`, without the leading `--margin-`), and `sizes` are in pixels. The chat tool takes the themes when the chat opens, so a theme change shows in its exports after the next tab.
+- The `file` output has the bytes, the warnings (sentences for the person, shown as they are) and the CSP hashes of the inline scripts of an HTML file, as in the surface protocol. A format whose `mediaType` is `text/html` gets the HTML rule of `PROTOCOL.md`, section 8. The `print` output is a page the core prints to PDF. That is not built yet: for now it fails with `export_failed` and the message "printing a page to PDF is not available yet".
+- The error string of `export` becomes `export_failed` with the string as the message. A trap or an out of memory is `export_failed`. A call past the deadline is `timeout`. No file is written, no temporary file is left, and an existing target keeps its bytes.
+
+The `host` interface is what the module asks of the core. The module has no files, network or clock of its own.
+
+- `read(path) -> result<list<u8>, string>` gives the bytes of a file the document refers to. A relative path is relative to the document's folder, and `..` is allowed. An absolute path and a `file://` address work too. The core refuses a web address, a missing file, a directory, a file over 50 MB, a relative path while the document is untitled (the sentence says it has no folder) and every call when the manifest's `permissions` lack `files.read-sibling`. Each refusal is an error sentence the module can show as a warning.
+- `figure(lang, source, dark) -> result<string, string>` is for the extension's own figure modules. It answers `Err("figures are not available to exporters yet")` for now.
+- `highlight(lang, code) -> option<list<capture>>` gives the syntax highlighting of code. It answers `None` for now.
+
+Limits. The deadline for `export` is the caller's export timeout (300 seconds by default, `--timeout` for the command). The module's memory is `exporter.memoryMb`, 256 by default and 512 at most. The core compiles the module once per extension version and shares it between tabs, and it creates the store on the export thread, never on the GPUI thread.
 
 ## Web type
 
