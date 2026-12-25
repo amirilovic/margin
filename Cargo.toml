@@ -54,9 +54,12 @@ panic = "deny"
 # - gpui_platform_macos: window zoom (Plan T13), see its src/zoom.rs.
 # - gpui_platform_windows, gpui, gpui_renderer_d3d11: window zoom and shared Direct3D surfaces
 #   on Windows, every change behind cfg(target_os = "windows").
+# - gpui-component: a pool for the parsers of injected languages and caches for their grammar and
+#   highlight query, see its PATCHES.md.
 [patch.crates-io]
 gpui_platform_apple = { path = "vendor/gpui_platform_apple" }
 gpui_platform_macos = { path = "vendor/gpui_platform_macos" }
 gpui_platform_windows = { path = "vendor/gpui_platform_windows" }
 gpui = { path = "vendor/gpui" }
 gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
+gpui-component = { path = "vendor/gpui-component" }
