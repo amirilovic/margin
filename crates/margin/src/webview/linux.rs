@@ -532,7 +532,7 @@ impl Inner {
         let size = image.size(0);
         let bytes = image.as_bytes(0).context("the frame has no pixels")?;
         let mut rgba = bytes.to_vec();
-        for pixel in rgba.chunks_exact_mut(4) {
+        for pixel in rgba.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
         let buffer = image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, rgba)
