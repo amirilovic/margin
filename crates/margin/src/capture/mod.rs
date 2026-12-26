@@ -412,6 +412,15 @@ async fn run(
                         .flatten()
                     {
                         editor.update(cx, |editor, cx| editor.set_view_mode(mode, window, cx));
+                    } else {
+                        // A tab whose extension editor has a Preview takes Preview and Edit.
+                        view.update(cx, |this, cx| {
+                            this.show_active_surface_preview(
+                                mode == crate::editors::ViewMode::Preview,
+                                window,
+                                cx,
+                            )
+                        });
                     }
                 })?;
             }

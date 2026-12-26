@@ -414,7 +414,12 @@ impl MarginWindow {
         let tab = &mut self.tabs[ix];
         match &tab.editor {
             TabEditor::Extension(view) => {
-                view.update(cx, |view, _| view.set_path(new_path.clone()))
+                view.update(cx, |view, _| view.set_path(new_path.clone()));
+                if let Some(surface) = &tab.surface {
+                    surface
+                        .media
+                        .update(cx, |media, _| media.set_path(new_path.clone()));
+                }
             }
             TabEditor::Preview(preview) => {
                 preview.update(cx, |preview, _| preview.set_path(new_path.clone()));

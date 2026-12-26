@@ -31,7 +31,7 @@ use margin_editor_protocol::protocol::{
 };
 
 use super::ExtensionHost;
-use super::agent::DocLink;
+use super::agent::{DocLink, Wake};
 use super::manifest::FileEditor;
 use super::panels::{self, PanelRequest};
 use super::process::{DocEvent, ExtensionProcess};
@@ -97,10 +97,16 @@ pub enum ExtensionViewEvent {
     /// only moves. The editor's own `dirty` message can come later, or not at all for an edit it
     /// does not count.
     Edited,
+    /// Something asked an idle editor to start ([`DocLink::wake`]): the tab shows it
+    /// ([`Wake::Edit`]) or starts it behind the Preview ([`Wake::Background`]).
+    WakeRequested(Wake),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
+    /// The view exists but its editor has not started: a tab with a Preview shows the media
+    /// view until the person picks Edit, or something needs the editor. No process, no overlay.
+    Idle,
     Starting,
     Running,
     /// The file did not open; the editor shows why and refuses to save.
@@ -188,6 +194,8 @@ pub struct ExtensionView {
     #[cfg(test)]
     test_capabilities: Option<Vec<String>>,
     _task: Option<Task<()>>,
+    /// Forwards [`DocLink::wake`] requests of an idle view as events.
+    _wake_task: Option<Task<()>>,
 }
 
 /// How often at most the view tells its tab that the person edited: once per frame at 60 Hz.
@@ -217,6 +225,28 @@ impl ExtensionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::build(editor, path, start_with, true, window, cx)
+    }
+
+    /// A view whose editor has not started ([`Status::Idle`]) and which counts as hidden, for a
+    /// tab that opens in its Preview. [`Self::start_idle`] starts it.
+    pub fn idle(
+        editor: Arc<FileEditor>,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(editor, path, None, false, window, cx)
+    }
+
+    fn build(
+        editor: Arc<FileEditor>,
+        path: PathBuf,
+        start_with: Option<Vec<u8>>,
+        start: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut view = Self {
             editor,
             path,
@@ -225,7 +255,11 @@ impl ExtensionView {
             doc: String::new(),
             link: DocLink::default(),
             generation: 0,
-            status: Status::Starting,
+            status: if start {
+                Status::Starting
+            } else {
+                Status::Idle
+            },
             ready: false,
             initial: None,
             start_with,
@@ -239,7 +273,7 @@ impl ExtensionView {
             wanted: None,
             sent: None,
             resize_in_flight: false,
-            hidden: false,
+            hidden: !start,
             open_when_hidden: false,
             cursor: CursorShape::Default,
             caret: None,
@@ -262,6 +296,7 @@ impl ExtensionView {
             #[cfg(test)]
             test_capabilities: None,
             _task: None,
+            _wake_task: None,
         };
         cx.on_focus(&view.focus_handle, window, |this, _, _| {
             this.send_input(InputEvent::Focus { focused: true });
@@ -273,8 +308,38 @@ impl ExtensionView {
         .detach();
         cx.on_release(|this: &mut Self, cx| this.close_doc(cx))
             .detach();
-        view.start(window, cx);
+        if start {
+            view.start(window, cx);
+        } else {
+            view.link.set_idle(true);
+            let (tx, mut rx) = mpsc::unbounded();
+            view.link.set_wake(Some(tx));
+            view._wake_task = Some(cx.spawn(async move |this, cx| {
+                while let Some(wake) = rx.next().await {
+                    if this
+                        .update(cx, |_, cx| cx.emit(ExtensionViewEvent::WakeRequested(wake)))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }));
+        }
         view
+    }
+
+    /// Whether the editor has not started yet ([`Status::Idle`]).
+    pub fn is_idle(&self) -> bool {
+        self.status == Status::Idle
+    }
+
+    /// Starts the editor of an idle view on the file. Does nothing for any other status. The
+    /// view stays hidden until [`Self::set_hidden`] shows it, so a start for an export or a tool
+    /// call can run behind the Preview ([`Self::open_in_background`]).
+    pub fn start_idle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_idle() {
+            self.start(window, cx);
+        }
     }
 
     /// Opens the file in the editor's process, starting the process when none runs.
@@ -353,6 +418,7 @@ impl ExtensionView {
             && matches!(self.status, Status::Starting)
             && (self.sent.is_some() || !self.hidden || self.open_when_hidden);
         self.link.set_opening(opening);
+        self.link.set_idle(self.status == Status::Idle);
     }
 
     /// Lets the editor forget the current document.
@@ -379,7 +445,10 @@ impl ExtensionView {
     ) {
         self.close_doc(cx);
         self.editor = editor;
-        self.start(window, cx);
+        // An idle view starts when something needs the editor, with the new one.
+        if !self.is_idle() {
+            self.start(window, cx);
+        }
     }
 
     /// Ends the editor's process at once, as a crash would. For tests and evidence.
@@ -486,7 +555,7 @@ impl ExtensionView {
     /// can export it. When the tab is shown,
     /// its real size replaces this one.
     pub fn open_in_background(&mut self, cx: &mut Context<Self>) {
-        if self.sent.is_some() {
+        if self.sent.is_some() || self.is_idle() {
             return;
         }
         self.open_when_hidden = true;

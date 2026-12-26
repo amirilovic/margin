@@ -6,10 +6,11 @@
 //! restarts or stops.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
+use futures::channel::mpsc::UnboundedSender;
 use margin_agent::tools::{EditorTools, ToolError};
 use margin_agent::{Selection, TextBuffer};
 use margin_editor_protocol::protocol::HostMessage;
@@ -39,6 +40,20 @@ const POLL: Duration = Duration::from_millis(20);
 pub struct DocLink {
     link: Arc<Mutex<Option<Running>>>,
     opening: Arc<AtomicBool>,
+    /// The view has not started its editor ([`super::view::Status::Idle`]).
+    idle: Arc<AtomicBool>,
+    /// Where a caller asks the tab to start an idle editor. Set for a tab with a Preview.
+    wake: Arc<Mutex<Option<UnboundedSender<Wake>>>>,
+}
+
+/// What a caller needs from a tab whose editor has not started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wake {
+    /// The editor starts in the tab's window and the tab shows it: the agent is about to change
+    /// the document.
+    Edit,
+    /// The editor starts without a window and the tab keeps its Preview: an export needs it.
+    Background,
 }
 
 impl DocLink {
@@ -55,6 +70,29 @@ impl DocLink {
         self.opening.load(Ordering::SeqCst)
     }
 
+    /// The view has not started its editor.
+    pub fn set_idle(&self, idle: bool) {
+        self.idle.store(idle, Ordering::SeqCst);
+    }
+
+    pub fn is_idle(&self) -> bool {
+        self.idle.load(Ordering::SeqCst)
+    }
+
+    /// Sets where [`Self::wake`] sends its requests.
+    pub fn set_wake(&self, wake: Option<UnboundedSender<Wake>>) {
+        *self.wake.lock().unwrap_or_else(PoisonError::into_inner) = wake;
+    }
+
+    /// Asks the tab to start its editor as `wake` says. Answers whether the tab can be asked.
+    pub fn wake(&self, wake: Wake) -> bool {
+        self.wake
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|tx| tx.unbounded_send(wake).is_ok())
+    }
+
     /// The editor runs or is starting: a frame may still come.
     pub fn is_opening_or_running(&self) -> bool {
         self.is_opening() || self.get().is_some()
@@ -64,12 +102,24 @@ impl DocLink {
     /// and so will not run by itself. Otherwise polls until it runs, stops starting, or
     /// `timeout` passes. Blocks: never call it on an executor thread.
     pub fn wait_running(&self, timeout: Duration) -> Option<Running> {
+        self.wait_running_after(Wake::Background, timeout)
+    }
+
+    /// [`Self::wait_running`], and an idle editor is first asked to start as `wake` says.
+    fn wait_running_after(&self, wake: Wake, timeout: Duration) -> Option<Running> {
         let started = std::time::Instant::now();
+        let mut asked = false;
         loop {
             if let Some(link) = self.get() {
                 return Some(link);
             }
-            if !self.is_opening() || started.elapsed() >= timeout {
+            if self.is_idle() && !asked {
+                asked = self.wake(wake);
+            }
+            // After the request the tab starts the editor on the UI thread; until it does the
+            // link is still idle, which counts as opening.
+            let coming = self.is_opening() || (asked && self.is_idle());
+            if !coming || started.elapsed() >= timeout {
                 // `Ready` may have set the link between the two reads above.
                 return self.get();
             }
@@ -90,7 +140,7 @@ impl DocLink {
     /// The link once the editor runs, waiting while it is starting. For the agent core's own
     /// threads only: it blocks.
     fn running_after_start(&self) -> Result<Running> {
-        self.wait_running(START_WAIT);
+        self.wait_running_after(Wake::Edit, START_WAIT);
         self.running()
     }
 
@@ -120,7 +170,11 @@ impl EditorTools for ExtensionTools {
 
     fn call(&self, name: &str, args: Value) -> Result<Value, ToolError> {
         // A tool call runs on the agent's own thread, so it may wait for an editor that is
-        // opening its document.
+        // opening its document. A tab that shows its Preview switches to Edit, whether or not
+        // an export already started the editor behind it.
+        if !self.link.is_idle() {
+            self.link.wake(Wake::Edit);
+        }
         let (process, doc) = self
             .link
             .running_after_start()
@@ -197,6 +251,8 @@ pub struct ExtensionBuffer {
     description: String,
     /// The agent core took bytes to save and has not said how the write went.
     save_pending: AtomicBool,
+    /// The tab's file, which is the document while its editor has not started.
+    file: Option<std::path::PathBuf>,
 }
 
 impl ExtensionBuffer {
@@ -207,7 +263,15 @@ impl ExtensionBuffer {
                 "This file is not text. It is open in Margin's {editor_label} editor: read and change it with that editor's MCP tools, not with file reads and writes."
             ),
             save_pending: AtomicBool::new(false),
+            file: None,
         }
+    }
+
+    /// Reads `file` when the editor has not started, so a turn on a tab that shows its Preview
+    /// does not start the editor just to snapshot the document.
+    pub fn with_file(mut self, file: std::path::PathBuf) -> Self {
+        self.file = Some(file);
+        self
     }
 }
 
@@ -226,6 +290,11 @@ impl TextBuffer for ExtensionBuffer {
     }
 
     fn bytes(&self) -> Result<Vec<u8>> {
+        if self.link.is_idle()
+            && let Some(file) = &self.file
+        {
+            return std::fs::read(file).map_err(|e| anyhow!("reading {}: {e}", file.display()));
+        }
         let (process, doc) = self.link.running_after_start()?;
         process.encode(&doc, ENCODE_TIMEOUT)
     }

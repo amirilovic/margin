@@ -1061,7 +1061,7 @@ impl MarginWindow {
                 .detach();
             }
             Status::Running => self.tabs[ix].recovery.opening = false,
-            Status::Starting => {}
+            Status::Starting | Status::Idle => {}
         }
     }
 
@@ -1081,7 +1081,7 @@ impl MarginWindow {
             Status::Failed(reason) | Status::Stopped(reason) => {
                 self.recovery_open_failed(id, reason, cx)
             }
-            Status::Starting => {}
+            Status::Starting | Status::Idle => {}
         }
     }
 
@@ -1262,7 +1262,7 @@ impl MarginWindow {
 }
 
 /// An extension tab's document as the editor encodes it, without saving it.
-fn encode(link: &DocLink) -> Result<Vec<u8>> {
+pub(super) fn encode(link: &DocLink) -> Result<Vec<u8>> {
     let (process, doc) = link
         .get()
         .filter(|(process, _)| process.is_alive())

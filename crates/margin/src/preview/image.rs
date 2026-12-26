@@ -182,12 +182,17 @@ fn source_format(path: &Path) -> Option<(ImageFormat, bool)> {
 }
 
 /// Reads and decodes the image, off the main thread.
-fn decode(path: &Path, svg: gpui::SvgRenderer) -> Result<Arc<RenderImage>> {
+fn decode(
+    path: &Path,
+    held: Option<Arc<Vec<u8>>>,
+    svg: gpui::SvgRenderer,
+) -> Result<Arc<RenderImage>> {
     let (format, convert) = source_format(path).context("not an image type Margin shows")?;
-    let bytes = if convert {
-        super::av::image_upright_tiff(path)?
-    } else {
-        std::fs::read(path).with_context(|| format!("reading {}", path.display()))?
+    let bytes = match held {
+        // Bytes the tab holds are the file's type as it is, with no orientation to apply.
+        Some(held) if !convert => held.as_ref().clone(),
+        _ if convert => super::av::image_upright_tiff(path)?,
+        _ => std::fs::read(path).with_context(|| format!("reading {}", path.display()))?,
     };
     gpui::Image::from_bytes(format, bytes)
         .to_image_data(svg)
@@ -236,6 +241,9 @@ pub struct ImagePreview {
     /// The stage's bounds in the window, from the last frame.
     stage: Bounds<Pixels>,
     pub(super) press: Option<Press>,
+    /// Bytes to show instead of the file's: an editor's unsaved document. A reload from disk
+    /// drops them.
+    pub(super) held: Option<Arc<Vec<u8>>>,
     _load: Option<Task<()>>,
 }
 
@@ -249,6 +257,7 @@ impl ImagePreview {
             zoom: Zoom::new((0., 0.)),
             stage: Bounds::default(),
             press: None,
+            held: None,
             _load: None,
         };
         this.load(cx);
@@ -258,8 +267,9 @@ impl ImagePreview {
     /// Reads the file again, keeping the zoom when the size did not change.
     pub fn load(&mut self, cx: &mut Context<MediaView>) {
         let path = self.path.clone();
+        let held = self.held.clone();
         let svg = cx.svg_renderer();
-        let decoded = cx.background_spawn(async move { decode(&path, svg) });
+        let decoded = cx.background_spawn(async move { decode(&path, held, svg) });
         self._load = Some(cx.spawn(async move |this, cx| {
             let result = decoded.await;
             this.update(cx, |this, cx| {

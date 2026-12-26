@@ -13,7 +13,7 @@ fn tabs_dir(home: &Path) -> PathBuf {
 }
 
 /// The entry folders, sorted.
-fn entry_dirs(home: &Path) -> Vec<PathBuf> {
+pub(super) fn entry_dirs(home: &Path) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(tabs_dir(home))
         .map(|d| d.flatten().map(|e| e.path()).collect())
         .unwrap_or_default();
@@ -30,12 +30,12 @@ fn meta_of(entry: &Path) -> Meta {
 }
 
 /// Lets the debounce and the longest wait pass and the write land.
-fn settle(cx: &mut VisualTestContext) {
+pub(super) fn settle(cx: &mut VisualTestContext) {
     cx.executor().advance_clock(Duration::from_secs(6));
     cx.run_until_parked();
 }
 
-fn kill(cx: &mut VisualTestContext) {
+pub(super) fn kill(cx: &mut VisualTestContext) {
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();
 }

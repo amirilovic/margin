@@ -10,6 +10,7 @@
 //! - A line `#warn <sentence>` in the text adds that warning to an export. A line
 //!   `#fail <sentence>` makes the export answer that error. A line `#hang` makes it never
 //!   answer.
+//! - `reload` replaces the text with the bytes it carries.
 //! - `requestSave` and `encode` answer with the current text, so a test can see whether Margin
 //!   asked for one.
 
@@ -195,6 +196,12 @@ fn main() -> Result<()> {
                     },
                     Some(&bytes),
                 )?;
+            }
+            HostMessage::Reload { doc } => {
+                // The host replaced the document: an undo of an agent's turn, or a change on disk.
+                if let Some(text) = received.bytes.and_then(|b| String::from_utf8(b).ok()) {
+                    docs.insert(doc, text);
+                }
             }
             HostMessage::Close { doc } => {
                 docs.remove(&doc);

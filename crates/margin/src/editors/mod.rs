@@ -65,6 +65,9 @@ pub struct EditorSpec {
     /// For a text editor, the index of the extension editor that claimed the file, whether or
     /// not it has a view. It holds the file's export formats. `None` for any other kind.
     pub claimed_by: Option<usize>,
+    /// For an extension editor that declares a Preview, the media kind the media view shows this
+    /// file as. `None`: the file opens in the editor and the tab has no Preview.
+    pub preview: Option<MediaKind>,
 }
 
 impl EditorSpec {
@@ -75,6 +78,7 @@ impl EditorSpec {
             kind,
             view: None,
             claimed_by: None,
+            preview: None,
         }
     }
 }
@@ -266,7 +270,12 @@ impl EditorRegistry {
                     kind: EditorKind::Extension(*index),
                     view: None,
                     claimed_by: None,
-                    media: Vec::new(),
+                    // An editor with a Preview shows the types the media view can draw there.
+                    media: if editor.preview_mode {
+                        media_types(editor)
+                    } else {
+                        Vec::new()
+                    },
                 }),
                 // An editor of a component extension that has no module shows the text in the
                 // core's text editor, in the language of the file.
@@ -353,11 +362,23 @@ impl EditorRegistry {
             }
             other => other,
         };
+        let preview = match kind {
+            EditorKind::Extension(_) => entry
+                .media_type(
+                    path.extension()
+                        .and_then(|e| e.to_str())
+                        .map(str::to_ascii_lowercase)
+                        .as_deref(),
+                )
+                .map(|m| m.kind),
+            _ => None,
+        };
         EditorSpec {
             id: entry.id.clone(),
             kind,
             view: entry.view,
             claimed_by: entry.claimed_by,
+            preview,
         }
     }
 

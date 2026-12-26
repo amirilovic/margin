@@ -23,6 +23,7 @@ use crate::chat::{ChatPanel, ChatPanelEvent, PanelEditor};
 use crate::editors::{
     EditorKind, EditorRegistry, EditorSpec, TextEditor, TextEditorEvent, ViewMode,
 };
+use crate::extensions::agent::Wake;
 use crate::extensions::manifest::ExtensionType;
 use crate::extensions::view::Status;
 use crate::extensions::{ExtensionHost, ExtensionView, ExtensionViewEvent};
@@ -143,6 +144,14 @@ enum TabEditor {
     Unsupported,
 }
 
+/// The Preview of a tab whose extension editor declares one. The tab's [`ExtensionView`] stays
+/// idle while the media view shows the file, and starts when the person picks Edit.
+struct SurfacePreview {
+    media: Entity<MediaView>,
+    /// The tab shows the media view. `false` shows the editor.
+    showing: bool,
+}
+
 struct Tab {
     id: TabId,
     /// `None` until an untitled file is saved.
@@ -153,6 +162,8 @@ struct Tab {
     /// file, but the tab shows and saves as untitled.
     draft: Option<untitled::Draft>,
     editor: TabEditor,
+    /// For an extension tab whose file has a Preview, the media view and which one shows.
+    surface: Option<SurfacePreview>,
     /// For a text tab, the extension editor that claimed the file when it holds export formats
     /// and an exporter module.
     exporter: Option<std::sync::Arc<crate::extensions::manifest::FileEditor>>,
@@ -224,7 +235,15 @@ impl Tab {
         }
     }
 
+    /// The tab shows its Preview, not its extension editor.
+    fn in_preview(&self) -> bool {
+        self.surface.as_ref().is_some_and(|s| s.showing)
+    }
+
     fn focus_handle(&self, cx: &App) -> Option<FocusHandle> {
+        if let Some(surface) = self.surface.as_ref().filter(|s| s.showing) {
+            return Some(surface.media.focus_handle(cx));
+        }
         match &self.editor {
             TabEditor::Text(editor) => Some(editor.focus_handle(cx)),
             TabEditor::Extension(view) => Some(view.focus_handle(cx)),
@@ -250,6 +269,11 @@ fn view_switch_buttons(has_preview: bool) -> &'static [(&'static str, ViewMode)]
             ("view-source", ViewMode::Source),
         ]
     }
+}
+
+/// The buttons for a tab whose extension editor has a Preview: Preview and Edit, with no Source.
+fn surface_switch_buttons() -> &'static [(&'static str, ViewMode)] {
+    &view_switch_buttons(true)[..2]
 }
 
 /// The mode a tab opens in. A file the person left as source opens as source, one left in
@@ -727,10 +751,39 @@ impl MarginWindow {
 
     /// The media view of the tab at `ix`, for tests and captures.
     pub fn preview_at(&self, ix: usize) -> Option<Entity<MediaView>> {
-        match &self.tabs.get(ix)?.editor {
+        let tab = self.tabs.get(ix)?;
+        match &tab.editor {
             TabEditor::Preview(preview) => Some(preview.clone()),
-            _ => None,
+            _ => tab.surface.as_ref().map(|s| s.media.clone()),
         }
+    }
+
+    /// Whether the tab at `ix` shows the Preview of its extension editor.
+    pub fn is_previewing(&self, ix: usize) -> bool {
+        self.tabs.get(ix).is_some_and(Tab::in_preview)
+    }
+
+    /// [`Self::show_surface_preview`] for the active tab.
+    pub fn show_active_surface_preview(
+        &mut self,
+        preview: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ix) = self.active {
+            self.set_surface_preview(ix, preview, window, cx);
+        }
+    }
+
+    /// Picks Preview (`true`) or Edit for the tab at `ix`, as the tab bar's switch does.
+    pub fn show_surface_preview(
+        &mut self,
+        ix: usize,
+        preview: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_surface_preview(ix, preview, window, cx);
     }
 
     /// The extension view of the tab at `ix`, for tests and captures.
@@ -761,6 +814,7 @@ impl MarginWindow {
     pub fn tab_editor_kind(&self, ix: usize, cx: &App) -> Option<String> {
         Some(match &self.tabs.get(ix)?.editor {
             TabEditor::Text(_) => "text".into(),
+            TabEditor::Extension(_) if self.tabs[ix].in_preview() => "extension preview".into(),
             TabEditor::Extension(_) => "extension".into(),
             TabEditor::Preview(preview) => format!("preview {}", preview.read(cx).kind().label()),
             TabEditor::Install(id) => format!("install {id}"),
@@ -925,6 +979,7 @@ impl MarginWindow {
         let id = TabId(self.next_id);
         self.next_id += 1;
         let mut known_bytes = None;
+        let mut surface = None;
         let (editor, subscription) = match spec.kind {
             EditorKind::Text(kind) => {
                 // The editor that renders the text, picked by the registry from the manifests.
@@ -985,9 +1040,30 @@ impl MarginWindow {
                     known_bytes = std::fs::read(file).ok();
                     let file = file.clone();
                     let start_with = self.restore_bytes.take();
-                    let view = cx.new(|cx| {
-                        ExtensionView::with_start_bytes(ext, file, start_with, window, cx)
+                    // A file the media view shows opens in Preview, with the editor idle. Bytes
+                    // kept from unsaved changes open in the editor.
+                    // An untitled tab has a name and a draft file: it opens in the editor.
+                    let preview = spec
+                        .preview
+                        .filter(|_| start_with.is_none() && untitled_name.is_empty());
+                    let view = cx.new(|cx| match preview {
+                        Some(_) => ExtensionView::idle(ext, file.clone(), window, cx),
+                        None => ExtensionView::with_start_bytes(
+                            ext,
+                            file.clone(),
+                            start_with,
+                            window,
+                            cx,
+                        ),
                     });
+                    if let Some(kind) = preview {
+                        let media = cx.new(|cx| MediaView::new(file.clone(), kind, cx));
+                        crate::preview::bar::attach(&media, cx);
+                        surface = Some(SurfacePreview {
+                            media,
+                            showing: true,
+                        });
+                    }
                     let subscription = cx.subscribe_in(
                         &view,
                         window,
@@ -1080,6 +1156,7 @@ impl MarginWindow {
             untitled_name,
             draft: None,
             editor,
+            surface,
             exporter,
             editor_id: spec.id.clone(),
             chat,
@@ -1145,7 +1222,12 @@ impl MarginWindow {
         for (i, tab) in self.tabs.iter().enumerate() {
             match &tab.editor {
                 TabEditor::Extension(view) => {
-                    view.update(cx, |view, cx| view.set_hidden(i != ix, cx));
+                    // A tab in its Preview keeps its editor hidden, shown or not.
+                    let hidden = i != ix || tab.in_preview();
+                    view.update(cx, |view, cx| view.set_hidden(hidden, cx));
+                    if let Some(surface) = tab.surface.as_ref().filter(|_| i != ix) {
+                        surface.media.update(cx, |media, cx| media.pause(cx));
+                    }
                 }
                 TabEditor::Preview(preview) if i != ix => {
                     preview.update(cx, |preview, cx| preview.pause(cx));
@@ -1209,6 +1291,9 @@ impl MarginWindow {
         }
         if let TabEditor::Preview(preview) = &tab.editor {
             preview.update(cx, |preview, _| preview.stop());
+        }
+        if let Some(surface) = &tab.surface {
+            surface.media.update(cx, |media, _| media.stop());
         }
         if self.tabs.is_empty() {
             self.active = None;
@@ -1288,6 +1373,10 @@ impl MarginWindow {
             return self.save_draft(id, window, cx);
         }
         if let TabEditor::Extension(view) = &self.tabs[ix].editor {
+            // A tab that shows its Preview has no document to save, as a media tab has none.
+            if view.read(cx).is_idle() {
+                return Task::ready(Ok(false));
+            }
             // During a turn the agent core saves the board when the turn ends, with every edit
             // in it. A save of its own now could land on disk before or after that one, or move
             // a `.jam` tab from under the running turn.
@@ -1749,6 +1838,7 @@ impl MarginWindow {
                 Ok(bytes) => {
                     self.tabs[ix].set_known(Some(bytes.clone()));
                     view.read(cx).reload(bytes);
+                    self.reload_surface_preview(ix, cx);
                 }
                 Err(err) => log::warn!("cannot reload {}: {err}", path.display()),
             }
@@ -1779,7 +1869,112 @@ impl MarginWindow {
         } else {
             self.tabs[ix].set_known(Some(bytes.clone()));
             view.read(cx).reload(bytes);
+            self.reload_surface_preview(ix, cx);
             log::info!("reloaded {} after it changed on disk", path.display());
+        }
+        cx.notify();
+    }
+
+    /// The Preview of a tab that shows it shows the file on disk again.
+    fn reload_surface_preview(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(surface) = self.tabs[ix].surface.as_ref().filter(|s| s.showing) {
+            surface.media.update(cx, |media, cx| media.reload(cx));
+        }
+    }
+
+    /// Shows the Preview of the tab at `ix` (`preview`) or its extension editor. Edit starts an
+    /// idle editor, and Preview of a running one shows the document as it encodes it now, with
+    /// the unsaved changes. The editor keeps its process and document behind the Preview.
+    fn set_surface_preview(
+        &mut self,
+        ix: usize,
+        preview: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.get(ix) else { return };
+        let (TabEditor::Extension(view), Some(surface)) = (&tab.editor, &tab.surface) else {
+            return;
+        };
+        if surface.showing == preview {
+            return;
+        }
+        let (view, media, id) = (view.clone(), surface.media.clone(), tab.id);
+        let active = self.active == Some(ix);
+        if preview {
+            let running = *view.read(cx).status() == Status::Running;
+            if running {
+                let link = view.read(cx).link();
+                let encoded = cx.background_spawn(async move { recovery::encode(&link) });
+                cx.spawn_in(window, async move |this, cx| {
+                    // A document that does not encode has no picture to show, and the file on
+                    // disk would be an older one, so the tab stays in Edit.
+                    let bytes = match encoded.await {
+                        Ok(bytes) => bytes,
+                        Err(err) => {
+                            log::warn!("no preview, the editor did not encode: {err:#}");
+                            return;
+                        }
+                    };
+                    this.update_in(cx, |this, window, cx| {
+                        this.show_preview_with(id, Some(bytes), window, cx)
+                    })
+                    .ok();
+                })
+                .detach();
+            } else {
+                if !view.read(cx).is_idle() {
+                    // An editor that is not running holds no edits: the file is the picture.
+                    media.update(cx, |media, cx| media.reload(cx));
+                }
+                self.show_preview_with(id, None, window, cx);
+            }
+            return;
+        }
+        self.tabs[ix].surface = self.tabs[ix].surface.take().map(|s| SurfacePreview {
+            showing: false,
+            ..s
+        });
+        media.update(cx, |media, cx| media.pause(cx));
+        view.update(cx, |view, cx| {
+            view.start_idle(window, cx);
+            view.set_hidden(!active, cx);
+            // A tab behind the front one gets no frame, so its editor opens at a size of its own.
+            if !active {
+                view.open_in_background(cx);
+            }
+        });
+        if active {
+            window.focus(&view.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+
+    /// The tab `id` goes to its Preview. `bytes` are the editor's document, shown in place of
+    /// the file.
+    fn show_preview_with(
+        &mut self,
+        id: TabId,
+        bytes: Option<Vec<u8>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ix) = self.index_of(id) else { return };
+        let TabEditor::Extension(view) = &self.tabs[ix].editor else {
+            return;
+        };
+        let view = view.clone();
+        let Some(surface) = self.tabs[ix].surface.as_mut() else {
+            return;
+        };
+        surface.showing = true;
+        let media = surface.media.clone();
+        if let Some(bytes) = bytes {
+            media.update(cx, |media, cx| media.show_bytes(bytes, cx));
+        }
+        view.update(cx, |view, cx| view.set_hidden(true, cx));
+        if self.active == Some(ix) {
+            window.focus(&media.focus_handle(cx), cx);
         }
         cx.notify();
     }
@@ -1823,6 +2018,20 @@ impl MarginWindow {
             ExtensionViewEvent::SelectionChanged => cx.notify(),
             ExtensionViewEvent::PresentChanged(on) => self.set_presenting(id, *on, window, cx),
             ExtensionViewEvent::OpenFiles(paths) => self.open_paths(paths.clone(), window, cx),
+            ExtensionViewEvent::WakeRequested(wake) => {
+                let Some(ix) = self.index_of(id) else { return };
+                match wake {
+                    Wake::Edit => self.set_surface_preview(ix, false, window, cx),
+                    Wake::Background => {
+                        if let TabEditor::Extension(view) = &self.tabs[ix].editor {
+                            view.update(cx, |view, cx| {
+                                view.start_idle(window, cx);
+                                view.open_in_background(cx);
+                            });
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -2060,6 +2269,11 @@ impl MarginWindow {
         self.set_tab_path(id, path.clone(), window, cx);
         if let TabEditor::Extension(view) = &self.tabs[ix].editor {
             view.update(cx, |view, _| view.set_path(path.clone()));
+            if let Some(surface) = &self.tabs[ix].surface {
+                surface
+                    .media
+                    .update(cx, |media, _| media.set_path(path.clone()));
+            }
         }
         let notice = format!(
             "Saved as {} next to {}, which stays as it was. This editor opens .{} files but can't write them.",
@@ -2096,6 +2310,11 @@ impl MarginWindow {
                 let bytes = std::fs::read(&path).ok();
                 tab.set_known(bytes);
                 view.update(cx, |view, _| view.set_path(path.clone()));
+                if let Some(surface) = &tab.surface {
+                    surface
+                        .media
+                        .update(cx, |media, _| media.set_path(path.clone()));
+                }
             }
             TabEditor::Preview(preview) => {
                 preview.update(cx, |preview, _| preview.set_path(path.clone()));
@@ -2207,6 +2426,13 @@ impl MarginWindow {
     /// The active tab's mode, when its file has a rendered mode.
     fn active_view_mode(&self, cx: &App) -> Option<ViewMode> {
         let tab = self.active.and_then(|ix| self.tabs.get(ix))?;
+        if let Some(surface) = &tab.surface {
+            return Some(if surface.showing {
+                ViewMode::Preview
+            } else {
+                ViewMode::Rendered
+            });
+        }
         match &tab.editor {
             TabEditor::Text(editor) => editor.read(cx).view_mode(),
             _ => None,
@@ -2221,6 +2447,15 @@ impl MarginWindow {
         let Some(mode) = self.active_view_mode(cx) else {
             return;
         };
+        if self.tabs[ix].surface.is_some() {
+            let target = if mode == ViewMode::Preview {
+                ViewMode::Rendered
+            } else {
+                ViewMode::Preview
+            };
+            self.set_view_mode(ix, target, window, cx);
+            return;
+        }
         let last = match &self.tabs[ix].editor {
             TabEditor::Text(editor) => editor.read(cx).last_page_mode(),
             _ => ViewMode::Rendered,
@@ -2236,6 +2471,11 @@ impl MarginWindow {
         cx: &mut Context<Self>,
     ) {
         let Some(tab) = self.tabs.get(ix) else { return };
+        if tab.surface.is_some() {
+            // Preview and Edit are not remembered: the file opens in Preview.
+            self.set_surface_preview(ix, mode == ViewMode::Preview, window, cx);
+            return;
+        }
         let TabEditor::Text(editor) = &tab.editor else {
             return;
         };
@@ -2628,11 +2868,20 @@ impl MarginWindow {
                     }))
             };
         let color = |active: bool| if active { t.text } else { t.text_2 };
+        let surface = self
+            .active
+            .and_then(|ix| self.tabs.get(ix))
+            .is_some_and(|tab| tab.surface.is_some());
         let has_preview = self
             .active_text_editor()
             .is_some_and(|e| e.read(cx).has_preview());
+        let buttons = if surface {
+            surface_switch_buttons()
+        } else {
+            view_switch_buttons(has_preview)
+        };
         let mut row = div().flex().gap(px(2.));
-        for &(id, target) in view_switch_buttons(has_preview) {
+        for &(id, target) in buttons {
             let active = mode == target;
             let (icon, tip) = match id {
                 "view-preview" => (crate::assets::EYE, "Preview".to_string()),
@@ -2913,7 +3162,10 @@ impl MarginWindow {
         let tab = &self.tabs[ix];
         let editor: AnyElement = match &tab.editor {
             TabEditor::Text(editor) => editor.clone().into_any_element(),
-            TabEditor::Extension(view) => view.clone().into_any_element(),
+            TabEditor::Extension(view) => match tab.surface.as_ref().filter(|s| s.showing) {
+                Some(surface) => surface.media.clone().into_any_element(),
+                None => view.clone().into_any_element(),
+            },
             TabEditor::Install(id) => self.render_install_card(ix, id, &t, cx),
             TabEditor::Preview(preview) => self.render_preview(ix, preview.clone(), &t, cx),
             TabEditor::Unsupported => self.render_no_editor(ix, &t, cx),
@@ -3499,6 +3751,7 @@ mod tests {
     mod rename;
     mod settings_extensions;
     mod start_screen;
+    mod surface_preview;
     mod tabs;
     mod text_editors;
     mod updates;

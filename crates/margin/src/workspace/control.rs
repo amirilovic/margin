@@ -209,9 +209,14 @@ impl MarginWindow {
     /// window that draws none (covered, or hidden). A command that needs the running editor
     /// calls this first. Safe to call again: it does nothing once the editor has its size, and a
     /// tab that has drawn keeps its real size.
-    pub(super) fn start_editor(&mut self, ix: usize, cx: &mut Context<Self>) {
+    ///
+    /// A tab that shows its Preview starts its editor behind it and keeps the Preview.
+    pub(super) fn start_editor(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(view) = self.extension_view_at(ix) {
-            view.update(cx, |view, cx| view.open_in_background(cx));
+            view.update(cx, |view, cx| {
+                view.start_idle(window, cx);
+                view.open_in_background(cx);
+            });
         }
     }
 

@@ -892,7 +892,7 @@ impl ChatPanel {
                     let tools =
                         crate::export::agent::wrap(tools, &spec, &link, &path, &self.untitled);
                     (
-                        Arc::new(ExtensionBuffer::new(link, &spec.label)),
+                        Arc::new(ExtensionBuffer::new(link, &spec.label).with_file(path.clone())),
                         Some(tools),
                         spec.save_path(&path),
                     )
