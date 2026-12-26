@@ -101,6 +101,7 @@
 //! - `state:<json>` writes the window's tabs, dirty marks, selections and chat chips.
 //! - `preview:<json>` writes the active tab's media view: kind, player and zoom.
 //! - `seek:<seconds>` seeks the active preview's player; `vframe:<png>` writes its video frame.
+//! - `play` toggles the active preview's playback and `mute` its sound, as the bar's buttons do.
 //! - `rclick:<x>,<y>` right-clicks at window point x, y.
 //! - `scroll:<x>,<y>,<dx>,<dy>[,cmd]` and `pinch:<x>,<y>,<delta>` at window point x, y. `click`
 //!   and `drag` also take window points when the active tab has no extension editor.
@@ -1187,6 +1188,7 @@ async fn run(
                         "status": format!("{:?}", p.status()),
                         "pixelSize": p.pixel_size(),
                         "playing": p.is_playing(),
+                        "muted": p.is_muted(),
                         "position": p.position(),
                         "duration": p.duration(),
                         "hasFrame": p.has_frame(),
@@ -1208,6 +1210,26 @@ async fn run(
                         .flatten();
                     if let Some(preview) = preview {
                         preview.update(cx, |p, cx| p.seek(seconds, cx));
+                    }
+                })?;
+            }
+            "play" | "mute" => {
+                let view = view.clone();
+                cx.update_window(window, move |_, _, cx| {
+                    let preview = view
+                        .read_with(cx, |this, _| {
+                            this.active_index().and_then(|ix| this.preview_at(ix))
+                        })
+                        .ok()
+                        .flatten();
+                    if let Some(preview) = preview {
+                        preview.update(cx, |p, cx| {
+                            if verb == "play" {
+                                p.toggle_playback(cx)
+                            } else {
+                                p.toggle_mute(cx)
+                            }
+                        });
                     }
                 })?;
             }

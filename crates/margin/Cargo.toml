@@ -59,6 +59,8 @@ gpui_platform = { workspace = true, features = ["wayland", "x11"] }
 gpui_platform_linux.workspace = true
 # What `wry::http` re-exports on the other systems.
 http = "1"
+# GStreamer is opened with dlopen when a media file opens, so the binary links none of it.
+libloading = "0.8"
 image = { version = "0.25", default-features = false, features = ["png", "bmp", "tiff", "ico", "pnm"] }
 
 [target.'cfg(unix)'.dependencies]

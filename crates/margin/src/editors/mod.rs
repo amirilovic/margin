@@ -789,6 +789,11 @@ mod tests {
             ("a.aifc", b"FORM\0\0\0\0AIFCCOMM", Audio),
             ("a.flac", b"fLaC\0", Audio),
             ("a.caf", b"caff\0\x01", Audio),
+            ("a.webm", &[0x1a, 0x45, 0xdf, 0xa3], Video),
+            ("a.ogv", b"OggS\0\x02", Video),
+            ("a.ogg", b"OggS\0\x02", Audio),
+            ("a.oga", b"OggS\0\x02", Audio),
+            ("a.opus", b"OggS\0\x02", Audio),
         ];
         for (name, head, kind) in cases {
             assert_eq!(
@@ -801,11 +806,11 @@ mod tests {
                 "media.viewer"
             );
         }
-        // The 24 types of the preview, and no more.
+        // The 29 types of the preview, and no more.
         let claims = registry.claims();
         let (_, extensions, kind) = claims.iter().find(|(id, ..)| id == "media.viewer").unwrap();
         assert!(matches!(kind, EditorKind::Preview(_)));
-        assert_eq!(extensions.len(), 24);
+        assert_eq!(extensions.len(), 29);
     }
 
     /// A media extension with the wrong first bytes, or none known, is not the preview's.
@@ -821,7 +826,8 @@ mod tests {
             ("a.svg", b"<html><svg"),
             ("a.mp3", &[0xff, 0xf1, 0x50, 0x80]),
             ("a.aac", &[0xff, 0xfb, 0x90, 0x64]),
-            ("a.webm", &[0x1a, 0x45, 0xdf, 0xa3]),
+            ("a.webm", b"OggS\0\x02"),
+            ("a.ogg", &[0x1a, 0x45, 0xdf, 0xa3]),
         ];
         for (name, head) in wrong {
             assert_eq!(preview_kind(&registry, name, Some(head)), None, "{name}");
@@ -941,6 +947,8 @@ mod tests {
             "aif" | "aiff" | "aifc" => b"FORM....AIFF".to_vec(),
             "flac" => b"fLaC".to_vec(),
             "caf" => b"caff".to_vec(),
+            "webm" => vec![0x1a, 0x45, 0xdf, 0xa3],
+            "ogv" | "ogg" | "oga" | "opus" => b"OggS".to_vec(),
             _ => b"text\n".to_vec(),
         }
     }
@@ -1023,7 +1031,7 @@ mod tests {
             })
             .collect();
         // Recorded on main, before the routing moved: selector, editor id, view.
-        let expected: [(&str, &str, &str); 53] = [
+        let expected: [(&str, &str, &str); 58] = [
             ("*.md", "markdown", "blocks"),
             ("*.markdown", "markdown", "blocks"),
             ("*.mmd", "markdown.mermaid", "figure"),
@@ -1077,6 +1085,11 @@ mod tests {
             ("*.aifc", "preview", "preview audio"),
             ("*.flac", "preview", "preview audio"),
             ("*.caf", "preview", "preview audio"),
+            ("*.webm", "preview", "preview video"),
+            ("*.ogv", "preview", "preview video"),
+            ("*.ogg", "preview", "preview audio"),
+            ("*.oga", "preview", "preview audio"),
+            ("*.opus", "preview", "preview audio"),
         ];
         assert_eq!(routed, expected);
     }

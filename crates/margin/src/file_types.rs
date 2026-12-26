@@ -682,7 +682,7 @@ mod tests {
                 "badge of .{ext}"
             );
         }
-        for ext in ["zzz", "docm", "ogv", "wmv", "blend"] {
+        for ext in ["zzz", "docm", "wmv", "blend"] {
             assert_eq!(label_of(&table, ext), "Other", "chip of .{ext}");
         }
         // The one change: no extension in this repository opens .blend, so it is neutral.

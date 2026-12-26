@@ -487,6 +487,13 @@ lint_linux_dev() {
   while IFS= read -r j; do
     [[ $j =~ ^[A-Za-z0-9._/-]+@[0-9a-f]{40}\ \#\ v[0-9]+\.[0-9]+\.[0-9]+$ ]] || complain "linux-dev: \"$j\" is not pinned to a 40-character SHA with a # vX.Y.Z comment"
   done < <(grep -E '^[[:space:]]*(- )?uses:' "$file" | sed -E 's/^[[:space:]]*(- )?uses:[[:space:]]*//')
+  # It never saves a cache: every rust-cache step says save-if: false, and nothing else caches.
+  n_caches=$(grep -cE '^[[:space:]]*(- )?uses:[[:space:]]*Swatinem/rust-cache@' "$file" || true)
+  n_nosave=$(grep -cE '^[[:space:]]+save-if:[[:space:]]*false[[:space:]]*$' "$file" || true)
+  [ "$n_caches" = "$n_nosave" ] || complain "linux-dev: every rust-cache step must set save-if: false ($n_caches steps, $n_nosave with it)"
+  if grep -vE '^[[:space:]]*#' "$file" | grep -qE 'uses:[[:space:]]*actions/cache'; then
+    complain "linux-dev: actions/cache can save; linux-dev never saves a cache"
+  fi
   return $bad
 }
 
@@ -528,6 +535,8 @@ if [ -z "${CI_WORKFLOW:-}" ]; then
   linux_mutant "no timeout" "every job needs timeout-minutes" '$_ = "" if /^    timeout-minutes:/'
   linux_mutant "write permission" "top-level permissions must be exactly" 's/^  contents: read/  contents: write/'
   linux_mutant "no cancellation" "cancel-in-progress: true" 's/^  cancel-in-progress: true/  cancel-in-progress: false/'
+  linux_mutant "a cache that saves" "must set save-if: false" 's/^          save-if: false$/          save-if: true/'
+  linux_mutant "actions/cache" "linux-dev never saves a cache" 's/^      - uses: actions\/upload-artifact/      - uses: actions\/cache\@0000000000000000000000000000000000000000 # v4.0.0\n$&/'
   linux_mutant "an unpinned action" "is not pinned" 's/(actions\/checkout)\@[0-9a-f]{40}/$1\@v4/'
 fi
 

@@ -5716,7 +5716,7 @@ mod tests {
                 "preview image",
                 "preview video",
                 "preview audio",
-                "none",
+                "preview video",
                 "text"
             ]
         );
@@ -5731,10 +5731,12 @@ mod tests {
             assert_eq!(png.read(cx).status(), crate::preview::Status::Ready);
             let svg = this.preview_at(1).unwrap();
             assert_eq!(svg.read(cx).pixel_size(), Some((20, 10)));
-            // The media file macOS can't play keeps the no-editor card, with the button.
-            let detail = crate::extensions::ExtensionHost::file_types(cx).no_editor_detail(&webm);
+            // A WebM opens in the preview. Where the player cannot play it, the card's line is the
+            // one the types macOS cannot play declare, and the WebM type has none of its own.
+            let types = crate::extensions::ExtensionHost::file_types(cx);
+            assert_eq!(types.no_editor_detail(&webm), None);
             assert_eq!(
-                detail.as_deref(),
+                types.playback_failed_detail().as_deref(),
                 Some("macOS can't play this file in Margin.")
             );
         });
