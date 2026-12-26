@@ -192,20 +192,19 @@ impl Doc {
                     scale,
                 };
                 let received = host.inbox.take(surfaces, SURFACE_TIMEOUT)?;
-                if let Err(error) = self.set_surfaces(&host.gpu, received) {
-                    // Linux: the host can send a pair of another kind.
-                    #[cfg(target_os = "linux")]
-                    {
-                        log::error!("{}: {error:#}", self.id);
-                        return host.send(&EditorMessage::SurfaceFailed {
-                            doc: self.id.clone(),
-                            ids: surfaces,
-                            reason: format!("{error:#}"),
-                        });
-                    }
-                    #[cfg(not(target_os = "linux"))]
-                    return Err(error);
+                let set = self.set_surfaces(&host.gpu, received);
+                // Linux: the host can send a pair of another kind.
+                #[cfg(target_os = "linux")]
+                if let Err(error) = set {
+                    log::error!("{}: {error:#}", self.id);
+                    return host.send(&EditorMessage::SurfaceFailed {
+                        doc: self.id.clone(),
+                        ids: surfaces,
+                        reason: format!("{error:#}"),
+                    });
                 }
+                #[cfg(not(target_os = "linux"))]
+                set?;
             }
             HostMessage::FrameDone { surface, .. } => {
                 for slot in &mut self.slots {
