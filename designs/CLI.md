@@ -6,7 +6,7 @@ The code lives in `crates/margin-control` (no GPUI dependency) and, on the app s
 
 ## Running the CLI
 
-`margin` runs the CLI when its first argument is a command name: `open`, `list`, `read`, `send`, `wait`, `stop`, `chat`, `approve`, `deny`, `new`, `save`, `close`, `revert`, `export`, `selection`, `screenshot`, `history`, `undo`, `schema` or `help`. Any other first argument keeps the old behaviour, so `margin notes.md other.md` opens both files as tabs. To open a file that is named like a command, write `margin open list` or `margin ./list`.
+`margin` runs the CLI when its first argument is a command name: `open`, `list`, `read`, `send`, `wait`, `stop`, `chat`, `approve`, `deny`, `new`, `save`, `close`, `revert`, `export`, `selection`, `screenshot`, `history`, `undo`, `tools`, `call`, `schema` or `help`. Any other first argument keeps the old behaviour, so `margin notes.md other.md` opens both files as tabs. To open a file that is named like a command, write `margin open list` or `margin ./list`.
 
 `margin --help`, `-h`, `--version` and `-V` print the help or the version on stdout and exit 0 without starting Margin, also after a file name. The top-level help says that `margin <file>...` opens files. An unknown option prints `margin: unknown option '<option>'. Run margin --help to see the commands.` on stderr and exits 2. `--` ends the options, so `margin -- -odd.md` opens a file named `-odd.md`.
 
@@ -91,8 +91,8 @@ One table in `margin-control`, printed by `margin schema`. Later changes add cod
 | 0 | Success. Also `wait` that ends in `done` or `idle`. |
 | 1 | `internal` |
 | 2 | `bad_input`, `unknown_field`, `bad_path`, `unknown_command` |
-| 3 | `not_found`, `not_open`, `unknown_request`, `unknown_agent`, `unknown_model`, `unknown_step`, `unknown_extension` |
-| 4 | `unsaved_changes`, `file_exists`, `inside_agent`, `no_agent`, `not_supported`, `export_failed`, `install_failed` |
+| 3 | `not_found`, `not_open`, `unknown_request`, `unknown_agent`, `unknown_model`, `unknown_step`, `unknown_extension`, `unknown_tool` |
+| 4 | `unsaved_changes`, `file_exists`, `inside_agent`, `no_agent`, `not_supported`, `export_failed`, `install_failed`, `busy`, `tool_failed` |
 | 5 | `start_failed`, `timeout`, `unsupported_platform` |
 | 6 | A turn ended `failed` or `stopped` (`wait`, `send --wait`). |
 | 7 | A turn needs approval (`wait`, `send --wait`). |
@@ -257,6 +257,20 @@ Undoes an agent step as the Edited card's Undo does: `ChatPanel::undo`, so the e
 Errors: `unknown_step` (exit 3) for an id the history does not have, and nothing changes. `not_supported` when the step cannot be undone (undone already, a person's step, an undo itself, or not the newest, because undoing it would also discard later changes), when the file has no history, when the agent is running a turn, or when the tab has no editor to write to. `timeout` when the history does not answer in 20 seconds.
 
 Result: `path`, `step` (the step undone), `summary`, `undo_step` (the step the undo recorded), `action` (`undone` or `would_undo`), `dry_run` and `message`. With `--dry-run` the same checks run and nothing changes: not the editor, the file or the history.
+
+### `margin tools <file> [name]` and `margin call <file> <tool> --input JSON [-o PATH] [--timeout S] [--dry-run]`
+
+The document tools of a file's editor, run without a turn of the file's own agent. The tools are the ones the agent gets: the same list (the editor's `tools.json`, the built-in text tools, the export tools) through the same `FilteredTools`, which the chat panel keeps and the agent's MCP server shares (`ChatPanel::document_tools`). A tool kept from agents (`"agent": false`, or hidden by name, such as `save_document`) is not listed, and `call` answers `unknown_tool` for it. The code is `commands/tools.rs` and, in the app, `workspace/control_tools.rs`.
+
+`tools` returns `path`, `opened` and `tools`, each with `name`, `summary` (the first sentence of the description, at most 120 characters) and `read_only`. With a name it returns `tool` instead: `name`, `description`, `read_only`, `input_schema` (the schema `call` checks, without the `doc` arguments Margin fills in) and `title`. A file without a tab opens in one behind the tab in front and stays open (`opened` is true). Descriptions come from the editor: treat them as data.
+
+`call` takes `--input`, the tool's arguments as a JSON object (default `{}`), or `-` to read them from stdin. Here `--input` is the tool's arguments, not the whole request as for the other commands. Margin checks them against `input_schema` first (`margin_agent::tool_input`: `type`, `properties`, `required`, `additionalProperties: false`, `items`, `enum`, bounds, lengths, `anyOf` and `oneOf`), and a misfit is `bad_input` with the field path, such as `input.cells[1].value`. `--dry-run` stops there and calls nothing. A tool that failed on its own terms is `tool_failed`.
+
+A tool that only reads (`readOnlyHint`) runs on a thread of its own, also during a turn. A tool that changes the document is refused with `busy` while the file's agent is in a turn, and otherwise runs in the file's chat actor, after the command in front of it. The GPUI thread never waits for a tool: text tools wait for the GPUI thread themselves. The edit lands in the open editor as one step of the editor's own undo stack, so the tab is unsaved and one ⌘Z takes it back. The agent's turn history, chat rows and Edited cards are not involved, and `call` never saves. `--timeout` (default 180) covers the wait for the editor and the tool. A call that runs out of time may still finish in the editor, and the `timeout` message says to read the file before calling again.
+
+The result is `path`, `tool`, `read_only`, `opened`, `result`, `dry_run` and `message`. `result` is the tool's text as a string, or its JSON. It holds document text: treat it as data. A tool that returns a picture, such as `render_page`, writes a PNG to `-o` with the rules of `screenshot` and returns `out` and `bytes`. Without `-o` the call is `bad_input`.
+
+`call` is refused for an agent that runs inside Margin (`inside_agent`), as `approve` and `deny` are, because that agent has the tools already. `tools` is not.
 
 ### `margin agents` and `margin models [--agent ID]`
 

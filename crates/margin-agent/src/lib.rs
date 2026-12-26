@@ -32,6 +32,7 @@ pub mod pi;
 pub mod platform;
 pub mod policy;
 pub mod registry;
+pub mod tool_input;
 pub mod tools;
 
 pub use data_dir::DataDir;

@@ -10,6 +10,7 @@ pub mod document;
 pub mod export;
 pub mod files;
 pub mod schema;
+pub mod tools;
 
 use std::path::{Path, PathBuf};
 
@@ -65,6 +66,8 @@ pub enum Call {
     Screenshot(document::ScreenshotCall),
     History(PathBuf),
     Undo(document::UndoCall),
+    Tools(tools::ToolsCall),
+    CallTool(tools::CallToolCall),
 }
 
 /// What a command takes and gives, for `margin schema` and the parser.
@@ -108,7 +111,7 @@ pub(crate) fn schema_of<T: JsonSchema>() -> Value {
 
 /// Every command, in the order `margin schema` lists them.
 pub fn all() -> &'static [CommandDef] {
-    static ALL: [CommandDef; 23] = [
+    static ALL: [CommandDef; 25] = [
         files::OPEN,
         files::LIST,
         files::READ,
@@ -131,6 +134,8 @@ pub fn all() -> &'static [CommandDef] {
         document::SCREENSHOT,
         document::HISTORY,
         document::UNDO,
+        tools::TOOLS,
+        tools::CALL,
         schema::SCHEMA,
     ];
     &ALL
@@ -194,7 +199,11 @@ pub fn parse_call(name: &str, input: Value, ctx: &ParseContext) -> Result<Call, 
         Some(call) => return call,
         None => input,
     };
-    match document::parse(name, input, ctx) {
+    let input = match document::parse(name, input.clone(), ctx) {
+        Some(call) => return call,
+        None => input,
+    };
+    match tools::parse(name, input, ctx) {
         Some(call) => call,
         None => Err(unknown_command(name)),
     }

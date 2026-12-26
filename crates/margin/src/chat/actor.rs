@@ -20,13 +20,17 @@ use margin_agent::draft::DraftSaver;
 use margin_agent::events::ModelSelector;
 use margin_agent::file_chat::{self, Canceller, SessionStart, Steerer};
 use margin_agent::history::HistoryEntry;
-use margin_agent::tools::EditorTools;
+use margin_agent::tools::{FilteredTools, ToolError};
 use margin_agent::{
     FileChat, FileChatOptions, PromptContext, SessionEvent, TextBuffer, TurnOutcome,
 };
 use tokio::sync::mpsc;
 
 use crate::agents::{PermissionRequest, background_idle};
+
+/// The answer to a [`Command::CallTool`] that reached the actor after its deadline. The tool was
+/// not called.
+pub const CALL_NOT_STARTED: &str = "the call did not start before its time ran out";
 
 /// What the panel asks its chat to do.
 pub enum Command {
@@ -57,6 +61,15 @@ pub enum Command {
     Restore { bytes: Vec<u8>, summary: String },
     /// The person saved the file in the editor.
     PersonSaved,
+    /// Run a document tool for `margin call`. The actor runs it between its other commands, so
+    /// it never overlaps a turn it started. A command that reaches the actor after `deadline` is
+    /// answered with a timeout and does not run.
+    CallTool {
+        name: String,
+        args: serde_json::Value,
+        deadline: std::time::Instant,
+        reply: std::sync::mpsc::Sender<Result<serde_json::Value, ToolError>>,
+    },
 }
 
 /// What the chat reports back.
@@ -178,8 +191,9 @@ impl DraftSaver for WindowDraftSaver {
 pub struct ActorSetup {
     pub path: PathBuf,
     pub buffer: Arc<dyn TextBuffer>,
-    /// The editor's own tools. `None` gives the text tools.
-    pub tools: Option<Arc<dyn EditorTools>>,
+    /// The document's tools as the agent sees them. The panel keeps the same instance for
+    /// `margin call`.
+    pub tools: Arc<FilteredTools>,
     /// Where to save when the editor cannot write the opened file's format.
     pub write_to: Option<PathBuf>,
     pub pool: Arc<AgentPool>,
@@ -305,7 +319,7 @@ pub async fn run(
                     let result = {
                         let opening = tokio::time::timeout(
                             CONNECT_TIMEOUT,
-                            open(&pool, &agent, &path, &buffer, tools.as_ref(), &now),
+                            open(&pool, &agent, &path, &buffer, &tools, &now),
                         );
                         tokio::pin!(opening);
                         loop {
@@ -388,7 +402,7 @@ pub async fn run(
                     send(Update::Connecting);
                     let now = options_now();
                     draft_chat = now.draft.is_some();
-                    match open(&pool, &agent, &path, &buffer, tools.as_ref(), &now).await {
+                    match open(&pool, &agent, &path, &buffer, &tools, &now).await {
                         Ok(mut opened) => {
                             opened.set_write_to(write_to.clone());
                             opened.set_stop(stop.clone());
@@ -466,6 +480,25 @@ pub async fn run(
                 };
                 send(Update::Undone(result.map_err(|e| format!("{e:#}"))));
             }
+            Command::CallTool {
+                name,
+                args,
+                deadline,
+                reply,
+            } => {
+                let result = if std::time::Instant::now() >= deadline {
+                    Err(ToolError::new(CALL_NOT_STARTED))
+                } else {
+                    // The tool blocks on the editor's thread, so it runs where blocking is fine.
+                    let tools = tools.clone();
+                    tokio::task::spawn_blocking(move || tools.call(&name, args))
+                        .await
+                        .unwrap_or_else(|err| {
+                            Err(ToolError::new(format!("the tool call failed: {err}")))
+                        })
+                };
+                let _ = reply.send(result);
+            }
             Command::PersonSaved => {
                 if let Some(open_chat) = chat.as_mut() {
                     open_chat.sync_disk();
@@ -537,14 +570,11 @@ async fn open(
     agent: &str,
     path: &std::path::Path,
     buffer: &Arc<dyn TextBuffer>,
-    tools: Option<&Arc<dyn EditorTools>>,
+    tools: &Arc<FilteredTools>,
     options: &FileChatOptions,
 ) -> anyhow::Result<FileChat> {
-    let tools = match tools {
-        Some(tools) => tools.clone(),
-        None => FileChat::text_tools(path, buffer.clone()),
-    };
-    FileChat::open_connecting(pool, agent, path, buffer.clone(), tools, options).await
+    FileChat::open_connecting_filtered(pool, agent, path, buffer.clone(), tools.clone(), options)
+        .await
 }
 
 /// Record the new agent in the saved chat so a restart shows it. Each agent keeps its own
@@ -560,4 +590,122 @@ fn save_agent_choice(
     record.agent = Some(agent.to_string());
     record.adopt_unknown(agent);
     store.save(&record)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use std::sync::atomic::AtomicBool;
+    use std::time::Instant;
+
+    use margin_agent::client::AgentPool;
+    use margin_agent::policy::AutoPolicy;
+    use margin_agent::registry::Registry;
+    use margin_agent::tools::EditorTools;
+    use margin_agent::{DataDir, MemoryDocument};
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    /// Tools that remember what reached them.
+    struct Recording(Arc<Mutex<Vec<String>>>);
+
+    impl EditorTools for Recording {
+        fn tools(&self) -> Vec<Value> {
+            vec![
+                json!({"name": "change", "description": "Changes.",
+                    "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": false}}),
+                json!({"name": "save_document", "description": "Saves.",
+                    "inputSchema": {"type": "object"}}),
+                json!({"name": "internal", "agent": false, "description": "Kept back.",
+                    "inputSchema": {"type": "object"}}),
+            ]
+        }
+
+        fn call(&self, name: &str, _args: Value) -> Result<Value, ToolError> {
+            self.0.lock().unwrap().push(name.to_string());
+            Ok(json!("done"))
+        }
+    }
+
+    fn setup(dir: &std::path::Path, tools: Arc<FilteredTools>) -> ActorSetup {
+        std::fs::write(dir.join("agents.json"), "[]").unwrap();
+        let registry = Registry::load(&dir.join("agents.json")).unwrap();
+        let pool = Arc::new(AgentPool::new(registry, Arc::new(AutoPolicy)));
+        let shim = margin_agent::mcp::ShimCommand::new(dir.join("none"), Vec::new());
+        let (updates, _unused) = futures::channel::mpsc::unbounded();
+        ActorSetup {
+            path: dir.join("n.txt"),
+            buffer: Arc::new(MemoryDocument::new("text")),
+            tools,
+            write_to: None,
+            pool,
+            options: FileChatOptions::new(DataDir::new(dir), shim),
+            updates,
+            untitled: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn ask(
+        commands: &mpsc::UnboundedSender<Command>,
+        name: &str,
+        deadline: Instant,
+    ) -> std::sync::mpsc::Receiver<Result<Value, ToolError>> {
+        let (reply, answer) = std::sync::mpsc::channel();
+        commands
+            .send(Command::CallTool {
+                name: name.to_string(),
+                args: json!({}),
+                deadline,
+                reply,
+            })
+            .unwrap();
+        answer
+    }
+
+    #[test]
+    fn a_call_after_its_deadline_is_not_made_and_one_before_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let tools = Arc::new(FilteredTools::new(
+            Arc::new(Recording(calls.clone())),
+            "/doc",
+        ));
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (commands, receiver) = mpsc::unbounded_channel();
+        let actor = runtime.spawn(run(
+            setup(dir.path(), tools),
+            receiver,
+            Arc::new(AtomicBool::new(false)),
+        ));
+        let limit = Duration::from_secs(10);
+
+        let late = ask(&commands, "change", Instant::now() - Duration::from_secs(1));
+        let err = late.recv_timeout(limit).unwrap().unwrap_err();
+        assert_eq!(err.0, CALL_NOT_STARTED);
+        assert!(calls.lock().unwrap().is_empty());
+
+        let on_time = ask(
+            &commands,
+            "change",
+            Instant::now() + Duration::from_secs(60),
+        );
+        assert_eq!(on_time.recv_timeout(limit).unwrap().unwrap(), json!("done"));
+        assert_eq!(*calls.lock().unwrap(), ["change"]);
+
+        // A tool the agent does not get is refused by the filter, and the editor never hears of it.
+        for hidden in ["save_document", "internal"] {
+            let refused = ask(&commands, hidden, Instant::now() + Duration::from_secs(60));
+            let err = refused.recv_timeout(limit).unwrap().unwrap_err();
+            assert!(err.0.contains("unknown tool"), "{}", err.0);
+        }
+        assert_eq!(*calls.lock().unwrap(), ["change"]);
+
+        drop(commands);
+        runtime.block_on(actor).unwrap();
+    }
 }
