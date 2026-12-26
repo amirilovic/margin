@@ -104,7 +104,7 @@ pub fn is_descendant(table: &dyn ProcessTable, own: u32, pid: u32) -> bool {
     true
 }
 
-/// Refuses `approve` and `deny` from an agent inside Margin. Other commands pass. The CLI's own
+/// Refuses `approve`, `deny` and `call` from an agent inside Margin. Other commands pass. The CLI's own
 /// `MARGIN_AGENT=1` and the ancestor check each refuse alone, and a peer pid the server could not
 /// read refuses too.
 pub fn check_outside(
@@ -114,12 +114,19 @@ pub fn check_outside(
     own: u32,
     table: &dyn ProcessTable,
 ) -> Result<(), ControlError> {
-    if !matches!(call, Call::Answer(_)) {
+    if !matches!(call, Call::Answer(_) | Call::CallTool(_)) {
         return Ok(());
     }
     let inside = client.inside_agent || peer_pid.is_none_or(|pid| is_descendant(table, own, pid));
     if !inside {
         return Ok(());
+    }
+    if matches!(call, Call::CallTool(_)) {
+        return Err(ControlError::new(
+            ErrorCode::InsideAgent,
+            "An agent that runs inside Margin may not run `margin call`. It has the file's tools already.",
+        )
+        .with_hint("Use your own tools on the file, or ask the person to run the call."));
     }
     Err(ControlError::new(
         ErrorCode::InsideAgent,
@@ -246,6 +253,45 @@ mod tests {
     #[test]
     fn an_unreadable_peer_pid_is_refused() {
         assert_eq!(check(false, None).unwrap_err().code, ErrorCode::InsideAgent);
+    }
+
+    fn call_tool() -> Call {
+        Call::CallTool(margin_control::commands::tools::CallToolCall {
+            path: "/n.md".into(),
+            tool: "replace_text".into(),
+            input: serde_json::json!({}),
+            out: None,
+            timeout: 5,
+        })
+    }
+
+    #[test]
+    fn call_is_refused_inside_margin_and_names_the_command() {
+        for (flag, pid) in [(false, Some(400)), (true, Some(900)), (false, None)] {
+            let client = Client {
+                sender: None,
+                inside_agent: flag,
+            };
+            let err = check_outside(&call_tool(), &client, pid, 100, &table()).unwrap_err();
+            assert_eq!(err.code, ErrorCode::InsideAgent);
+            assert_eq!(err.exit_code(), 4);
+            assert!(err.message.contains("margin call"), "{}", err.message);
+        }
+        let client = Client::default();
+        assert!(check_outside(&call_tool(), &client, Some(900), 100, &table()).is_ok());
+    }
+
+    #[test]
+    fn tools_is_not_checked() {
+        let client = Client {
+            sender: None,
+            inside_agent: true,
+        };
+        let tools = Call::Tools(margin_control::commands::tools::ToolsCall {
+            path: "/n.md".into(),
+            name: None,
+        });
+        assert!(check_outside(&tools, &client, None, 100, &table()).is_ok());
     }
 
     #[test]

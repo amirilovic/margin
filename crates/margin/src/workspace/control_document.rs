@@ -542,7 +542,7 @@ fn encode_png(frame: &window_shot::Frame) -> Result<Vec<u8>, std::io::Error> {
 /// Writes `bytes` to a new file next to `target` and renames it over `target`. The temporary
 /// file is created exclusively, so a link planted at its name is refused, and the rename replaces
 /// a link at `target` instead of writing through it.
-fn write_new_file(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(super) fn write_new_file(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let dir = target.parent().unwrap_or(Path::new("."));
     let name = file_name(target);
     let nanos = std::time::SystemTime::now()

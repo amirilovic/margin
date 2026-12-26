@@ -23,6 +23,7 @@ use crate::commands::files::{
     CloseInput, ListInput, NewInput, OpenInput, ReadInput, RevertInput, SaveInput,
 };
 use crate::commands::schema::{self, SchemaInput};
+use crate::commands::tools::{self, ToolsInput};
 use crate::commands::{self, from_input};
 use crate::envelope::{Client, ControlError, ErrorCode, Reply, Request, VERSION};
 use crate::transport;
@@ -239,6 +240,22 @@ enum Cmd {
         #[command(flatten)]
         common: Common,
     },
+    /// List the document tools of a file's editor, or show one with its input schema
+    Tools {
+        #[command(flatten)]
+        input: ToolsInput,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Run one document tool of a file's editor without a turn of its agent. Refused for agents inside Margin
+    Call {
+        #[command(flatten)]
+        args: CallArgs,
+        #[command(flatten)]
+        dry: DryRun,
+        #[command(flatten)]
+        common: CallCommon,
+    },
     /// Print the input, output and errors of a command as JSON
     Schema {
         #[command(flatten)]
@@ -265,6 +282,41 @@ struct Common {
     fields: Option<Vec<String>>,
     /// Who the chat shows as the sender of a message. `MARGIN_SENDER` and then the parent
     /// process's name are used when it is not given
+    #[arg(long, value_name = "NAME")]
+    sender: Option<String>,
+}
+
+/// What `call` takes besides the options of every command. `--input` is the tool's arguments
+/// here, not the whole request, so `call` has its own copy of [`Common`] without it.
+#[derive(Args, Debug, Clone)]
+struct CallArgs {
+    /// The file. A file without a tab opens in one behind the tab in front
+    file: String,
+    /// The tool, a name from `margin tools <file>`
+    tool: String,
+    /// The tool's arguments as a JSON object, or `-` to read them from stdin. Default `{}`
+    // core-names: allow the core's own data file names
+    #[arg(long = "input", id = "tool_input", value_name = "JSON")]
+    // core-names: end
+    input: Option<String>,
+    /// Where to write the picture a tool returns, such as `render_page`. Inside the current folder
+    #[arg(short = 'o', long = "out", value_name = "PATH")]
+    out: Option<String>,
+    /// Give up after this many seconds. Default 180
+    #[arg(long, value_name = "SECONDS")]
+    timeout: Option<u64>,
+}
+
+/// The options of `call` that [`Common`] also has.
+#[derive(Args, Debug, Clone, Default)]
+struct CallCommon {
+    /// Print JSON. This is the default when stdout is not a terminal
+    #[arg(long)]
+    json: bool,
+    /// Keep only these top-level fields of the result, separated by commas
+    #[arg(long, value_name = "a,b", value_delimiter = ',')]
+    fields: Option<Vec<String>>,
+    /// Who the chat shows as the sender of a message
     #[arg(long, value_name = "NAME")]
     sender: Option<String>,
 }
@@ -371,7 +423,8 @@ fn parse(argv: &[OsString]) -> Result<Parsed, ParseFailure> {
         Err(err) => return Err(clap_failure(err)),
     };
     if let Some((name, sub)) = matches.subcommand()
-        && sub.get_one::<String>("input").is_some()
+        && name != "call"
+        && sub.try_get_one::<String>("input").ok().flatten().is_some()
     {
         return from_json_input(name, sub).map_err(ParseFailure::Error);
     }
@@ -537,6 +590,32 @@ fn parse(argv: &[OsString]) -> Result<Parsed, ParseFailure> {
             fields: common.fields,
             sender: common.sender,
         },
+        Cmd::Tools { input, common } => Parsed {
+            command: "tools",
+            input: to_value(&input)?,
+            dry_run: false,
+            fields: common.fields,
+            sender: common.sender,
+        },
+        Cmd::Call { args, dry, common } => {
+            let tool_input = match &args.input {
+                Some(raw) => read_object(raw, "--input").map_err(ParseFailure::Error)?,
+                None => serde_json::json!({}),
+            };
+            Parsed {
+                command: "call",
+                input: serde_json::json!({
+                    "file": args.file,
+                    "tool": args.tool,
+                    "input": tool_input,
+                    "out": args.out,
+                    "timeout": args.timeout,
+                }),
+                dry_run: dry.dry_run,
+                fields: common.fields,
+                sender: common.sender,
+            }
+        }
         Cmd::Schema { input, common } => Parsed {
             command: "schema",
             input: to_value(&input)?,
@@ -597,26 +676,7 @@ fn from_json_input(name: &str, sub: &ArgMatches) -> Result<Parsed, ControlError>
         .get_one::<String>("input")
         .map(String::as_str)
         .unwrap_or_default();
-    let text = if raw == "-" {
-        if std::io::stdin().is_terminal() {
-            return Err(ControlError::bad_input(
-                "`--input -` reads stdin, but stdin is a terminal. Pipe the JSON in.",
-            ));
-        }
-        let mut text = String::new();
-        std::io::stdin()
-            .take(crate::transport::MAX_REQUEST_BYTES as u64)
-            .read_to_string(&mut text)
-            .map_err(|e| ControlError::bad_input(format!("Cannot read stdin: {e}")))?;
-        text
-    } else {
-        raw.to_string()
-    };
-    let input: Value = serde_json::from_str(&text)
-        .map_err(|e| ControlError::bad_input(format!("`--input` is not valid JSON: {e}")))?;
-    if !input.is_object() {
-        return Err(ControlError::bad_input("`--input` must be a JSON object."));
-    }
+    let input = read_object(raw, "--input")?;
     let flag = |id: &str| {
         sub.try_get_one::<bool>(id)
             .ok()
@@ -635,6 +695,34 @@ fn from_json_input(name: &str, sub: &ArgMatches) -> Result<Parsed, ControlError>
             .map(|v| v.cloned().collect()),
         sender: sub.try_get_one::<String>("sender").ok().flatten().cloned(),
     })
+}
+
+/// A JSON object given on the command line: the text itself, or `-` for stdin. `option` names the
+/// option in messages.
+fn read_object(raw: &str, option: &str) -> Result<Value, ControlError> {
+    let text = if raw == "-" {
+        if std::io::stdin().is_terminal() {
+            return Err(ControlError::bad_input(format!(
+                "`{option} -` reads stdin, but stdin is a terminal. Pipe the JSON in."
+            )));
+        }
+        let mut text = String::new();
+        std::io::stdin()
+            .take(crate::transport::MAX_REQUEST_BYTES as u64)
+            .read_to_string(&mut text)
+            .map_err(|e| ControlError::bad_input(format!("Cannot read stdin: {e}")))?;
+        text
+    } else {
+        raw.to_string()
+    };
+    let input: Value = serde_json::from_str(&text)
+        .map_err(|e| ControlError::bad_input(format!("`{option}` is not valid JSON: {e}")))?;
+    if !input.is_object() {
+        return Err(ControlError::bad_input(format!(
+            "`{option}` must be a JSON object."
+        )));
+    }
+    Ok(input)
 }
 
 /// Serializing a clap struct to a JSON value, without naming its type in the match above.
@@ -686,6 +774,9 @@ fn reply_timeout(parsed: &Parsed) -> Option<Duration> {
         }
         "export" if parsed.input["list"] != true => {
             Some(Duration::from_secs(seconds.unwrap_or(export::DEFAULT_TIMEOUT)) + margin)
+        }
+        "call" if !parsed.dry_run => {
+            Some(Duration::from_secs(seconds.unwrap_or(tools::DEFAULT_TIMEOUT)) + margin)
         }
         "extensions" if parsed.input["action"] == "install" => {
             Some(Duration::from_secs(seconds.unwrap_or(DEFAULT_TIMEOUT)) + margin)
@@ -997,6 +1088,67 @@ fn print_result(command: &str, result: &Value, json: bool) {
             }
             Ok(())
         }
+        "tools" => {
+            if let Some(tool) = result["tool"].as_object() {
+                let text = |key: &str| tool.get(key).and_then(Value::as_str).unwrap_or_default();
+                let _ = writeln!(
+                    out,
+                    "{}  ({})",
+                    text("name"),
+                    if tool.get("read_only") == Some(&Value::Bool(true)) {
+                        "reads the file"
+                    } else {
+                        "changes the file"
+                    }
+                );
+                let _ = writeln!(out, "{}", text("description"));
+                let _ = writeln!(
+                    out,
+                    "input_schema: {}",
+                    serde_json::to_string_pretty(&tool["input_schema"]).unwrap_or_default()
+                );
+                return;
+            }
+            let list = result["tools"].as_array().cloned().unwrap_or_default();
+            if list.is_empty() {
+                let _ = writeln!(out, "This file's editor has no tools for agents.");
+            }
+            let width = list
+                .iter()
+                .filter_map(|t| t["name"].as_str())
+                .map(|n| n.chars().count())
+                .max()
+                .unwrap_or(0);
+            for tool in list {
+                let _ = writeln!(
+                    out,
+                    "{:width$}  {}  {}",
+                    tool["name"].as_str().unwrap_or_default(),
+                    if tool["read_only"] == true {
+                        "read "
+                    } else {
+                        "write"
+                    },
+                    tool["summary"].as_str().unwrap_or_default(),
+                );
+            }
+            Ok(())
+        }
+        "call" => match &result["result"] {
+            Value::String(text) => {
+                let _ = out.write_all(text.as_bytes());
+                if !text.ends_with('\n') {
+                    let _ = writeln!(out);
+                }
+                Ok(())
+            }
+            Value::Null => writeln!(out, "{}", result["message"].as_str().unwrap_or("Done.")),
+            other => writeln!(
+                out,
+                "{}",
+                serde_json::to_string_pretty(other).unwrap_or_default()
+            ),
+        },
         "agents" => {
             for agent in result["agents"].as_array().into_iter().flatten() {
                 let mut notes: Vec<&str> = Vec::new();
@@ -1336,6 +1488,70 @@ mod tests {
         let follow = parse_ok(&["chat", "n.md", "--last", "10", "--follow"]);
         assert_eq!(follow.input["last"], 10);
         assert_eq!(follow.input["follow"], true);
+    }
+
+    #[test]
+    fn tools_takes_a_file_and_an_optional_name() {
+        let all = parse_ok(&["tools", "f.md"]);
+        assert_eq!(all.command, "tools");
+        assert_eq!(all.input, json!({"file": "f.md", "name": null}));
+        let one = parse_ok(&["tools", "f.md", "write_range", "--json"]);
+        assert_eq!(one.input, json!({"file": "f.md", "name": "write_range"}));
+        assert!(!one.dry_run);
+    }
+
+    #[test]
+    fn call_input_is_the_tools_arguments_not_the_whole_request() {
+        let call = parse_ok(&[
+            "call",
+            "f.md",
+            "replace_text",
+            "--input",
+            r#"{"old_text":"a","new_text":"b"}"#,
+            "--dry-run",
+            "-o",
+            "shot.png",
+            "--timeout",
+            "9",
+        ]);
+        assert_eq!(call.command, "call");
+        assert!(call.dry_run);
+        assert_eq!(
+            call.input,
+            json!({
+                "file": "f.md", "tool": "replace_text",
+                "input": {"old_text": "a", "new_text": "b"},
+                "out": "shot.png", "timeout": 9
+            })
+        );
+        // The positional arguments next to `--input` are not refused, and the arguments default
+        // to an empty object.
+        let bare = parse_ok(&["call", "f.md", "read_document"]);
+        assert_eq!(bare.input["input"], json!({}));
+        assert_eq!(bare.input["out"], Value::Null);
+    }
+
+    #[test]
+    fn call_refuses_arguments_that_are_not_a_json_object() {
+        for bad in ["[1]", "nope", "\"text\""] {
+            let err = parse_err(&["call", "f.md", "t", "--input", bad]);
+            assert_eq!(err.code, ErrorCode::BadInput, "{bad}");
+        }
+        let err = parse_err(&["call", "f.md"]);
+        assert_eq!(err.code, ErrorCode::BadInput);
+    }
+
+    #[test]
+    fn a_call_waits_for_its_own_timeout_and_a_dry_run_does_not() {
+        let call = parse_ok(&["call", "f.md", "t", "--timeout", "10"]);
+        assert_eq!(reply_timeout(&call), Some(Duration::from_secs(10 + 30)),);
+        let default = parse_ok(&["call", "f.md", "t"]);
+        assert_eq!(
+            reply_timeout(&default),
+            Some(Duration::from_secs(tools::DEFAULT_TIMEOUT + 30))
+        );
+        let dry = parse_ok(&["call", "f.md", "t", "--dry-run"]);
+        assert_eq!(reply_timeout(&dry), Some(REPLY_TIMEOUT));
     }
 
     #[test]

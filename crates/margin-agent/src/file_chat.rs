@@ -393,20 +393,23 @@ impl FileChat {
         tools: Arc<dyn EditorTools>,
         options: &FileChatOptions,
     ) -> anyhow::Result<PreparedChat> {
-        let path = canonical(path);
-        let doc_id = path.to_string_lossy().into_owned();
+        let doc_id = canonical(path).to_string_lossy().into_owned();
+        Self::prepare_filtered(Arc::new(FilteredTools::new(tools, doc_id)), options).await
+    }
+
+    /// [`FileChat::prepare`] with a filter the caller keeps, so the agent's calls and the
+    /// caller's own share one instance and its one-call-at-a-time lock.
+    pub async fn prepare_filtered(
+        tools: Arc<FilteredTools>,
+        options: &FileChatOptions,
+    ) -> anyhow::Result<PreparedChat> {
         let (activity_tx, activity) = mpsc::unbounded_channel();
         let (relocated_tx, relocated) = mpsc::unbounded_channel();
         let draft = options.draft.clone().map(|saver| DraftTools {
             saver,
             relocated: relocated_tx,
         });
-        let endpoint = McpEndpoint::start_with_draft(
-            Arc::new(FilteredTools::new(tools, doc_id)),
-            activity_tx,
-            draft,
-        )
-        .await?;
+        let endpoint = McpEndpoint::start_with_draft(tools, activity_tx, draft).await?;
         Ok(PreparedChat {
             endpoint,
             activity,
@@ -424,7 +427,21 @@ impl FileChat {
         tools: Arc<dyn EditorTools>,
         options: &FileChatOptions,
     ) -> anyhow::Result<Self> {
-        let prepared = Self::prepare(path, tools, options).await?;
+        let doc_id = canonical(path).to_string_lossy().into_owned();
+        let tools = Arc::new(FilteredTools::new(tools, doc_id));
+        Self::open_connecting_filtered(pool, agent, path, buffer, tools, options).await
+    }
+
+    /// [`FileChat::open_connecting`] with a filter the caller keeps.
+    pub async fn open_connecting_filtered(
+        pool: &AgentPool,
+        agent: &str,
+        path: &Path,
+        buffer: Arc<dyn TextBuffer>,
+        tools: Arc<FilteredTools>,
+        options: &FileChatOptions,
+    ) -> anyhow::Result<Self> {
+        let prepared = Self::prepare_filtered(tools, options).await?;
         let conn = pool.connect_for(agent, Some(&prepared.endpoint)).await?;
         Self::open_prepared(conn, path, buffer, prepared, options).await
     }

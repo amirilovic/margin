@@ -50,7 +50,7 @@ pub(super) fn open_xtest<'a>(
     cx: &'a mut TestAppContext,
     text: &str,
 ) -> (Open, &'a mut VisualTestContext) {
-    open_xtest_setup(cx, text, &[], true)
+    open_xtest_setup(cx, text, &[], true, false)
 }
 
 /// [`open_xtest`] with the manifest's extension changed for each `(format id, extension)` in
@@ -60,7 +60,7 @@ pub(super) fn open_xtest_with<'a>(
     text: &str,
     extensions: &[(&str, &str)],
 ) -> (Open, &'a mut VisualTestContext) {
-    open_xtest_setup(cx, text, extensions, true)
+    open_xtest_setup(cx, text, extensions, true, false)
 }
 
 /// The same window with no tab: `note.xtest` exists in the folder but is not open.
@@ -68,7 +68,17 @@ pub(super) fn open_empty_xtest<'a>(
     cx: &'a mut TestAppContext,
     text: &str,
 ) -> (Open, &'a mut VisualTestContext) {
-    open_xtest_setup(cx, text, &[], false)
+    open_xtest_setup(cx, text, &[], false, false)
+}
+
+/// [`open_xtest`] or [`open_empty_xtest`] with an agent hub, so every tab has a chat and its
+/// document tools, as in the app.
+pub(super) fn open_xtest_with_chat<'a>(
+    cx: &'a mut TestAppContext,
+    text: &str,
+    with_tab: bool,
+) -> (Open, &'a mut VisualTestContext) {
+    open_xtest_setup(cx, text, &[], with_tab, true)
 }
 
 fn open_xtest_setup<'a>(
@@ -76,10 +86,21 @@ fn open_xtest_setup<'a>(
     text: &str,
     extensions: &[(&str, &str)],
     with_tab: bool,
+    with_hub: bool,
 ) -> (Open, &'a mut VisualTestContext) {
     init(cx);
     cx.executor().allow_parking();
     let f = Fixture::new();
+    if with_hub {
+        let home = f.home.clone();
+        let none = f.dir.path().join("none");
+        cx.update(|cx| {
+            let shim = margin_agent::mcp::ShimCommand::new(none, Vec::new());
+            crate::agents::AgentHub::new(&home, shim)
+                .unwrap()
+                .install(cx);
+        });
+    }
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../margin-test-editor/extension");
     let extension = f.dir.path().join("extensions/xtest");
     std::fs::create_dir_all(extension.join("bin")).unwrap();

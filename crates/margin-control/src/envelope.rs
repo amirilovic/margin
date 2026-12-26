@@ -92,10 +92,13 @@ pub enum ErrorCode {
     UnknownExtension,
     InstallFailed,
     UnknownStep,
+    UnknownTool,
+    Busy,
+    ToolFailed,
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 22] = [
+    pub const ALL: [ErrorCode; 25] = [
         ErrorCode::Internal,
         ErrorCode::BadInput,
         ErrorCode::UnknownField,
@@ -118,6 +121,9 @@ impl ErrorCode {
         ErrorCode::UnknownExtension,
         ErrorCode::InstallFailed,
         ErrorCode::UnknownStep,
+        ErrorCode::UnknownTool,
+        ErrorCode::Busy,
+        ErrorCode::ToolFailed,
     ];
 
     /// The code as it appears in JSON.
@@ -145,6 +151,9 @@ impl ErrorCode {
             ErrorCode::UnknownExtension => "unknown_extension",
             ErrorCode::InstallFailed => "install_failed",
             ErrorCode::UnknownStep => "unknown_step",
+            ErrorCode::UnknownTool => "unknown_tool",
+            ErrorCode::Busy => "busy",
+            ErrorCode::ToolFailed => "tool_failed",
         }
     }
 
@@ -162,14 +171,17 @@ impl ErrorCode {
             | ErrorCode::UnknownAgent
             | ErrorCode::UnknownModel
             | ErrorCode::UnknownExtension
-            | ErrorCode::UnknownStep => 3,
+            | ErrorCode::UnknownStep
+            | ErrorCode::UnknownTool => 3,
             ErrorCode::UnsavedChanges
             | ErrorCode::FileExists
             | ErrorCode::InsideAgent
             | ErrorCode::NoAgent
             | ErrorCode::NotSupported
             | ErrorCode::ExportFailed
-            | ErrorCode::InstallFailed => 4,
+            | ErrorCode::InstallFailed
+            | ErrorCode::Busy
+            | ErrorCode::ToolFailed => 4,
             ErrorCode::StartFailed | ErrorCode::Timeout | ErrorCode::UnsupportedPlatform => 5,
         }
     }
@@ -203,6 +215,11 @@ impl ErrorCode {
             ErrorCode::UnknownExtension => "No extension has this id, or it is not installed.",
             ErrorCode::InstallFailed => "The extension could not be installed.",
             ErrorCode::UnknownStep => "The file's history has no step with this id.",
+            ErrorCode::UnknownTool => "The file's editor has no tool with this name for agents.",
+            ErrorCode::Busy => {
+                "The file's agent is in a turn, so a tool that changes the file cannot run."
+            }
+            ErrorCode::ToolFailed => "The tool ran and reported an error.",
         }
     }
 
@@ -239,6 +256,13 @@ impl ErrorCode {
                 "Read the message. The download or its checksum failed, so run the command again."
             }
             ErrorCode::UnknownStep => "Run `margin history <file>` to list the steps.",
+            ErrorCode::UnknownTool => "Run `margin tools <file>` to list the tools.",
+            ErrorCode::Busy => {
+                "Run `margin wait <file>` until the turn ends, then call the tool again."
+            }
+            ErrorCode::ToolFailed => {
+                "Read the message. Fix the input, or read the file with `margin read` and try again."
+            }
         }
     }
 }
@@ -390,6 +414,9 @@ mod tests {
             (ErrorCode::UnknownExtension, 3),
             (ErrorCode::InstallFailed, 4),
             (ErrorCode::UnknownStep, 3),
+            (ErrorCode::UnknownTool, 3),
+            (ErrorCode::Busy, 4),
+            (ErrorCode::ToolFailed, 4),
         ];
         assert_eq!(table.len(), ErrorCode::ALL.len());
         for (code, exit) in table {

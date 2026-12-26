@@ -47,6 +47,7 @@ use margin_agent::events::{
 use margin_agent::file_chat::{Canceller, Steerer};
 use margin_agent::history::{EntryKind, History, HistoryEntry};
 use margin_agent::policy::{Decision, canonical};
+use margin_agent::tools::{FilteredTools, ToolError};
 use tokio::sync::mpsc as tokio_mpsc;
 
 use crate::agents::{AgentHub, AppPolicy, PermissionRequest};
@@ -269,6 +270,9 @@ struct LinkPress {
 
 pub struct ChatPanel {
     path: Option<PathBuf>,
+    /// The tools of the open document as the agent sees them, `None` until the chat is set up
+    /// for a file. `margin call` runs them too.
+    document_tools: Option<Arc<FilteredTools>>,
     file_name: SharedString,
     editor: Option<PanelEditor>,
     /// For a text tab, the extension editor whose exporter module exports it.
@@ -454,6 +458,7 @@ impl ChatPanel {
             .map(|bytes| (bytes, SystemTime::now()));
         let mut this = Self {
             path: None,
+            document_tools: None,
             file_name: file_name.into(),
             editor,
             text_exporter,
@@ -670,6 +675,40 @@ impl ChatPanel {
         self.running
     }
 
+    /// Whether a turn runs, the person's or the agent's own. A tool that changes the document
+    /// must not run then.
+    pub fn in_turn(&self) -> bool {
+        self.running
+    }
+
+    /// The open document's tools, the same instance the agent's MCP server uses. `None` when the
+    /// tab has no chat.
+    pub fn document_tools(&self) -> Option<Arc<FilteredTools>> {
+        self.document_tools.clone()
+    }
+
+    /// Sends a call of a tool that changes the document to the chat's actor, which runs it after
+    /// the command in front of it and answers on `reply` before `deadline` or with a timeout.
+    /// Returns false when the chat has no actor.
+    pub fn send_tool_call(
+        &self,
+        name: String,
+        args: serde_json::Value,
+        deadline: std::time::Instant,
+        reply: std::sync::mpsc::Sender<Result<serde_json::Value, ToolError>>,
+    ) -> bool {
+        self.commands.as_ref().is_some_and(|commands| {
+            commands
+                .send(Command::CallTool {
+                    name,
+                    args,
+                    deadline,
+                    reply,
+                })
+                .is_ok()
+        })
+    }
+
     pub fn agent(&self) -> Option<&str> {
         self.agent.as_deref()
     }
@@ -731,6 +770,7 @@ impl ChatPanel {
         self.pressed_row = None;
         self.restore_to_composer(carried, window, cx);
         self.path = path.clone();
+        self.document_tools = None;
         self.running = false;
         self.connecting = false;
         self.undo_turn = None;
@@ -811,60 +851,73 @@ impl ChatPanel {
         let (commands_tx, commands_rx) = tokio_mpsc::unbounded_channel();
         policy.register(&path, &updates_tx);
         self.updates_tx = Some(updates_tx.clone());
-        let (buffer, tools, write_to): (Arc<dyn margin_agent::TextBuffer>, _, _) = match &editor {
-            PanelEditor::Text(editor) => {
-                let text = editor.read(cx).text(cx);
-                let mut buffer = EditorBuffer::new(ops_tx, text);
-                if editor.read(cx).can_render(cx) {
-                    buffer = buffer.with_rendered_page();
+        let (buffer, tools, write_to): (Arc<dyn margin_agent::TextBuffer>, Option<_>, _) =
+            match &editor {
+                PanelEditor::Text(editor) => {
+                    let text = editor.read(cx).text(cx);
+                    let mut buffer = EditorBuffer::new(ops_tx, text);
+                    if editor.read(cx).can_render(cx) {
+                        buffer = buffer.with_rendered_page();
+                    }
+                    let buffer = Arc::new(buffer);
+                    // A text tab with an exporter module gets the export tools next to the text
+                    // tools. The text is read through the buffer when an export starts.
+                    let tools = self.text_exporter.as_ref().map(|exporter| {
+                        let inner = margin_agent::FileChat::text_tools(&path, buffer.clone());
+                        let source: crate::export::text::TextSource = {
+                            let buffer = buffer.clone();
+                            Arc::new(move || margin_agent::TextBuffer::text(buffer.as_ref()))
+                        };
+                        crate::export::agent::wrap_text(
+                            inner,
+                            exporter,
+                            &self.file_name,
+                            &path,
+                            &self.untitled,
+                            source,
+                            crate::export::text::Themes::current(cx),
+                            Some(Arc::new(crate::component::imports::Imports::current(
+                                exporter, cx,
+                            ))),
+                        )
+                    });
+                    (buffer as Arc<dyn margin_agent::TextBuffer>, tools, None)
                 }
-                let buffer = Arc::new(buffer);
-                // A text tab with an exporter module gets the export tools next to the text
-                // tools. The text is read through the buffer when an export starts.
-                let tools = self.text_exporter.as_ref().map(|exporter| {
-                    let inner = margin_agent::FileChat::text_tools(&path, buffer.clone());
-                    let source: crate::export::text::TextSource = {
-                        let buffer = buffer.clone();
-                        Arc::new(move || margin_agent::TextBuffer::text(buffer.as_ref()))
-                    };
-                    crate::export::agent::wrap_text(
-                        inner,
-                        exporter,
-                        &self.file_name,
-                        &path,
-                        &self.untitled,
-                        source,
-                        crate::export::text::Themes::current(cx),
-                        Some(Arc::new(crate::component::imports::Imports::current(
-                            exporter, cx,
-                        ))),
+                PanelEditor::Extension(view) => {
+                    let view = view.read(cx);
+                    let link = view.link();
+                    let spec = view.editor().clone();
+                    let tools: Arc<dyn margin_agent::tools::EditorTools> =
+                        Arc::new(ExtensionTools::new(spec.tools.clone(), link.clone()));
+                    let tools =
+                        crate::export::agent::wrap(tools, &spec, &link, &path, &self.untitled);
+                    (
+                        Arc::new(ExtensionBuffer::new(link, &spec.label)),
+                        Some(tools),
+                        spec.save_path(&path),
                     )
-                });
-                (buffer as Arc<dyn margin_agent::TextBuffer>, tools, None)
-            }
-            PanelEditor::Extension(view) => {
-                let view = view.read(cx);
-                let link = view.link();
-                let spec = view.editor().clone();
-                let tools: Arc<dyn margin_agent::tools::EditorTools> =
-                    Arc::new(ExtensionTools::new(spec.tools.clone(), link.clone()));
-                let tools = crate::export::agent::wrap(tools, &spec, &link, &path, &self.untitled);
-                (
-                    Arc::new(ExtensionBuffer::new(link, &spec.label)),
-                    Some(tools),
-                    spec.save_path(&path),
-                )
-            }
-            PanelEditor::Preview(kind) => {
-                let tools: Arc<dyn margin_agent::tools::EditorTools> =
-                    Arc::new(crate::preview::agent::NoTools);
-                (
-                    Arc::new(crate::preview::agent::PreviewBuffer::new(*kind)),
-                    Some(tools),
-                    None,
-                )
-            }
+                }
+                PanelEditor::Preview(kind) => {
+                    let tools: Arc<dyn margin_agent::tools::EditorTools> =
+                        Arc::new(crate::preview::agent::NoTools);
+                    (
+                        Arc::new(crate::preview::agent::PreviewBuffer::new(*kind)),
+                        Some(tools),
+                        None,
+                    )
+                }
+            };
+        // One filter serves the agent and `margin call`, so both see the same tools and take
+        // turns on the filter's lock.
+        let tools: Arc<dyn margin_agent::tools::EditorTools> = match tools {
+            Some(tools) => tools,
+            None => margin_agent::FileChat::text_tools(&path, buffer.clone()),
         };
+        let tools = Arc::new(FilteredTools::new(
+            tools,
+            canonical(&path).to_string_lossy().into_owned(),
+        ));
+        self.document_tools = Some(tools.clone());
         let setup = ActorSetup {
             path: path.clone(),
             buffer,

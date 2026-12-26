@@ -100,6 +100,8 @@ impl MarginWindow {
             }
             Call::Undo(call) => self.control_undo(call, dry_run, reply, window, cx),
             Call::Screenshot(call) => self.control_screenshot(call, dry_run, reply, window, cx),
+            Call::Tools(call) => self.control_tools(call, reply, window, cx),
+            Call::CallTool(call) => self.control_call(call, dry_run, reply, wait, window, cx),
         }
     }
 

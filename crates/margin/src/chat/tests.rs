@@ -375,6 +375,7 @@ fn alive(pid: i32) -> bool {
 }
 
 mod ask;
+mod call_tools;
 mod commands;
 mod control;
 mod document;

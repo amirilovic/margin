@@ -42,6 +42,7 @@ mod control_app;
 mod control_chat;
 mod control_document;
 mod control_export;
+mod control_tools;
 mod export;
 mod install;
 mod new_file;
@@ -3439,6 +3440,7 @@ mod tests {
     mod control_app;
     mod control_document;
     mod control_export;
+    mod control_tools;
     mod export;
     mod export_text;
     mod install_card;

@@ -745,4 +745,45 @@ mod tests {
         assert_eq!(name_words("save_as"), ["save", "as"]);
         assert_eq!(name_words("UI.inspect"), ["ui", "inspect"]);
     }
+
+    /// Tools that remember what reached them.
+    struct Recording(std::sync::Mutex<Vec<String>>);
+
+    impl EditorTools for Recording {
+        fn tools(&self) -> Vec<Value> {
+            vec![
+                json!({"name": "write_range", "description": "Writes.",
+                    "inputSchema": {"type": "object"}}),
+                json!({"name": "internal_state", "agent": false, "description": "Kept back.",
+                    "inputSchema": {"type": "object"}}),
+                json!({"name": "save_document", "description": "Saves.",
+                    "inputSchema": {"type": "object"}}),
+            ]
+        }
+
+        fn call(&self, name: &str, _args: Value) -> Result<Value, ToolError> {
+            self.0.lock().unwrap().push(name.to_string());
+            Ok(Value::Null)
+        }
+    }
+
+    #[test]
+    fn a_tool_kept_from_agents_is_not_listed_looked_up_or_called() {
+        let inner = Arc::new(Recording(std::sync::Mutex::new(Vec::new())));
+        let filtered = FilteredTools::new(inner.clone(), "/doc");
+        let names: Vec<String> = filtered
+            .visible_tools()
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(names, ["write_range"]);
+        for hidden in ["internal_state", "save_document", "nope"] {
+            assert!(filtered.visible_tool(hidden).is_none(), "{hidden}");
+            let err = filtered.call(hidden, json!({})).unwrap_err();
+            assert!(err.0.contains("unknown tool"), "{hidden}");
+        }
+        assert!(inner.0.lock().unwrap().is_empty());
+        filtered.call("write_range", json!({})).unwrap();
+        assert_eq!(*inner.0.lock().unwrap(), ["write_range"]);
+    }
 }
