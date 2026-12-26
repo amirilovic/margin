@@ -53,7 +53,9 @@ pub fn support_dir() -> PathBuf {
 }
 
 /// `$XDG_DATA_HOME/margin` when that is an absolute path, otherwise `<home>/.local/share/margin`.
-#[cfg(any(target_os = "linux", test))]
+/// Built for tests on Unix only: it follows Unix path rules, and on Windows `/data` is not
+/// absolute.
+#[cfg(any(target_os = "linux", all(test, unix)))]
 fn linux_support_dir(xdg_data_home: Option<std::ffi::OsString>, home: PathBuf) -> PathBuf {
     if let Some(dir) = xdg_data_home.map(PathBuf::from)
         && dir.is_absolute()
@@ -63,7 +65,7 @@ fn linux_support_dir(xdg_data_home: Option<std::ffi::OsString>, home: PathBuf) -
     home.join(".local/share/margin")
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod support_dir_tests {
     use super::*;
 
