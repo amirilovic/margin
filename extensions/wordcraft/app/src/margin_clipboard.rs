@@ -52,7 +52,7 @@ impl ClipboardBackend for MarginClipboard {
     }
 
     fn read(&mut self, mimes: &[&str], limit: u64) -> Result<Option<Flavor>, ClipboardError> {
-        let wants_text = mimes.iter().any(|m| *m == TEXT);
+        let wants_text = mimes.contains(&TEXT);
         let text = if wants_text || mimes.iter().any(|m| self.held.iter().any(|f| f.mime == *m)) {
             Self::text()
         } else {
