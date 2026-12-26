@@ -242,6 +242,9 @@ pub struct BlocksView {
     diagram_wait: Option<(diagram::Key, Task<()>)>,
     /// The list's width at the last layout, which diagrams scale down to.
     list_width: Pixels,
+    /// The picture blocks drawn while their file was still loading, by block index. When the
+    /// load ends the list measures the block again, since it keeps the height it measured.
+    pending_pictures: HashMap<usize, PathBuf>,
     /// An expanded diagram, over the window.
     dialog: Option<(Entity<DiagramDialog>, Subscription)>,
     /// Expand was pressed before the diagram's first drawing came; it opens then.
@@ -303,6 +306,7 @@ impl BlocksView {
             scale: 2.,
             diagram_wait: None,
             list_width: px(0.),
+            pending_pictures: HashMap::new(),
             dialog: None,
             expand_pending: None,
             _subscriptions: subscriptions,
@@ -1521,7 +1525,7 @@ impl BlocksView {
                 .py(px(10.))
                 .child(div().w_full().h(px(1.)).bg(t.border_strong))
                 .into_any_element(),
-            Kind::Image { src, alt } => self.render_image(src, alt, &t),
+            Kind::Image { src, alt } => self.render_image(ix, &block, src, alt, &t, window, cx),
             Kind::Raw { label } => {
                 let spot = Spot {
                     block: ix,
@@ -1803,21 +1807,65 @@ impl BlocksView {
             .into_any_element()
     }
 
-    fn render_image(&self, src: &str, alt: &str, t: &Tokens) -> AnyElement {
+    #[allow(clippy::too_many_arguments)]
+    fn render_image(
+        &mut self,
+        ix: usize,
+        block: &Block,
+        src: &str,
+        alt: &str,
+        t: &Tokens,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let caption = div()
+            .debug_selector(|| "picture-caption".into())
             .mt(px(6.))
             .text_size(px(12.))
             .line_height(px(16.))
             .text_color(t.text_3)
             .child(src.to_string());
         let path = resolve_image(src, self.base_dir.as_deref());
-        let image: AnyElement = match path {
-            Some(path) => img(path)
-                .max_w(px(680.))
-                .max_h(px(480.))
-                .rounded(px(6.))
-                .into_any_element(),
-            None => div()
+        // A loading or failed picture is the alt text box, so both have the same height. A loaded
+        // one has the explicit size it will be drawn at, which the list measures.
+        let loaded = path.as_ref().and_then(|path| {
+            let resource = gpui::Resource::Path(path.as_path().into());
+            match window.use_asset::<gpui::ImgResourceLoader>(&resource, cx) {
+                Some(Ok(image)) => Some(Some(image)),
+                Some(Err(_)) => None,
+                None => {
+                    self.pending_pictures.insert(ix, path.clone());
+                    Some(None)
+                }
+            }
+        });
+        if !matches!(loaded, Some(None)) {
+            self.pending_pictures.remove(&ix);
+        }
+        let image: AnyElement = match (path, loaded) {
+            (Some(path), Some(Some(data))) => {
+                let size = data.size(0);
+                let inset = 20. + 24. * block.indent as f32 + 17. * block.quote as f32 + 34.;
+                // The list's own bounds are borrowed while it lays out its items.
+                let room = if self.list_width > px(0.) {
+                    (self.list_width.min(PROSE_WIDTH).as_f32() - inset).max(40.)
+                } else {
+                    IMAGE_MAX_WIDTH
+                };
+                let (w, h) = fit_image(
+                    size.width.0 as f32,
+                    size.height.0 as f32,
+                    room.min(IMAGE_MAX_WIDTH),
+                    IMAGE_MAX_HEIGHT,
+                );
+                img(path)
+                    .w(px(w))
+                    .h(px(h))
+                    .rounded(px(6.))
+                    .into_any_element()
+            }
+            _ => div()
+                .debug_selector(|| "picture-alt".into())
                 .px(px(12.))
                 .py(px(8.))
                 .rounded(px(6.))
@@ -2280,6 +2328,19 @@ impl BlocksView {
             .map(|b| b.size.height.as_f32())
     }
 
+    /// The bounds block `ix` had when last laid out, in the list's own space. For tests.
+    pub fn block_bounds(&self, ix: usize) -> Option<gpui::Bounds<Pixels>> {
+        self.list.bounds_for_item(ix)
+    }
+
+    /// Scrolls so block `ix` starts `offset` above the top of the view. For tests.
+    pub fn scroll_to_block(&mut self, ix: usize, offset: Pixels) {
+        self.list.scroll_to(gpui::ListOffset {
+            item_ix: ix,
+            offset_in_item: offset,
+        });
+    }
+
     /// The SVG cache's entry count and its bytes. For tests.
     pub fn diagram_svg_entries(&self) -> (usize, usize) {
         (
@@ -2680,6 +2741,20 @@ fn displayed_size(width: f32, height: f32, room: f32) -> (f32, f32) {
     (w, height * w / width)
 }
 
+/// The widest and tallest a picture shows, in logical pixels.
+const IMAGE_MAX_WIDTH: f32 = 680.;
+const IMAGE_MAX_HEIGHT: f32 = 480.;
+
+/// The size a `width` × `height` picture shows at within `max_w` × `max_h`: scaled down to fit
+/// with its proportions kept, never up.
+fn fit_image(width: f32, height: f32, max_w: f32, max_h: f32) -> (f32, f32) {
+    if width <= 0. || height <= 0. {
+        return (0., 0.);
+    }
+    let scale = (max_w / width).min(max_h / height).min(1.);
+    (width * scale, height * scale)
+}
+
 /// The dialog title for a diagram type keyword.
 fn diagram_title(kind: &str) -> &'static str {
     match kind {
@@ -2864,7 +2939,27 @@ impl Render for BlocksView {
         });
         if self.list.item_count() != self.doc.blocks.len() {
             self.list.reset(self.doc.blocks.len());
+            self.pending_pictures.clear();
         }
+        // The list keeps the height it measured for a picture's block, so a picture that has
+        // loaded since needs its block measured again. Only the blocks drawn while loading are
+        // looked at, not every block.
+        let count = self.doc.blocks.len();
+        self.pending_pictures.retain(|&ix, path| {
+            if ix >= count {
+                return false;
+            }
+            let resource = gpui::Resource::Path(path.as_path().into());
+            if window
+                .get_asset::<gpui::ImgResourceLoader>(&resource, cx)
+                .is_some()
+            {
+                self.list.remeasure_items(ix..ix + 1);
+                false
+            } else {
+                true
+            }
+        });
         div()
             .id("blocks-view")
             .key_context(KEY_CONTEXT)
@@ -3192,6 +3287,17 @@ fn bytes_to_utf16(text: &str, range: Range<usize>) -> Range<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_fits_its_box_with_its_proportions_and_never_grows() {
+        assert_eq!(fit_image(300., 100., 680., 480.), (300., 100.));
+        let (w, h) = fit_image(540., 900., 680., 480.);
+        assert!((w - 288.).abs() < 0.01 && (h - 480.).abs() < 0.01);
+        assert_eq!(fit_image(1360., 480., 680., 480.), (680., 240.));
+        let (w, h) = fit_image(540., 900., 100., 480.);
+        assert!((w - 100.).abs() < 0.01 && (h - 166.67).abs() < 0.01);
+        assert_eq!(fit_image(0., 0., 680., 480.), (0., 0.));
+    }
 
     #[test]
     fn a_diagram_block_is_as_tall_with_or_without_its_pixels() {

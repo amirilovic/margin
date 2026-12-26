@@ -988,7 +988,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use gpui::{AppContext as _, EntityInputHandler as _, TestAppContext, VisualTestContext};
+    use gpui::{AppContext as _, EntityInputHandler as _, TestAppContext, VisualTestContext, px};
     use gpui_component::input::{self, EditorState};
 
     use super::*;
@@ -1374,5 +1374,229 @@ mod tests {
         settle(&md, cx, |md| md.link.opened && md.stopped().is_none());
         type_text(&md, "?", cx);
         assert_eq!(state_text(&md, cx), "keep!?\n");
+    }
+
+    /// Writes a `w` x `h` PNG into `dir` and returns its path.
+    fn write_png(dir: &std::path::Path, name: &str, w: u32, h: u32) -> String {
+        let path = dir.join(name);
+        let file = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+        let mut encoder = png::Encoder::new(file, w, h);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        let pixels = [40u8, 120, 200, 255].repeat((w * h) as usize);
+        writer.write_image_data(&pixels).unwrap();
+        writer.finish().unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    fn top(md: &BlocksView, ix: usize) -> Option<f32> {
+        md.block_bounds(ix).map(|b| b.origin.y.as_f32())
+    }
+
+    fn bottom(md: &BlocksView, ix: usize) -> Option<f32> {
+        md.block_bounds(ix)
+            .map(|b| (b.origin.y + b.size.height).as_f32())
+    }
+
+    /// Every block that follows a picture starts at or below the picture's bottom.
+    fn assert_no_overlap(md: &BlocksView, pictures: &[usize]) {
+        for &ix in pictures {
+            let (Some(end), Some(next)) = (bottom(md, ix), top(md, ix + 1)) else {
+                panic!("block {ix} or the next was not laid out");
+            };
+            assert!(
+                next >= end - 0.5,
+                "block {} starts at {next}, above the picture's bottom {end}",
+                ix + 1
+            );
+        }
+    }
+
+    fn three_pictures(dir: &std::path::Path) -> String {
+        let mut text = String::new();
+        for n in 0..3 {
+            let path = write_png(dir, &format!("p{n}.png"), 540, 900);
+            text.push_str(&format!(
+                "![pic {n}]({path})\n# Heading {n}\nA paragraph {n}.\n"
+            ));
+        }
+        text
+    }
+
+    /// Opens `text` in a window of `height` px, sized before the guest answers so the pictures
+    /// are first laid out as placeholders.
+    fn open_sized<'a>(
+        text: &str,
+        height: f32,
+        cx: &'a mut TestAppContext,
+    ) -> (gpui::Entity<BlocksView>, &'a mut VisualTestContext) {
+        let (md, cx) = open_unsettled(text, cx);
+        cx.simulate_resize(gpui::size(px(900.), px(height)));
+        settle(&md, cx, |md| md.link.opened);
+        cx.run_until_parked();
+        (md, cx)
+    }
+
+    /// Whether the picture at `path` has finished loading.
+    fn loaded(cx: &mut VisualTestContext, path: &str) -> bool {
+        cx.update(|window, cx| {
+            window
+                .get_asset::<gpui::ImgResourceLoader>(
+                    &gpui::Resource::Path(std::path::PathBuf::from(path).into()),
+                    cx,
+                )
+                .is_some()
+        })
+    }
+
+    /// Draws until the picture at `path` has loaded, then a few more times so the layout can
+    /// follow.
+    fn load(cx: &mut VisualTestContext, path: &str) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while !loaded(cx, path) {
+            assert!(std::time::Instant::now() < deadline, "{path} did not load");
+            cx.run_until_parked();
+            cx.update(|window, _| window.refresh());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for _ in 0..5 {
+            cx.run_until_parked();
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+    }
+
+    /// Types `more` at the end of the text, the way a person adds a picture, and waits for the
+    /// guest to answer with `blocks` blocks in all.
+    fn append(
+        md: &gpui::Entity<BlocksView>,
+        more: &str,
+        blocks: usize,
+        cx: &mut VisualTestContext,
+    ) {
+        let end = md.read_with(cx, |md, _| md.doc().src.len());
+        md.update_in(cx, |md, window, cx| md.select_source(end, end, window, cx));
+        md.update_in(cx, |md, window, cx| {
+            md.replace_text_in_range(None, more, window, cx)
+        });
+        settle(md, cx, |md| md.doc().blocks.len() == blocks);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn text_below_a_loaded_picture_starts_below_it(cx: &mut TestAppContext) {
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        fake::script(|_| fake::nothing());
+        let dir = tempfile::tempdir().unwrap();
+        let text = three_pictures(dir.path());
+        let (md, cx) = open_sized("intro\n", 300., cx);
+        append(&md, &text, 10, cx);
+        for n in 0..3 {
+            load(cx, &dir.path().join(format!("p{n}.png")).to_string_lossy());
+        }
+        md.read_with(cx, |md, _| {
+            // A block far below the view may not be measured at all, which is fine. One that is
+            // measured has the picture's height.
+            let mut measured = 0;
+            for ix in [1, 4, 7] {
+                if let Some(h) = md.block_height(ix) {
+                    assert!(h > 300., "picture {ix} is too short");
+                    measured += 1;
+                }
+            }
+            assert!(measured >= 2, "only {measured} pictures were measured");
+            for ix in [1, 4, 7] {
+                if md.block_bounds(ix + 1).is_some() {
+                    assert_no_overlap(md, &[ix]);
+                }
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn a_picture_that_loads_later_fixes_the_layout_again(cx: &mut TestAppContext) {
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        fake::script(|_| fake::nothing());
+        let dir = tempfile::tempdir().unwrap();
+        let first = write_png(dir.path(), "a.png", 540, 900);
+        let (md, cx) = open_sized("intro\n", 300., cx);
+        append(&md, &format!("![a]({first})\n# One\ntext\n"), 4, cx);
+        load(cx, &first);
+        md.read_with(cx, |md, _| {
+            assert!(md.block_height(1).unwrap() > 300.);
+            assert_no_overlap(md, &[1]);
+        });
+        // A second picture arrives through the text, after the first has loaded.
+        let second = write_png(dir.path(), "b.png", 540, 900);
+        append(&md, &format!("![b]({second})\n# Two\ntext\n"), 7, cx);
+        load(cx, &second);
+        md.read_with(cx, |md, _| {
+            assert!(md.block_height(1).unwrap() > 300.);
+            assert!(md.block_height(4).unwrap() > 300.);
+            assert_no_overlap(md, &[1, 4]);
+        });
+    }
+
+    #[gpui::test]
+    fn a_picture_above_the_view_keeps_the_text_in_view_in_place(cx: &mut TestAppContext) {
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        fake::script(|_| fake::nothing());
+        let dir = tempfile::tempdir().unwrap();
+        let text = three_pictures(dir.path());
+        let (md, cx) = open_sized("intro\n", 300., cx);
+        append(&md, &text, 10, cx);
+        // The last paragraph is in view, below all three pictures.
+        md.update(cx, |md, _| md.scroll_to_block(9, px(0.)));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let before = md.read_with(cx, |md, _| top(md, 9));
+        for n in 0..3 {
+            load(cx, &dir.path().join(format!("p{n}.png")).to_string_lossy());
+            let after = md.read_with(cx, |md, _| top(md, 9));
+            let (Some(before), Some(after)) = (before, after) else {
+                panic!("block 9 was not in view");
+            };
+            assert!(
+                (before - after).abs() <= 1.,
+                "after picture {n} it moved from {before} to {after}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn a_missing_picture_shows_its_alt_text_and_leaves_room(cx: &mut TestAppContext) {
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        fake::script(|_| fake::nothing());
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("none.png").to_string_lossy().into_owned();
+        let text_file = dir.path().join("note.png");
+        std::fs::write(&text_file, "not an image").unwrap();
+        let text = format!(
+            "![gone]({missing})\n# One\n![bad]({})\n# Two\n",
+            text_file.to_string_lossy()
+        );
+        let (md, cx) = open_sized(&text, 2000., cx);
+        for _ in 0..20 {
+            cx.run_until_parked();
+            cx.update(|window, _| window.refresh());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        md.read_with(cx, |md, _| {
+            for ix in [0, 2] {
+                let h = md.block_height(ix).unwrap();
+                assert!(h > 0. && h < 100., "block {ix} is {h} px tall");
+            }
+            assert_no_overlap(md, &[0, 2]);
+        });
+        // The alt text box and the caption are drawn, with text in them.
+        for selector in ["picture-alt", "picture-caption"] {
+            let b = cx.debug_bounds(selector);
+            assert!(
+                b.is_some_and(|b| b.size.width > px(20.) && b.size.height > px(10.)),
+                "{selector} is not drawn: {b:?}"
+            );
+        }
     }
 }
