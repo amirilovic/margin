@@ -813,7 +813,14 @@ impl MarginWindow {
                 log::warn!("cannot open {}: {err:#}", path.display());
                 let message = format!("Margin can't open {}.", file_name(&path));
                 let detail = format!("{err:#}");
-                drop(window.prompt(PromptLevel::Warning, &message, Some(&detail), &["OK"], cx));
+                drop(crate::alert::prompt(
+                    window,
+                    PromptLevel::Warning,
+                    &message,
+                    Some(&detail),
+                    &["OK"],
+                    cx,
+                ));
             }
         }
     }
@@ -1230,7 +1237,8 @@ impl MarginWindow {
             "Do you want to save the changes you made to {}?",
             self.tabs[ix].name()
         );
-        let answer = window.prompt(
+        let answer = crate::alert::prompt(
+            window,
             PromptLevel::Warning,
             &message,
             Some("Your changes will be lost if you don't save them."),
@@ -1334,7 +1342,8 @@ impl MarginWindow {
                     && this.tabs[other].id != id
                 {
                     let message = format!("{} is open in another tab.", file_name(&path));
-                    drop(window.prompt(
+                    drop(crate::alert::prompt(
+                        window,
                         PromptLevel::Warning,
                         &message,
                         Some("Close that tab first, or save under another name."),
@@ -1457,7 +1466,14 @@ impl MarginWindow {
     ) {
         let message = format!("Margin couldn't save {}.", file_name(path));
         let detail = format!("{err:#}");
-        drop(window.prompt(PromptLevel::Critical, &message, Some(&detail), &["OK"], cx));
+        drop(crate::alert::prompt(
+            window,
+            PromptLevel::Critical,
+            &message,
+            Some(&detail),
+            &["OK"],
+            cx,
+        ));
     }
 
     fn save_active(&mut self, save_as: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1525,7 +1541,8 @@ impl MarginWindow {
         } else {
             format!("You have unsaved changes in {} files.", dirty.len())
         };
-        let answer = window.prompt(
+        let answer = crate::alert::prompt(
+            window,
             PromptLevel::Warning,
             &message,
             Some("Your changes will be lost if you don't save them."),
@@ -1569,7 +1586,8 @@ impl MarginWindow {
                 Err(err) => format!("{err:#}"),
                 _ => "No update is ready.".to_string(),
             };
-            drop(window.prompt(
+            drop(crate::alert::prompt(
+                window,
                 PromptLevel::Critical,
                 "Margin couldn't start the update.",
                 Some(&detail),
@@ -2270,7 +2288,14 @@ impl MarginWindow {
             "Version {}. An editor for any file type, with one chat per file.",
             env!("CARGO_PKG_VERSION")
         );
-        drop(window.prompt(PromptLevel::Info, "Margin", Some(&detail), &["OK"], cx));
+        drop(crate::alert::prompt(
+            window,
+            PromptLevel::Info,
+            "Margin",
+            Some(&detail),
+            &["OK"],
+            cx,
+        ));
     }
 
     /// "Check for Updates…": checks now, whatever "Update automatically" says, and answers.
@@ -2280,7 +2305,14 @@ impl MarginWindow {
             let outcome = check.await;
             cx.update(|window, cx| {
                 let (message, detail) = crate::update::check::answer(&outcome, cx);
-                drop(window.prompt(PromptLevel::Info, &message, detail.as_deref(), &["OK"], cx));
+                drop(crate::alert::prompt(
+                    window,
+                    PromptLevel::Info,
+                    &message,
+                    detail.as_deref(),
+                    &["OK"],
+                    cx,
+                ));
             })
             .ok();
         })
@@ -2298,7 +2330,14 @@ impl MarginWindow {
         } else {
             manifest.notes.trim().to_string()
         };
-        drop(window.prompt(PromptLevel::Info, &title, Some(&notes), &["OK"], cx));
+        drop(crate::alert::prompt(
+            window,
+            PromptLevel::Info,
+            &title,
+            Some(&notes),
+            &["OK"],
+            cx,
+        ));
     }
 
     /// The bar under the title bar when a newer version is out: 36 px like the other banners.

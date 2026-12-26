@@ -196,9 +196,43 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # The Linux AppImage. No secret, no environment and no write permission: it is not signed. It runs
+  # on the oldest Ubuntu runner so the binary needs no glibc newer than 2.35.
+  linux:
+    needs: [gate, update-key]
+    if: ${{ github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the build packages
+        run: scripts/ci/linux-core.sh deps
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux-core
+          save-if: false
+      # This is not a release build for the updater: the Linux build makes no update request.
+      - name: Build the AppImage
+        run: scripts/package-linux.sh
+      - name: Check the libraries and glibc symbols inside
+        run: scripts/ci/linux-binary-check.sh dist/Margin-*-linux-x64.AppImage
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: margin-release-linux-x64
+          path: |
+            dist/Margin-*-linux-x64.AppImage
+            dist/Margin-*-linux-x64.AppImage.sha256
+          if-no-files-found: error
+          retention-days: 3
+
   # Tag pushes only. It creates a draft and never publishes it.
   release:
-    needs: [gate, build, windows]
+    needs: [gate, build, windows, linux]
     if: ${{ github.event_name == 'push' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-24.04
     environment: release

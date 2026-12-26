@@ -101,7 +101,7 @@ run_in() {
   timeout "$limit" docker run --rm --user "$(id -u):$(id -g)" "${session[@]}" \
     -v "$WORK/files:/files" -v "$OUT:/out" -v "$WORK/home:/home/margin" \
     -e HOME=/home/margin -e MARGIN_HOME=/home/margin -e RUST_LOG=info -e LIBGL_ALWAYS_SOFTWARE=1 \
-    -e WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 -e MARGIN_AUDIO_SINK=fake \
+    -e MARGIN_AUDIO_SINK=fake \
     -e "MARGIN_CAPTURE=$steps" "$tag" \
     /files/Margin-capture.AppImage --appimage-extract-and-run > "$OUT/$name.out" 2>&1
 }

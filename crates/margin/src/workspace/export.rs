@@ -220,7 +220,14 @@ impl MarginWindow {
                         PromptLevel::Warning,
                     ),
                 };
-                drop(window.prompt(level, &message, Some(&detail), &["OK"], cx));
+                drop(crate::alert::prompt(
+                    window,
+                    level,
+                    &message,
+                    Some(&detail),
+                    &["OK"],
+                    cx,
+                ));
             })
             .ok();
         })

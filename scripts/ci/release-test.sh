@@ -124,6 +124,8 @@ mkfiles() { # folder version  -> both zips and their .sha256 files
     printf 'zip' > "$1/Margin-$2-$p.zip"
     printf '%s  Margin-%s-%s.zip\n' "hash-$p" "$2" "$p" > "$1/Margin-$2-$p.zip.sha256"
   done
+  printf 'appimage' > "$1/Margin-$2-linux-x64.AppImage"
+  printf '%s  Margin-%s-linux-x64.AppImage\n' "hash-linux-x64" "$2" > "$1/Margin-$2-linux-x64.AppImage.sha256"
 }
 mkfiles "$DIST" 0.1.0
 create() { # folder tag  -> the exit status in $TMP/create.rc, the stderr in $TMP/create.err
@@ -135,13 +137,14 @@ create() { # folder tag  -> the exit status in $TMP/create.rc, the stderr in $TM
 create "$DIST" v0.1.0
 call=$(grep '^gh release' "$STUB_LOG" | sed "s|$TMP|TMP|g; s|--notes-file [^ ]*|--notes-file NOTES|")
 check "S1 the exact gh release create call" \
-  "gh release create v0.1.0 --repo amirilovic/margin --draft --verify-tag --title Margin 0.1.0 --notes-file NOTES --generate-notes TMP/dist/Margin-0.1.0-macos-arm64.zip TMP/dist/Margin-0.1.0-macos-arm64.zip.sha256 TMP/dist/Margin-0.1.0-windows-x64.zip TMP/dist/Margin-0.1.0-windows-x64.zip.sha256" "$call"
+  "gh release create v0.1.0 --repo amirilovic/margin --draft --verify-tag --title Margin 0.1.0 --notes-file NOTES --generate-notes TMP/dist/Margin-0.1.0-macos-arm64.zip TMP/dist/Margin-0.1.0-macos-arm64.zip.sha256 TMP/dist/Margin-0.1.0-windows-x64.zip TMP/dist/Margin-0.1.0-windows-x64.zip.sha256 TMP/dist/Margin-0.1.0-linux-x64.AppImage TMP/dist/Margin-0.1.0-linux-x64.AppImage.sha256" "$call"
 lacks "S1 the release is a draft and never published" "$call" "--draft=false"
 # gh run download --pattern leaves one folder per artifact.
 NESTED=$TMP/nested
-mkdir -p "$NESTED/margin-release-macos-arm64" "$NESTED/margin-release-windows-x64"
+mkdir -p "$NESTED/margin-release-macos-arm64" "$NESTED/margin-release-windows-x64" "$NESTED/margin-release-linux-x64"
 mv "$TMP"/dist/Margin-0.1.0-macos-arm64.zip* "$NESTED/margin-release-macos-arm64/"
 mv "$TMP"/dist/Margin-0.1.0-windows-x64.zip* "$NESTED/margin-release-windows-x64/"
+mv "$TMP"/dist/Margin-0.1.0-linux-x64.AppImage* "$NESTED/margin-release-linux-x64/"
 create "$NESTED" v0.1.0
 check "S1 files one level down are found" 0 "$(cat "$TMP/create.rc")"
 contains "S1 in the order of the list" "$(grep '^gh release' "$STUB_LOG")" "nested/margin-release-macos-arm64/Margin-0.1.0-macos-arm64.zip /"
@@ -160,7 +163,7 @@ create_fails() { # name folder needle
   check "S2 $1 makes no gh call" "" "$(grep '^gh release' "$STUB_LOG" || true)"
 }
 M=$TMP/missing
-for f in Margin-0.1.0-windows-x64.zip Margin-0.1.0-windows-x64.zip.sha256 Margin-0.1.0-macos-arm64.zip.sha256; do
+for f in Margin-0.1.0-windows-x64.zip Margin-0.1.0-windows-x64.zip.sha256 Margin-0.1.0-macos-arm64.zip.sha256 Margin-0.1.0-linux-x64.AppImage Margin-0.1.0-linux-x64.AppImage.sha256; do
   rm -rf "$M"
   mkdir -p "$M"
   cp "$DIST"/* "$M/"
@@ -172,11 +175,14 @@ mkdir -p "$M/again"
 cp "$DIST"/* "$M/"
 cp "$DIST/Margin-0.1.0-windows-x64.zip" "$M/again/"
 create_fails "a Windows zip found twice" "$M" "Margin-0.1.0-windows-x64.zip is in"
+rm -f "$M/again/Margin-0.1.0-windows-x64.zip"
+cp "$DIST/Margin-0.1.0-linux-x64.AppImage" "$M/again/"
+create_fails "an AppImage found twice" "$M" "Margin-0.1.0-linux-x64.AppImage is in"
 rm -rf "$M"
 
 # S3: the notes.
 notes=$("$REL/notes.sh" 0.1.0 "$DIST")
-contains "S3 the header names both platforms" "$notes" "Margin 0.1.0 for macOS on Apple silicon and Windows 11 on x64."
+contains "S3 the header names every platform" "$notes" "Margin 0.1.0 for macOS on Apple silicon, Windows 11 on x64 and Linux (x86_64, AppImage)."
 contains "S3 a macOS section" "$notes" $'## macOS on Apple silicon\n\n1. Download `Margin-0.1.0-macos-arm64.zip` and unzip it.'
 contains "S3 the macOS install text" "$notes" "Move \`Margin.app\` to Applications"
 contains "S3 a Windows section" "$notes" "## Windows 11 on x64"
@@ -186,27 +192,35 @@ contains "S3 the Windows start" "$notes" 'Start `Margin\margin.exe`'
 contains "S3 SmartScreen" "$notes" '"Windows protected your PC" because the app is not signed. Choose More info, then Run anyway.'
 contains "S3 the macOS sha256" "$notes" "sha256  hash-macos-arm64  Margin-0.1.0-macos-arm64.zip"
 contains "S3 the Windows sha256" "$notes" "sha256  hash-windows-x64  Margin-0.1.0-windows-x64.zip"
-check "S3 one sha256 line per platform" 2 "$(grep -c '^sha256  ' <<< "$notes")"
+contains "S3 a Linux section" "$notes" "## Linux (x86_64, AppImage)"
+contains "S3 the Linux file is named" "$notes" "Download \`Margin-0.1.0-linux-x64.AppImage\` and \`Margin-0.1.0-linux-x64.AppImage.sha256\`"
+contains "S3 the Linux checksum command" "$notes" "sha256sum -c Margin-0.1.0-linux-x64.AppImage.sha256"
+contains "S3 the Linux FUSE fallback" "$notes" "--appimage-extract-and-run"
+contains "S3 the Linux WebKitGTK package" "$notes" "sudo apt install libwebkit2gtk-4.1-0"
+contains "S3 the Linux sandbox needs bubblewrap" "$notes" "bubblewrap"
+contains "S3 the Ubuntu AppArmor step" "$notes" "sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict"
+contains "S3 the Linux sha256" "$notes" "sha256  hash-linux-x64  Margin-0.1.0-linux-x64.AppImage"
+check "S3 one sha256 line per platform" 3 "$(grep -c '^sha256  ' <<< "$notes")"
 lacks "S3 no placeholder is left" "$notes" "{file}"
 contains "S3 the notes end where GitHub's notes start" "$notes" "## What changed"
 
-# S4: a third platform is one line and one install text.
+# S4: another platform is one line and one install text.
 SCRATCH=$TMP/plat
 mkdir -p "$SCRATCH"
 cp "$REL/platforms" "$SCRATCH/platforms"
-printf 'linux-x64\tMargin-{version}-linux-x64.tar.gz\tLinux on x64\n' >> "$SCRATCH/platforms"
-printf 'Unpack `{file}`.\n' > "$SCRATCH/install-linux-x64.md"
-cp "$REL"/install-macos-arm64.md "$REL"/install-windows-x64.md "$SCRATCH/"
-printf 'tar' > "$DIST/Margin-0.1.0-linux-x64.tar.gz"
-printf 'hash-linux-x64  Margin-0.1.0-linux-x64.tar.gz\n' > "$DIST/Margin-0.1.0-linux-x64.tar.gz.sha256"
+printf 'linux-arm64\tMargin-{version}-linux-arm64.tar.gz\tLinux on Arm\n' >> "$SCRATCH/platforms"
+printf 'Unpack `{file}`.\n' > "$SCRATCH/install-linux-arm64.md"
+cp "$REL"/install-macos-arm64.md "$REL"/install-windows-x64.md "$REL"/install-linux-x64.md "$SCRATCH/"
+printf 'tar' > "$DIST/Margin-0.1.0-linux-arm64.tar.gz"
+printf 'hash-linux-arm64  Margin-0.1.0-linux-arm64.tar.gz\n' > "$DIST/Margin-0.1.0-linux-arm64.tar.gz.sha256"
 RELEASE_PLATFORMS=$SCRATCH/platforms create "$DIST" v0.1.0
 call=$(grep '^gh release' "$STUB_LOG" | sed "s|$TMP|TMP|g")
-contains "S4 the third platform is attached" "$call" "TMP/dist/Margin-0.1.0-windows-x64.zip.sha256 TMP/dist/Margin-0.1.0-linux-x64.tar.gz TMP/dist/Margin-0.1.0-linux-x64.tar.gz.sha256"
+contains "S4 the third platform is attached" "$call" "TMP/dist/Margin-0.1.0-linux-x64.AppImage.sha256 TMP/dist/Margin-0.1.0-linux-arm64.tar.gz TMP/dist/Margin-0.1.0-linux-arm64.tar.gz.sha256"
 notes=$(RELEASE_PLATFORMS=$SCRATCH/platforms "$REL/notes.sh" 0.1.0 "$DIST")
-contains "S4 the header lists three labels" "$notes" "macOS on Apple silicon, Windows 11 on x64 and Linux on x64."
-contains "S4 its install text" "$notes" $'## Linux on x64\n\nUnpack `Margin-0.1.0-linux-x64.tar.gz`.'
-contains "S4 its sha256" "$notes" "sha256  hash-linux-x64  Margin-0.1.0-linux-x64.tar.gz"
-rm -f "$DIST"/Margin-0.1.0-linux-x64*
+contains "S4 the header lists three labels" "$notes" "macOS on Apple silicon, Windows 11 on x64, Linux (x86_64, AppImage) and Linux on Arm."
+contains "S4 its install text" "$notes" $'## Linux on Arm\n\nUnpack `Margin-0.1.0-linux-arm64.tar.gz`.'
+contains "S4 its sha256" "$notes" "sha256  hash-linux-arm64  Margin-0.1.0-linux-arm64.tar.gz"
+rm -f "$DIST"/Margin-0.1.0-linux-arm64*
 # A comment line and a blank line in the list are skipped.
 printf '# comment\n\n' | cat - "$REL/platforms" > "$SCRATCH/commented"
 contains "S4 comments are skipped" "$(RELEASE_PLATFORMS=$SCRATCH/commented "$REL/notes.sh" 0.1.0 "$DIST")" "## Windows 11 on x64"
@@ -353,16 +367,19 @@ lint() {
         [ "$job" != release ] || [[ $a == *"github.event_name == 'push'"* ]] || complain "release: its if: does not require a tag push" ;;
       needs)
         if [ "$job" = release ]; then
-          [[ $a == *gate* && $a == *build* && $a == *windows* ]] || complain "release: needs does not list gate, build and windows"
+          [[ $a == *gate* && $a == *build* && $a == *windows* && $a == *linux* ]] || complain "release: needs does not list gate, build, windows and linux"
         fi
         if [ "$job" = windows ]; then
           [[ $a == *gate* && $a == *build* ]] || complain "windows: needs does not list gate and build"
+        fi
+        if [ "$job" = linux ]; then
+          [[ $a == *gate* ]] || complain "linux: needs does not list gate"
         fi ;;
       write)
         [ "$job" = release ] && [ "$a" = contents ] || complain "$job: has $a: write; only release has contents: write" ;;
     esac
   done <<< "$facts"
-  for job in gate check-secrets update-key build windows release; do
+  for job in gate check-secrets update-key build windows linux release; do
     [[ " $jobs " == *" $job "* ]] || complain "there is no $job job"
   done
   awk '/^  release:/ { r = 1; next } /^  [a-z]/ { r = 0 } r && /^      contents: write/ { f = 1 } END { exit !f }' "$file" ||
@@ -381,6 +398,24 @@ lint() {
     grep -q "^    if: .*github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'" <<< "$wjob" || complain "windows: its if: does not run for a tag and the dry-run dispatch"
     ! grep -q "check-secrets" <<< "$wjob" || complain "windows: runs for check-secrets"
   }
+  # The Linux job: ubuntu-22.04 (glibc 2.35), no environment, no secret, no write permission, not
+  # for the check-secrets mode, builds with package-linux.sh, checks the binaries and uploads the
+  # Linux artifact. It does not set MARGIN_RELEASE_BUILD: the Linux build makes no update request.
+  local ljob
+  ljob=$(awk '/^  linux:/ { w = 1; print; next } /^  [A-Za-z0-9_-]+:[ \t]*$/ { w = 0 } w' "$file")
+  [ -n "$ljob" ] && {
+    grep -q '^    runs-on: ubuntu-22.04$' <<< "$ljob" || complain "linux: does not run on ubuntu-22.04"
+    ! grep -q '^    environment:' <<< "$ljob" || complain "linux: has an environment"
+    ! grep -Eq 'secrets\.|secrets\[' <<< "$ljob" || complain "linux: reads a secret"
+    ! grep -Eq '^      [a-z-]+: write' <<< "$ljob" || complain "linux: has a write permission"
+    grep -q 'run: scripts/package-linux.sh$' <<< "$ljob" || complain "linux: does not run scripts/package-linux.sh"
+    grep -q 'scripts/ci/linux-binary-check.sh' <<< "$ljob" || complain "linux: does not run scripts/ci/linux-binary-check.sh"
+    grep -q 'name: margin-release-linux-x64$' <<< "$ljob" || complain "linux: does not upload margin-release-linux-x64"
+    grep -q 'Margin-\*-linux-x64.AppImage.sha256' <<< "$ljob" || complain "linux: does not upload the AppImage .sha256"
+    grep -q "^    if: .*github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'" <<< "$ljob" || complain "linux: its if: does not run for a tag and the dry-run dispatch"
+    ! grep -q "check-secrets" <<< "$ljob" || complain "linux: runs for check-secrets"
+    ! grep -q 'MARGIN_RELEASE_BUILD' <<< "$ljob" || complain "linux: sets MARGIN_RELEASE_BUILD, which turns the update check on"
+  }
   local bjob
   bjob=$(awk '/^  build:/ { w = 1; print; next } /^  [A-Za-z0-9_-]+:[ \t]*$/ { w = 0 } w' "$file")
   grep -q 'name: margin-release-macos-arm64$' <<< "$bjob" || complain "build: does not upload margin-release-macos-arm64"
@@ -397,7 +432,7 @@ lint() {
     ! grep -Eq '^      [a-z-]+: write' <<< "$ujob" || complain "update-key: has a write permission"
   fi
   local needer
-  for needer in build windows; do
+  for needer in build windows linux; do
     awk -v job="$needer" '$0 == "  " job ":" { w = 1; next } /^  [A-Za-z0-9_-]+:[ \t]*$/ { w = 0 } w && /^    needs:.*update-key/ { f = 1 } END { exit !f }' "$file" ||
       complain "$needer: needs does not list update-key"
   done
@@ -497,7 +532,7 @@ if [ -z "${RELEASE_WORKFLOW:-}" ]; then
   lint_fails "S3 contents: write on the gate" "$(copy gatew $'      checks: read\n' $'      contents: write\n')" "gate: has contents: write"
   lint_fails "S4 the gate without actions: read" "$(copy gatenoa $'      actions: read\n    outputs:' $'    outputs:')" "gate: permissions are not exactly"
   lint_fails "S3 a dispatch job without the main condition" "$(copy nomain " && github.ref == 'refs/heads/main' && inputs.mode == 'check-secrets'" " && inputs.mode == 'check-secrets'")" "does not refuse a workflow_dispatch"
-  lint_fails "S3 release that does not need the build" "$(copy needs 'needs: [gate, build, windows]' 'needs: [gate, windows]')" "release: needs"
+  lint_fails "S3 release that does not need the build" "$(copy needs 'needs: [gate, build, windows, linux]' 'needs: [gate, windows, linux]')" "release: needs"
   lint_fails "S3 release for any event" "$(copy relif "github.event_name == 'push' && (" "github.event_name != 'x' && (")" "does not require a tag push"
   lint_fails "S3 a secret at job level" "$(copy jobenv $'    environment: release\n    timeout-minutes' $'    environment: release\n    env:\n      NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}\n    timeout-minutes')" "NOTARY_KEY_ID appears outside"
   lint_fails "S3 a secret in a run line" "$(copy runline '        run: scripts/release/notarize.sh dist/Margin.app' '        run: echo ${{ secrets.NOTARY_KEY_P8 }}')" "NOTARY_KEY_P8 appears outside"
@@ -509,12 +544,24 @@ if [ -z "${RELEASE_WORKFLOW:-}" ]; then
   lint_fails "S3 a Mac job on a large label" "$(copy xl 'runs-on: macos-26' 'runs-on: macos-26-xlarge')" "macos-<number>"
   lint_fails "S3 a Linux job on ubuntu-latest" "$(copy ul 'runs-on: ubuntu-24.04' 'runs-on: ubuntu-latest')" "ubuntu-<number>"
   lint_fails "S3 a self-hosted runner" "$(copy sh 'runs-on: macos-26' 'runs-on: [self-hosted, macOS]')" "self-hosted"
-  lint_fails "S5 release that does not need windows" "$(copy needsw 'needs: [gate, build, windows]' 'needs: [gate, build]')" "release: needs"
+  lint_fails "S5 release that does not need windows" "$(copy needsw 'needs: [gate, build, windows, linux]' 'needs: [gate, build, linux]')" "release: needs"
   lint_fails "S5 windows on another runner" "$(copy winos 'runs-on: windows-2025' 'runs-on: windows-latest')" "windows"
   lint_fails "S5 windows with an environment" "$(copy winenv $'    runs-on: windows-2025\n' $'    runs-on: windows-2025\n    environment: release\n')" "windows: has an environment"
   lint_fails "S5 windows reading a secret" "$(copy winsec $'      - name: Build margin.exe\n' $'      - name: Build margin.exe\n        env:\n          X: ${{ secrets.NOTARY_KEY_ID }}\n')" "windows: reads a secret"
   lint_fails "S5 windows with a write permission" "$(copy winw $'    permissions:\n      contents: read\n      actions: read\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n      - uses: Swatinem' $'    permissions:\n      contents: write\n      actions: read\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n      - uses: Swatinem')" "windows: has contents: write"
   lint_fails "S5 windows for the check-secrets mode" "$(copy winif $'    needs: [gate, update-key, build]\n    if: ${{ github.event_name != \'workflow_dispatch\' || github.ref == \'refs/heads/main\' }}\n    runs-on: windows' $'    needs: [gate, update-key, build]\n    if: ${{ github.event_name == \'workflow_dispatch\' }}\n    runs-on: windows')" "windows"
+  lint_fails "S6 release that does not need linux" "$(copy needsl 'needs: [gate, build, windows, linux]' 'needs: [gate, build, windows]')" "release: needs"
+  lint_fails "S3 linux on another runner" "$(copy linos 'runs-on: ubuntu-22.04' 'runs-on: ubuntu-24.04')" "linux: does not run on ubuntu-22.04"
+  lint_fails "S3 linux with an environment" "$(copy linenv $'    runs-on: ubuntu-22.04\n' $'    runs-on: ubuntu-22.04\n    environment: release\n')" "linux: has an environment"
+  lint_fails "S3 linux reading a secret" "$(copy linsec $'      - name: Build the AppImage\n' $'      - name: Build the AppImage\n        env:\n          X: ${{ secrets.NOTARY_KEY_ID }}\n')" "linux: reads a secret"
+  lint_fails "S3 linux with a write permission" "$(copy linw $'      contents: read\n      actions: read\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n      - name: Install the build packages' $'      contents: write\n      actions: read\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n      - name: Install the build packages')" "linux: has contents: write"
+  lint_fails "S3 linux without package-linux.sh" "$(copy linpkg 'run: scripts/package-linux.sh' 'run: true')" "linux: does not run scripts/package-linux.sh"
+  lint_fails "S3 linux without the binary check" "$(copy linchk 'scripts/ci/linux-binary-check.sh' 'true')" "linux: does not run scripts/ci/linux-binary-check.sh"
+  lint_fails "S3 linux without its artifact" "$(copy linart 'name: margin-release-linux-x64' 'name: margin-release-lin')" "margin-release-linux-x64"
+  lint_fails "S3 linux that does not upload the .sha256" "$(copy linsum $'            dist/Margin-*-linux-x64.AppImage.sha256\n' '')" "linux: does not upload the AppImage .sha256"
+  lint_fails "S3 linux for the check-secrets mode" "$(copy linif $'    needs: [gate, update-key]\n    if: ${{ github.event_name != \'workflow_dispatch\' || github.ref == \'refs/heads/main\' }}\n    runs-on: ubuntu-22.04' $'    needs: [gate, update-key]\n    if: ${{ github.event_name == \'workflow_dispatch\' }}\n    runs-on: ubuntu-22.04')" "linux"
+  lint_fails "S3 linux that does not need update-key" "$(copy lneeds $'needs: [gate, update-key]\n    if: ${{ github.event_name != \'workflow_dispatch\' || github.ref == \'refs/heads/main\' }}\n    runs-on: ubuntu-22.04' $'needs: [gate]\n    if: ${{ github.event_name != \'workflow_dispatch\' || github.ref == \'refs/heads/main\' }}\n    runs-on: ubuntu-22.04')" "linux: needs does not list update-key"
+  lint_fails "S3 linux with the update check on" "$(copy linrb $'      - name: Build the AppImage\n        run:' $'      - name: Build the AppImage\n        env:\n          MARGIN_RELEASE_BUILD: \'1\'\n        run:')" "linux: sets MARGIN_RELEASE_BUILD"
   lint_fails "S5 windows without its artifact" "$(copy winart 'name: margin-release-windows-x64' 'name: margin-release-win')" "margin-release-windows-x64"
   lint_fails "S5 the Mac build without its artifact" "$(copy macart 'name: margin-release-macos-arm64' 'name: margin-release')" "margin-release-macos-arm64"
   lint_fails "S5 the Mac build without the catalog" "$(copy catart 'name: margin-bundled-catalog' 'name: margin-catalog')" "margin-bundled-catalog"
@@ -531,7 +578,7 @@ if [ -z "${RELEASE_WORKFLOW:-}" ]; then
   lint_fails "S4 build that does not need update-key" "$(copy bneeds 'needs: [gate, update-key]' 'needs: [gate]')" "build: needs does not list update-key"
   lint_fails "S4 windows that does not need update-key" "$(copy wneeds 'needs: [gate, update-key, build]' 'needs: [gate, build]')" "windows: needs does not list update-key"
   lint_fails "S4 release without the environment" "$(copy relenv $'    environment: release\n    permissions:\n      contents: write' $'    permissions:\n      contents: write')" "release: is not in the release environment"
-  lint_fails "S5 release that does not need the gate" "$(copy relgate 'needs: [gate, build, windows]' 'needs: [build, windows]')" "release: needs"
+  lint_fails "S5 release that does not need the gate" "$(copy relgate 'needs: [gate, build, windows, linux]' 'needs: [build, windows, linux]')" "release: needs"
   lint_fails "S4 the Mac build without MARGIN_RELEASE_BUILD" "$(copy macrb $'          SIGN_KEYCHAIN: ${{ steps.keychain.outputs.keychain }}\n          MARGIN_RELEASE_BUILD: \'1\'\n' $'          SIGN_KEYCHAIN: ${{ steps.keychain.outputs.keychain }}\n')" "build: the Mac build does not set MARGIN_RELEASE_BUILD"
   lint_fails "S4 the Windows build without MARGIN_RELEASE_BUILD" "$(copy winrb $'        env:\n          MARGIN_RELEASE_BUILD: \'1\'\n        run: scripts/ci/windows-core.sh product' $'        run: scripts/ci/windows-core.sh product')" "windows: the product build does not set MARGIN_RELEASE_BUILD"
   lint_fails "S4 a build with update-test-key" "$(copy testkey 'scripts/package-extensions.sh code html markdown media' 'cargo build -p margin --features update-test-key')" "update-test-key"
@@ -839,6 +886,8 @@ for p in macos-arm64 windows-x64; do
   printf 'zip-%s' "$p" > "$MAN/Margin-0.2.0-$p.zip"
   printf '%s  Margin-0.2.0-%s.zip\n' "$(openssl dgst -sha256 -r "$MAN/Margin-0.2.0-$p.zip" | cut -d' ' -f1)" "$p" > "$MAN/Margin-0.2.0-$p.zip.sha256"
 done
+printf 'zip-linux-x64' > "$MAN/Margin-0.2.0-linux-x64.AppImage"
+printf '%s  Margin-0.2.0-linux-x64.AppImage\n' "$(openssl dgst -sha256 -r "$MAN/Margin-0.2.0-linux-x64.AppImage" | cut -d' ' -f1)" > "$MAN/Margin-0.2.0-linux-x64.AppImage.sha256"
 printf '## What changed\n- one\n' > "$TMP/notes.md"
 manifest() { # folder version notes  -> stdout; sets $TMP/manifest.rc
   local rc=0
@@ -849,12 +898,13 @@ out=$(manifest "$MAN" 0.2.0 "$TMP/notes.md")
 check "S1 manifest.sh exits 0" 0 "$(< "$TMP/manifest.rc")"
 sum_mac=$(openssl dgst -sha256 -r "$MAN/Margin-0.2.0-macos-arm64.zip" | cut -d' ' -f1)
 sum_win=$(openssl dgst -sha256 -r "$MAN/Margin-0.2.0-windows-x64.zip" | cut -d' ' -f1)
-want=$(jq -c -n -j --arg a "$sum_mac" --arg b "$sum_win" '{version: "0.2.0", notes: "## What changed\n- one", release_url: "https://github.com/amirilovic/margin/releases/tag/v0.2.0", platforms: {"macos-arm64": {url: "https://github.com/amirilovic/margin/releases/download/v0.2.0/Margin-0.2.0-macos-arm64.zip", size: 15, sha256: $a}, "windows-x64": {url: "https://github.com/amirilovic/margin/releases/download/v0.2.0/Margin-0.2.0-windows-x64.zip", size: 15, sha256: $b}}}')
+sum_lin=$(openssl dgst -sha256 -r "$MAN/Margin-0.2.0-linux-x64.AppImage" | cut -d' ' -f1)
+want=$(jq -c -n -j --arg a "$sum_mac" --arg b "$sum_win" --arg c "$sum_lin" '{version: "0.2.0", notes: "## What changed\n- one", release_url: "https://github.com/amirilovic/margin/releases/tag/v0.2.0", platforms: {"macos-arm64": {url: "https://github.com/amirilovic/margin/releases/download/v0.2.0/Margin-0.2.0-macos-arm64.zip", size: 15, sha256: $a}, "windows-x64": {url: "https://github.com/amirilovic/margin/releases/download/v0.2.0/Margin-0.2.0-windows-x64.zip", size: 15, sha256: $b}, "linux-x64": {url: "https://github.com/amirilovic/margin/releases/download/v0.2.0/Margin-0.2.0-linux-x64.AppImage", size: 13, sha256: $c}}}')
 check "S1 the inner manifest has the version, notes, release page and per platform url, size and sha256" "$want" "$out"
 # The files may be one folder down, as gh run download leaves them.
 mkdir -p "$TMP/manifest-nested/a" "$TMP/manifest-nested/b"
 cp "$MAN"/Margin-0.2.0-macos-arm64.zip* "$TMP/manifest-nested/a/"
-cp "$MAN"/Margin-0.2.0-windows-x64.zip* "$TMP/manifest-nested/b/"
+cp "$MAN"/Margin-0.2.0-windows-x64.zip* "$MAN"/Margin-0.2.0-linux-x64.AppImage* "$TMP/manifest-nested/b/"
 check "S1 manifest.sh finds files one folder down" "$want" "$(manifest "$TMP/manifest-nested" 0.2.0 "$TMP/notes.md")"
 # Notes are cut at 4000 characters (characters, not bytes), and a trailing newline is dropped.
 python3 -I -c 'print("é" * 4500)' > "$TMP/long-notes.md"

@@ -235,7 +235,8 @@ impl MarginWindow {
         // An editor change reopens the tab from the file, so unsaved edits are saved first.
         if self.needs_reopen(ix, &old, &new, cx) && self.tabs[ix].has_changes(cx) {
             let message = format!("Save the changes to {} before renaming?", file_name(&old));
-            let answer = window.prompt(
+            let answer = crate::alert::prompt(
+                window,
                 PromptLevel::Warning,
                 &message,
                 Some("The file opens in another editor under its new name."),
@@ -290,7 +291,14 @@ impl MarginWindow {
         cx: &mut Context<Self>,
     ) {
         let message = format!("Margin can't rename {}.", file_name(old));
-        let answer = window.prompt(PromptLevel::Warning, &message, Some(reason), &["OK"], cx);
+        let answer = crate::alert::prompt(
+            window,
+            PromptLevel::Warning,
+            &message,
+            Some(reason),
+            &["OK"],
+            cx,
+        );
         if let Some(renaming) = &mut self.renaming {
             renaming.prompting = true;
         }
@@ -571,7 +579,8 @@ impl MarginWindow {
             "{} is no longer on disk. Save it at {folder} again?",
             tab.name()
         );
-        let answer = window.prompt(
+        let answer = crate::alert::prompt(
+            window,
             PromptLevel::Warning,
             &message,
             None,

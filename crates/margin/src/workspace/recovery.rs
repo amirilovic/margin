@@ -1225,7 +1225,8 @@ impl MarginWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let answer = window.prompt(
+        let answer = crate::alert::prompt(
+            window,
             PromptLevel::Warning,
             "Revert to the saved file?",
             Some("The recovered changes will be lost."),

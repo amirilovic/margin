@@ -50,7 +50,8 @@ impl MarginWindow {
         cx: &mut Context<Self>,
     ) {
         let Some((appimage, appdir)) = image else {
-            drop(window.prompt(
+            drop(crate::alert::prompt(
+                window,
                 PromptLevel::Info,
                 "Margin is not running from an AppImage, so there is no entry to add.",
                 None,
@@ -83,11 +84,19 @@ impl MarginWindow {
             this.update_in(cx, |_, window, cx| match result {
                 Ok(written) => {
                     let (message, detail) = summary(&written);
-                    drop(window.prompt(PromptLevel::Info, &message, Some(&detail), &["OK"], cx));
+                    drop(crate::alert::prompt(
+                        window,
+                        PromptLevel::Info,
+                        &message,
+                        Some(&detail),
+                        &["OK"],
+                        cx,
+                    ));
                 }
                 Err(err) => {
                     let detail = format!("{err:#}");
-                    drop(window.prompt(
+                    drop(crate::alert::prompt(
+                        window,
                         PromptLevel::Warning,
                         "Margin can't add itself to the applications menu.",
                         Some(&detail),
@@ -105,7 +114,11 @@ impl MarginWindow {
 /// The result alert: a headline and what was written, with the home folder as `~`.
 fn summary(written: &Written) -> (String, String) {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    let shown = crate::command_install::tilde(&written.desktop_file, &home);
+    summary_for(written, &home)
+}
+
+fn summary_for(written: &Written, home: &Path) -> (String, String) {
+    let shown = crate::command_install::tilde(&written.desktop_file, home);
     let mut detail = format!("Margin wrote {shown}");
     if let Some(icon) = written
         .icons
@@ -114,7 +127,7 @@ fn summary(written: &Written) -> (String, String) {
     {
         detail.push_str(&format!(
             " and its icons under {}",
-            crate::command_install::tilde(Path::new(icon), &home)
+            crate::command_install::tilde(Path::new(icon), home)
         ));
     }
     detail.push('.');
@@ -124,4 +137,52 @@ fn summary(written: &Written) -> (String, String) {
         );
     }
     ("Added Margin to the applications menu.".to_string(), detail)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use crate::alert::{DETAIL_EM, MESSAGE_EM, break_long_words, widest_line, widest_word, wrap};
+
+    fn written(root: &str, database_updated: bool) -> Written {
+        Written {
+            desktop_file: PathBuf::from(format!("{root}/applications/margin.desktop")),
+            icons: vec![PathBuf::from(format!(
+                "{root}/icons/hicolor/256x256/apps/margin.png"
+            ))],
+            database_updated,
+        }
+    }
+
+    #[test]
+    fn the_result_alert_fits_the_box_with_the_longest_real_paths() {
+        // A home folder of 31 characters (the long end of real user names) and a data folder
+        // outside the home, such as a system-wide XDG_DATA_HOME.
+        let home = Path::new("/home/averyveryverylongusername");
+        for root in [
+            "/home/averyveryverylongusername/.local/share",
+            "/home/averyveryverylongusername/.var/app/org.example.Launcher/data",
+            "/var/lib/flatpak/exports/share",
+        ] {
+            for database_updated in [true, false] {
+                let (message, detail) = summary_for(&written(root, database_updated), home);
+                let message = break_long_words(&message, MESSAGE_EM);
+                let detail = wrap(&detail, DETAIL_EM);
+                assert!(widest_word(&message) <= MESSAGE_EM, "{message}");
+                assert!(widest_line(&detail) <= DETAIL_EM, "{detail}");
+                assert!(detail.contains("margin.desktop"), "{detail}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_failure_detail_with_a_long_path_fits_the_box() {
+        let err = anyhow::anyhow!("Permission denied (os error 13)").context(
+            "cannot write /home/averyveryverylongusername/.local/share/applications/margin.desktop",
+        );
+        let detail = wrap(&format!("{err:#}"), DETAIL_EM);
+        assert!(widest_line(&detail) <= DETAIL_EM, "{detail}");
+        assert!(detail.contains("margin.desktop"), "{detail}");
+    }
 }

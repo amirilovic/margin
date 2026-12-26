@@ -322,6 +322,30 @@ mod tests {
     }
 
     #[test]
+    fn the_path_note_fits_the_alert_box_for_every_shell_and_a_long_home() {
+        use crate::alert::{DETAIL_EM, widest_line, wrap};
+        let home = Path::new("/home/averyveryverylongusername");
+        for dir in [
+            home.join(".local/bin"),
+            PathBuf::from("/opt/margin/command-folder/with/a/rather/deep/path/bin"),
+        ] {
+            for shell in [Shell::Zsh, Shell::Bash, Shell::Fish, Shell::Other] {
+                for path in [Some("/usr/bin"), None] {
+                    let (text, line) = path_note(path, &dir, shell, home).unwrap();
+                    let fitted = wrap(&text, DETAIL_EM);
+                    assert!(widest_line(&fitted) <= DETAIL_EM, "{fitted}");
+                    // The line to copy is whole, and the alert shows all of its words.
+                    assert!(!line.contains('\n'));
+                    for word in line.split_whitespace() {
+                        let shown = fitted.replace('\n', "");
+                        assert!(shown.contains(word.trim_matches('"')), "{word} in {fitted}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn bundle_shape_is_app_contents_macos_margin() {
         assert_eq!(
             bundle_of(Path::new("/Applications/Margin.app/Contents/MacOS/margin")),

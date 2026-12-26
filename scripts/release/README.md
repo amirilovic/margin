@@ -1,6 +1,6 @@
 # Release scripts
 
-Pushing a tag `v<version>` runs `.github/workflows/release.yml`. It builds `Margin.app` for macOS on Apple silicon, signs it with the Developer ID certificate and the hardened runtime, notarizes and staples it, and creates a draft GitHub release with `Margin-<version>-macos-arm64.zip` and its `.sha256`. It also builds `Margin-<version>-windows-x64.zip`, which is not signed, and attaches it with its `.sha256`. The notes have one install section per platform. The workflow never publishes. A person publishes the draft.
+Pushing a tag `v<version>` runs `.github/workflows/release.yml`. It builds `Margin.app` for macOS on Apple silicon, signs it with the Developer ID certificate and the hardened runtime, notarizes and staples it, and creates a draft GitHub release with `Margin-<version>-macos-arm64.zip` and its `.sha256`. It also builds `Margin-<version>-windows-x64.zip`, which is not signed, and attaches it with its `.sha256`. It builds `Margin-<version>-linux-x64.AppImage` the same way, also unsigned. The notes have one install section per platform. The workflow never publishes. A person publishes the draft.
 
 ## What triggers it
 
@@ -18,7 +18,8 @@ A manual run from any other ref does nothing: every job's `if` requires `refs/he
 | `update-key` | Linux, `environment: release` | `sign.sh check <key id>`: the `UPDATE_SIGNING_KEY` secret is an Ed25519 key that matches the public key file. Runs for a tag and for both dispatch modes, so a bad key fails in a minute. |
 | `build` | macOS, `environment: release`, needs `gate` and `update-key` | `check-secrets.sh`, `setup-hosted.sh`, `keychain.sh setup`, packs the bundled extensions, `PROFILE=release scripts/bundle.sh` with the identity and `MARGIN_RELEASE_BUILD=1`, `notarize.sh`, uploads the zip and the `.sha256` as an artifact. A final step with `if: always()` runs `keychain.sh cleanup`. |
 | `windows` | Windows, no environment, no secret, `contents: read` and `actions: read`, needs `gate`, `update-key` and `build` | Downloads the `margin-bundled-catalog` artifact that `build` uploads, builds the product `margin.exe` with `MARGIN_RELEASE_BUILD=1` (`windows-core.sh product` and `check-product`), runs `scripts/package-windows.sh`, writes the `.sha256` and uploads `margin-release-windows-x64`. Runs for a tag and for the `dry-run` dispatch. |
-| `release` | Linux, `environment: release`, `contents: write`, tag pushes only, needs `gate`, `build` and `windows` | `create.sh`: downloads every `margin-release-*` artifact and runs `gh release create <tag> --draft --verify-tag --generate-notes` with each platform's zip and `.sha256` file, in the order of `platforms`, and the notes from `notes.sh`. Then it reads the draft's notes, runs `manifest.sh` and `sign.sh sign`, and uploads `margin-update.json` with `gh release upload` as its last step. |
+| `linux` | Linux (`ubuntu-22.04`, so the binary needs no glibc newer than 2.35), no environment, no secret, `contents: read` and `actions: read`, needs `gate` and `update-key` | `linux-core.sh deps`, `scripts/package-linux.sh` (builds `margin` and `margin-webview`, packs the bundled extensions, writes the AppImage and its `.sha256`), `linux-binary-check.sh` on the AppImage, and uploads `margin-release-linux-x64`. It does not set `MARGIN_RELEASE_BUILD`, so the Linux build makes no update request. Runs for a tag and for the `dry-run` dispatch. |
+| `release` | Linux, `environment: release`, `contents: write`, tag pushes only, needs `gate`, `build`, `windows` and `linux` | `create.sh`: downloads every `margin-release-*` artifact and runs `gh release create <tag> --draft --verify-tag --generate-notes` with each platform's zip and `.sha256` file, in the order of `platforms`, and the notes from `notes.sh`. Then it reads the draft's notes, runs `manifest.sh` and `sign.sh sign`, and uploads `margin-update.json` with `gh release upload` as its last step. |
 
 Top-level permissions are `contents: read`. Only `release` can write contents. The concurrency group is `release-<ref>` and never cancels a running release.
 
@@ -44,6 +45,8 @@ To add a platform:
 1. Add a line to `platforms`.
 2. Write `install-<id>.md`.
 3. Add a build job to `release.yml` that uploads `margin-release-<id>` with the asset and its `.sha256` (`<hash>  <name>`), and add the job to `needs` of `release`.
+
+Linux has no code signing. `margin-update.json` lists the `linux-x64` AppImage because `manifest.sh` lists every platform, but Margin on Linux does not check for updates and ignores the entry. Its install text, `install-linux-x64.md`, carries the runtime packages and the sandbox setup.
 
 Windows has no code signing and no installer. SmartScreen warns about an unknown publisher, and the install text and the README say so.
 
