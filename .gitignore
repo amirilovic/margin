@@ -3,3 +3,4 @@
 /dist
 .DS_Store
 /spikes/linux-surface/target
+/extensions/target
