@@ -5,8 +5,64 @@
 //! binary has no harness: the main thread runs the AppKit run loop and a worker thread runs the
 //! tests one after another, as the app's export thread does.
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn main() {}
+
+/// Linux: the print helper (`margin-webview print`) needs the helper binary next to the test
+/// binary's `margin` build, WebKitGTK and a display. Without one of them the check says so and
+/// passes, because a machine without WebKitGTK is a supported machine.
+#[cfg(target_os = "linux")]
+fn main() {
+    use std::time::Duration;
+
+    if std::env::var_os("MARGIN_WEBVIEW_HELPER").is_none() {
+        let helper = std::env::current_exe()
+            .ok()
+            .and_then(|exe| Some(exe.parent()?.parent()?.join("margin-webview")));
+        match helper {
+            Some(path) if path.exists() => {
+                // SAFETY: no other thread runs yet.
+                unsafe { std::env::set_var("MARGIN_WEBVIEW_HELPER", &path) };
+            }
+            _ => {
+                println!("print: no margin-webview next to the tests; skipped");
+                return;
+            }
+        }
+    }
+    if let Some(reason) = margin::webview::unavailable_reason() {
+        println!("print: skipped, {reason}");
+        return;
+    }
+    if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        println!("print: no display; skipped");
+        return;
+    }
+    let mut page = String::from("<!doctype html><meta charset=utf-8><title>t</title><body>");
+    for n in 0..120 {
+        page.push_str(&format!(
+            "<p style='font-size:18pt'>Line {n} of the page</p>"
+        ));
+    }
+    let pdf = margin::export::print::print_page(&page, Duration::from_secs(120));
+    let pdf = match pdf {
+        Ok(pdf) => pdf,
+        Err(err) => {
+            eprintln!("print failed: {err:?}");
+            std::process::exit(1);
+        }
+    };
+    println!("print: {} bytes", pdf.len());
+    if !pdf.starts_with(b"%PDF") {
+        eprintln!("print: not a PDF");
+        std::process::exit(1);
+    }
+    // A long page must be paginated: more than one page object besides the page tree.
+    if String::from_utf8_lossy(&pdf).matches("/Type /Page").count() < 3 {
+        eprintln!("print: the page was not paginated");
+        std::process::exit(1);
+    }
+}
 
 #[cfg(target_os = "macos")]
 #[path = "support/exporter.rs"]

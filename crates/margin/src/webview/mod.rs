@@ -1,11 +1,13 @@
 //! The system web view, as Tauri uses it: WKWebView on macOS, WebView2 on Windows and, on
-//! Linux, a stub until the Linux web view lands. Margin never bundles a browser engine.
+//! Linux, WebKitGTK in a helper process (`crates/margin-webview`), which Margin shows frame by
+//! frame because the core links no GTK. Margin never bundles a browser engine.
 //!
 //! [`WebView`] is the one type the rest of Margin sees. The web view is created with `wry`.
 //! `macos.rs` shows it through GPUI's native view support ([`gpui::NativeView`]), which
 //! composites it below GPUI's own layer: whatever GPUI paints after it, such as a popover or a
-//! menu, covers the page. `windows.rs` places a WebView2 child window. Another platform adds a
-//! back end next to them.
+//! menu, covers the page. `windows.rs` places a WebView2 child window. `linux.rs` paints the
+//! helper's frames as a GPUI image, so GPUI's popovers cover the page there too. Another platform
+//! adds a back end next to them.
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -19,6 +21,9 @@ use windows as system;
 mod linux;
 #[cfg(target_os = "linux")]
 use linux as system;
+
+#[cfg(target_os = "linux")]
+pub use linux::{helper_path, unavailable_reason};
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

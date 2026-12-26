@@ -50,7 +50,7 @@ image = { version = "0.25", default-features = false, features = ["png"], option
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 # The HTML editor's rendered mode: the system web view, through wry (see `webview`). WKWebView
 # on macOS, WebView2 on Windows. On Linux wry would pull GTK and WebKitGTK into the core, so
-# Linux has a stub until its web view task decides how to show one.
+# Linux shows WebKitGTK from a helper process, `crates/margin-webview`.
 wry = { version = "0.58", default-features = false, features = ["os-webview"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -61,6 +61,9 @@ gpui_platform_linux.workspace = true
 http = "1"
 # GStreamer is opened with dlopen when a media file opens, so the binary links none of it.
 libloading = "0.8"
+# The web view's wire and the shared frame memory. The helper binary (which links GTK and
+# WebKitGTK) is a crate of its own, so the core links neither.
+margin-webview-protocol = { path = "../margin-webview-protocol" }
 image = { version = "0.25", default-features = false, features = ["png", "bmp", "tiff", "ico", "pnm"] }
 
 [target.'cfg(unix)'.dependencies]
