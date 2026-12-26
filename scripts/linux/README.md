@@ -39,6 +39,9 @@ The artifact holds `dist/linux-dev/<step>-<session>/`: the step's own files (scr
 - `steps/evidence.sh` runs the acceptance checks of the Linux core against the capture build and writes `results.txt` (CRLF edits, Mermaid, zoom across a restart, a second start, recovery after `kill -9`, the fake agent, the not-available cards, the data folder, the missing-portal log line, key to frame). On ubuntu-22.04 the X11 screenshots are black (see the notes below); the checks that read files still run.
 - `steps/dmabuf-trial.sh` runs `spikes/linux-surface/run.sh`: it builds the surface trial and runs its scenarios S1 to S6, with logs, screenshots and frame timings in `dist/linux-dev/dmabuf-trial-<session>/`.
 
+- `steps/media.sh` makes an MP4 (H.264, AAC), a WebM (VP9, Opus), an MP3, a WAV and an OGG with `gst-launch-1.0`, opens each in the capture build, and checks duration, size, play, pause, seek, mute and the video frame, with screenshots at 0 s and after a seek. It then hides `libgstreamer-1.0.so.0` and removes `gstreamer1.0-libav` to check the cards. Audio goes to a `fakesink` (`MARGIN_AUDIO_SINK=fake`).
+- `steps/gstreamer-availability.sh` reads, in containers, which GStreamer packages the default Ubuntu, Kubuntu and Fedora desktops install and which of those formats play with them. It writes `gstreamer/table.md`.
+
 To add a step, add `steps/<name>.sh`. Nothing else changes.
 
 ## What the runners lack

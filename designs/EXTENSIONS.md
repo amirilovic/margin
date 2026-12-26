@@ -461,7 +461,7 @@ The earlier idea was a web extension, using `<img>`, `<video>` and `<audio>`. Th
 
 ### Which files open in the preview
 
-The core holds no list of media types and no table of first bytes. The Media extension's `contributes.fileTypes` gives each type its `media` kind and its `magic` rule, and the types macOS cannot play (webm, mkv, ogg and others) carry `noEditorDetail` (see "File types"). The editor registry treats the media editor like any other editor, and it comes last for its types: an editor of another extension that opens the same type wins. With no media extension loaded, a `.png` opens in no preview.
+The core holds no list of media types and no table of first bytes. The Media extension's `contributes.fileTypes` gives each type its `media` kind and its `magic` rule, and the types macOS cannot play (mkv, avi, wmv and others) carry `noEditorDetail` (see "File types"). WebM and Ogg types open in the preview on every platform, and where the back end cannot play them the preview shows the no-editor card. The editor registry treats the media editor like any other editor, and it comes last for its types: an editor of another extension that opens the same type wins. With no media extension loaded, a `.png` opens in no preview.
 
 ### Elements
 

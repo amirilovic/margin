@@ -1038,7 +1038,7 @@ mod tests {
             strs(&[
                 "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "ico", "svg", "heic",
                 "heif", "mp4", "m4v", "mov", "m4a", "mp3", "aac", "wav", "aif", "aiff", "aifc",
-                "flac", "caf"
+                "flac", "caf", "webm", "ogv", "ogg", "oga", "opus"
             ])
         );
         assert_eq!(types("plain"), strs(&["txt"]));

@@ -1,7 +1,7 @@
 {
   "id": "media",
   "name": "Media preview",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "type": "component",
   "marginApi": 2,
   "bundled": true,
@@ -36,7 +36,12 @@
           "*.aiff",
           "*.aifc",
           "*.flac",
-          "*.caf"
+          "*.caf",
+          "*.webm",
+          "*.ogv",
+          "*.ogg",
+          "*.oga",
+          "*.opus"
         ],
         "default": true
       }
@@ -346,7 +351,52 @@
       },
       {
         "selector": [
-          "*.webm",
+          "*.webm"
+        ],
+        "badge": {
+          "letter": "V",
+          "color": "#c4532a"
+        },
+        "category": {
+          "label": "Video and audio",
+          "order": 100,
+          "inSentence": "video and audio"
+        },
+        "media": "video",
+        "magic": [
+          [
+            {
+              "offset": 0,
+              "hex": "1a45dfa3"
+            }
+          ]
+        ]
+      },
+      {
+        "selector": [
+          "*.ogv"
+        ],
+        "badge": {
+          "letter": "V",
+          "color": "#c4532a"
+        },
+        "category": {
+          "label": "Video and audio",
+          "order": 100,
+          "inSentence": "video and audio"
+        },
+        "media": "video",
+        "magic": [
+          [
+            {
+              "offset": 0,
+              "hex": "4f676753"
+            }
+          ]
+        ]
+      },
+      {
+        "selector": [
           "*.mkv",
           "*.avi"
         ],
@@ -583,6 +633,7 @@
       {
         "selector": [
           "*.ogg",
+          "*.oga",
           "*.opus"
         ],
         "badge": {
@@ -594,12 +645,18 @@
           "order": 100,
           "inSentence": "video and audio"
         },
-        "noEditorDetail": "macOS can't play this file in Margin."
+        "media": "audio",
+        "magic": [
+          [
+            {
+              "offset": 0,
+              "hex": "4f676753"
+            }
+          ]
+        ]
       },
       {
         "selector": [
-          "*.ogv",
-          "*.oga",
           "*.wmv",
           "*.wma",
           "*.flv",

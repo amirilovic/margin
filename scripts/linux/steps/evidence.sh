@@ -138,7 +138,7 @@ else
   fail S7-pi "the pinned Pi archive did not download and install (see s7-pi-download.out)"
 fi
 
-# S8: HTML shows its source; audio and video files show the unavailable card.
+# S8: HTML shows its source; audio and video files open in the media view.
 fresh
 printf '<!doctype html>\n<html><body><h1>Hello</h1></body></html>\n' > "$WORK/a.html"
 python3 - "$WORK/a.wav" <<'PY'
