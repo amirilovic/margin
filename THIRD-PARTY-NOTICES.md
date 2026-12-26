@@ -95,6 +95,20 @@ trademarks of the ArtCraft Team and are not covered by the licence of the code.
 - This is not made by or affiliated with draw.io. The extension shows no draw.io logo and links to none
   of its sites.
 
+## AppImage runtime
+
+### AppImage type 2 runtime
+
+- Upstream: https://github.com/AppImage/type2-runtime, revision `caf24f9f712084686bfc24a70b75e50df0aefb9c`
+  (the revision that appimagetool 1.9.1 embeds)
+- Licence: MIT (`licenses/MIT-AppImage-type2-runtime.txt`). The runtime statically links musl libc
+  (MIT), libfuse (LGPL-2.1), squashfuse (BSD-2-Clause), libzstd (BSD-3-Clause) and zlib. Their
+  texts are at the addresses that licence file lists. The libfuse source is at
+  https://github.com/libfuse/libfuse.
+- Location: the first bytes of every `Margin-<version>-linux-x64.AppImage`. It is not committed.
+  `scripts/package-linux.sh` downloads appimagetool 1.9.1, checks its sha256 and lets it write the
+  runtime into the file. Margin's own code is not linked with it.
+
 ## Fonts
 
 All four typefaces are under the SIL Open Font License 1.1. The embedded name tables of the font

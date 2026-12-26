@@ -43,6 +43,8 @@ The artifact holds `dist/linux-dev/<step>-<session>/`: the step's own files (scr
 - `steps/media.sh` makes an MP4 (H.264, AAC), a WebM (VP9, Opus), an MP3, a WAV and an OGG with `gst-launch-1.0`, opens each in the capture build, and checks duration, size, play, pause, seek, mute and the video frame, with screenshots at 0 s and after a seek. It then hides `libgstreamer-1.0.so.0` and removes `gstreamer1.0-libav` to check the cards. Audio goes to a `fakesink` (`MARGIN_AUDIO_SINK=fake`).
 - `steps/gstreamer-availability.sh` reads, in containers, which GStreamer packages the default Ubuntu, Kubuntu and Fedora desktops install and which of those formats play with them. It writes `gstreamer/table.md`.
 
+- `steps/appimage.sh` builds the AppImage (`scripts/package-linux.sh`), lists it, runs `linux-binary-check.sh`, and builds the same AppImage with the `capture` feature for evidence (`FEATURES=capture`, never released). It runs that one in clean `ubuntu:22.04` and `ubuntu:24.04` containers that hold only the packages of the "Runtime" part of `packages.txt` (with, then without, WebKitGTK and GStreamer) under the session's Wayland or X11 socket, with `--appimage-extract-and-run`. It checks that a Markdown file renders, that the HTML tab names WebKitGTK and a video shows the GStreamer card when they are missing, and that without FUSE the runtime's message appears. It then runs "Add to applications menu…" twice and "Install margin command…" with `$APPIMAGE` set, and checks the files they write. Not tried: a real desktop's menu showing the entry, a real FUSE mount, Fedora and Debian, a real GPU, GNOME, KDE, fractional scaling, input methods and screen readers.
+
 To add a step, add `steps/<name>.sh`. Nothing else changes.
 
 ## What the runners lack

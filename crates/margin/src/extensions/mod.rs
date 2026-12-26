@@ -38,7 +38,7 @@ use crate::file_types::FileTypes;
 pub use view::{ExtensionView, ExtensionViewEvent};
 
 /// The extensions that ship inside the app (`Margin.app/Contents/Resources/extensions` on macOS,
-/// `extensions` next to `margin.exe` on Windows), or the folder `MARGIN_BUNDLED_EXTENSIONS_DIR`
+/// `extensions` next to `margin.exe` on Windows, `usr/share/margin/extensions` in an AppImage), or the folder `MARGIN_BUNDLED_EXTENSIONS_DIR`
 /// names. `None` outside a package.
 pub fn bundled_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("MARGIN_BUNDLED_EXTENSIONS_DIR") {

@@ -447,6 +447,13 @@ impl FileTypes {
         found
     }
 
+    /// Every file extension the table knows, lowercase without the dot, sorted.
+    pub fn extensions(&self) -> Vec<&str> {
+        let mut all: Vec<&str> = self.by_extension.keys().map(String::as_str).collect();
+        all.sort_unstable();
+        all
+    }
+
     fn slot(&self, path: &Path) -> Option<&Slot> {
         if let Some(slot) = path
             .file_name()

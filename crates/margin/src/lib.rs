@@ -14,6 +14,8 @@ pub mod chrome;
 pub mod command_install;
 pub mod component;
 pub mod control;
+#[cfg(unix)]
+pub mod desktop_entry;
 pub mod dialogs;
 pub mod editors;
 pub mod export;

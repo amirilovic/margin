@@ -1,7 +1,8 @@
 //! Margin › Install margin command…: the `margin` link in `~/.local/bin`.
 //!
 //! The command is a symlink to the binary inside `Margin.app`, so a rebuilt or updated app is
-//! the one the link runs. This module holds the file system and PATH logic without GPUI; the
+//! the one the link runs. On Linux it links to the AppImage (`$APPIMAGE`), or to the running
+//! binary when Margin does not run from one. This module holds the file system and PATH logic without GPUI; the
 //! menu handler is `workspace/command.rs`. See `designs/CLI.md`, "Installing the command".
 
 use std::ffi::OsStr;
@@ -32,12 +33,41 @@ pub fn bundle_of(exe: &Path) -> Option<&Path> {
         .then_some(bundle)
 }
 
+/// The file the command should run. On Linux that is the AppImage when Margin runs from one
+/// (`appimage` is `$APPIMAGE`), since the running binary sits in a mount that is gone when Margin
+/// quits; otherwise the running binary. On macOS it is the running binary, and only inside a
+/// `.app` bundle.
+pub fn command_target(appimage: Option<&OsStr>, running: Option<PathBuf>) -> Option<PathBuf> {
+    if cfg!(target_os = "linux") {
+        let image = appimage
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute() && path.is_file());
+        return image.or(running);
+    }
+    running.filter(|exe| bundle_of(exe).is_some())
+}
+
+/// Whether a link's target is something Margin installs: a binary in a `.app` bundle, and on
+/// Linux also a file whose name starts with `margin`, such as `Margin-0.4.0-linux-x64.AppImage`
+/// or the `margin` binary of a build folder.
+fn is_ours(target: &Path) -> bool {
+    if bundle_of(target).is_some() {
+        return true;
+    }
+    cfg!(target_os = "linux")
+        && target
+            .file_name()
+            .and_then(OsStr::to_str)
+            .is_some_and(|name| name.to_ascii_lowercase().starts_with("margin"))
+}
+
 /// What is at `<dir>/margin`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Existing {
     Missing,
-    /// A link Margin put there: its target is `<x>.app/Contents/MacOS/margin`. `current` when
-    /// the target is this app's binary. A link to an app that moved is still ours.
+    /// A link Margin put there: its target is `<x>.app/Contents/MacOS/margin` (on Linux, a
+    /// `margin*` file). `current` when the target is this app's binary. A link to an app that moved is still ours.
     Ours {
         target: PathBuf,
         current: bool,
@@ -89,10 +119,14 @@ pub fn inspect(dir: &Path, exe: &Path) -> Existing {
         } else {
             dir.join(stored)
         };
-        if bundle_of(&target).is_none() {
+        if !is_ours(&target) {
             return Existing::Foreign(Foreign::Link(target));
         }
-        let current = target == exe || std::fs::canonicalize(&target).is_ok_and(|t| t == exe);
+        let current = target == exe
+            || matches!(
+                (std::fs::canonicalize(&target), std::fs::canonicalize(exe)),
+                (Ok(a), Ok(b)) if a == b
+            );
         return Existing::Ours { target, current };
     }
     let script = std::fs::read(&path).is_ok_and(|bytes| bytes.starts_with(b"#!"));
@@ -298,6 +332,64 @@ mod tests {
             bundle_of(Path::new("/x/Margin.app/Contents/MacOS/other")),
             None
         );
+    }
+
+    #[test]
+    fn the_target_is_the_appimage_on_linux_and_the_bundle_binary_on_a_mac() {
+        let f = fixture();
+        let image = f.dir.with_file_name("Margin-0.4.0-linux-x64.AppImage");
+        std::fs::write(&image, "image").unwrap();
+        let running = Some(PathBuf::from("/tmp/.mount_x/usr/bin/margin"));
+        let target = command_target(Some(image.as_os_str()), running.clone());
+        if cfg!(target_os = "linux") {
+            assert_eq!(target, Some(image.clone()));
+            // No AppImage, an empty or a relative value, or a file that is gone: the binary.
+            for none in [None, Some(OsStr::new("")), Some(OsStr::new("a.AppImage"))] {
+                assert_eq!(command_target(none, running.clone()), running);
+            }
+            assert_eq!(
+                command_target(Some(f.dir.join("gone").as_os_str()), running.clone()),
+                running
+            );
+        } else {
+            assert_eq!(target, None, "outside a .app bundle there is no command");
+            assert_eq!(command_target(None, Some(f.exe.clone())), Some(f.exe));
+        }
+    }
+
+    #[test]
+    fn on_linux_a_link_to_an_appimage_is_ours_and_a_link_to_another_program_is_not() {
+        let f = fixture();
+        std::fs::create_dir_all(&f.dir).unwrap();
+        let image = f.dir.join("Margin-0.4.0-linux-x64.AppImage");
+        std::fs::write(&image, "image").unwrap();
+        symlink(&image, f.dir.join("margin")).unwrap();
+        let found = inspect(&f.dir, &image);
+        if cfg!(target_os = "linux") {
+            assert_eq!(
+                found,
+                Existing::Ours {
+                    target: image.clone(),
+                    current: true
+                }
+            );
+            assert_eq!(
+                install(&f.dir, &image, false).unwrap(),
+                Installed::Unchanged
+            );
+            let other = f.dir.join("Margin-0.3.0-linux-x64.AppImage");
+            std::fs::write(&other, "old").unwrap();
+            assert_eq!(install(&f.dir, &other, false).unwrap(), Installed::Repaired);
+            assert_eq!(std::fs::read_link(f.dir.join("margin")).unwrap(), other);
+            std::fs::remove_file(f.dir.join("margin")).unwrap();
+            symlink("/usr/bin/true", f.dir.join("margin")).unwrap();
+            assert!(matches!(
+                inspect(&f.dir, &image),
+                Existing::Foreign(Foreign::Link(_))
+            ));
+        } else {
+            assert!(matches!(found, Existing::Foreign(Foreign::Link(_))));
+        }
     }
 
     #[test]

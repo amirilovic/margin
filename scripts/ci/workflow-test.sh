@@ -42,7 +42,7 @@ VERSIONS_JOB=extension-versions
 MACOS_JOBS="core extension publish-extensions"
 # Jobs that run only on a hosted Ubuntu runner, never on the self-hosted labels: linux-core
 # needs the hosted image's packages and has no self-hosted form, as windows-core has none.
-HOSTED_LINUX_JOBS="linux-core"
+HOSTED_LINUX_JOBS="linux-core linux-appimage"
 
 # facts <workflow>: one tab-separated line per fact.
 #   job <name>
@@ -268,6 +268,7 @@ lint() {
   [[ $versions_if == *"github.event_name == 'pull_request'"* ]] || complain "$VERSIONS_JOB: its if: does not require a pull_request event"
   needs_words=${ci_needs//[\[\],]/ }
   [[ " $needs_words " == *" linux-core "* ]] || complain "ci: needs does not list linux-core"
+  [[ " $needs_words " == *" linux-appimage "* ]] || complain "ci: needs does not list linux-appimage"
   [[ " $needs_words " == *" $VERSIONS_JOB "* ]] || complain "ci: needs does not list $VERSIONS_JOB"
   line=$(grep -c . <<< "$facts" || true)
   [ "$line" -gt 0 ] || complain "no jobs found in $file"
@@ -377,6 +378,10 @@ if [ -z "${CI_WORKFLOW:-}" ]; then
     "$(mutate linux-core '    runs-on:' '    runs-on: ubuntu-latest')" "linux-core: runs-on must be ubuntu-<number>.<number>"
   expect_fail "linux-core on the self-hosted labels" \
     "$(mutate linux-core '    runs-on:' "    runs-on: $PRIVATE_EXPR")" "linux-core: runs-on must be ubuntu-<number>.<number>"
+  expect_fail "linux-appimage on ubuntu-latest" \
+    "$(mutate linux-appimage '    runs-on:' '    runs-on: ubuntu-latest')" "linux-appimage: runs-on must be ubuntu-<number>.<number>"
+  expect_fail "linux-appimage missing from the needs of ci" \
+    "$(mutate ci '    needs:' '    needs: [changes, core, extension, linux-core, windows-core, windows-extension, extension-versions]')" "ci: needs does not list linux-appimage"
   expect_fail "linux-core missing from the needs of ci" \
     "$(mutate ci '    needs:' '    needs: [changes, core, extension, windows-core, windows-extension, extension-versions]')" "ci: needs does not list linux-core"
   expect_fail "S2 extension-versions moved to macOS" \

@@ -15,7 +15,9 @@ use std::path::{Path, PathBuf};
 use gpui::{Action, App, Menu, MenuItem, SystemMenuType, actions};
 use gpui_component::input;
 
-#[cfg(target_os = "macos")]
+#[cfg(target_os = "linux")]
+use crate::workspace::AddToApplicationsMenu;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use crate::workspace::InstallCommand;
 use crate::workspace::{
     ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
@@ -156,28 +158,48 @@ pub struct MenuState {
     pub exports: Vec<(String, String)>,
     /// An export of the active tab is running.
     pub exporting: bool,
+    /// Margin runs from an AppImage (`$APPIMAGE` is set), so it can add itself to the
+    /// applications menu. Linux only.
+    pub appimage: bool,
+}
+
+/// The items of the Margin menu.
+fn margin_items(state: &MenuState) -> Vec<MenuItem> {
+    // Only Linux reads the state here: the entry shows when Margin runs from an AppImage.
+    let _ = state;
+    let mut items = vec![
+        MenuItem::action("About Margin", About),
+        MenuItem::action("Check for Updates…", CheckForUpdates),
+        MenuItem::separator(),
+        MenuItem::action("Settings…", OpenSettings),
+        MenuItem::action("Remove extension…", RemoveExtension),
+    ];
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    items.push(MenuItem::action("Install margin command…", InstallCommand));
+    #[cfg(target_os = "linux")]
+    if state.appimage {
+        items.push(MenuItem::action(
+            "Add to applications menu…",
+            AddToApplicationsMenu,
+        ));
+    }
+    items.extend([
+        MenuItem::separator(),
+        MenuItem::os_submenu("Services", SystemMenuType::Services),
+        MenuItem::separator(),
+        MenuItem::action("Hide Margin", HideMargin),
+        MenuItem::action("Hide Others", HideOthers),
+        MenuItem::action("Show All", ShowAll),
+        MenuItem::separator(),
+        MenuItem::action("Quit Margin", Quit),
+    ]);
+    items
 }
 
 /// The whole menu bar.
 pub fn app_menus(state: &MenuState) -> Vec<Menu> {
     vec![
-        Menu::new("Margin").items([
-            MenuItem::action("About Margin", About),
-            MenuItem::action("Check for Updates…", CheckForUpdates),
-            MenuItem::separator(),
-            MenuItem::action("Settings…", OpenSettings),
-            MenuItem::action("Remove extension…", RemoveExtension),
-            #[cfg(target_os = "macos")]
-            MenuItem::action("Install margin command…", InstallCommand),
-            MenuItem::separator(),
-            MenuItem::os_submenu("Services", SystemMenuType::Services),
-            MenuItem::separator(),
-            MenuItem::action("Hide Margin", HideMargin),
-            MenuItem::action("Hide Others", HideOthers),
-            MenuItem::action("Show All", ShowAll),
-            MenuItem::separator(),
-            MenuItem::action("Quit Margin", Quit),
-        ]),
+        Menu::new("Margin").items(margin_items(state)),
         Menu::new("File").items([
             MenuItem::action("New File…", NewFile),
             MenuItem::action("Open…", OpenFile),
@@ -344,15 +366,21 @@ fn tab_action(ix: usize) -> Box<dyn Action> {
     }
 }
 
-/// The help page: next to the binary in a bundle, or this source tree's copy.
+/// The help page: in the app bundle (`Resources`, or `share/margin` in an AppImage), or this
+/// source tree's copy.
 pub fn help_path() -> PathBuf {
-    let in_bundle = std::env::current_exe()
-        .ok()
+    let exe = std::env::current_exe().ok();
+    let bundled = |folder: &str| {
         // core-names: allow the help document's own file name
-        .and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/Margin Help.md")));
-    // core-names: end
-    in_bundle
-        .filter(|p| p.is_file())
+        let name = format!("{folder}/Margin Help.md");
+        // core-names: end
+        let root = exe.as_deref()?.parent()?.parent()?;
+        Some(root.join(name))
+    };
+    bundled("Resources")
+        .into_iter()
+        .chain(bundled("share/margin"))
+        .find(|p| p.is_file())
         // core-names: allow the help document's own file name
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("HELP.md"))
     // core-names: end
@@ -492,7 +520,7 @@ mod tests {
     }
 
     #[test]
-    fn install_command_follows_remove_extension_on_macos_only() {
+    fn install_command_follows_remove_extension_on_macos_and_linux_only() {
         let menus = describe(&app_menus(&MenuState::default()));
         let (_, items) = menus.iter().find(|(name, _)| name == "Margin").unwrap();
         let at = items
@@ -502,10 +530,39 @@ mod tests {
         let installs = items
             .iter()
             .position(|i| i.starts_with("Install margin command…"));
-        if cfg!(target_os = "macos") {
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
             assert_eq!(installs, Some(at + 1), "{items:?}");
         } else {
             assert_eq!(installs, None);
+        }
+    }
+
+    #[test]
+    fn add_to_applications_menu_shows_on_linux_when_margin_runs_from_an_appimage() {
+        let item = |appimage| {
+            let menus = describe(&app_menus(&MenuState {
+                appimage,
+                ..MenuState::default()
+            }));
+            let (_, items) = menus
+                .into_iter()
+                .find(|(name, _)| name == "Margin")
+                .unwrap();
+            items
+                .iter()
+                .position(|i| i.starts_with("Add to applications menu…"))
+                .map(|at| (at, items))
+        };
+        assert_eq!(item(false), None);
+        let shown = item(true);
+        if cfg!(target_os = "linux") {
+            let (at, items) = shown.unwrap();
+            assert!(
+                items[at - 1].starts_with("Install margin command…"),
+                "{items:?}"
+            );
+        } else {
+            assert_eq!(shown, None);
         }
     }
 }

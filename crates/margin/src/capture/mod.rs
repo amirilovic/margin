@@ -202,6 +202,8 @@ async fn run(
                     "end" => Box::new(gpui_component::input::MoveToEnd),
                     "hidechat" => Box::new(crate::menus::ToggleChat),
                     "source" => Box::new(crate::workspace::ToggleSource),
+                    "installcommand" => Box::new(crate::workspace::InstallCommand),
+                    "applicationsmenu" => Box::new(crate::workspace::AddToApplicationsMenu),
                     other => return Err(anyhow!("unknown action {other}")),
                 };
                 cx.update_window(window, move |_, window, cx| {
