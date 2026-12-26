@@ -53,7 +53,17 @@ These crates are copied into the tree with changes. Each folder keeps the upstre
 - Location: `extensions/wordcraft/vendor/wordcraft/`. Licence files: `LICENSE-MIT`,
   `LICENSE-APACHE`, `NOTICE`, `ATTRIBUTION.md`, and the font licences in `assets/fonts/`.
 
-The five crates above name the ArtCraft Team in their notices. The ArtCraft name and logos are
+### VectorCraft UI (`vectorcraft-ui-egui`)
+
+- Upstream: https://github.com/storytold/vectorcraft, `crates/ui-egui`
+- Version: v0.27.0, revision `afcec8a0331eda50a9f2fd5063b6bf8b846bb099`
+- Licence: MIT OR Apache-2.0
+- Location: `extensions/vectorcraft/vendor/vectorcraft/`. Licence files: `LICENSE-MIT`,
+  `LICENSE-APACHE`, `NOTICE`, `ATTRIBUTION.md`, `licenses/`. The folder also holds the icons,
+  cursors, fonts (`assets/fonts/`, with their OFL licence texts) and app icon the crate
+  includes from outside its own folder.
+
+The six crates above name the ArtCraft Team in their notices. The ArtCraft name and logos are
 trademarks of the ArtCraft Team and are not covered by the licence of the code.
 
 ### GPUI platform crates (`gpui_platform_apple`, `gpui_platform_macos`)

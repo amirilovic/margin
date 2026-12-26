@@ -9,7 +9,7 @@ unset GITHUB_OUTPUT
 
 fail=0
 pass=0
-ALL='["code","deckcraft","drawio","excalidraw","figcraft","gridcraft","html","markdown","media","pdfcraft","wordcraft"]'
+ALL='["code","deckcraft","drawio","excalidraw","figcraft","gridcraft","html","markdown","media","pdfcraft","vectorcraft","wordcraft"]'
 
 check() { # name expected actual
   if [ "$2" = "$3" ]; then
@@ -205,7 +205,7 @@ gh_lines() { # path... ; prints the core_extensions= and surface_extensions= lin
   printf '%s\n' "$@" | GITHUB_OUTPUT=$out "$AFFECTED" --paths > /dev/null
   grep -E '^(core|core_extensions|surface_extensions)=' "$out"
 }
-ALL_SURFACE='["deckcraft","figcraft","gridcraft","pdfcraft","wordcraft"]'
+ALL_SURFACE='["deckcraft","figcraft","gridcraft","pdfcraft","vectorcraft","wordcraft"]'
 check "S1 a full round is core plus five extension jobs" \
   $'core=true\ncore_extensions=["code","drawio","excalidraw","html","markdown","media"]\nsurface_extensions='"$ALL_SURFACE" \
   "$(gh_lines .github/workflows/ci.yml)"
@@ -240,14 +240,14 @@ win_case "S9 core change runs the Windows core job" '{"core":true,"extensions":[
 win_case "S9 a surface extension runs its Windows job" '{"core":false,"extensions":["figcraft"]}' extensions/figcraft/app/src/main.rs
 win_case "S9 a component extension has no Windows job" '{"core":true,"extensions":[]}' extensions/code/margin-extension.json
 win_case "S9 a web extension has no Windows job" '{"core":false,"extensions":[]}' extensions/html/page.js
-win_case "S9 the editor library runs every surface extension" '{"core":false,"extensions":["deckcraft","figcraft","gridcraft","pdfcraft","wordcraft"]}' editors/margin-editor/src/lib.rs
+win_case "S9 the editor library runs every surface extension" '{"core":false,"extensions":["deckcraft","figcraft","gridcraft","pdfcraft","vectorcraft","wordcraft"]}' editors/margin-editor/src/lib.rs
 win_case "S9 docs change runs nothing" '{"core":false,"extensions":[]}' designs/PLAN.md
 # linux-core runs when core is true, so it uses the same rule as the Windows core job.
 win_case "linux-core runs for the vendored Linux platform layer" '{"core":true,"extensions":[]}' vendor/gpui_platform_linux/src/linux/zoom.rs
-win_case "linux-core runs for the Linux core script change" '{"core":true,"extensions":["deckcraft","figcraft","gridcraft","pdfcraft","wordcraft"]}' scripts/ci/linux-core.sh
+win_case "linux-core runs for the Linux core script change" '{"core":true,"extensions":["deckcraft","figcraft","gridcraft","pdfcraft","vectorcraft","wordcraft"]}' scripts/ci/linux-core.sh
 win_case "linux-appimage runs for the AppImage script" '{"core":true,"extensions":[]}' scripts/package-linux.sh
-win_case "a Linux dev environment change runs everything" '{"core":true,"extensions":["deckcraft","figcraft","gridcraft","pdfcraft","wordcraft"]}' scripts/linux/dev.sh
-win_case "S9 the workflow runs everything" '{"core":true,"extensions":["deckcraft","figcraft","gridcraft","pdfcraft","wordcraft"]}' .github/workflows/ci.yml
+win_case "a Linux dev environment change runs everything" '{"core":true,"extensions":["deckcraft","figcraft","gridcraft","pdfcraft","vectorcraft","wordcraft"]}' scripts/linux/dev.sh
+win_case "S9 the workflow runs everything" '{"core":true,"extensions":["deckcraft","figcraft","gridcraft","pdfcraft","vectorcraft","wordcraft"]}' .github/workflows/ci.yml
 
 # Verdict.
 verdict() { echo "$1" | "$VERDICT" > /dev/null 2>&1 && echo 0 || echo 1; }

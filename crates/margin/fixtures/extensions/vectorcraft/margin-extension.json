@@ -1,0 +1,63 @@
+{
+  "id": "vectorcraft",
+  "name": "VectorCraft",
+  "version": "0.27.0",
+  "marginApi": 1,
+  "contributes": {
+    "fileEditors": [
+      {
+        "id": "drawing",
+        "label": "VectorCraft",
+        "selector": [
+          "*.svg",
+          "*.vectorcraft"
+        ],
+        "writes": [
+          "*.svg",
+          "*.vectorcraft"
+        ],
+        "default": false,
+        "preview": true,
+        "binary": true,
+        "executable": {
+          "macos-arm64": "bin/vectorcraft-margin",
+          "windows-x64": "bin/vectorcraft-margin.exe",
+          "linux-x64": "bin/vectorcraft-margin"
+        }
+      }
+    ],
+    "fileTypes": [
+      {
+        "selector": [
+          "*.vectorcraft"
+        ],
+        "badge": {
+          "letter": "V",
+          "color": "#d6336c"
+        },
+        "category": {
+          "label": "Images",
+          "order": 90
+        }
+      },
+      {
+        "selector": [
+          "*.svg"
+        ],
+        "media": "image",
+        "magic": [
+          [
+            {
+              "xmlRoot": "svg"
+            }
+          ]
+        ],
+        "category": {
+          "label": "Images",
+          "order": 90,
+          "inSentence": "images"
+        }
+      }
+    ]
+  }
+}

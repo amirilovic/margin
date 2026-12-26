@@ -541,7 +541,7 @@ mod tests {
 
     /// The four default extensions and the five surface ones: every extension that declared a
     /// type of the old `icons.rs` and `start.rs` tables.
-    const ALL: [&str; 9] = [
+    const ALL: [&str; 10] = [
         "markdown",
         "html",
         "code",
@@ -551,6 +551,7 @@ mod tests {
         "gridcraft",
         "deckcraft",
         "pdfcraft",
+        "vectorcraft",
     ];
 
     /// `icons::badge_for` of main, as it was: file extensions with the letter and colour.

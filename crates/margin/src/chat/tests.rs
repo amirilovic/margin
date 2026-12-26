@@ -380,6 +380,8 @@ mod commands;
 mod control;
 mod document;
 #[cfg(target_os = "macos")]
+mod edit_vectorcraft;
+#[cfg(target_os = "macos")]
 mod export;
 #[cfg(target_os = "macos")]
 mod export_pdfcraft;

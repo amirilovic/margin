@@ -1,0 +1,37 @@
+[package]
+name = "vectorcraft-margin"
+description = "VectorCraft documents as a Margin extension editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "vectorcraft-margin"
+path = "src/main.rs"
+
+[[bin]]
+name = "tools-json"
+path = "src/tools_json.rs"
+
+[dependencies]
+margin-editor.workspace = true
+vectorcraft-ui-egui.workspace = true
+vectorcraft-engine.workspace = true
+vectorcraft-mcp.workspace = true
+vectorcraft-doc.workspace = true
+# The macOS clipboard: VectorCraft's paste reads craft's installed clipboard, not egui's paste event.
+craft = { workspace = true, features = ["platform-clipboard-system"] }
+craft-geom.workspace = true
+egui.workspace = true
+anyhow.workspace = true
+log.workspace = true
+serde_json.workspace = true
+env_logger.workspace = true
+
+[dev-dependencies]
+# Decodes the PNGs VectorCraft's renderer writes, to compare a drawing before and after a save.
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[lints]
+workspace = true

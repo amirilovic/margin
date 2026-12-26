@@ -759,6 +759,59 @@ mod tests {
         EditorRegistry::empty().with_extensions(&editors)
     }
 
+    /// Without VectorCraft installed an `.svg` opens in the media preview, as it always did; a
+    /// `.vectorcraft` file has no editor then. With its fixture loaded the drawing editor
+    /// claims both types.
+    #[test]
+    fn an_svg_opens_in_the_media_preview_unless_vectorcraft_is_installed() {
+        let registry = media_registry();
+        assert_eq!(
+            preview_kind(
+                &registry,
+                "logo.svg",
+                Some(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>")
+            ),
+            Some(MediaKind::Image)
+        );
+        assert!(
+            registry
+                .default_editor_id(Path::new("a.vectorcraft"))
+                .is_none()
+        );
+        let head: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+        let load = |names: &[&str]| {
+            let editors = crate::extensions::fixture_editors(names)
+                .into_iter()
+                .enumerate()
+                .map(|(i, e)| (i, Arc::new(e)))
+                .collect::<Vec<_>>();
+            EditorRegistry::empty().with_extensions(&editors)
+        };
+        // VectorCraft alone: it opens both types, and an SVG's tab has a Preview beside Edit.
+        let alone = load(&["vectorcraft"]);
+        assert!(
+            alone
+                .default_editor_id(Path::new("a.vectorcraft"))
+                .is_some()
+        );
+        let svg = alone.resolve(Path::new("logo.svg"), Some(head));
+        assert_eq!(svg.kind, EditorKind::Extension(0));
+        assert_eq!(svg.preview, Some(MediaKind::Image));
+        let own = alone.resolve(Path::new("a.vectorcraft"), None);
+        assert_eq!(own.kind, EditorKind::Extension(0));
+        assert_eq!(own.preview, None);
+        // Next to the media preview the SVG still opens in VectorCraft's tab, which starts in
+        // Preview.
+        let both = load(&["media", "vectorcraft"]);
+        let svg = both.resolve(Path::new("logo.svg"), Some(head));
+        assert!(
+            matches!(svg.kind, EditorKind::Extension(_)),
+            "{:?}",
+            svg.kind
+        );
+        assert_eq!(svg.preview, Some(MediaKind::Image));
+    }
+
     fn preview_kind(
         registry: &EditorRegistry,
         name: &str,
