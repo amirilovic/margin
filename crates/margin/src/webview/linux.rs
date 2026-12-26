@@ -12,8 +12,10 @@
 //! `margin-ext` and `margin-user` over the socket and answers the web view with the reply. The
 //! helper exits when the socket closes, and [`Host`] kills it when the view is dropped.
 //!
-//! Without WebKitGTK 4.1 (2.44 or newer) [`Inner::new`] fails with the install command for the
-//! running system (see `margin_webview_protocol::hint`), and the tab shows it next to the source.
+//! Without WebKitGTK 4.1 (2.44 or newer), or when WebKit's sandbox cannot start (no bubblewrap, or
+//! unprivileged user namespaces blocked), [`Inner::new`] fails with the command that fixes it on
+//! the running system (see `margin_webview_protocol::hint`), and the tab shows it next to the
+//! source. The page never runs without the sandbox.
 //!
 //! Known differences from the Mac and Windows: a `<select>` popup, `alert()`, a file chooser, the
 //! context menu and drag and drop into the page do not work (they would be windows of the helper,
@@ -38,7 +40,7 @@ use gpui::{
     IntoElement as _, Keystroke, MouseButton, ParentElement as _, Pixels, Point, RenderImage,
     ScrollDelta, Styled as _, Window, canvas, div, img, px,
 };
-use margin_webview_protocol::hint::{Distro, Problem, classify_probe, message};
+use margin_webview_protocol::hint::{Distro, Problem, SandboxReason, classify_probe, message};
 use margin_webview_protocol::shm::Shm;
 use margin_webview_protocol::{Config, MAX_H, MAX_W, NavTarget, ToHelper, ToHost, recv, send};
 
@@ -91,9 +93,21 @@ fn availability() -> &'static std::result::Result<String, Problem> {
     })
 }
 
+/// Set when a web process ended before it loaded anything although the probe passed: the
+/// sandbox did not start. From then on every page and every export shows the card.
+static SANDBOX_FAILED: OnceLock<()> = OnceLock::new();
+
+/// What stops the web view, from the probe or from a web process that did not start.
+fn problem() -> Option<Problem> {
+    if SANDBOX_FAILED.get().is_some() {
+        return Some(Problem::Sandbox(SandboxReason::WebProcessFailed));
+    }
+    availability().as_ref().err().cloned()
+}
+
 /// Why the web view cannot start, in words for the person, or `None` when it can.
 pub fn unavailable_reason() -> Option<String> {
-    availability().as_ref().err().map(unavailable)
+    problem().as_ref().map(unavailable)
 }
 
 /// What the Rendered view says when the web view cannot start.
@@ -119,6 +133,8 @@ struct Host {
     focused: Cell<bool>,
     /// When the oldest wheel event without a frame after it was sent, for the latency log.
     wheel_sent: Cell<Option<std::time::Instant>>,
+    /// Whether the helper ended (it was killed, or it said it cannot go on).
+    ended: Cell<bool>,
 }
 
 impl Host {
@@ -198,8 +214,8 @@ impl Inner {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<Self> {
-        if let Err(problem) = availability() {
-            return Err(anyhow!(unavailable(problem)));
+        if let Some(problem) = problem() {
+            return Err(anyhow!(unavailable(&problem)));
         }
         let (host_end, child_end) = UnixStream::pair().context("making the helper's socket")?;
         let shm = Shm::create().context("making the frame memory")?;
@@ -234,6 +250,7 @@ impl Inner {
             sent_zoom: Cell::new(0.0),
             focused: Cell::new(false),
             wheel_sent: Cell::new(None),
+            ended: Cell::new(false),
         });
         // The first message is the configuration.
         let first = Config {
@@ -317,6 +334,12 @@ impl Inner {
                     ToHost::Crashed => {
                         let _ = events.unbounded_send(WebEvent::Crashed);
                     }
+                    ToHost::SandboxFailed => {
+                        let _ = SANDBOX_FAILED.set(());
+                        let reason = unavailable_reason().unwrap_or_default();
+                        log::warn!("web view helper: the sandbox did not start: {reason}");
+                        let _ = events.unbounded_send(WebEvent::Unavailable(reason));
+                    }
                     ToHost::Scheme {
                         id,
                         method,
@@ -354,6 +377,7 @@ impl Inner {
                     }
                     ToHost::Fatal { msg } => {
                         log::warn!("web view helper: {msg}");
+                        host.ended.set(true);
                         let _ = events.unbounded_send(WebEvent::Crashed);
                     }
                     ToHost::Log { msg } => log::info!("web view helper: {msg}"),
@@ -489,6 +513,11 @@ impl Inner {
             };
         }
         page.into_any_element()
+    }
+
+    /// Whether the helper still runs. A view whose helper ended is replaced on Reload.
+    pub(super) fn is_alive(&self) -> bool {
+        !self.host.ended.get()
     }
 
     pub(super) fn focus_handle(&self, _cx: &App) -> FocusHandle {

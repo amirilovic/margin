@@ -22,6 +22,12 @@ libxcb-xinput-dev
 libvulkan-dev
 libgtk-3-dev
 libwebkit2gtk-4.1-dev
+# WebKit's web process sandbox (the web step checks it); both come in as WebKitGTK's dependencies
+# but the dev environment does not rely on that.
+bubblewrap
+xdg-dbus-proxy
+# The Ubuntu fix for AppArmor blocking user namespaces on 24.04 (profile for bwrap)
+apparmor-profiles
 # libunwind-dev is a dependency of libgstreamer1.0-dev; the ubuntu-22.04 runner image has a conflicting
 # libunwind-14-dev, which setup.sh removes first.
 libunwind-dev

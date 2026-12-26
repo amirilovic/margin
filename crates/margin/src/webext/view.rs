@@ -578,6 +578,15 @@ impl WebExtView {
                 }
             }
             WebEvent::Crashed => self.stop("the web content process ended", cx),
+            WebEvent::Unavailable(reason) => {
+                log::warn!("no rendered view for {}: {reason}", self.editor.id);
+                self.web = None;
+                self.unavailable = Some(reason);
+                self.ready = false;
+                self.stopped = false;
+                self.fail_snapshots("the page cannot open");
+                cx.notify();
+            }
             WebEvent::Committed => log::info!("the page of {} started loading", self.editor.id),
             WebEvent::Loaded => log::info!("the page of {} finished loading", self.editor.id),
         }
@@ -717,7 +726,24 @@ impl WebExtView {
     }
 
     /// Loads the page again after it stopped, with the text as it is now.
-    pub fn restart(&mut self, cx: &mut Context<Self>) {
+    pub fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A view whose helper process ended (Linux) cannot load anything: make a new one.
+        if self.web.as_ref().is_some_and(|web| !web.is_alive()) {
+            let (tx, rx) = unbounded::<WebEvent>();
+            match Self::make_web(&self.editor, &self.document, tx, window, cx) {
+                Ok(web) => {
+                    reserve_margin_keys(&web);
+                    self.web = Some(web);
+                    self._events = Some(Self::listen(rx, window, cx));
+                }
+                Err(err) => {
+                    log::info!("no rendered view for {}: {err:#}", self.editor.id);
+                    self.web = None;
+                    self.unavailable = Some(format!("{err:#}"));
+                    self._events = None;
+                }
+            }
+        }
         self.load_page(cx);
         cx.notify();
     }
@@ -823,7 +849,7 @@ impl Render for WebExtView {
                         .text_color(t.text)
                         .cursor_pointer()
                         .child("Reload")
-                        .on_click(cx.listener(|this, _, _, cx| this.restart(cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.restart(window, cx))),
                 )
                 .into_any_element();
         }

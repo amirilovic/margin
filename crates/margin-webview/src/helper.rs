@@ -13,8 +13,18 @@
 //!   to the frame; the frame's listener takes only a message whose source is its parent.
 //! - Navigations wait for Margin's decision. New windows, script dialogs, file choosers, context
 //!   menus and developer extras are off.
+//! - Every web process runs inside WebKit's bubblewrap sandbox. The helper owns the
+//!   `WebContext`, turns the sandbox on before any view exists, and never turns it off: no
+//!   `set_sandbox_enabled(false)`, no `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS` (`main` removes
+//!   it), and no retry without the sandbox. When the sandbox cannot start, `probe` says why and
+//!   Margin shows a card instead of the page. The document reaches the page through
+//!   `margin-user://`, answered here, so the web process needs no file access and the helper adds
+//!   no path to the sandbox.
+//!
+//!   The sandbox needs `bwrap` at the path WebKit was built with (see `sandbox.rs`) and
+//!   unprivileged user namespaces. Ubuntu 24.04 and later restrict those with AppArmor until a
+//!   profile for `bwrap` is loaded (see `margin_webview_protocol::hint`).
 
-use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::CString;
@@ -25,21 +35,21 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Context as _, Result, anyhow};
+use gtk::gio::prelude::InputStreamExtManual as _;
 use gtk::glib::translate::ToGlibPtr;
 use gtk::prelude::*;
 use gtk::{cairo, gdk, glib};
-use margin_webview_protocol::hint::MIN_WEBKIT;
+use margin_webview_protocol::hint::{MIN_WEBKIT, sandbox_line};
 use margin_webview_protocol::shm::Shm;
 use margin_webview_protocol::{Config, MAX_H, MAX_W, NavTarget, ToHelper, ToHost, recv, send};
 use webkit2gtk::{
-    FileChooserRequestExt, HardwareAccelerationPolicy, LoadEvent, NavigationAction,
-    NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, PolicyDecision,
-    PolicyDecisionExt, PolicyDecisionType, ScriptDialogType, SecurityManagerExt, SettingsExt,
-    URIRequestExt, UserContentInjectedFrames, UserContentManagerExt, UserScript,
-    UserScriptInjectionTime, WebContextExt, WebViewExt,
+    FileChooserRequestExt, HardwareAccelerationPolicy, InputMethodContextExt, LoadEvent,
+    NavigationAction, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType,
+    PolicyDecision, PolicyDecisionExt, PolicyDecisionType, ScriptDialogType, SecurityManagerExt,
+    SettingsExt, URIRequestExt, URISchemeRequest, URISchemeRequestExt, URISchemeResponse,
+    URISchemeResponseExt, UserContentInjectedFrames, UserContentManager, UserContentManagerExt,
+    UserScript, UserScriptInjectionTime, WebContext, WebContextExt, WebViewExt,
 };
-use wry::http::{Response, StatusCode};
-use wry::{RequestAsyncResponder, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
 const EXT_SCHEME: &str = "margin-ext";
 const USER_SCHEME: &str = "margin-user";
@@ -51,7 +61,7 @@ static OUT: OnceLock<Out> = OnceLock::new();
 
 thread_local! {
     /// Scheme requests waiting for Margin's answer, by id.
-    static RESPONDERS: RefCell<HashMap<u64, RequestAsyncResponder>> = RefCell::default();
+    static RESPONDERS: RefCell<HashMap<u64, URISchemeRequest>> = RefCell::default();
     /// Navigations waiting for Margin's decision, by id.
     static DECISIONS: RefCell<HashMap<u64, PolicyDecision>> = RefCell::default();
     static NEXT_ID: Cell<u64> = const { Cell::new(1) };
@@ -98,6 +108,13 @@ pub fn probe() -> Result<()> {
     println!("webkit {major}.{minor}.{micro}");
     if (major, minor) < MIN_WEBKIT {
         std::process::exit(3);
+    }
+    match crate::sandbox::check() {
+        Ok(()) => println!("sandbox ok"),
+        Err(reason) => {
+            println!("{}", sandbox_line(&reason));
+            std::process::exit(4);
+        }
     }
     Ok(())
 }
@@ -163,6 +180,11 @@ fn serve(config: Config, reader: UnixStream, mem: i32) -> Result<()> {
         // SAFETY: nothing else runs yet, so no other thread reads the environment.
         unsafe { std::env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1") };
     }
+    if crate::IGNORED_DANGEROUS.get().is_some() {
+        log(
+            "ignored WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: the page always runs in WebKit's sandbox",
+        );
+    }
     let shm = Shm::map(mem)?;
     gtk::init().map_err(|e| anyhow!("no display for GTK: {e}"))?;
     let (w, h) = (config.width.clamp(1, MAX_W), config.height.clamp(1, MAX_H));
@@ -176,21 +198,40 @@ fn serve(config: Config, reader: UnixStream, mem: i32) -> Result<()> {
          {}\n}})();",
         config.page_script
     );
-    let wry_view = WebViewBuilder::new()
-        .with_asynchronous_custom_protocol(EXT_SCHEME.into(), |_id, request, responder| {
-            on_scheme(&request, responder)
-        })
-        .with_asynchronous_custom_protocol(USER_SCHEME.into(), |_id, request, responder| {
-            on_scheme(&request, responder)
-        })
-        .with_initialization_script_for_main_only(page_script, true)
-        .build_gtk(&offscreen)
-        .map_err(|e| anyhow!("creating the web view: {e}"))?;
-    let web = wry_view.webview();
+    // The context is ours, so the sandbox is on before the first web process starts. Nothing
+    // is stored: the page gets an ephemeral cookie jar and cache.
+    let context = WebContext::new_ephemeral();
+    context.set_sandbox_enabled(true);
+    if !context.is_sandbox_enabled() {
+        return Err(anyhow!("WebKit's sandbox could not be turned on"));
+    }
+    context.set_use_system_appearance_for_scrollbars(false);
+    for scheme in [EXT_SCHEME, USER_SCHEME] {
+        context.register_uri_scheme(scheme, on_scheme);
+    }
+    let manager = UserContentManager::new();
+    manager.add_script(&UserScript::new(
+        &page_script,
+        UserContentInjectedFrames::TopFrame,
+        UserScriptInjectionTime::Start,
+        &[],
+        &[],
+    ));
+    let web = webkit2gtk::WebView::builder()
+        .web_context(&context)
+        .user_content_manager(&manager)
+        .build();
+    if let Some(input) = web.input_method_context() {
+        input.set_enable_preedit(false);
+    }
+    offscreen.add(&web);
 
     if let Some(settings) = WebViewExt::settings(&web) {
         settings.set_enable_developer_extras(false);
         settings.set_javascript_can_open_windows_automatically(false);
+        settings.set_enable_webgl(true);
+        settings.set_enable_webaudio(true);
+        settings.set_enable_page_cache(true);
         match config.hw.as_str() {
             "never" => settings.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Never),
             "always" => {
@@ -199,9 +240,10 @@ fn serve(config: Config, reader: UnixStream, mem: i32) -> Result<()> {
             _ => {}
         }
     }
-    if let Some(security) = web.context().and_then(|c| c.security_manager()) {
+    if let Some(security) = context.security_manager() {
         for scheme in [EXT_SCHEME, USER_SCHEME] {
             security.register_uri_scheme_as_cors_enabled(scheme);
+            security.register_uri_scheme_as_secure(scheme);
         }
     }
     install_handlers(&web);
@@ -272,30 +314,67 @@ fn serve(config: Config, reader: UnixStream, mem: i32) -> Result<()> {
         }
         gtk::main_quit();
     });
-    // The wry view owns the web view's callbacks; keep it alive for the loop.
-    let _keep = wry_view;
+    // The context's scheme handlers live with it; keep it for the loop.
+    let _keep = context;
     gtk::main();
     Ok(())
 }
 
 /// A scheme request: Margin answers it, in the main process.
-fn on_scheme(request: &wry::http::Request<Vec<u8>>, responder: RequestAsyncResponder) {
+fn on_scheme(request: &URISchemeRequest) {
+    let Some(uri) = request.uri().map(|u| u.to_string()) else {
+        request.finish_error(&mut glib::Error::new(
+            glib::FileError::Inval,
+            "the request has no URI",
+        ));
+        return;
+    };
+    let mut headers = Vec::new();
+    if let Some(found) = request.http_headers() {
+        found.foreach(|name, value| headers.push((name.to_string(), value.to_string())));
+    }
+    let mut body = Vec::new();
+    if let Some(stream) = request.http_body() {
+        let mut buffer = vec![0u8; 8192];
+        // A short read is not the end of the stream; only 0 is.
+        while let Ok(count) = stream.read(&mut buffer[..], None::<&gtk::gio::Cancellable>) {
+            if count == 0 {
+                break;
+            }
+            body.extend_from_slice(&buffer[..count]);
+        }
+    }
+    let method = request
+        .http_method()
+        .map_or_else(|| "GET".to_string(), |m| m.to_string());
     let id = next_id();
-    RESPONDERS.with(|r| r.borrow_mut().insert(id, responder));
-    let headers = request
-        .headers()
-        .iter()
-        .filter_map(|(k, v)| Some((k.to_string(), v.to_str().ok()?.to_string())))
-        .collect();
+    RESPONDERS.with(|r| r.borrow_mut().insert(id, request.clone()));
     tell_with(
         &ToHost::Scheme {
             id,
-            method: request.method().to_string(),
-            uri: request.uri().to_string(),
+            method,
+            uri,
             headers,
         },
-        request.body(),
+        &body,
     );
+}
+
+/// Gives the web view Margin's answer to a scheme request.
+fn reply(request: &URISchemeRequest, status: u16, headers: &[(String, String)], body: &[u8]) {
+    let bytes = glib::Bytes::from(body);
+    let input = gtk::gio::MemoryInputStream::from_bytes(&bytes);
+    let response = URISchemeResponse::new(&input, body.len() as i64);
+    response.set_status(u32::from(status), None);
+    let sent = soup::MessageHeaders::new(soup::MessageHeadersType::Response);
+    for (name, value) in headers {
+        if name.eq_ignore_ascii_case("content-type") {
+            response.set_content_type(value);
+        }
+        sent.append(name, value);
+    }
+    response.set_http_headers(sent);
+    request.finish_with_response(&response);
 }
 
 /// Loads, crashes, navigations, dialogs and menus.
@@ -303,12 +382,24 @@ fn install_handlers(web: &webkit2gtk::WebView) {
     web.connect_load_changed(|_, event| match event {
         LoadEvent::Committed => {
             COMMITTED.with(|c| c.set(true));
+            SEEN_LOAD.with(|c| c.set(true));
             tell(&ToHost::Committed);
         }
         LoadEvent::Finished => tell(&ToHost::Loaded),
         _ => {}
     });
-    web.connect_web_process_terminated(|_, _| tell(&ToHost::Crashed));
+    web.connect_web_process_terminated(|_, reason| {
+        // The first web process ending before anything loaded means it never started in its
+        // sandbox. That is a card, never a retry without the sandbox.
+        if SEEN_LOAD.with(Cell::get) {
+            tell(&ToHost::Crashed);
+        } else {
+            log(format!(
+                "the web process ended before the page loaded ({reason:?})"
+            ));
+            tell(&ToHost::SandboxFailed);
+        }
+    });
     web.connect_decide_policy(|_, decision, kind| match kind {
         PolicyDecisionType::NewWindowAction => {
             decision.ignore();
@@ -415,6 +506,8 @@ fn is_main_frame(action: &NavigationAction, url: &str) -> bool {
 }
 
 thread_local! {
+    /// Whether a web process got as far as loading something.
+    static SEEN_LOAD: Cell<bool> = const { Cell::new(false) };
     /// Whether the main frame has committed a document.
     static COMMITTED: Cell<bool> = const { Cell::new(false) };
 }
@@ -694,19 +787,10 @@ fn handle(state: &Shared, msg: ToHelper, blob: Vec<u8>) {
             status,
             headers,
         } => {
-            let Some(responder) = RESPONDERS.with(|r| r.borrow_mut().remove(&id)) else {
+            let Some(request) = RESPONDERS.with(|r| r.borrow_mut().remove(&id)) else {
                 return;
             };
-            let mut builder = Response::builder().status(status);
-            for (name, value) in headers {
-                builder = builder.header(name, value);
-            }
-            let response = builder.body(Cow::Owned(blob)).unwrap_or_else(|_| {
-                let mut failed = Response::new(Cow::Owned(Vec::new()));
-                *failed.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
-                failed
-            });
-            responder.respond(response);
+            reply(&request, status, &headers, &blob);
         }
         ToHelper::NavDecision { id, allow } => {
             if let Some(decision) = DECISIONS.with(|d| d.borrow_mut().remove(&id)) {

@@ -214,12 +214,16 @@ impl TextEditor {
         let empty_figure = figure.is_some() && initial_is_blank;
         // An existing page opens rendered; the page asks for Source when it is empty. Without a
         // system web view there is only Source.
-        let page_available = page.as_ref().is_some_and(|h| h.read(cx).available());
-        let mode = if (page.is_some() && !page_available) || empty_figure {
+        let page_drawn = page.as_ref().is_some_and(|h| h.read(cx).available());
+        let mode = if (page.is_some() && !page_drawn) || empty_figure {
             ViewMode::Source
         } else {
             ViewMode::Rendered
         };
+        // On Linux the Rendered mode stays selectable when the web view cannot start (no
+        // WebKitGTK, or its sandbox is blocked), because it shows the card that says why and what
+        // to run. The tab still opens in Source.
+        let page_available = page_drawn || (cfg!(target_os = "linux") && page.is_some());
         Self {
             kind,
             state,
@@ -255,11 +259,10 @@ impl TextEditor {
     /// Whether the file has a rendered page the agent can ask for a picture of: a web
     /// extension with a system web view, whose `tools.json` has a snapshot tool.
     pub fn can_render(&self, cx: &App) -> bool {
-        self.page_available
-            && self
-                .page
-                .as_ref()
-                .is_some_and(|page| page.read(cx).serves_snapshot())
+        self.page.as_ref().is_some_and(|page| {
+            let page = page.read(cx);
+            page.available() && page.serves_snapshot()
+        })
     }
 
     /// Whether a web file shows its rendered page, or a figure file its drawing.
@@ -404,11 +407,15 @@ impl TextEditor {
     /// Shows a web file's page or its source. The element selected in the page is the
     /// source's selection, so Source mode opens on it.
     /// Loads the page again after it stopped, and shows it when it is ready.
-    fn reload_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn reload_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = self.page.clone() else {
             return;
         };
-        page.update(cx, |page, cx| page.restart(cx));
+        log::info!(
+            "the Reload button was pressed; mode to return to: {:?}",
+            self.last_page_mode
+        );
+        page.update(cx, |page, cx| page.restart(window, cx));
         self.set_page_mode(self.last_page_mode, window, cx);
     }
 

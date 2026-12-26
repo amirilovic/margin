@@ -10,7 +10,7 @@ use anyhow::{Result, anyhow};
 use gtk::prelude::*;
 use webkit2gtk::{
     LoadEvent, PolicyDecisionExt, PolicyDecisionType, PrintOperation, PrintOperationExt,
-    SettingsExt, WebViewExt,
+    SettingsExt, WebContext, WebContextExt, WebViewExt,
 };
 
 /// 18 mm, as the Mac prints.
@@ -30,7 +30,13 @@ pub fn run(args: &[String]) -> Result<()> {
 
     let window = gtk::OffscreenWindow::new();
     window.set_size_request(794, 1123);
-    let web = webkit2gtk::WebView::new();
+    // A context of its own, with the sandbox on before the first web process starts.
+    let context = WebContext::new_ephemeral();
+    context.set_sandbox_enabled(true);
+    if !context.is_sandbox_enabled() {
+        return Err(anyhow!("WebKit's sandbox could not be turned on"));
+    }
+    let web = webkit2gtk::WebView::builder().web_context(&context).build();
     if let Some(settings) = WebViewExt::settings(&web) {
         settings.set_enable_javascript(false);
         settings.set_enable_developer_extras(false);
@@ -59,6 +65,20 @@ pub fn run(args: &[String]) -> Result<()> {
     });
 
     let outcome: Rc<RefCell<Option<Result<()>>>> = Rc::default();
+    // A web process that ends before the print finished is a failed print, never a retry
+    // without the sandbox.
+    web.connect_web_process_terminated({
+        let outcome = outcome.clone();
+        move |_, reason| {
+            let mut slot = outcome.borrow_mut();
+            if slot.is_none() {
+                *slot = Some(Err(anyhow!(
+                    "the web process ended before the page was printed ({reason:?}); its sandbox may not have started"
+                )));
+            }
+            gtk::main_quit();
+        }
+    });
     let started = Rc::new(Cell::new(false));
     let keep: Rc<RefCell<Option<PrintOperation>>> = Rc::default();
     web.connect_load_changed({
