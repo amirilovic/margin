@@ -78,6 +78,23 @@ trademarks of the ArtCraft Team and are not covered by the licence of the code.
   are in `licenses/pi-acp-dependencies.txt`, and @agentclientprotocol/sdk 0.26.0 (Apache-2.0,
   `licenses/Apache-2.0-agentclientprotocol-sdk.txt`).
 
+### Open source diagram editor (`extensions/drawio`)
+
+- Upstream: https://github.com/jgraph/drawio, `src/main/webapp/`
+- Version: v33.0.9, revision `cdf72adce764bcc945fab900b1213df3013418ec`
+- Licence: Apache-2.0. The upstream has no NOTICE file. Its `LICENSE` is in the extension's archive
+  as `licenses/drawio/LICENSE`.
+- Location: not committed. `extensions/drawio/build.sh` downloads the tag, checks its sha256 against
+  `extensions/drawio/drawio.lock` and copies the files below into `extensions/drawio/drawio/`, which
+  is in the archive. They are `js/bootstrap.js`, `js/PreConfig.js`, `js/PostConfig.js`,
+  `js/app.min.js`, `js/extensions.min.js`, `js/stencils.min.js`, `js/shapes-14-6-5.min.js`,
+  `styles/`, `mxgraph/css/`, `mxgraph/images/`, `resources/dia.txt`, `images/` and `img/`. Every other
+  file of the upstream is left out. The files are not changed. Everything in `extensions/drawio/page/`
+  is Margin's own code around them, and the entry page `drawio/index.html` is a copy of
+  `page/index.html`.
+- This is not made by or affiliated with draw.io. The extension shows no draw.io logo and links to none
+  of its sites.
+
 ## Fonts
 
 All four typefaces are under the SIL Open Font License 1.1. The embedded name tables of the font

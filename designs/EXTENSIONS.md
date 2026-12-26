@@ -404,7 +404,7 @@ The HTML extension shows a user's own page, which may contain any script. It run
 
 ### Permissions
 
-- The page loads only its own bundle. The core sets a content security policy on it, `default-src margin-ext: ; connect-src 'none' ; frame-src margin-user:`. It has no network.
+- The page loads only its own bundle. The core sets a content security policy on it, `default-src margin-ext: ; connect-src margin-ext: ; frame-src margin-user:`. The page can read its own bundle with `fetch` and XMLHttpRequest, and it has no network: `connect-src` names neither `margin-user:` nor `http` and `https`.
 - It has no file access except through the bridge, and the bridge offers text and `open` only.
 - A capability beyond that is declared in `permissions` and shown before install, as for the other types.
 
@@ -736,6 +736,39 @@ Excalidraw's own undo is off: the buttons are hidden and a capture-phase `keydow
 ### What is hidden, and errors
 
 Hidden: the open, save, export and image export items, the theme toggle (Margin's appearance sets Excalidraw's `theme`), the background colour, undo and redo buttons, the library's link to the online libraries, the links in the help dialog and the welcome screen. The main menu has Find on canvas and Reset the canvas. Links on elements go to Margin as `open`. A file with a syntax error, or JSON that is not an Excalidraw scene, shows the message with the line and column and a hint to open Source. The file is not changed. The drawing shows again when the text reads.
+
+## draw.io files as built
+
+The `drawio` extension (a web type extension, not bundled, version 0.1.0) opens `.drawio` files in the open source editor from github.com/jgraph/drawio. It is not made by or affiliated with draw.io.
+
+### What runs where
+
+`extensions/drawio/build.sh` downloads the tag in `drawio.lock` (`v33.0.9`, commit `cdf72adce764bcc945fab900b1213df3013418ec`) from codeload.github.com, checks its sha256 against that file and copies the files the page needs into `drawio/`, which is not committed. The archive stays in `target/`, which packaging leaves out. What ships is `js/bootstrap.js`, `PreConfig.js`, `PostConfig.js`, `app.min.js`, `extensions.min.js`, `stencils.min.js`, `shapes-14-6-5.min.js`, `styles/`, `mxgraph/css`, `mxgraph/images`, `resources/dia.txt`, `images/` and `img/` (about 39 MB, 16.6 MB packed), and draw.io's `LICENSE` in `licenses/drawio/`. Everything else (the File menu's storage clients, templates, plugins, the math typesetter, the other languages, `integrate.min.js`) is left out. The upstream files are not changed.
+
+The entry is `drawio/index.html`, Margin's own page, because the editor loads `js/` and `styles/` relative to the page and the policy has `base-uri 'none'`. `page/pre.js` sets the editor's settings in the address with `history.replaceState` before `bootstrap.js` runs (offline, no storage, no file menu, no splash, English). `page/main.js` calls `App.main` after `load` and drives the editor it gets. The page's own files are in `page/`: `xml.js` (a tolerant scanner that records where each element sits), `doc.js` (pages and cells with their ranges, and the edits), `model.js` (what the page knows and sends) and `main.js` (the part that needs the editor). The model has no DOM and `node --test` runs it.
+
+### A hand edit is one `replace`
+
+The graph model's change event fires once for each finished action, and the page sends one `replace` for each. It finds the cells named in the event's changes, writes each with `mxCodec` and puts them in the file's style: the line end, the indentation, ` />` or `/>`, and the editor's attribute order (`id`, `value`, `style`, `vertex`, `parent`). A changed cell is written over its own bytes. A new cell goes into the page's `<root>` after its predecessor, a deleted cell goes with its line, and a cell moved to the front or back moves its bytes. The `<mxfile>` start tag, the other pages and every other cell stay byte for byte. A compressed page is written again as a whole, compressed. An added, renamed, moved or removed page changes only the `<diagram>` elements concerned. A file with no text gets a complete uncompressed file with one page. Panning, zooming, selecting and switching pages are not model changes of cells and send nothing.
+
+One `replace` is in flight at a time. Cells changed while it is in flight wait, keyed by page and cell. A `rebase` puts the in-flight cells back in the waiting set and writes them again against the new text. So an agent's change to other cells is never overwritten and the person's version of a cell is never lost. When both changed one cell, the person's wins for that cell only.
+
+### Changes from Margin
+
+`changed` is applied to the page's copy of the text. The page then decodes the changed page, compares each cell with the live one by its encoded form, and changes only the cells that differ, in one transaction. A cell the person holds (in flight or waiting) is left alone. The page, zoom, scroll and selection stay, because no root change happens. The editor's own history is cleared afterwards. While the mouse is down or a label editor is open, a change waits and is applied when the gesture ends, after the editor's own handlers have committed it. A compressed page that changes, or a change to the list of pages, loads the file again and keeps the current page.
+
+### Undo reaches the core
+
+⌘Z, ⇧⌘Z and ⌘Y are taken in the capture phase of `window` with `stopImmediatePropagation()` and no `preventDefault()`, so the editor's key handler never runs and WebKit reports the key unhandled. Margin's Edit menu then sends Undo or Redo to the text, which is one undo history for the person's and the agent's changes. The editor's undo and redo buttons and Edit menu items are hidden. Inside an open label editor the browser's own text undo takes the key.
+
+### What is hidden and why
+
+- The logo, the file name, the File menu, storage, sign-in, Help and every link to draw.io's sites. "draw.io" is a registered trademark, and the editor's README asks not to suggest affiliation. The extension's id is `drawio`, its name is ".drawio diagrams" and the only use of "draw.io" in the UI is the editor's label, which names the file format.
+- The network. The policy's `connect-src margin-ext:` lets the page read its own bundle with `fetch` and XMLHttpRequest, which the editor needs for `resources/dia.txt`, and nothing else.
+
+### Limits
+
+A file that is a bare `<mxGraphModel>` takes cell edits but not page changes. The agent cannot read a compressed diagram, and a change to one loads the file again. The diagram settings (grid, page size, background) are not written back to the file. Exports, the File menu, templates, math typesetting and languages other than English are not shipped.
 
 ## Phase B plan
 

@@ -14,10 +14,11 @@ use std::sync::{Arc, Mutex};
 
 use crate::webview::http::{Request, Response, StatusCode, header};
 
-/// The content security policy of the extension's page: its own bundle, the user's frame, and
-/// no network. Inline script is not allowed, so a page injected with markup cannot run.
+/// The content security policy of the extension's page: its own bundle (which it may also read
+/// with `fetch` and XMLHttpRequest, `connect-src margin-ext:`), the user's frame, and no network. Inline script is
+/// not allowed, so a page injected with markup cannot run.
 pub const EXT_CSP: &str = "default-src margin-ext:; script-src margin-ext:; \
-     style-src margin-ext: 'unsafe-inline'; img-src margin-ext: data:; connect-src 'none'; \
+     style-src margin-ext: 'unsafe-inline'; img-src margin-ext: data:; connect-src margin-ext:; \
      frame-src margin-user:; object-src 'none'; base-uri 'none'; form-action 'none'";
 
 /// The user's document, as the user scheme serves it.
@@ -317,7 +318,17 @@ mod tests {
         let csp = ok.headers()[header::CONTENT_SECURITY_POLICY]
             .to_str()
             .unwrap();
-        assert!(csp == crate::webview::csp(EXT_CSP, "html") && csp.contains("connect-src 'none'"));
+        assert!(csp == crate::webview::csp(EXT_CSP, "html"));
+        // The page may read its own bundle with fetch and XMLHttpRequest, and nothing else:
+        // not the user's scheme, not the network.
+        let connect = EXT_CSP
+            .split(';')
+            .map(str::trim)
+            .find(|part| part.starts_with("connect-src"))
+            .unwrap();
+        assert_eq!(connect, "connect-src margin-ext:");
+        assert!(!connect.contains("margin-user:"));
+        assert!(!connect.contains("http"));
         assert_eq!(
             serve("margin-ext://html/1.0.0/sub/page.js").headers()[header::CONTENT_TYPE],
             "text/javascript; charset=utf-8"
