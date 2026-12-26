@@ -67,6 +67,9 @@ pub enum WebEvent {
     Loaded,
     /// WebKit's content process for this view ended. The page is gone until it is loaded again.
     Crashed,
+    /// The view cannot show pages at all, for the reason given (Linux: WebKit's sandbox did not
+    /// start). The tab shows the reason instead of the page.
+    Unavailable(String),
 }
 
 /// Answers a request for a custom URL scheme. Runs on the main thread.
@@ -140,6 +143,19 @@ impl WebView {
         };
         let inner = system::Inner::new(config, Box::new(decide), events, window, cx)?;
         Ok(Self { inner, pending })
+    }
+
+    /// Whether the view can still load pages. On Linux the helper process may have ended; the
+    /// other systems' views live as long as the window.
+    pub fn is_alive(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.inner.is_alive()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            true
+        }
     }
 
     /// The element that shows the page. Paint it where the page goes.

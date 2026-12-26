@@ -156,6 +156,9 @@ pub enum ToHost {
     Committed,
     Loaded,
     Crashed,
+    /// The web process ended before the view loaded anything, so WebKit's sandbox did not start.
+    /// The helper never goes on without it.
+    SandboxFailed,
     /// A request for a custom scheme; the blob is the request body.
     Scheme {
         id: u64,

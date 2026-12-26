@@ -120,6 +120,13 @@
 //!   frame, in the inspector's world.
 //! - `webwait` waits until the page finished loading (at most 10 s).
 //! - `mode:<rendered|source>` switches the tab's mode, as the title bar's switch does.
+//! - `expectmode:<rendered|source|preview>` fails the capture unless the tab is in that mode, and
+//!   logs `capture mode is <mode>` when it is. `expectstopped:<true|false>` does the same for the
+//!   page's stopped state (the "page stopped" banner with Reload), logging
+//!   `capture page stopped is <state>`.
+//! - `reloadifstopped` presses the "page stopped" banner's Reload as its button does, only when
+//!   the page is still stopped (a click that did not register leaves it so), and logs
+//!   `capture pressed Reload because the click did not`.
 //! - `shot` pastes WebKit's snapshot of the page where GPUI leaves it a hole: the page is a
 //!   native view composited beneath GPUI's layer, so `render_to_image` alone shows it empty.
 //!
@@ -382,6 +389,57 @@ async fn run(
                         editor.update(cx, |editor, cx| editor.set_view_mode(mode, window, cx));
                     }
                 })?;
+            }
+            "reloadifstopped" => {
+                let view = view.clone();
+                cx.update_window(window, move |_, window, cx| {
+                    let editor = view
+                        .read_with(cx, |this, _| this.active_text_editor())
+                        .ok()
+                        .flatten();
+                    if let Some(editor) = editor {
+                        let stopped = editor
+                            .read(cx)
+                            .page()
+                            .is_some_and(|p| p.read(cx).is_stopped());
+                        if stopped {
+                            log::info!("capture pressed Reload because the click did not");
+                            editor.update(cx, |editor, cx| editor.reload_page(window, cx));
+                        }
+                    }
+                })?;
+            }
+            "expectmode" | "expectstopped" => {
+                let view = view.clone();
+                let (mode, stopped) = cx
+                    .update_window(window, move |_, _, cx| {
+                        let editor = view
+                            .read_with(cx, |this, _| this.active_text_editor())
+                            .ok()
+                            .flatten();
+                        editor.map(|editor| {
+                            let editor = editor.read(cx);
+                            let stopped = editor.page().is_some_and(|p| p.read(cx).is_stopped());
+                            (editor.view_mode(), stopped)
+                        })
+                    })?
+                    .context("no text tab is active")?;
+                if verb == "expectmode" {
+                    let actual = match mode {
+                        Some(crate::editors::ViewMode::Rendered) => "rendered",
+                        Some(crate::editors::ViewMode::Preview) => "preview",
+                        _ => "source",
+                    };
+                    if actual != arg {
+                        return Err(anyhow!("expected the tab in {arg} mode, it is in {actual}"));
+                    }
+                    log::info!("capture mode is {actual}");
+                } else {
+                    if stopped.to_string() != arg {
+                        return Err(anyhow!("expected page stopped {arg}, it is {stopped}"));
+                    }
+                    log::info!("capture page stopped is {stopped}");
+                }
             }
             "rename" | "renamefield" => {
                 // `renamefield` opens the name field in the active tab; `rename:<name>` types

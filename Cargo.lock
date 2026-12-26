@@ -5003,8 +5003,8 @@ dependencies = [
  "libc",
  "margin-webview-protocol",
  "serde_json",
+ "soup3",
  "webkit2gtk",
- "wry",
 ]
 
 [[package]]

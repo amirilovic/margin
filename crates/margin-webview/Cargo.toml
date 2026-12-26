@@ -18,10 +18,10 @@ serde_json.workspace = true
 anyhow.workspace = true
 libc.workspace = true
 async-channel = "2"
-# The versions wry 0.58 links.
+# The versions wry 0.58 linked, which the Mac and Windows builds still use.
 gtk = "0.19"
 webkit2gtk = { version = "3", features = ["v2_40"] }
-wry = { version = "0.58", default-features = false, features = ["linux-body"] }
+soup = { package = "soup3", version = "0.9" }
 
 [lints]
 workspace = true
