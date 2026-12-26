@@ -379,7 +379,26 @@ pub mod fake {
         let mut start = 0;
         for line in text.split('\n') {
             let end = start + line.len();
-            if !line.is_empty() {
+            if let Some((alt, src)) = line
+                .strip_prefix("![")
+                .and_then(|rest| rest.strip_suffix(')'))
+                .and_then(|rest| rest.split_once("]("))
+            {
+                out.push(wit::Block {
+                    kind: wit::Kind::Image(wit::Image {
+                        src: src.to_string(),
+                        alt: alt.to_string(),
+                    }),
+                    range: wit::Range {
+                        start: start as u32,
+                        end: end as u32,
+                    },
+                    quote: 0,
+                    indent: 0,
+                    fields: Vec::new(),
+                    gap_before: false,
+                });
+            } else if !line.is_empty() {
                 let r = wit::Range {
                     start: start as u32,
                     end: end as u32,
