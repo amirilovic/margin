@@ -46,6 +46,8 @@ The artifact holds `dist/linux-dev/<step>-<session>/`: the step's own files (scr
 
 - `steps/appimage.sh` builds the AppImage (`scripts/package-linux.sh`), lists it, runs `linux-binary-check.sh`, and builds the same AppImage with the `capture` feature for evidence (`FEATURES=capture`, never released). It runs that one in clean `ubuntu:22.04` and `ubuntu:24.04` containers that hold only the packages of the "Runtime" part of `packages.txt` (with, then without, WebKitGTK and GStreamer) under the session's Wayland or X11 socket, with `--appimage-extract-and-run`. It checks that a Markdown file renders, that the HTML tab names WebKitGTK and a video shows the GStreamer card when they are missing, and that without FUSE the runtime's message appears. It then runs "Add to applications menu…" twice and "Install margin command…" with `$APPIMAGE` set, and checks the files they write. Not tried: a real desktop's menu showing the entry, a real FUSE mount, Fedora and Debian, a real GPU, GNOME, KDE, fractional scaling, input methods and screen readers.
 
+- `steps/alerts.sh` shows Margin's alerts in the capture build. GPUI draws an alert in a box 288 px wide on Linux and does not wrap its detail line, so `crates/margin/src/alert.rs` breaks the text by hand. The step opens alerts with lines of 28 to 48 characters (`alert:` capture step) to find the longest line that fits, then opens the real alerts of "Add to applications menu..." and "Install margin command..." with a 31 character home folder, in light and dark, and keeps the screenshots in `shots/`.
+
 To add a step, add `steps/<name>.sh`. Nothing else changes.
 
 ## What the runners lack

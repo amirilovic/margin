@@ -4,6 +4,7 @@
 #![recursion_limit = "256"]
 
 pub mod agents;
+pub mod alert;
 pub mod assets;
 pub mod banner;
 #[cfg(feature = "capture")]

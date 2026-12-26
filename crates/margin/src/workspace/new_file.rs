@@ -398,7 +398,14 @@ impl MarginWindow {
             log::warn!("cannot create a new {} file: {err:#}", kind.label);
             let message = format!("Margin can't create a new {} file.", kind.label);
             let detail = format!("{err:#}");
-            drop(window.prompt(PromptLevel::Warning, &message, Some(&detail), &["OK"], cx));
+            drop(crate::alert::prompt(
+                window,
+                PromptLevel::Warning,
+                &message,
+                Some(&detail),
+                &["OK"],
+                cx,
+            ));
         }
     }
 
@@ -444,7 +451,8 @@ impl MarginWindow {
                     ),
                     Err(err) => (format!("Margin can't install {name}."), Some(err)),
                 };
-                drop(window.prompt(
+                drop(crate::alert::prompt(
+                    window,
                     PromptLevel::Warning,
                     &message,
                     detail.as_deref(),

@@ -8,6 +8,10 @@
 //! - `write:<path>=<text>` writes a file on disk, as another program would.
 //! - `copy:<from>=<to>` copies a file, to keep what was on disk at that step.
 //! - `prompt:<text>` sends a prompt in the active tab's chat.
+//! - `alert:<message>|<detail>` opens an alert with exactly that text (`\n` is a line break) and
+//!   an OK button, without fitting it to the box. The Linux alert evidence uses it to measure the
+//!   longest line that fits. `alertfit:<message>|<detail>` does the same through the path every
+//!   alert of Margin takes, which fits the text to the box.
 //! - `idle` waits until the active chat's turn ends (at most 3 minutes).
 //! - `select:<start>..<end>` selects a byte range in the active editor.
 //! - `picker` and `history` open the agent picker and the history popover.
@@ -219,6 +223,27 @@ async fn run(
                 };
                 cx.update_window(window, move |_, window, cx| {
                     window.dispatch_action(action, cx)
+                })?;
+            }
+            "alert" | "alertfit" => {
+                let fitted = verb == "alertfit";
+                let (message, detail) = arg.split_once('|').unwrap_or((arg, ""));
+                let message = message.replace("\\n", "\n");
+                let detail = detail.replace("\\n", "\n");
+                cx.update_window(window, move |_, window, cx| {
+                    let detail = (!detail.is_empty()).then_some(detail.as_str());
+                    if fitted {
+                        drop(crate::alert::prompt(
+                            window,
+                            gpui::PromptLevel::Warning,
+                            &message,
+                            detail,
+                            &["OK"],
+                            cx,
+                        ));
+                    } else {
+                        drop(window.prompt(gpui::PromptLevel::Info, &message, detail, &["OK"], cx));
+                    }
                 })?;
             }
             "prompt" => {

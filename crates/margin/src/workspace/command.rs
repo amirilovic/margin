@@ -44,7 +44,8 @@ mod imp {
             cx: &mut Context<Self>,
         ) {
             let Some(exe) = exe else {
-                drop(window.prompt(
+                drop(crate::alert::prompt(
+                    window,
                     PromptLevel::Info,
                     "Margin is not running from its app, so there is no command to install.",
                     None,
@@ -60,7 +61,8 @@ mod imp {
                     let detail = format!(
                         "{shown} is a folder. Margin never removes a folder, so move it away and choose this again."
                     );
-                    drop(window.prompt(
+                    drop(crate::alert::prompt(
+                        window,
                         PromptLevel::Warning,
                         "Margin can't install the command.",
                         Some(&detail),
@@ -70,10 +72,13 @@ mod imp {
                 }
                 Existing::Foreign(what) => {
                     let message = format!("{shown} is {}. Replace it?", what.describe());
-                    let rx = window.prompt(
+                    let rx = crate::alert::prompt(
+                        window,
                         PromptLevel::Warning,
                         &message,
-                        Some("Margin did not put it there. Replace removes it and links margin to this app."),
+                        Some(
+                            "Margin did not put it there. Replace removes it and links margin to this app.",
+                        ),
                         &["Replace", "Cancel"],
                         cx,
                     );
@@ -106,15 +111,12 @@ mod imp {
             let home = home();
             let shown = tilde(&dir.join("margin"), &home);
             let headline = match install::install(dir, exe, replace) {
-                Ok(Installed::Created) => format!("Installed the margin command at {shown}."),
-                Ok(Installed::Repaired) => {
-                    format!("Pointed the margin command at {shown} to this app.")
-                }
-                Ok(Installed::Unchanged) => {
-                    format!("The margin command is already set up at {shown}.")
-                }
+                Ok(
+                    installed @ (Installed::Created | Installed::Repaired | Installed::Unchanged),
+                ) => headline(&installed, &shown),
                 Ok(Installed::Refused(_)) => {
-                    drop(window.prompt(
+                    drop(crate::alert::prompt(
+                        window,
                         PromptLevel::Warning,
                         "Margin can't install the command.",
                         Some(&format!(
@@ -127,7 +129,8 @@ mod imp {
                 }
                 Err(err) => {
                     let detail = format!("{err:#}");
-                    drop(window.prompt(
+                    drop(crate::alert::prompt(
+                        window,
                         PromptLevel::Warning,
                         "Margin can't install the command.",
                         Some(&detail),
@@ -152,7 +155,14 @@ mod imp {
                     } else {
                         &["OK"]
                     };
-                    let rx = window.prompt(PromptLevel::Info, &headline, detail, buttons, cx);
+                    let rx = crate::alert::prompt(
+                        window,
+                        PromptLevel::Info,
+                        &headline,
+                        detail,
+                        buttons,
+                        cx,
+                    );
                     let Some((_, line)) = note else { return };
                     cx.spawn(async move |_, cx| {
                         if rx.await.ok() == Some(0) {
@@ -167,8 +177,63 @@ mod imp {
         }
     }
 
+    /// The result alert's headline.
+    pub(in crate::workspace) fn headline(installed: &Installed, shown: &str) -> String {
+        match installed {
+            Installed::Created => format!("Installed the margin command at {shown}."),
+            Installed::Repaired => format!("Pointed the margin command at {shown} to this app."),
+            Installed::Unchanged => format!("The margin command is already set up at {shown}."),
+            Installed::Refused(_) => format!("{shown} changed while Margin was asking."),
+        }
+    }
+
     fn home() -> PathBuf {
         PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+    }
+}
+
+#[cfg(all(unix, test))]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod alert_tests {
+    use super::imp::headline;
+    use crate::alert::{DETAIL_EM, MESSAGE_EM, break_long_words, widest_line, widest_word, wrap};
+    use crate::command_install::{Foreign, Installed};
+
+    #[test]
+    fn the_result_headlines_fit_the_box_with_a_long_path() {
+        for shown in [
+            "~/.local/bin/margin",
+            "/home/averyveryverylongusername/.local/bin/margin",
+        ] {
+            for installed in [
+                Installed::Created,
+                Installed::Repaired,
+                Installed::Unchanged,
+            ] {
+                let text = break_long_words(&headline(&installed, shown), MESSAGE_EM);
+                assert!(widest_word(&text) <= MESSAGE_EM, "{text}");
+                assert!(text.contains("margin"), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_replace_question_fits_the_box_with_a_long_link_target() {
+        let target = std::path::PathBuf::from(
+            "/home/averyveryverylongusername/Downloads/Margin-0.1.0-linux-x64.AppImage",
+        );
+        let message = format!(
+            "{} is {}. Replace it?",
+            "/home/averyveryverylongusername/.local/bin/margin",
+            Foreign::Link(target).describe()
+        );
+        let text = break_long_words(&message, MESSAGE_EM);
+        assert!(widest_word(&text) <= MESSAGE_EM, "{text}");
+        let folder = wrap(
+            "~/.local/bin/margin is a folder. Margin never removes a folder, so move it away and choose this again.",
+            DETAIL_EM,
+        );
+        assert!(widest_line(&folder) <= DETAIL_EM, "{folder}");
     }
 }
 

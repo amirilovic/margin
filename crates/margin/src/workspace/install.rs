@@ -382,10 +382,13 @@ impl MarginWindow {
     pub(super) fn prompt_remove_extension(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let installed = ExtensionHost::installed(cx);
         if installed.is_empty() {
-            drop(window.prompt(
+            drop(crate::alert::prompt(
+                window,
                 PromptLevel::Info,
                 "No extensions are installed.",
-                Some("Extensions from the development folder (MARGIN_EXTENSIONS_DIR) can't be removed here."),
+                Some(
+                    "Extensions from the development folder (MARGIN_EXTENSIONS_DIR) can't be removed here.",
+                ),
                 &["OK"],
                 cx,
             ));
@@ -397,7 +400,8 @@ impl MarginWindow {
             .collect();
         answers.push("Cancel".into());
         let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
-        let rx = window.prompt(
+        let rx = crate::alert::prompt(
+            window,
             PromptLevel::Info,
             "Remove which extension?",
             Some("Its files show the install card again, and its files on disk stay as they are."),
@@ -423,7 +427,8 @@ impl MarginWindow {
     pub fn remove_extension(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Err(err) = self.try_remove_extension(id, window, cx) {
             let detail = format!("{err:#}");
-            drop(window.prompt(
+            drop(crate::alert::prompt(
+                window,
                 PromptLevel::Warning,
                 "Margin can't remove the extension.",
                 Some(&detail),

@@ -3,3 +3,4 @@
 # .github/workflows/release.yml.
 macos-arm64	Margin-{version}-macos-arm64.zip	macOS on Apple silicon
 windows-x64	Margin-{version}-windows-x64.zip	Windows 11 on x64
+linux-x64	Margin-{version}-linux-x64.AppImage	Linux (x86_64, AppImage)

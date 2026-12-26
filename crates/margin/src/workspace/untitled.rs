@@ -471,7 +471,14 @@ impl MarginWindow {
             Err(err) => {
                 let message = format!("Margin can't save {}.", file_name(&chosen));
                 let detail = format!("{err:#}");
-                drop(window.prompt(PromptLevel::Warning, &message, Some(&detail), &["OK"], cx));
+                drop(crate::alert::prompt(
+                    window,
+                    PromptLevel::Warning,
+                    &message,
+                    Some(&detail),
+                    &["OK"],
+                    cx,
+                ));
                 return Task::ready(Ok(false));
             }
         };

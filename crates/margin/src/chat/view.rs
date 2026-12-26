@@ -40,7 +40,14 @@ pub(super) fn open_link(
         }
         links::LinkTarget::Missing(path) => {
             let message = format!("{} doesn't exist.", path.display());
-            drop(window.prompt(gpui::PromptLevel::Info, &message, None, &["OK"], cx));
+            drop(crate::alert::prompt(
+                window,
+                gpui::PromptLevel::Info,
+                &message,
+                None,
+                &["OK"],
+                cx,
+            ));
         }
     }
 }
