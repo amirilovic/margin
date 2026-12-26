@@ -261,6 +261,29 @@ fn s5_the_name_picks_the_language_from_the_manifest() {
 }
 
 #[test]
+fn s5_the_newer_languages_are_found_by_name_and_logs_are_not_code() {
+    for (name, want) in [
+        ("a.yaml", "yaml"),
+        ("a.yml", "yaml"),
+        ("q.sql", "sql"),
+        ("a.xml", "xml"),
+        ("main.go", "go"),
+        ("a.swift", "swift"),
+        ("Dockerfile", "dockerfile"),
+        ("api.dockerfile", "dockerfile"),
+    ] {
+        assert_eq!(language_of(name).as_deref(), Some(want), "{name}");
+    }
+    // No language and no editor selector takes a log file, so it falls back to its extension.
+    assert_eq!(language_of("app.log").as_deref(), Some("log"));
+    let manifest: Value = serde_json::from_str(MANIFEST).unwrap();
+    let selectors = manifest["contributes"]["fileEditors"][0]["selector"]
+        .as_array()
+        .unwrap();
+    assert!(selectors.iter().all(|s| s.as_str() != Some("*.log")));
+}
+
+#[test]
 fn s5_a_language_nobody_highlights_still_gives_numbered_lines() {
     for (name, text) in [
         ("app.js", "let a = 1;\nlet b = 2;\n"),

@@ -229,7 +229,9 @@
           "*.swift",
           "*.kt",
           "*.sql",
-          "*.xml"
+          "*.xml",
+          "Dockerfile",
+          "*.dockerfile"
         ],
         "category": {
           "label": "Code",
