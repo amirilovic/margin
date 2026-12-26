@@ -270,7 +270,7 @@ impl MarginWindow {
                 .with_hint(hint)
             };
             if !dry_run {
-                self.start_editor(ix, cx);
+                self.start_editor(ix, window, cx);
             }
             let link = view.read(cx).link();
             if dry_run || !link.is_opening() {

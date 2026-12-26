@@ -160,8 +160,9 @@ pub struct FileEditor {
     pub text: bool,
     /// How the core shows the source of the text the editor opens (`textStyle`).
     pub text_style: TextStyle,
-    /// The editor's page has a Preview next to Edit and Source (`preview`). It counts only for a
-    /// web editor with `text: true`.
+    /// The editor's tab has a Preview next to Edit (`preview`). It counts for a web editor with
+    /// `text: true`, which also has Source, and for a surface editor, whose Preview is the media
+    /// view and starts no process.
     pub preview_mode: bool,
     /// The figure module of the extension that draws the whole text (`figure`), for a text
     /// editor of a component extension. Always the name of a figure module of its component.
@@ -714,7 +715,12 @@ pub fn load_extension(folder: &Path) -> Result<Vec<FileEditor>> {
             folder: folder.to_path_buf(),
             text: editor.text,
             text_style: editor.text_style,
-            preview_mode: editor.preview && editor.text && kind == ExtensionType::Web,
+            preview_mode: editor.preview
+                && match kind {
+                    ExtensionType::Web => editor.text,
+                    ExtensionType::Surface => true,
+                    _ => false,
+                },
             figure,
             default: editor.default,
             component,
@@ -1008,6 +1014,53 @@ mod tests {
         assert_eq!(ids, vec!["a", "c"]);
         write("");
         assert!(load_extension(&ext).unwrap()[0].exports.is_empty());
+    }
+
+    /// Whether a manifest with `preview` and `media` types gives the editor `preview_mode`, and
+    /// the registry marks only the files whose type has a media kind as showing a Preview.
+    #[test]
+    fn a_surface_editor_can_declare_a_preview() {
+        use crate::editors::{EditorKind, EditorRegistry, MediaKind};
+        let dir = tempfile::tempdir().unwrap();
+        let ext = dir.path().join("x");
+        std::fs::create_dir_all(ext.join("bin")).unwrap();
+        std::fs::write(ext.join("bin/x"), b"").unwrap();
+        let write = |preview: &str| {
+            std::fs::write(
+                ext.join(MANIFEST),
+                format!(
+                    r#"{{"id":"x","marginApi":1,"contributes":{{"fileEditors":[{{"id":"e",
+                    "label":"E","selector":["*.pic","*.own"],{preview}"executable":{{"{PLATFORM}":"bin/x"}}}}],
+                    "fileTypes":[{{"selector":["*.pic"],"media":"image"}}]}}}}"#
+                ),
+            )
+            .unwrap();
+        };
+        write(r#""preview":true,"#);
+        let editors = load_extension(&ext).unwrap();
+        assert!(editors[0].preview_mode);
+        let editors: Vec<_> = editors
+            .into_iter()
+            .map(|e| (0, std::sync::Arc::new(e)))
+            .collect();
+        let registry = EditorRegistry::empty().with_extensions(&editors);
+        let pic = registry.resolve(Path::new("a.pic"), None);
+        assert_eq!(pic.kind, EditorKind::Extension(0));
+        assert_eq!(pic.preview, Some(MediaKind::Image));
+        // A type with no media kind opens in the editor, with no Preview.
+        let own = registry.resolve(Path::new("a.own"), None);
+        assert_eq!(own.kind, EditorKind::Extension(0));
+        assert_eq!(own.preview, None);
+        // Without `preview` the editor has none, whatever its types are.
+        write("");
+        let editors = load_extension(&ext).unwrap();
+        assert!(!editors[0].preview_mode);
+        let editors: Vec<_> = editors
+            .into_iter()
+            .map(|e| (0, std::sync::Arc::new(e)))
+            .collect();
+        let registry = EditorRegistry::empty().with_extensions(&editors);
+        assert_eq!(registry.resolve(Path::new("a.pic"), None).preview, None);
     }
 
     const PDF: &str =

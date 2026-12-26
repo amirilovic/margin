@@ -112,7 +112,7 @@ impl MarginWindow {
         };
         // An editor opens its document only once a frame has laid it out, and a tab behind the
         // front tab gets none.
-        self.start_editor(ix, cx);
+        self.start_editor(ix, window, cx);
         let tools = self
             .tabs
             .get(ix)

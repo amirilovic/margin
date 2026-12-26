@@ -392,6 +392,7 @@ mod paste;
 #[cfg(unix)]
 mod pi_setup;
 mod picker;
+mod preview;
 mod saved_lists;
 mod scroll;
 mod settings_models;

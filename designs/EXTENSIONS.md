@@ -75,6 +75,7 @@ Every extension has `margin-extension.json` at the root of its folder. Two field
 - `textStyle` on a text editor (`"prose"` or `"code"`, `"code"` when missing) says how the core shows the editor's source. Prose is a centred column at the reading size with soft wrap, no line numbers, no indent guides and no folding. Code has line numbers, no soft wrap and indent guides, at the code size. Markdown asks for prose, HTML and the code editor for code.
 - `figure` on a text editor of a component extension names a module of `component.modules` whose world is `margin:ext/figure`. The module draws the whole text of the file as the editor's rendered view, with zoom and pan, next to the source. A name that is not a figure module of the extension logs a warning, and the editor opens its files as plain text with no rendered view.
 - `preview: true` on a web editor with `text: true` gives its tab a Preview next to Edit and Source. Edit is the editable page, and Preview shows the page as a browser does, with nothing of the editor drawn on it. The core tells the page which one is on with the `view` message. Without it the tab has Rendered and Source.
+- `preview: true` on a surface editor gives the tabs of its media types a Preview next to Edit, with no Source. The media preview draws it and the editor starts on Edit (see "An editor with a preview").
 - `component` (component type) names the WebAssembly module and the interface world it implements, extra modules the core loads on demand (`modules`, each with its own world), and the memory it asks for. The core clamps `memoryMb` to its maximum (512). A component extension that only contributes languages, such as Code, has no `component` block. Deadlines are the core's and not the extension's to set.
 - `web` (web type) names the entry page, for example `{ "entry": "index.html" }`.
 - `permissions` lists capabilities beyond the type's defaults (see each type). Margin shows them on the extension's row before install.
@@ -462,6 +463,18 @@ The earlier idea was a web extension, using `<img>`, `<video>` and `<audio>`. Th
 ### Which files open in the preview
 
 The core holds no list of media types and no table of first bytes. The Media extension's `contributes.fileTypes` gives each type its `media` kind and its `magic` rule, and the types macOS cannot play (mkv, avi, wmv and others) carry `noEditorDetail` (see "File types"). WebM and Ogg types open in the preview on every platform, and where the back end cannot play them the preview shows the no-editor card. The editor registry treats the media editor like any other editor, and it comes last for its types: an editor of another extension that opens the same type wins. With no media extension loaded, a `.png` opens in no preview.
+
+### An editor with a preview
+
+A surface editor can declare `"preview": true`. For a file whose type has a `media` kind in `contributes.fileTypes`, its tab then has Preview and Edit in the tab bar switch, drawn like the HTML tab's, with no Source. The tab opens in Preview, and the core's media element draws the file, so no process of the extension starts. A type of the editor with no `media` kind opens in Edit and has no switch.
+
+- Edit starts the editor in the same tab, on the same file, with the same chat. The tab keeps one view and one link to the editor for its whole life, so the chat's tools, exports and history follow the editor when it starts.
+- Preview, from a running editor, asks it to `encode` the document and shows those bytes, so unsaved changes show. The editor keeps its process and document, hidden, and Edit shows it again at once.
+- A call of the agent to one of the editor's tools switches the tab to Edit first. An export (File > Export, the chat's export tool, `margin export`) starts the editor behind the Preview and leaves the tab in Preview.
+- A change of the file on disk reloads the Preview, as it does for a media tab. Save, Close and Rename act as they do for a media tab while the editor has not started, and as for a surface tab once it has.
+- The mode is not remembered: a file with a Preview always opens in Preview, except one restored from unsaved changes, which opens in Edit.
+
+The extension does nothing for Preview. It needs `preview: true`, a `media` kind for each type the picture can stand for, and an editor whose `encode` answers with a file the media element can decode. The media element decodes an image from bytes only for the types that GPUI reads directly (for example PNG and SVG). A type that needs the system's image conversion, such as JPEG, shows the file on disk and not the unsaved bytes.
 
 ### Elements
 
