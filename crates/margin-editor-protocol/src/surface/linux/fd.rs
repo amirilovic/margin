@@ -304,7 +304,6 @@ pub fn now_ns() -> u64 {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
-    use std::io::Write as _;
 
     #[test]
     fn a_memfd_crosses_a_socketpair_between_two_threads_with_its_contents() {

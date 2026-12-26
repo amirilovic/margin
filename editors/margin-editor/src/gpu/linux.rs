@@ -190,9 +190,11 @@ impl Gpu {
                     hal.raw_device(),
                     hal.raw_physical_device(),
                     config,
-                    width,
-                    height,
-                    stride,
+                    vk::Extent {
+                        width,
+                        height,
+                        stride,
+                    },
                     fd,
                 )
             }
