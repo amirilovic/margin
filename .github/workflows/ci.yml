@@ -41,6 +41,7 @@ jobs:
           scripts/ci/publish-test.sh
           scripts/ci/workflow-test.sh
           scripts/ci/core-names-test.sh
+          scripts/ci/linux-binary-check-test.sh
           scripts/ci/release-test.sh
       - name: Decide what the change affects
         id: affected
@@ -294,6 +295,36 @@ jobs:
         if: ${{ !cancelled() }}
         run: scripts/ci/linux-core.sh check
 
+  # The AppImage job runs on a hosted Ubuntu 22.04 runner, so the binary links the oldest glibc it
+  # has to run on (2.35). It builds the AppImage with scripts/package-linux.sh, checks the ELF files
+  # inside with linux-binary-check.sh and uploads the file. Pull requests only, like linux-core.
+  linux-appimage:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.core == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the build packages
+        run: scripts/ci/linux-core.sh deps
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux-core
+          cache-on-failure: true
+          save-if: false
+      - name: Build the AppImage
+        run: scripts/package-linux.sh
+      - name: Check the libraries and glibc symbols inside
+        run: scripts/ci/linux-binary-check.sh dist/Margin-*-linux-x64.AppImage
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: margin-linux-x64-appimage
+          path: |
+            dist/Margin-*-linux-x64.AppImage
+            dist/Margin-*-linux-x64.AppImage.sha256
+          if-no-files-found: error
+          retention-days: 14
+
   windows-extension:
     needs: changes
     if: github.event_name == 'pull_request' && needs.changes.outputs.windows_extensions != '[]'
@@ -363,7 +394,7 @@ jobs:
         run: scripts/ci/publish-extensions.sh --dry-run
 
   ci:
-    needs: [changes, core, extension, linux-core, windows-core, windows-extension, extension-versions]
+    needs: [changes, core, extension, linux-core, linux-appimage, windows-core, windows-extension, extension-versions]
     if: always()
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","macOS","ARM64","margin"]') || 'ubuntu-24.04' }}
     steps:

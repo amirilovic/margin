@@ -245,6 +245,7 @@ win_case "S9 docs change runs nothing" '{"core":false,"extensions":[]}' designs/
 # linux-core runs when core is true, so it uses the same rule as the Windows core job.
 win_case "linux-core runs for the vendored Linux platform layer" '{"core":true,"extensions":[]}' vendor/gpui_platform_linux/src/linux/zoom.rs
 win_case "linux-core runs for the Linux core script change" '{"core":true,"extensions":["deckcraft","figcraft","gridcraft","pdfcraft","wordcraft"]}' scripts/ci/linux-core.sh
+win_case "linux-appimage runs for the AppImage script" '{"core":true,"extensions":[]}' scripts/package-linux.sh
 win_case "a Linux dev environment change runs everything" '{"core":true,"extensions":["deckcraft","figcraft","gridcraft","pdfcraft","wordcraft"]}' scripts/linux/dev.sh
 win_case "S9 the workflow runs everything" '{"core":true,"extensions":["deckcraft","figcraft","gridcraft","pdfcraft","wordcraft"]}' .github/workflows/ci.yml
 
@@ -264,6 +265,8 @@ check "S9 verdict with Windows jobs skipped" 0 "$(verdict "$(needs changes=succe
 check "S9 verdict Windows failure" 1 "$(verdict "$(needs changes=success windows-core=failure)")"
 check "linux-core skipped on a push passes" 0 "$(verdict "$(needs changes=success core=success linux-core=skipped windows-core=skipped)")"
 check "linux-core success passes" 0 "$(verdict "$(needs changes=success core=success linux-core=success)")"
+check "linux-appimage skipped on a push passes" 0 "$(verdict "$(needs changes=success core=success linux-core=skipped linux-appimage=skipped)")"
+check "linux-appimage failure blocks" 1 "$(verdict "$(needs changes=success core=success linux-appimage=failure)")"
 check "linux-core failure blocks" 1 "$(verdict "$(needs changes=success core=success linux-core=failure)")"
 check "linux-core cancelled blocks" 1 "$(verdict "$(needs changes=success core=success linux-core=cancelled)")"
 check "verdict failed changes" 1 "$(verdict "$(needs changes=failure core=skipped)")"

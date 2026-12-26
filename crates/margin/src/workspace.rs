@@ -36,6 +36,8 @@ use crate::theme::{self, CHAT_MAX, CHAT_MIN, CHAT_WIDTH, TITLEBAR_HEIGHT, Tokens
 use crate::update::BannerKind;
 use crate::watcher::FileWatcher;
 
+#[cfg(target_os = "linux")]
+mod applications_menu;
 mod command;
 mod control;
 mod control_app;
@@ -85,6 +87,7 @@ actions!(
         ToggleHistory,
         RemoveExtension,
         InstallCommand,
+        AddToApplicationsMenu,
         ToggleSource,
     ]
 );
@@ -2168,6 +2171,8 @@ impl MarginWindow {
             source_shown: self.active_view_mode(cx) == Some(ViewMode::Source),
             exports,
             exporting,
+            appimage: cfg!(target_os = "linux")
+                && std::env::var_os("APPIMAGE").is_some_and(|v| !v.is_empty()),
         }
     }
 
@@ -3208,6 +3213,12 @@ impl Render for MarginWindow {
                     this.install_command(window, cx)
                 }),
             )
+            .on_action(cx.listener(|this, _: &AddToApplicationsMenu, window, cx| {
+                #[cfg(target_os = "linux")]
+                this.add_to_applications_menu(window, cx);
+                #[cfg(not(target_os = "linux"))]
+                let _ = (this, window, cx);
+            }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 if this.resizing_chat {
                     let x = event.position.x.as_f32();
@@ -3435,6 +3446,7 @@ mod tests {
     use super::*;
     use crate::editors::{TextDocument, TextKind};
 
+    mod applications_menu;
     mod command;
     mod control;
     mod control_app;

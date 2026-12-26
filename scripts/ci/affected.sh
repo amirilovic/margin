@@ -93,7 +93,7 @@ classify() {
     crates/margin-editor-protocol/*) core=1; editor=1; all_ext=1 ;;
     # The block model the core and the Markdown extension share by path.
     crates/margin-blocks/*) core=1; changed_ext+="markdown"$'\n' ;;
-    crates/margin/* | crates/margin-agent/* | crates/margin-agent-cli/* | crates/margin-control/* | scripts/bundle.sh | spikes/* | vendor/* | Cargo.toml | Cargo.lock) core=1 ;;
+    crates/margin/* | crates/margin-agent/* | crates/margin-agent-cli/* | crates/margin-control/* | scripts/bundle.sh | scripts/package-linux.sh | spikes/* | vendor/* | Cargo.toml | Cargo.lock) core=1 ;;
     scripts/package-extensions.sh) all_ext=1 ;;
     .github/* | scripts/ci/* | scripts/sweep-build.sh) everything=1 ;;
     *) everything=1 ;;

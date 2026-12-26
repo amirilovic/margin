@@ -56,3 +56,24 @@ gstreamer1.0-plugins-good
 gstreamer1.0-plugins-bad
 gstreamer1.0-plugins-ugly
 gstreamer1.0-libav
+
+# Runtime: the libraries a desktop has when the AppImage starts, and nothing from a -dev package. The
+# appimage step installs exactly these (plus WebKitGTK and GStreamer in one variant) in clean
+# ubuntu:22.04 and ubuntu:24.04 containers, with grim and imagemagick, which Margin's own
+# screenshot step calls.
+libxkbcommon0
+libxkbcommon-x11-0
+libwayland-client0
+libwayland-cursor0
+libwayland-egl1
+libxcb1
+libxcb-render0
+libxcb-shape0
+libxcb-xfixes0
+libxcb-xkb1
+libxcb-randr0
+libxcb-xinput0
+libx11-xcb1
+libfontconfig1
+libfreetype6
+libvulkan1

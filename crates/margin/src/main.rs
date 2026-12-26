@@ -243,6 +243,10 @@ fn main() -> std::process::ExitCode {
             // Margin draws the frame itself, as on Windows.
             #[cfg(target_os = "linux")]
             window_decorations: Some(margin::chrome::DECORATIONS),
+            // Matches StartupWMClass in the AppImage's margin.desktop, so a desktop ties the
+            // window to the entry and its icon.
+            #[cfg(target_os = "linux")]
+            app_id: Some(margin::desktop_entry::APP_ID.to_string()),
             ..Default::default()
         };
         let window = cx.open_window(options, move |window, cx| {

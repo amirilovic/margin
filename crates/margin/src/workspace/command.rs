@@ -1,5 +1,5 @@
 //! Margin › Install margin command…: links `margin` into `~/.local/bin` (`command_install.rs`)
-//! and tells the person what happened and, when the folder is not on their PATH, what to add.
+//! to the app, or on Linux to the AppImage, and tells the person what happened and, when the folder is not on their PATH, what to add.
 
 #[cfg(unix)]
 mod imp {
@@ -8,7 +8,7 @@ mod imp {
     use gpui::{AppContext as _, ClipboardItem, Context, PromptLevel, Window};
 
     use crate::command_install::{
-        self as install, Existing, Installed, Shell, bin_dir, bundle_of, path_note, tilde,
+        self as install, Existing, Installed, Shell, bin_dir, command_target, path_note, tilde,
     };
     use crate::workspace::MarginWindow;
 
@@ -22,9 +22,10 @@ mod imp {
             window: &mut Window,
             cx: &mut Context<Self>,
         ) {
-            let exe = std::env::current_exe().and_then(std::fs::canonicalize);
+            let running = std::env::current_exe().and_then(std::fs::canonicalize).ok();
+            let exe = command_target(std::env::var_os("APPIMAGE").as_deref(), running);
             self.install_command_at(
-                exe.ok(),
+                exe,
                 bin_dir(),
                 crate::shell_env::login_shell_path,
                 window,
@@ -32,8 +33,8 @@ mod imp {
             );
         }
 
-        /// The flow of `install_command` for a given binary and folder. `exe` is `None` when
-        /// Margin cannot find its own binary.
+        /// The flow of `install_command` for a given file to link and folder. `exe` is `None`
+        /// when there is none: Margin cannot find its own binary, or on a Mac it is not in an app.
         pub(in crate::workspace) fn install_command_at(
             &mut self,
             exe: Option<PathBuf>,
@@ -42,7 +43,7 @@ mod imp {
             window: &mut Window,
             cx: &mut Context<Self>,
         ) {
-            let Some(exe) = exe.filter(|exe| bundle_of(exe).is_some()) else {
+            let Some(exe) = exe else {
                 drop(window.prompt(
                     PromptLevel::Info,
                     "Margin is not running from its app, so there is no command to install.",
@@ -178,6 +179,6 @@ use gpui::{Context, Window};
 
 #[cfg(not(unix))]
 impl MarginWindow {
-    /// The menu item exists on macOS only.
+    /// The menu item exists on macOS and Linux only.
     pub(super) fn install_command(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
 }
