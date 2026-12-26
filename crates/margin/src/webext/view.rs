@@ -819,10 +819,25 @@ impl Render for WebExtView {
                 .items_center()
                 .justify_center()
                 .gap(px(6.))
+                .px(px(32.))
                 .text_size(px(13.))
                 .text_color(t.text_2)
-                .child("The rendered page needs the system web view.")
-                .child(div().text_size(px(12.)).text_color(t.text_3).child(reason))
+                .debug_selector(|| "web-unavailable".into())
+                .child(
+                    div()
+                        .text_center()
+                        .child("The rendered page needs the system web view."),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(560.))
+                        .text_center()
+                        .text_size(px(12.))
+                        .text_color(t.text_3)
+                        .debug_selector(|| "web-unavailable-detail".into())
+                        .child(reason),
+                )
                 .into_any_element();
         };
         if self.stopped {
@@ -894,7 +909,62 @@ impl Render for WebExtView {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+    use gpui::AppContext as _;
     use serde_json::json;
+
+    /// The 24.04 sandbox reason as `hint.rs` words it, long enough to wrap in a narrow pane.
+    const LONG_REASON: &str = "The page cannot open safely because the system blocks the sandbox it runs in: AppArmor restricts unprivileged user namespaces. On Ubuntu, run: sudo apt install apparmor-profiles && sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/ && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict";
+
+    /// The bounds of the pane and of the detail text, with the card drawn in a pane `width` wide.
+    fn card_bounds(width: f32, cx: &mut gpui::TestAppContext) -> (Bounds<Pixels>, Bounds<Pixels>) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::apply(theme::Appearance::Light, cx);
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|cx| EditorState::new(window, cx));
+            let editor = Arc::new(FileEditor::default());
+            WebExtView::new(state, editor, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(width), px(400.)));
+        view.update_in(cx, |this, window, cx| {
+            this.on_event(WebEvent::Unavailable(LONG_REASON.to_string()), window, cx);
+        });
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let pane = cx
+            .debug_bounds("web-unavailable")
+            .expect("the card is drawn");
+        let detail = cx
+            .debug_bounds("web-unavailable-detail")
+            .expect("the detail is drawn");
+        (pane, detail)
+    }
+
+    #[gpui::test]
+    fn the_unavailable_card_keeps_a_side_margin_and_wraps(cx: &mut gpui::TestAppContext) {
+        let (pane, detail) = card_bounds(600., cx);
+        assert!(
+            detail.left() - pane.left() >= px(32.),
+            "{pane:?} {detail:?}"
+        );
+        assert!(
+            pane.right() - detail.right() >= px(32.),
+            "{pane:?} {detail:?}"
+        );
+        assert!(detail.size.width <= px(560.), "{detail:?}");
+        // 12 px text is about 16 px a line, so more than one line is taller than 20 px.
+        assert!(detail.size.height > px(20.), "{detail:?}");
+    }
+
+    #[gpui::test]
+    fn the_unavailable_card_detail_is_centred_in_a_wide_pane(cx: &mut gpui::TestAppContext) {
+        let (pane, detail) = card_bounds(1200., cx);
+        assert!(detail.size.width <= px(560.), "{detail:?}");
+        let left = detail.left() - pane.left();
+        let right = pane.right() - detail.right();
+        assert!((left - right).abs() <= px(1.), "{left:?} {right:?}");
+    }
 
     #[test]
     fn a_theme_change_is_sent_once_and_the_same_theme_is_not() {
