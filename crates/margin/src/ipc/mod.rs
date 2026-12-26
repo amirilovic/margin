@@ -53,6 +53,10 @@ fn serve(stream: Stream, tx: &UnboundedSender<Vec<PathBuf>>) -> bool {
     if reader.read_line(&mut line).is_err() {
         return true;
     }
+    // `is_running` connects and sends nothing, which is not a bad message.
+    if line.trim().is_empty() {
+        return true;
+    }
     match serde_json::from_str::<Vec<PathBuf>>(line.trim()) {
         Ok(paths) => {
             let _ = reader.get_mut().write_all(b"ok\n");

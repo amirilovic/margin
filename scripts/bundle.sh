@@ -1,7 +1,8 @@
 #!/bin/bash
 # Builds dist/Margin.app: the margin binary, Info.plist with the document types of every built-in
-# format and every format an extension in the catalog opens, and the icon. Signed ad hoc, or with a
-# Developer ID identity and the hardened runtime when SIGN_IDENTITY is set.
+# format and every format an extension in the catalog opens (only for the real bundle id, see
+# BUNDLE_ID below), and the icon. Signed ad hoc, or with a Developer ID identity and the hardened
+# runtime when SIGN_IDENTITY is set.
 #
 # Usage: scripts/bundle.sh
 #
@@ -10,8 +11,9 @@
 #   PROFILE            debug or release (default: debug).
 #   FEATURES           cargo features for margin, for example `capture` for evidence builds.
 #   DIST               output folder (default: dist).
-#   BUNDLE_ID, APP_NAME  default dev.margin.Margin and Margin; an evidence build uses others, so
-#                      Finder never offers it in place of the real app.
+#   BUNDLE_ID, APP_NAME  default dev.margin.Margin and Margin; an evidence build uses others. Evidence
+#                      builds declare no document types, so Launch Services never makes them the
+#                      default app for a file type or offers them in place of the real app.
 #   SIGN_IDENTITY      codesign identity (default -, ad hoc). A Developer ID identity (its SHA-1 hash
 #                      or its name) turns on the hardened runtime and a secure timestamp.
 #   HARDENED_RUNTIME   1 signs with --options runtime and crates/margin/macos/Margin.entitlements
@@ -137,6 +139,15 @@ types=$(
   done < <(extension_types)
 )
 
+document_types=
+if [ "$BUNDLE_ID" = dev.margin.Margin ]; then
+  document_types="  <key>CFBundleDocumentTypes</key>
+  <array>
+$types
+  </array>
+"
+fi
+
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -155,11 +166,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
-  <key>CFBundleDocumentTypes</key>
-  <array>
-$types
-  </array>
-</dict>
+$document_types</dict>
 </plist>
 PLIST
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
@@ -199,5 +206,9 @@ else
   codesign --verify --strict --deep -vv "$APP" || die "the signature does not verify"
 fi
 echo "bundle: $APP ($VERSION, $PROFILE${FEATURES:+, features $FEATURES})"
-plutil -extract CFBundleDocumentTypes json -o - "$APP/Contents/Info.plist" |
-  jq -r '.[] | "  \(.CFBundleTypeName): \(.CFBundleTypeExtensions | join(" "))"'
+if listing=$(plutil -extract CFBundleDocumentTypes json -o - "$APP/Contents/Info.plist" 2>/dev/null); then
+  printf '%s\n' "$listing" |
+    jq -r '.[] | "  \(.CFBundleTypeName): \(.CFBundleTypeExtensions | join(" "))"'
+else
+  echo "bundle: no document types"
+fi
