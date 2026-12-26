@@ -244,8 +244,24 @@ impl Player {
                     }
                     inner.transport.apply(Event::EndOfStream);
                 }
+                BusEvent::AsyncDone => {
+                    // An async-done can be on the bus while the seek just sent is still
+                    // running (the runner saw one right after `seek`, with the state change
+                    // still ASYNC and no position yet). Only a pipeline that has settled
+                    // ends the seek; the next async-done ends it otherwise.
+                    if gst.state_change(&self.pipeline) != gst::STATE_CHANGE_ASYNC {
+                        inner.transport.apply(Event::SeekDone);
+                    }
+                }
                 BusEvent::Other => {}
             }
+        }
+        // An async-done that came while the seek still ran was ignored above, and no second one
+        // may follow: a settled pipeline ends the seek too.
+        if inner.transport.is_seeking()
+            && gst.state_change(&self.pipeline) == gst::STATE_CHANGE_SUCCESS
+        {
+            inner.transport.apply(Event::SeekDone);
         }
         if *inner.transport.phase() != Phase::Loading {
             return;
@@ -314,10 +330,11 @@ impl Player {
 
     /// The play position in seconds.
     pub fn position(&self) -> f64 {
-        if self.inner.borrow().transport.is_ended() {
-            return self.duration().unwrap_or(0.);
-        }
-        self.gst.position_seconds(&self.pipeline).unwrap_or(0.)
+        self.poll();
+        self.inner
+            .borrow()
+            .transport
+            .shown_position(self.gst.position_seconds(&self.pipeline), self.duration())
     }
 
     /// Whether the player is playing or waiting to play.
@@ -350,6 +367,8 @@ impl Player {
     }
 
     pub fn seek(&self, seconds: f64) {
+        // Read an async-done of an earlier seek first, so it cannot clear this target.
+        self.poll();
         let mut inner = self.inner.borrow_mut();
         if *inner.transport.phase() != Phase::Ready {
             return;
@@ -359,7 +378,7 @@ impl Player {
             None => seconds,
         };
         if self.gst.seek_seconds(&self.pipeline, seconds) {
-            inner.transport.apply(Event::Seeked);
+            inner.transport.apply(Event::Seeked { to: seconds });
             inner.want_preroll = true;
         }
     }
@@ -525,6 +544,20 @@ mod tests {
             "position {}",
             player.position()
         );
+        // A flushing seek is asynchronous: the next call already shows the target.
+        player.seek(2.);
+        let shown = player.position();
+        assert!(
+            (shown - 2.).abs() < 0.01,
+            "position {shown} right after a seek"
+        );
+        player.play();
+        assert!(
+            wait(5, || player.position() > 2.3),
+            "position {}",
+            player.position()
+        );
+        player.pause();
 
         assert!(!player.is_muted());
         player.set_muted(true);

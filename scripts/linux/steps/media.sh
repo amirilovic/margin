@@ -3,7 +3,8 @@
 # It writes sample files with gst-launch-1.0 (nothing large is committed), opens each in Margin,
 # and writes $LINUX_DEV_OUT/results.txt, one "pass|fail <id> <note>" line each:
 #   S1  MP4 (H.264, AAC), WebM (VP9, Opus), MP3, WAV and OGG: duration, size, play, pause, seek,
-#       mute and the video frame, with screenshots at 0 s and after the seek.
+#       mute and the video frame, with screenshots at 0 s and after the seek. The two
+#       screenshots must differ (seek-not-drawn), so a seek that moves nothing on screen fails.
 #   CHECK clippy and the workspace tests (scripts/ci/linux-core.sh check).
 #   S3  libgstreamer-1.0.so.0 hidden: Margin starts and shows the card; ldd lists no GStreamer.
 #   S2  gstreamer1.0-libav removed (last, it changes the machine): the MP4 shows the card.
@@ -103,6 +104,7 @@ for f in a.mp4 a.webm a.mp3 a.wav a.ogg; do
     [ -s "$OUT/$n-seek-frame.png" ] || bad="$bad no-seek-frame-png"
   fi
   near "$(field "$OUT/$n-seek.json" .position)" 2 0.4 || bad="$bad seek-position=$(field "$OUT/$n-seek.json" .position)"
+  ! cmp -s "$OUT/$n-0.png" "$OUT/$n-seek.png" || bad="$bad seek-not-drawn"
   [ "$(field "$OUT/$n-seek.json" .playing)" = false ] || bad="$bad playing-after-seek"
   [ "$(field "$OUT/$n-play.json" .playing)" = true ] || bad="$bad did-not-play"
   pos=$(field "$OUT/$n-play.json" .position)

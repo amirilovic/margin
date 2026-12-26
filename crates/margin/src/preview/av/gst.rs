@@ -20,6 +20,7 @@ pub const STATE_PAUSED: c_int = 3;
 pub const STATE_PLAYING: c_int = 4;
 pub const STATE_CHANGE_FAILURE: c_int = 0;
 pub const STATE_CHANGE_SUCCESS: c_int = 1;
+pub const STATE_CHANGE_ASYNC: c_int = 2;
 pub const STATE_CHANGE_NO_PREROLL: c_int = 3;
 pub const FORMAT_TIME: c_int = 3;
 /// `GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_ACCURATE`.
@@ -27,8 +28,10 @@ pub const SEEK_FLUSH_ACCURATE: c_uint = 1 | 2;
 pub const MESSAGE_EOS: c_uint = 1;
 pub const MESSAGE_ERROR: c_uint = 2;
 pub const MESSAGE_ELEMENT: c_uint = 1 << 15;
+pub const MESSAGE_ASYNC_DONE: c_uint = 1 << 21;
 /// What the player reads from the bus, in one mask (see [`Message::event`]).
-pub const MESSAGE_PLAYER: c_uint = MESSAGE_EOS | MESSAGE_ERROR | MESSAGE_ELEMENT;
+pub const MESSAGE_PLAYER: c_uint =
+    MESSAGE_EOS | MESSAGE_ERROR | MESSAGE_ELEMENT | MESSAGE_ASYNC_DONE;
 /// `GST_PLAY_FLAG_VIDEO` and `GST_PLAY_FLAG_AUDIO` of `playbin`'s `flags`.
 pub const PLAY_FLAG_VIDEO: c_uint = 1;
 pub const PLAY_FLAG_AUDIO: c_uint = 2;
@@ -586,19 +589,21 @@ impl Message {
     /// What this message is. `gst_bus_pop_filtered` drops the messages its mask does not name,
     /// so the player pops with one mask for all it cares about and sorts them here by their
     /// structure: end of stream has none, an error's is `GstMessageError`, and a request for a
-    /// plugin is the element message `missing-plugin`.
+    /// plugin is the element message `missing-plugin`. `ASYNC_DONE` has a structure too, named
+    /// `GstMessageAsyncDone`, so it must be matched by that name or it would come out as `Other`.
     pub fn event(&self) -> BusEvent {
         let gst = self.0.gst;
         // SAFETY: The structure belongs to the message and is only read here.
-        let (none, error, missing) = unsafe {
+        let (none, error, missing, async_done) = unsafe {
             let structure = (gst.f.gst_message_get_structure)(self.0.ptr);
             if structure.is_null() {
-                (true, false, false)
+                (true, false, false, false)
             } else {
                 (
                     false,
                     (gst.f.gst_structure_has_name)(structure, c"GstMessageError".as_ptr()) != 0,
                     (gst.f.gst_structure_has_name)(structure, c"missing-plugin".as_ptr()) != 0,
+                    (gst.f.gst_structure_has_name)(structure, c"GstMessageAsyncDone".as_ptr()) != 0,
                 )
             }
         };
@@ -608,6 +613,8 @@ impl Message {
             BusEvent::Error(self.error())
         } else if missing {
             BusEvent::MissingPlugin
+        } else if async_done {
+            BusEvent::AsyncDone
         } else {
             BusEvent::Other
         }
@@ -619,6 +626,8 @@ pub enum BusEvent {
     EndOfStream,
     Error(Option<ErrorInfo>),
     MissingPlugin,
+    /// A flushing seek finished (also posted by the first preroll).
+    AsyncDone,
     Other,
 }
 
