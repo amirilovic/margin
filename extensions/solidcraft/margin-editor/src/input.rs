@@ -392,7 +392,7 @@ mod tests {
         let Some(egui::Event::PasteImage(image)) = events.first() else {
             return;
         };
-        assert_eq!(image.size, [1, 2]);
+        assert_eq!(image.resolution(), [1, 2]);
     }
 
     #[test]

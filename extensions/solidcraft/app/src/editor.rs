@@ -80,9 +80,11 @@ impl SolidcraftEditor {
         app.preferences
             .nav_button_map
             .insert("left".to_owned(), "orbit".to_owned());
-        let dir = model::scratch_dir(&format!("doc-{:x}", next_id())).unwrap_or_else(|error| {
+        let tag = format!("doc-{:x}", next_id());
+        let dir = model::scratch_dir(&tag).unwrap_or_else(|error| {
             log::error!("{error}");
-            std::env::temp_dir()
+            // Drop removes this folder, so it must never be the shared temporary folder itself.
+            std::env::temp_dir().join(format!("margin-solidcraft-{}-{tag}", std::process::id()))
         });
         Self {
             app,
