@@ -386,9 +386,11 @@ fn import_dmabuf(device: &wgpu::Device, shared: &SharedSurface) -> Result<wgpu::
                 hal.raw_device(),
                 phys,
                 config,
-                shared.width,
-                shared.height,
-                shared.stride,
+                vk::Extent {
+                    width: shared.width,
+                    height: shared.height,
+                    stride: shared.stride,
+                },
                 fd,
             )
         }?;
