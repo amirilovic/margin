@@ -460,6 +460,14 @@ pub unsafe fn export(
     })
 }
 
+/// The size of a shared image and the bytes between the starts of its rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Extent {
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+}
+
 /// Creates an image on `device` backed by the dma-buf `fd`. Vulkan takes ownership of `fd` when
 /// the import works, so pass a duplicate. On an error the descriptor is closed here.
 ///
@@ -470,12 +478,15 @@ pub unsafe fn import(
     device: &ash::Device,
     phys: vk::PhysicalDevice,
     config: Config,
-    width: u32,
-    height: u32,
-    stride: u32,
+    extent: Extent,
     fd: OwnedFd,
 ) -> Result<Image, String> {
     use std::os::fd::IntoRawFd;
+    let Extent {
+        width,
+        height,
+        stride,
+    } = extent;
     let tiling = config.tiling;
     let handle = config.handle.flag();
     let mut external = vk::ExternalMemoryImageCreateInfo::default().handle_types(handle);
@@ -520,14 +531,14 @@ pub unsafe fn import(
     let loader = khr::external_memory_fd::Device::new(instance, device);
     let mut fd_props = vk::MemoryFdPropertiesKHR::default().memory_type_bits(u32::MAX);
     // Vulkan only allows this query for dma-bufs. An opaque descriptor takes the image's types.
-    if config.handle == Handle::DmaBuf {
-        if let Err(e) = unsafe {
+    if config.handle == Handle::DmaBuf
+        && let Err(e) = unsafe {
             use std::os::fd::AsRawFd;
             loader.get_memory_fd_properties(handle, fd.as_raw_fd(), &mut fd_props)
-        } {
-            destroy_image(image);
-            return Err(format!("get_memory_fd_properties: {e}"));
         }
+    {
+        destroy_image(image);
+        return Err(format!("get_memory_fd_properties: {e}"));
     }
     let reqs = unsafe { device.get_image_memory_requirements(image) };
     let allowed = reqs.memory_type_bits & fd_props.memory_type_bits;
