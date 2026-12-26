@@ -710,6 +710,33 @@ The `pdf` format runs the same pass without scripts: every `<script>` and `on*` 
 
 The core adds the HTML policy and, when the page has no viewport `<meta>`, `width=device-width,initial-scale=1` to the "Web page" bytes. The exporter writes neither.
 
+## Excalidraw as built
+
+The Excalidraw extension (`extensions/excalidraw`, a web type extension, version 0.1.0) opens `*.excalidraw` files in Excalidraw's own editor. It comes from the catalog and is not bundled in `Margin.app`.
+
+### What runs where
+
+`build.sh` bundles `@excalidraw/excalidraw` 0.18.1, React 19 and the page's code (`page/main.jsx`) with esbuild into `dist/`, and copies Excalidraw's fonts into `dist/fonts/` without Xiaolai, the 12 MB Chinese and Japanese handwriting font. `asset-path.js`, a classic script that runs first, sets `EXCALIDRAW_ASSET_PATH` to the page's `dist/` folder, so the fonts load from the bundle. The CDN addresses in Excalidraw's font rules are refused by the content security policy and the local files are used. The editor has `text: true` and no `preview`, so the tab has Rendered and Source buttons and View, Show Excalidraw Source (⌥⌘U).
+
+### How a hand edit becomes one `replace`
+
+`page/model.js` (no DOM, tested under node) holds the text and its version. `page/scan.js` scans the JSON and records the byte range of every element in `elements` and of every entry in `files`. The model keeps `synced`, the version and `versionNonce` of each element as the text has it. After each change in the scene it compares the scene with `synced`. A change, an addition or a deletion becomes one `replace`:
+
+- One changed element replaces its own bytes. Several elements replace the smallest range that covers them.
+- A new element goes after the element before it in the scene, written in the file's indent and line end (a minified file stays minified). A deleted element is removed with its comma, as Excalidraw's own save does, which leaves deleted elements out.
+- A new image adds its entry to `files`. `appState`, `source` and `version` are never written once the file has them. An empty file gets a whole file on the first edit, with `source` set to `"margin"`.
+- While a gesture runs (drawing, dragging, resizing, rotating, typing in a text box) nothing is sent. One finished action is one `replace`. Only one `replace` is on its way at a time. Scrolling, zooming, selecting and changing the tool change no element and send nothing.
+
+### The agent, undo and conflicts
+
+Every `changed` from Margin (the agent, undo, redo, another program, the page's own `replace` coming back) is applied to the model's text. For each element the page keeps its own unsent change and otherwise takes the text's version, runs `restoreElements` on it and calls `updateScene` with `captureUpdate: NEVER`. The person's zoom, scroll and selection stay. A `changed` that arrives during a gesture is held and applied when the gesture ends. A `rebase` makes the page send its change again against the new text, so on a conflict over one element the person's version wins for that element and the agent's other changes stay as written. A `replace` refused four times in a row is dropped and the text is shown.
+
+Excalidraw's own undo is off: the buttons are hidden and a capture-phase `keydown` listener stops ⌘Z, ⇧⌘Z and ⌘Y from reaching Excalidraw without calling `preventDefault`. The web view reports the key unhandled, Margin's Edit menu sends Undo or Redo to the text, and the text answers with `changed`. Inside an open text box the browser's own undo may take the key first.
+
+### What is hidden, and errors
+
+Hidden: the open, save, export and image export items, the theme toggle (Margin's appearance sets Excalidraw's `theme`), the background colour, undo and redo buttons, the library's link to the online libraries, the links in the help dialog and the welcome screen. The main menu has Find on canvas and Reset the canvas. Links on elements go to Margin as `open`. A file with a syntax error, or JSON that is not an Excalidraw scene, shows the message with the line and column and a hint to open Source. The file is not changed. The drawing shows again when the text reads.
+
 ## Phase B plan
 
 Phase B turns the design into code. The order is the one in the brief of 22 December. Each step is a commit (or a few) that keeps `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` passing, and each has a scenario the commit proves. Nothing starts until the definition and the spike measurements are approved.

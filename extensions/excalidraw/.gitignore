@@ -1,0 +1,4 @@
+dist/
+node_modules/
+licenses/React-MIT.txt
+licenses/ReactDOM-MIT.txt

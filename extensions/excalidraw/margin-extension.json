@@ -1,0 +1,41 @@
+{
+  "id": "excalidraw",
+  "name": "Excalidraw",
+  "version": "0.1.0",
+  "type": "web",
+  "marginApi": 2,
+  "description": "Opens .excalidraw drawings in Excalidraw's own editor, to draw by hand or have the agent change them.",
+  "web": {
+    "entry": "index.html"
+  },
+  "contributes": {
+    "fileEditors": [
+      {
+        "id": "editor",
+        "label": "Excalidraw",
+        "selector": [
+          "*.excalidraw"
+        ],
+        "default": true,
+        "text": true,
+        "textStyle": "code"
+      }
+    ],
+    "fileTypes": [
+      {
+        "selector": [
+          "*.excalidraw"
+        ],
+        "badge": {
+          "letter": "E",
+          "color": "#6965db"
+        },
+        "category": {
+          "label": "Diagrams",
+          "order": 75,
+          "inSentence": "diagrams"
+        }
+      }
+    ]
+  }
+}
