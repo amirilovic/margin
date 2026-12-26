@@ -78,6 +78,10 @@ impl Figure {
         measure: Measure,
         deadline: Duration,
     ) -> Result<String, FigureError> {
+        #[cfg(test)]
+        if self.module.file_name().is_some_and(|n| n == fake::MODULE) {
+            return fake::render(source);
+        }
         let failed = |e: GuestError| match e {
             GuestError::TimedOut(_) => FigureError::TooSlow,
             other => FigureError::Failed(other.to_string()),
@@ -125,5 +129,31 @@ impl bindings::margin::ext::metrics::Host for Ctx {
         self.measure
             .as_ref()
             .and_then(|measure| measure(&text, &family, size, &weight, &style))
+    }
+}
+
+/// A figure module in plain Rust for the core's own tests, which need no built module. The
+/// source decides the answer: a source containing `error` is a parser error, one containing
+/// `slow` runs past the deadline, anything else draws a box 200 by 100 holding the source.
+#[cfg(test)]
+pub mod fake {
+    use super::FigureError;
+
+    pub const MODULE: &str = "fake.module";
+
+    pub fn render(source: &str) -> Result<String, FigureError> {
+        if source.contains("error") {
+            return Err(FigureError::Source(format!(
+                "Parse error on line 1: {}\nsecond line",
+                source.lines().next().unwrap_or_default()
+            )));
+        }
+        if source.contains("slow") {
+            return Err(FigureError::TooSlow);
+        }
+        let label = source.replace('&', "&amp;").replace('<', "&lt;");
+        Ok(format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"100\" viewBox=\"0 0 200 100\"><rect width=\"200\" height=\"100\" fill=\"#ccd\"/><text x=\"10\" y=\"50\">{label}</text></svg>"
+        ))
     }
 }

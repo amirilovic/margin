@@ -1,0 +1,63 @@
+{
+  "id": "glyph",
+  "name": "Glyph",
+  "version": "1.0.0",
+  "type": "component",
+  "marginApi": 2,
+  "description": "A fixture for a made-up format drawn by a figure module of a component extension.",
+  "permissions": [],
+  "contributes": {
+    "fileEditors": [
+      {
+        "id": "editor",
+        "label": "Glyph",
+        "selector": [
+          "*.glyph"
+        ],
+        "default": true,
+        "text": true,
+        "textStyle": "code",
+        "figure": "draw"
+      },
+      {
+        "id": "broken",
+        "label": "Broken glyph",
+        "selector": [
+          "*.brokenglyph"
+        ],
+        "default": true,
+        "text": true,
+        "figure": "missing"
+      }
+    ],
+    "fileTypes": [
+      {
+        "selector": [
+          "*.glyph",
+          "*.brokenglyph"
+        ],
+        "badge": {
+          "letter": "G",
+          "color": "#c2477f"
+        },
+        "category": {
+          "label": "Glyphs",
+          "order": 130
+        }
+      }
+    ]
+  },
+  "component": {
+    "module": "fake.module",
+    "world": "margin:ext/blocks-editor@0.1.0",
+    "modules": {
+      "draw": {
+        "module": "fake.module",
+        "world": "margin:ext/figure@0.1.0"
+      }
+    },
+    "limits": {
+      "memoryMb": 128
+    }
+  }
+}

@@ -5,6 +5,7 @@
 //! way. A file nothing claims opens as plain text, or in no editor.
 
 pub mod blocks;
+mod figure_view;
 mod media;
 mod text;
 
@@ -17,6 +18,7 @@ use gpui::SharedString;
 use crate::extensions::manifest::FileEditor;
 use crate::file_types::FileTypeDecl;
 
+pub use figure_view::FigureView;
 pub use media::{MagicTest, MediaKind, magic_matches};
 pub use text::{TextEditor, TextEditorEvent, ViewMode};
 
@@ -229,7 +231,7 @@ impl EditorRegistry {
     /// Registers the editors of the extensions, each with its index in the extension host. A
     /// later one wins over an earlier one. A text editor of a component extension with no module
     /// or with a blocks world, and a text editor of a web extension, open the text in the core's
-    /// text editor; the last two also render it. Any other editor whose runtime the core does
+    /// text editor; a blocks editor, a figure editor and a web editor also render it. Any other editor whose runtime the core does
     /// not have yet is skipped with a log line, and its types fall through.
     pub fn with_extensions(mut self, editors: &[(usize, Arc<FileEditor>)]) -> Self {
         use crate::extensions::manifest::{ExtensionType, TextStyle};
@@ -285,6 +287,12 @@ impl EditorRegistry {
                         media: media_types(editor),
                     },
                 ),
+                // A figure editor draws the whole text through a figure module of its extension.
+                // It comes before the blocks arm: every editor of an extension carries the
+                // extension's own component, which can be a blocks editor.
+                ExtensionType::Component if editor.text && editor.figure.is_some() => {
+                    self.entries.push(text_entry(Some(*index)))
+                }
                 // A blocks editor parses and edits the text in blocks, which the core's text
                 // editor shows next to the source.
                 ExtensionType::Component if editor.text && is_blocks_editor(editor) => {
@@ -294,7 +302,7 @@ impl EditorRegistry {
                 ExtensionType::Web if editor.text => self.entries.push(text_entry(Some(*index))),
                 _ => log::warn!(
                     "{}: the core cannot run this editor yet (a component editor needs a \
-                     blocks-editor, text-editor or media-view world, a web editor needs \
+                     blocks-editor, text-editor or media-view world or a figure module, a web editor needs \
                      \"text\": true); its types fall through",
                     editor.id
                 ),
@@ -953,6 +961,7 @@ mod tests {
             EditorKind::Text(kind) => {
                 match spec.view.and_then(|index| ExtensionHost::editor(index, cx)) {
                     Some(editor) if editor.kind == ExtensionType::Web => "page".to_string(),
+                    Some(editor) if editor.figure.is_some() => "figure".to_string(),
                     Some(_) => "blocks".to_string(),
                     None => match kind {
                         TextKind::Code(language) => format!("code {language}"),
@@ -1014,9 +1023,11 @@ mod tests {
             })
             .collect();
         // Recorded on main, before the routing moved: selector, editor id, view.
-        let expected: [(&str, &str, &str); 51] = [
+        let expected: [(&str, &str, &str); 53] = [
             ("*.md", "markdown", "blocks"),
             ("*.markdown", "markdown", "blocks"),
+            ("*.mmd", "markdown.mermaid", "figure"),
+            ("*.mermaid", "markdown.mermaid", "figure"),
             ("*.html", "html", "page"),
             ("*.htm", "html", "page"),
             ("*.rs", "code.editor", "code rust"),

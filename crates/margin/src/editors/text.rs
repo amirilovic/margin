@@ -14,6 +14,7 @@ use gpui::{
 use gpui_component::input::{Editor, EditorState, InputEvent, Redo, TabSize, Undo};
 
 use super::blocks::{BlocksEnv, BlocksView, BlocksViewEvent};
+use super::figure_view::FigureView;
 use super::{TextDocument, TextKind};
 use crate::extensions::manifest::FileEditor;
 use crate::theme::{self, PROSE_WIDTH};
@@ -67,6 +68,8 @@ pub struct TextEditor {
     blocks: Option<Entity<BlocksView>>,
     /// Why the blocks editor stopped, while the tab shows the source instead.
     blocks_stopped: Option<String>,
+    /// The drawing of a text file whose editor names a figure module, over the same text.
+    figure: Option<Entity<FigureView>>,
     /// The rendered page of a text file whose editor is a web extension, over the same text.
     page: Option<Entity<WebExtView>>,
     /// Whether the rendered page can show: the platform has a system web view.
@@ -98,12 +101,14 @@ impl TextEditor {
         cx: &mut Context<Self>,
     ) -> Self {
         use crate::extensions::manifest::ExtensionType;
-        let (web, blocks) = match &rendered {
-            Some(e) if e.kind == ExtensionType::Web => (Some(e.clone()), None),
-            Some(e) => (None, Some(e.clone())),
-            None => (None, None),
+        let (web, figure, blocks) = match &rendered {
+            Some(e) if e.kind == ExtensionType::Web => (Some(e.clone()), None, None),
+            Some(e) if e.figure.is_some() => (None, Some(e.clone()), None),
+            Some(e) => (None, None, Some(e.clone())),
+            None => (None, None, None),
         };
         let initial = text.clone();
+        let initial_is_blank = text.trim().is_empty();
         let state = cx.new(|cx| {
             let state = EditorState::new(window, cx)
                 .tab_size(TabSize {
@@ -137,10 +142,20 @@ impl TextEditor {
                     if matches!(event, InputEvent::Change) {
                         this.refresh_dirty(cx);
                         this.page_text_changed(cx);
+                        this.figure_text_changed(cx);
                         cx.emit(TextEditorEvent::Edited);
                     }
                 }),
             ];
+        let figure = figure.and_then(|editor| {
+            let runtime = crate::component::shared()?;
+            let name = editor.figure.as_deref()?;
+            let (_, module) = super::blocks::view::figure_modules(&editor, &runtime)
+                .into_iter()
+                .find(|(n, _)| n == name)?;
+            let state = state.clone();
+            Some(cx.new(|cx| FigureView::new(state, module, cx)))
+        });
         let setup = blocks.as_deref().and_then(BlocksEnv::from_editor);
         let blocks = setup.map(|setup| {
             let state = state.clone();
@@ -195,10 +210,12 @@ impl TextEditor {
                 },
             ));
         }
+        // A diagram with no text opens in Source to be written, as an empty page does.
+        let empty_figure = figure.is_some() && initial_is_blank;
         // An existing page opens rendered; the page asks for Source when it is empty. Without a
         // system web view there is only Source.
         let page_available = page.as_ref().is_some_and(|h| h.read(cx).available());
-        let mode = if page.is_some() && !page_available {
+        let mode = if (page.is_some() && !page_available) || empty_figure {
             ViewMode::Source
         } else {
             ViewMode::Rendered
@@ -212,6 +229,7 @@ impl TextEditor {
             dirty: false,
             blocks,
             blocks_stopped: None,
+            figure,
             page,
             page_available,
             mode_chosen: false,
@@ -244,9 +262,14 @@ impl TextEditor {
                 .is_some_and(|page| page.read(cx).serves_snapshot())
     }
 
-    /// Whether a web file shows its rendered page.
+    /// Whether a web file shows its rendered page, or a figure file its drawing.
     pub fn is_rendered(&self) -> bool {
-        self.page.is_some() && self.mode.shows_page()
+        (self.page.is_some() || self.figure.is_some()) && self.mode.shows_page()
+    }
+
+    /// The drawing of a figure file.
+    pub fn figure_view(&self) -> Option<&Entity<FigureView>> {
+        self.figure.as_ref()
     }
 
     /// Whether the editor's page has a Preview next to Edit and Source.
@@ -265,6 +288,12 @@ impl TextEditor {
             return None;
         }
         self.page.as_ref()?.read(cx).selection().cloned()
+    }
+
+    fn figure_text_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(figure) = &self.figure {
+            figure.update(cx, |figure, cx| figure.text_changed(cx));
+        }
     }
 
     fn page_text_changed(&mut self, cx: &mut Context<Self>) {
@@ -286,7 +315,7 @@ impl TextEditor {
     /// The mode of a file that has a rendered view it can show; `None` for other text.
     pub fn view_mode(&self) -> Option<ViewMode> {
         let page = self.page.is_some() && self.page_available;
-        (self.blocks.is_some() || page).then_some(self.mode)
+        (self.blocks.is_some() || self.figure.is_some() || page).then_some(self.mode)
     }
 
     /// The label of the editor that renders the text, for "Show <label> Source".
@@ -308,6 +337,10 @@ impl TextEditor {
         if self.page.is_some() {
             self.mode_chosen = true;
             self.set_page_mode(mode, window, cx);
+            return;
+        }
+        if let Some(figure) = self.figure.clone() {
+            self.set_figure_mode(figure, mode, window, cx);
             return;
         }
         let Some(view) = self.blocks.clone() else {
@@ -340,6 +373,31 @@ impl TextEditor {
         if had_focus {
             self.focus_handle(cx).focus(window, cx);
         }
+        cx.notify();
+    }
+
+    /// Shows a figure file's drawing or its source. The drawing has no caret, so the source
+    /// keeps the selection it had.
+    fn set_figure_mode(
+        &mut self,
+        figure: Entity<FigureView>,
+        mode: ViewMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if mode == self.mode || mode == ViewMode::Preview {
+            return;
+        }
+        let had_focus = self.focus_handle(cx).contains_focused(window, cx);
+        self.mode = mode;
+        if mode == ViewMode::Rendered {
+            // The text may have changed while the source showed; the drawing follows it.
+            figure.update(cx, |figure, cx| figure.shown_again(cx));
+        }
+        if had_focus {
+            self.focus_handle(cx).focus(window, cx);
+        }
+        cx.emit(TextEditorEvent::SelectionChanged);
         cx.notify();
     }
 
@@ -444,6 +502,7 @@ impl TextEditor {
         }
         self.refresh_dirty(cx);
         self.page_text_changed(cx);
+        self.figure_text_changed(cx);
     }
 
     /// Replaces the whole text with what is on disk and clears the dirty flag.
@@ -466,6 +525,7 @@ impl TextEditor {
         }
         self.refresh_dirty(cx);
         self.page_text_changed(cx);
+        self.figure_text_changed(cx);
     }
 
     fn refresh_dirty(&mut self, cx: &mut Context<Self>) {
@@ -532,7 +592,10 @@ impl Focusable for TextEditor {
         match (&self.blocks, &self.page, self.mode.shows_page()) {
             (Some(view), _, true) => view.read(cx).focus_handle(cx),
             (_, Some(page), true) => page.read(cx).focus_handle(cx),
-            _ => self.state.read(cx).focus_handle(cx),
+            _ => match (&self.figure, self.mode.shows_page()) {
+                (Some(figure), true) => figure.read(cx).focus_handle(cx),
+                _ => self.state.read(cx).focus_handle(cx),
+            },
         }
     }
 }
@@ -540,9 +603,14 @@ impl Focusable for TextEditor {
 impl Render for TextEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::tokens(cx);
-        if let (Some(page), true) = (&self.page, self.mode.shows_page()) {
+        let drawn: Option<gpui::AnyElement> = match (&self.page, &self.figure) {
+            (Some(page), _) => Some(page.clone().into_any_element()),
+            (None, Some(figure)) => Some(figure.clone().into_any_element()),
+            _ => None,
+        };
+        if let (Some(rendered), true) = (drawn, self.mode.shows_page()) {
             // As for the blocks view, the code editor stays in the frame out of sight, and ⌘Z and ⇧⌘Z
-            // in the page go to its history: every edit made in the page is one step of it.
+            // in the page or the drawing go to its history: every edit made in the page is one step of it.
             let focus = self.state.read(cx).focus_handle(cx);
             return div()
                 .size_full()
@@ -555,7 +623,7 @@ impl Render for TextEditor {
                     let (focus, guard) = (focus.clone(), self.undoing.clone());
                     move |_: &Redo, window, cx| send_once(&guard, &focus, &Redo, window, cx)
                 })
-                .child(page.clone())
+                .child(rendered)
                 .child(
                     div()
                         .absolute()

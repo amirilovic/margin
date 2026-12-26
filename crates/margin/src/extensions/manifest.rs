@@ -163,6 +163,9 @@ pub struct FileEditor {
     /// The editor's page has a Preview next to Edit and Source (`preview`). It counts only for a
     /// web editor with `text: true`.
     pub preview_mode: bool,
+    /// The figure module of the extension that draws the whole text (`figure`), for a text
+    /// editor of a component extension. Always the name of a figure module of its component.
+    pub figure: Option<String>,
     /// Whether the manifest says this editor is the default for its types.
     pub default: bool,
     pub component: Option<ComponentSpec>,
@@ -349,6 +352,10 @@ struct ManifestEditor {
     /// The page can show as a browser does, without the editor's own marks on it.
     #[serde(default)]
     preview: bool,
+    /// The name of a figure module of the component that draws the whole text as the editor's
+    /// rendered view.
+    #[serde(default)]
+    figure: Option<String>,
     #[serde(default)]
     default: bool,
     /// The file types the editor creates, for the "+" menu.
@@ -670,6 +677,31 @@ pub fn load_extension(folder: &Path) -> Result<Vec<FileEditor>> {
         for warning in export_warnings {
             log::warn!("{warning}");
         }
+        let declared_figure = editor.figure.is_some();
+        let figure = editor.figure.filter(|name| {
+            let ok = editor.text
+                && component.as_ref().is_some_and(|c| {
+                    c.modules
+                        .iter()
+                        .any(|(n, m)| n == name && m.world.starts_with("margin:ext/figure@"))
+                });
+            if !ok {
+                log::warn!(
+                    "{}.{}: figure \"{name}\" is not a figure module of a text editor; the \
+                     editor opens as plain text",
+                    manifest.id,
+                    editor.id
+                );
+            }
+            ok
+        });
+        // An editor whose figure is not valid opens plain text. Its extension's component is
+        // another editor's (a blocks editor), so it must not carry it into the registry.
+        let component = if declared_figure && figure.is_none() {
+            None
+        } else {
+            component.clone()
+        };
         editors.push(FileEditor {
             id: format!("{}.{}", manifest.id, editor.id),
             extension: manifest.id.clone(),
@@ -683,8 +715,9 @@ pub fn load_extension(folder: &Path) -> Result<Vec<FileEditor>> {
             text: editor.text,
             text_style: editor.text_style,
             preview_mode: editor.preview && editor.text && kind == ExtensionType::Web,
+            figure,
             default: editor.default,
-            component: component.clone(),
+            component,
             web: web.clone(),
             languages: languages.clone(),
             permissions: manifest.permissions.clone(),

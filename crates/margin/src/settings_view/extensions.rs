@@ -1021,7 +1021,10 @@ mod tests {
                 .unwrap_or_default()
         };
         // What `core_editors` listed on main, row by row.
-        assert_eq!(types("markdown"), strs(&["md", "markdown"]));
+        assert_eq!(
+            types("markdown"),
+            strs(&["md", "markdown", "mmd", "mermaid"])
+        );
         assert_eq!(types("html"), strs(&["html", "htm"]));
         assert_eq!(
             types("code"),

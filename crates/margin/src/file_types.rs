@@ -722,10 +722,13 @@ mod tests {
                     ("M".to_string(), 0x6e7781),
                     ("R".to_string(), 0xb7410e),
                     ("H".to_string(), 0xd4642a),
-                    ("I".to_string(), 0x8a5cd0),
+                    ("D".to_string(), 0xc2477f),
                 ]
             );
-            assert_eq!(area.types, "Markdown, code, HTML, images, video and audio");
+            assert_eq!(
+                area.types,
+                "Markdown, code, HTML, diagrams, images, video and audio"
+            );
         }
         // With no default extension there is nothing to list.
         let area = table_of(&["figcraft"]).drop_area();
