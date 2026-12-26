@@ -1,0 +1,41 @@
+{
+  "id": "drawio",
+  "name": ".drawio diagrams",
+  "version": "0.1.0",
+  "type": "web",
+  "marginApi": 2,
+  "description": "Opens .drawio files with the open source editor from github.com/jgraph/drawio. Draw and edit by hand or ask the agent. Not made by or affiliated with draw.io.",
+  "web": {
+    "entry": "drawio/index.html"
+  },
+  "contributes": {
+    "fileEditors": [
+      {
+        "id": "editor",
+        "label": "draw.io",
+        "selector": [
+          "*.drawio"
+        ],
+        "default": true,
+        "text": true,
+        "textStyle": "code"
+      }
+    ],
+    "fileTypes": [
+      {
+        "selector": [
+          "*.drawio"
+        ],
+        "badge": {
+          "letter": "D",
+          "color": "#d26b12"
+        },
+        "category": {
+          "label": "Diagrams",
+          "order": 75,
+          "inSentence": "diagrams"
+        }
+      }
+    ]
+  }
+}

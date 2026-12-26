@@ -9,7 +9,7 @@ unset GITHUB_OUTPUT
 
 fail=0
 pass=0
-ALL='["code","deckcraft","excalidraw","figcraft","gridcraft","html","markdown","media","pdfcraft","wordcraft"]'
+ALL='["code","deckcraft","drawio","excalidraw","figcraft","gridcraft","html","markdown","media","pdfcraft","wordcraft"]'
 
 check() { # name expected actual
   if [ "$2" = "$3" ]; then
@@ -207,7 +207,7 @@ gh_lines() { # path... ; prints the core_extensions= and surface_extensions= lin
 }
 ALL_SURFACE='["deckcraft","figcraft","gridcraft","pdfcraft","wordcraft"]'
 check "S1 a full round is core plus five extension jobs" \
-  $'core=true\ncore_extensions=["code","excalidraw","html","markdown","media"]\nsurface_extensions='"$ALL_SURFACE" \
+  $'core=true\ncore_extensions=["code","drawio","excalidraw","html","markdown","media"]\nsurface_extensions='"$ALL_SURFACE" \
   "$(gh_lines .github/workflows/ci.yml)"
 for pair in code:extensions/code/queries/rust/highlights.scm markdown:extensions/markdown/src/session.rs \
   html:extensions/html/page.js media:extensions/media/src/lib.rs; do
@@ -215,7 +215,7 @@ for pair in code:extensions/code/queries/rust/highlights.scm markdown:extensions
     "$(gh_lines "${pair#*:}")"
 done
 check "S5 the editor library runs the figcraft job" \
-  $'core=false\ncore_extensions=["code","excalidraw","html","markdown","media"]\nsurface_extensions='"$ALL_SURFACE" \
+  $'core=false\ncore_extensions=["code","drawio","excalidraw","html","markdown","media"]\nsurface_extensions='"$ALL_SURFACE" \
   "$(gh_lines editors/margin-editor/src/lib.rs)"
 check "S5 the editor output" "true" "$(grep -x 'editor=true' "$out" | head -1 | sed 's/editor=//')"
 

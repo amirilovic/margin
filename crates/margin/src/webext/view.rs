@@ -16,8 +16,8 @@ use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::{
     App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Pixels, Render, StatefulInteractiveElement, Styled, Task, Window,
-    canvas, div, px,
+    IntoElement, ParentElement, Pixels, Render, StatefulInteractiveElement, Styled, Subscription,
+    Task, Window, canvas, div, px,
 };
 use gpui_component::input::EditorState;
 use serde_json::Value;
@@ -43,6 +43,17 @@ const READY_TIMEOUT: Duration = Duration::from_secs(30);
 /// The host the pages of all web extensions are served from: the extension's id.
 fn host_of(editor: &FileEditor) -> String {
     editor.extension.to_ascii_lowercase()
+}
+
+/// The `theme` message for a page that was last told `sent`, or `None` when `now` is the same.
+/// `sent` is `now` afterwards.
+fn theme_update(sent: &mut Value, now: Value) -> Option<Value> {
+    if *sent == now {
+        return None;
+    }
+    let message = bridge::theme_message(&now);
+    *sent = now;
+    Some(message)
 }
 
 /// A frame script as Margin runs it. The commands between `@capture-begin` and `@capture-end`
@@ -154,8 +165,12 @@ pub struct WebExtView {
     waiting: Vec<futures::channel::oneshot::Sender<anyhow::Result<Vec<u8>>>>,
     /// The last error from an edit in the page, shown until the next one.
     error: Option<String>,
+    /// The theme the page was last told, so a change of the tokens that is not a change of what
+    /// the page sees sends nothing.
+    sent_theme: Value,
     _events: Option<Task<()>>,
     _ready_timeout: Option<Task<()>>,
+    _theme: Option<Subscription>,
 }
 
 impl EventEmitter<WebExtEvent> for WebExtView {}
@@ -202,9 +217,13 @@ impl WebExtView {
             bounds: None,
             waiting: Vec::new(),
             error: None,
+            sent_theme: bridge::theme_vars(theme::tokens(cx)),
             _events: events,
             _ready_timeout: None,
+            _theme: None,
         };
+        // Light and dark, the accent and the text size reach the page after `init` too.
+        this._theme = Some(cx.observe_global::<theme::Tokens>(|this, cx| this.theme_changed(cx)));
         this.load_page(cx);
         this
     }
@@ -384,6 +403,16 @@ impl WebExtView {
         }
         if self.ready {
             self.send(&bridge::changed_message(self.version, &[change]));
+        }
+    }
+
+    /// The tokens changed: tells the page, when what it sees differs from what it was told.
+    fn theme_changed(&mut self, cx: &mut Context<Self>) {
+        let now = bridge::theme_vars(theme::tokens(cx));
+        if let Some(message) = theme_update(&mut self.sent_theme, now)
+            && self.ready
+        {
+            self.send(&message);
         }
     }
 
@@ -839,6 +868,21 @@ impl Render for WebExtView {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_theme_change_is_sent_once_and_the_same_theme_is_not() {
+        let light = json!({"mode": "light", "vars": {"bg-editor": "#fff"}});
+        let dark = json!({"mode": "dark", "vars": {"bg-editor": "#111"}});
+        let mut sent = light.clone();
+        assert_eq!(theme_update(&mut sent, light.clone()), None);
+        assert_eq!(
+            theme_update(&mut sent, dark.clone()),
+            Some(json!({"t": "theme", "theme": dark}))
+        );
+        assert_eq!(sent, dark);
+        assert_eq!(theme_update(&mut sent, dark), None);
+    }
 
     #[test]
     fn capture_commands_are_left_out_of_normal_builds() {

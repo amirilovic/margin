@@ -1,0 +1,17 @@
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--margin-bg-editor, #fff); }
+#marginError {
+  position: fixed; inset: 0; z-index: 100000; box-sizing: border-box; padding: 48px 32px;
+  background: var(--margin-bg-editor, #fff); color: var(--margin-text, #222);
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+}
+#marginError[hidden] { display: none; }
+#marginError h2 { margin: 0 0 8px; font-size: 16px; }
+#marginError p { margin: 4px 0; max-width: 640px; }
+#marginError code { font: 13px ui-monospace, Menlo, monospace; }
+
+/* Margin owns the file name, undo and the links out. */
+.geAppIcon, .geFilenameContainer, a[href*="github.com/jgraph"],
+a.geButton[title^="Undo"], a.geButton[title^="Redo"] { display: none !important; }
+
+/* The editor's "Unsaved changes" notice: Margin shows the tab as unsaved and saves with ⌘S. */
+.geStatus, .geStatusAlert, .geStatusMessage { display: none !important; }

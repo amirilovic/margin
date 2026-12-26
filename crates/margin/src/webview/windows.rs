@@ -733,12 +733,12 @@ mod tests {
     #[test]
     fn the_policy_names_the_served_hosts() {
         let policy = csp(
-            "default-src margin-ext:; frame-src margin-user:; object-src 'none'",
+            "default-src margin-ext:; connect-src margin-ext:; frame-src margin-user:; object-src 'none'",
             "html",
         );
         assert_eq!(
             policy,
-            "default-src http://margin-ext.html; frame-src http://margin-user.html; object-src 'none'"
+            "default-src http://margin-ext.html; connect-src http://margin-ext.html; frame-src http://margin-user.html; object-src 'none'"
         );
     }
 }
