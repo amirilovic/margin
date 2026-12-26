@@ -2328,6 +2328,13 @@ impl BlocksView {
             .map(|b| b.size.height.as_f32())
     }
 
+    /// How many drawn picture blocks still wait for their picture to load and be measured again.
+    /// For tests.
+    #[doc(hidden)]
+    pub fn pending_pictures(&self) -> usize {
+        self.pending_pictures.len()
+    }
+
     /// The bounds block `ix` had when last laid out, in the list's own space. For tests.
     pub fn block_bounds(&self, ix: usize) -> Option<gpui::Bounds<Pixels>> {
         self.list.bounds_for_item(ix)

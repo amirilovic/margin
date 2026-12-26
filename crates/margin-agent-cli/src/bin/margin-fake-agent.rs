@@ -798,6 +798,30 @@ async fn run_turn(
         save_draft_turn(cx, session, &live, path.trim(), then_edit).await?
     } else if let Some(rest) = prompt.strip_prefix("export ") {
         export_turn(cx, session, &live, rest).await?
+    } else if let Some(text) = prompt.strip_prefix("append text ") {
+        // The test editor's tool: adds the text to its document, which stays unsaved.
+        tool_call(
+            cx,
+            session,
+            "append-1",
+            "mcp__margin__append_text",
+            ToolKind::Edit,
+        );
+        let text = text.to_string();
+        with_mcp(&live.mcp, async |client| {
+            let mut args = serde_json::Map::new();
+            args.insert("text".into(), json!(text));
+            let result = client
+                .call_tool(CallToolRequestParams::new("append_text").with_arguments(args))
+                .await?;
+            if result.is_error == Some(true) {
+                anyhow::bail!("append_text failed: {}", result_text(&result.content));
+            }
+            Ok(())
+        })
+        .await?;
+        tool_done(cx, session, "append-1");
+        "Appended.".into()
     } else if lower.contains("echo") {
         let mut reply = format!("You sent: {}", texts.join(" | "));
         if !attached.is_empty() {

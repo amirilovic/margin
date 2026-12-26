@@ -1450,21 +1450,51 @@ mod tests {
         })
     }
 
-    /// Draws until the picture at `path` has loaded, then a few more times so the layout can
-    /// follow.
-    fn load(cx: &mut VisualTestContext, path: &str) {
+    /// Draws frames until the layout has settled, or panics after 60 s naming what did not hold.
+    /// Settled means every picture in `paths` has finished loading (or failing), the guest has
+    /// answered every change, no drawn picture waits to be measured again, and every block has
+    /// the same bounds in two drawn frames in a row.
+    fn settle_layout(md: &gpui::Entity<BlocksView>, cx: &mut VisualTestContext, paths: &[&str]) {
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
-        while !loaded(cx, path) {
-            assert!(std::time::Instant::now() < deadline, "{path} did not load");
-            cx.run_until_parked();
-            cx.update(|window, _| window.refresh());
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        for _ in 0..5 {
+        let mut last: Option<Vec<Option<gpui::Bounds<gpui::Pixels>>>> = None;
+        loop {
             cx.run_until_parked();
             cx.update(|window, _| window.refresh());
             cx.run_until_parked();
+            let unloaded = paths.iter().find(|path| !loaded(cx, path));
+            let (idle, pending, bounds) = md.read_with(cx, |md, _| {
+                (
+                    md.is_idle(),
+                    md.pending_pictures(),
+                    (0..md.doc().blocks.len())
+                        .map(|ix| md.block_bounds(ix))
+                        .collect::<Vec<_>>(),
+                )
+            });
+            let why = if let Some(path) = unloaded {
+                format!("the picture {path} has not finished loading")
+            } else if !idle {
+                "the guest has not answered every change".to_string()
+            } else if pending > 0 {
+                format!("{pending} drawn pictures are still waiting to be measured again")
+            } else if last.as_ref() != Some(&bounds) {
+                "the block bounds changed between two drawn frames".to_string()
+            } else {
+                return;
+            };
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the layout did not settle within 60 s: {why}"
+            );
+            // A changed frame only counts as stable once the next frame repeats it.
+            last = Some(bounds);
+            std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// Settles until the picture at `path` has loaded and the layout has followed.
+    fn load(md: &gpui::Entity<BlocksView>, cx: &mut VisualTestContext, path: &str) {
+        settle_layout(md, cx, &[path]);
     }
 
     /// Types `more` at the end of the text, the way a person adds a picture, and waits for the
@@ -1481,8 +1511,7 @@ mod tests {
             md.replace_text_in_range(None, more, window, cx)
         });
         settle(md, cx, |md| md.doc().blocks.len() == blocks);
-        cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
+        settle_layout(md, cx, &[]);
     }
 
     #[gpui::test]
@@ -1494,7 +1523,11 @@ mod tests {
         let (md, cx) = open_sized("intro\n", 300., cx);
         append(&md, &text, 10, cx);
         for n in 0..3 {
-            load(cx, &dir.path().join(format!("p{n}.png")).to_string_lossy());
+            load(
+                &md,
+                cx,
+                &dir.path().join(format!("p{n}.png")).to_string_lossy(),
+            );
         }
         md.read_with(cx, |md, _| {
             // A block far below the view may not be measured at all, which is fine. One that is
@@ -1507,8 +1540,11 @@ mod tests {
                 }
             }
             assert!(measured >= 2, "only {measured} pictures were measured");
+            // Only blocks the list laid out are compared. A picture that loaded while it was
+            // out of view is measured when it scrolls into view, and the block after it keeps
+            // the position from the last frame that did lay it out.
             for ix in [1, 4, 7] {
-                if md.block_bounds(ix + 1).is_some() {
+                if md.block_bounds(ix).is_some() && md.block_bounds(ix + 1).is_some() {
                     assert_no_overlap(md, &[ix]);
                 }
             }
@@ -1523,7 +1559,7 @@ mod tests {
         let first = write_png(dir.path(), "a.png", 540, 900);
         let (md, cx) = open_sized("intro\n", 300., cx);
         append(&md, &format!("![a]({first})\n# One\ntext\n"), 4, cx);
-        load(cx, &first);
+        load(&md, cx, &first);
         md.read_with(cx, |md, _| {
             assert!(md.block_height(1).unwrap() > 300.);
             assert_no_overlap(md, &[1]);
@@ -1531,7 +1567,7 @@ mod tests {
         // A second picture arrives through the text, after the first has loaded.
         let second = write_png(dir.path(), "b.png", 540, 900);
         append(&md, &format!("![b]({second})\n# Two\ntext\n"), 7, cx);
-        load(cx, &second);
+        load(&md, cx, &second);
         md.read_with(cx, |md, _| {
             assert!(md.block_height(1).unwrap() > 300.);
             assert!(md.block_height(4).unwrap() > 300.);
@@ -1549,11 +1585,14 @@ mod tests {
         append(&md, &text, 10, cx);
         // The last paragraph is in view, below all three pictures.
         md.update(cx, |md, _| md.scroll_to_block(9, px(0.)));
-        cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
+        settle_layout(&md, cx, &[]);
         let before = md.read_with(cx, |md, _| top(md, 9));
         for n in 0..3 {
-            load(cx, &dir.path().join(format!("p{n}.png")).to_string_lossy());
+            load(
+                &md,
+                cx,
+                &dir.path().join(format!("p{n}.png")).to_string_lossy(),
+            );
             let after = md.read_with(cx, |md, _| top(md, 9));
             let (Some(before), Some(after)) = (before, after) else {
                 panic!("block 9 was not in view");
@@ -1578,11 +1617,7 @@ mod tests {
             text_file.to_string_lossy()
         );
         let (md, cx) = open_sized(&text, 2000., cx);
-        for _ in 0..20 {
-            cx.run_until_parked();
-            cx.update(|window, _| window.refresh());
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        settle_layout(&md, cx, &[&missing, &text_file.to_string_lossy()]);
         md.read_with(cx, |md, _| {
             for ix in [0, 2] {
                 let h = md.block_height(ix).unwrap();

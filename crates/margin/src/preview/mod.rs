@@ -11,6 +11,7 @@ mod image;
 mod player;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, Context, DispatchPhase, Entity, FocusHandle, Focusable, FontWeight,
@@ -315,11 +316,32 @@ impl MediaView {
         self.path = path;
     }
 
+    /// Shows `bytes` in place of the file, for an editor's unsaved document. Only an image takes
+    /// them; a video or audio file keeps its path. The next [`Self::reload`] shows the file again.
+    pub fn show_bytes(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        if let Content::Image(image) = &mut self.content {
+            image.held = Some(Arc::new(bytes));
+            image.load(cx);
+            cx.notify();
+        }
+    }
+
+    /// The bytes [`Self::show_bytes`] set, while they stand in for the file.
+    pub fn held_bytes(&self) -> Option<&[u8]> {
+        match &self.content {
+            Content::Image(image) => image.held.as_deref().map(Vec::as_slice),
+            Content::Player(_) => None,
+        }
+    }
+
     /// The file changed on disk: show it again. A video or audio file opens paused at the start.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.file_size = file_size(&self.path);
         match &mut self.content {
-            Content::Image(image) => image.load(cx),
+            Content::Image(image) => {
+                image.held = None;
+                image.load(cx)
+            }
             Content::Player(player) => player.load(cx),
         }
         log::info!("reloaded the preview of {}", self.path.display());

@@ -65,6 +65,9 @@ pub struct EditorSpec {
     /// For a text editor, the index of the extension editor that claimed the file, whether or
     /// not it has a view. It holds the file's export formats. `None` for any other kind.
     pub claimed_by: Option<usize>,
+    /// For an extension editor that declares a Preview, the media kind the media view shows this
+    /// file as. `None`: the file opens in the editor and the tab has no Preview.
+    pub preview: Option<MediaKind>,
 }
 
 impl EditorSpec {
@@ -75,6 +78,7 @@ impl EditorSpec {
             kind,
             view: None,
             claimed_by: None,
+            preview: None,
         }
     }
 }
@@ -266,7 +270,12 @@ impl EditorRegistry {
                     kind: EditorKind::Extension(*index),
                     view: None,
                     claimed_by: None,
-                    media: Vec::new(),
+                    // An editor with a Preview shows the types the media view can draw there.
+                    media: if editor.preview_mode {
+                        media_types(editor)
+                    } else {
+                        Vec::new()
+                    },
                 }),
                 // An editor of a component extension that has no module shows the text in the
                 // core's text editor, in the language of the file.
@@ -353,11 +362,23 @@ impl EditorRegistry {
             }
             other => other,
         };
+        let preview = match kind {
+            EditorKind::Extension(_) => entry
+                .media_type(
+                    path.extension()
+                        .and_then(|e| e.to_str())
+                        .map(str::to_ascii_lowercase)
+                        .as_deref(),
+                )
+                .map(|m| m.kind),
+            _ => None,
+        };
         EditorSpec {
             id: entry.id.clone(),
             kind,
             view: entry.view,
             claimed_by: entry.claimed_by,
+            preview,
         }
     }
 
@@ -736,6 +757,59 @@ mod tests {
             .map(|e| (0, Arc::new(e)))
             .collect::<Vec<_>>();
         EditorRegistry::empty().with_extensions(&editors)
+    }
+
+    /// Without VectorCraft installed an `.svg` opens in the media preview, as it always did; a
+    /// `.vectorcraft` file has no editor then. With its fixture loaded the drawing editor
+    /// claims both types.
+    #[test]
+    fn an_svg_opens_in_the_media_preview_unless_vectorcraft_is_installed() {
+        let registry = media_registry();
+        assert_eq!(
+            preview_kind(
+                &registry,
+                "logo.svg",
+                Some(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>")
+            ),
+            Some(MediaKind::Image)
+        );
+        assert!(
+            registry
+                .default_editor_id(Path::new("a.vectorcraft"))
+                .is_none()
+        );
+        let head: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+        let load = |names: &[&str]| {
+            let editors = crate::extensions::fixture_editors(names)
+                .into_iter()
+                .enumerate()
+                .map(|(i, e)| (i, Arc::new(e)))
+                .collect::<Vec<_>>();
+            EditorRegistry::empty().with_extensions(&editors)
+        };
+        // VectorCraft alone: it opens both types, and an SVG's tab has a Preview beside Edit.
+        let alone = load(&["vectorcraft"]);
+        assert!(
+            alone
+                .default_editor_id(Path::new("a.vectorcraft"))
+                .is_some()
+        );
+        let svg = alone.resolve(Path::new("logo.svg"), Some(head));
+        assert_eq!(svg.kind, EditorKind::Extension(0));
+        assert_eq!(svg.preview, Some(MediaKind::Image));
+        let own = alone.resolve(Path::new("a.vectorcraft"), None);
+        assert_eq!(own.kind, EditorKind::Extension(0));
+        assert_eq!(own.preview, None);
+        // Next to the media preview the SVG still opens in VectorCraft's tab, which starts in
+        // Preview.
+        let both = load(&["media", "vectorcraft"]);
+        let svg = both.resolve(Path::new("logo.svg"), Some(head));
+        assert!(
+            matches!(svg.kind, EditorKind::Extension(_)),
+            "{:?}",
+            svg.kind
+        );
+        assert_eq!(svg.preview, Some(MediaKind::Image));
     }
 
     fn preview_kind(

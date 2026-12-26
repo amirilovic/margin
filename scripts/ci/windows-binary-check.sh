@@ -24,7 +24,7 @@ ALLOWED=" kernel32.dll kernelbase.dll user32.dll gdi32.dll gdi32full.dll advapi3
  uxtheme.dll imm32.dll winmm.dll version.dll setupapi.dll cfgmgr32.dll propsys.dll shlwapi.dll
  winhttp.dll wininet.dll mf.dll mfplat.dll mfreadwrite.dll mfcore.dll dxva2.dll evr.dll
  ucrtbase.dll powrprof.dll wtsapi32.dll opengl32.dll avrt.dll dbghelp.dll winspool.drv
- bcryptprimitives.dll gdiplus.dll icuuc.dll uiautomationcore.dll mmdevapi.dll prntvpt.dll windows.data.pdf.dll wintrust.dll netapi32.dll sensapi.dll cryptbase.dll dnsapi.dll normaliz.dll "
+ bcryptprimitives.dll gdiplus.dll icuuc.dll uiautomationcore.dll mmdevapi.dll prntvpt.dll windows.data.pdf.dll wintrust.dll netapi32.dll sensapi.dll cryptbase.dll dnsapi.dll normaliz.dll winusb.dll "
 
 ALLOWED=$(printf '%s' "$ALLOWED" | tr '\n' ' ')
 fail=0

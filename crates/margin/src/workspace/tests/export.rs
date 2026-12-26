@@ -88,6 +88,56 @@ fn open_xtest_setup<'a>(
     with_tab: bool,
     with_hub: bool,
 ) -> (Open, &'a mut VisualTestContext) {
+    open_xtest_custom(
+        cx,
+        "note.xtest",
+        text,
+        extensions,
+        with_tab,
+        with_hub,
+        &|_| {},
+    )
+}
+
+/// [`open_xtest_setup`] with the file named `file_name` and the test extension's manifest
+/// changed by `tweak`, for an editor with a Preview. With a tab, the window waits until the editor
+/// runs, or is idle behind a Preview.
+pub(super) fn open_xtest_custom<'a>(
+    cx: &'a mut TestAppContext,
+    file_name: &str,
+    text: &str,
+    extensions: &[(&str, &str)],
+    with_tab: bool,
+    with_hub: bool,
+    tweak: &dyn Fn(&mut serde_json::Value),
+) -> (Open, &'a mut VisualTestContext) {
+    let (f, panels) = prepare_xtest(cx, extensions, with_hub, tweak);
+    let file = f.file(file_name, text.as_bytes());
+    let paths = if with_tab { vec![file.clone()] } else { vec![] };
+    let (view, cx, _tx) = open(cx, &f.home, paths);
+    let open = Open {
+        f,
+        view,
+        panels,
+        file,
+    };
+    if with_tab {
+        open.wait_until(cx, |view, cx| {
+            view.active_extension_view()
+                .is_some_and(|v| matches!(v.read(cx).status(), Status::Running | Status::Idle))
+        });
+    }
+    (open, cx)
+}
+
+/// The folder, the loaded test extension (its manifest changed by `tweak`) and the stub panels,
+/// with no window yet. A test that closes a window and opens another on the same folder uses it.
+pub(super) fn prepare_xtest(
+    cx: &mut TestAppContext,
+    extensions: &[(&str, &str)],
+    with_hub: bool,
+    tweak: &dyn Fn(&mut serde_json::Value),
+) -> (Fixture, Rc<StubPanels>) {
     init(cx);
     cx.executor().allow_parking();
     let f = Fixture::new();
@@ -117,6 +167,7 @@ fn open_xtest_setup<'a>(
             }
         }
     }
+    tweak(&mut manifest);
     std::fs::write(
         extension.join("margin-extension.json"),
         serde_json::to_vec_pretty(&manifest).unwrap(),
@@ -128,22 +179,7 @@ fn open_xtest_setup<'a>(
     let panels = Rc::new(StubPanels::default());
     let stub = panels.clone();
     cx.update(|cx| panels::set_panels(stub, cx));
-    let file = f.file("note.xtest", text.as_bytes());
-    let paths = if with_tab { vec![file.clone()] } else { vec![] };
-    let (view, cx, _tx) = open(cx, &f.home, paths);
-    let open = Open {
-        f,
-        view,
-        panels,
-        file,
-    };
-    if with_tab {
-        open.wait_until(cx, |view, cx| {
-            view.active_extension_view()
-                .is_some_and(|v| *v.read(cx).status() == Status::Running)
-        });
-    }
-    (open, cx)
+    (f, panels)
 }
 
 impl Open {

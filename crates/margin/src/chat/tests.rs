@@ -380,6 +380,8 @@ mod commands;
 mod control;
 mod document;
 #[cfg(target_os = "macos")]
+mod edit_vectorcraft;
+#[cfg(target_os = "macos")]
 mod export;
 #[cfg(target_os = "macos")]
 mod export_pdfcraft;
@@ -392,6 +394,7 @@ mod paste;
 #[cfg(unix)]
 mod pi_setup;
 mod picker;
+mod preview;
 mod saved_lists;
 mod scroll;
 mod settings_models;

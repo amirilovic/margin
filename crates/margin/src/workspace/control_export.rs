@@ -179,7 +179,7 @@ impl MarginWindow {
         // An editor opens its document only once a frame has laid it out. A tab behind the front
         // tab gets none (never shown, or restarted while hidden), and neither does the front tab
         // of a window that draws no frames, so every extension tab gets its editor started.
-        self.start_editor(ix, cx);
+        self.start_editor(ix, window, cx);
         // A surface tab's editor may still be starting. A text tab has the text already, which
         // the producer takes here, on the GPUI thread.
         let link = self.extension_view_at(ix).map(|view| view.read(cx).link());

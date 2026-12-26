@@ -43,7 +43,12 @@ impl Producer for SurfaceProducer {
                 "the editor is not running; restart it from the tab",
             )
         };
-        let (process, doc) = self.link.get().ok_or_else(not_running)?;
+        // This runs on a thread of its own. An editor that has not started (a tab showing its
+        // Preview) is started behind the Preview, and one that is starting is waited for.
+        let (process, doc) = self
+            .link
+            .wait_running(timeout.min(crate::extensions::agent::START_WAIT))
+            .ok_or_else(not_running)?;
         process
             .export(&doc, &format.id, timeout)
             .map_err(|error| match error {
