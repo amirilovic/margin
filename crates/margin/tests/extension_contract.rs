@@ -268,6 +268,12 @@ fn sample(id: &str) -> Option<&'static str> {
         "markdown_inline" => "Some *text* and `code` and [a link](https://example.com).",
         "html" => "<!doctype html>\n<html><body><p class=\"a\">Hi</p></body></html>\n",
         "css" => "body { margin: 0; color: #fff; }\n.a > b:hover { top: 1px; }\n",
+        "yaml" => "name: margin\nitems:\n  - one\n  - \"two\"\nenabled: true\n",
+        "sql" => "SELECT id, name FROM users WHERE id = 1;\n",
+        "xml" => "<?xml version=\"1.0\"?>\n<a b=\"c\"><d>text</d></a>\n",
+        "go" => "package main\n\nfunc main() {\n\tx := 1\n\t_ = x\n}\n",
+        "swift" => "let x: Int = 1\nfunc f() -> Int { return x }\n",
+        "dockerfile" => "FROM rust:1.83\nRUN cargo build\n",
         _ => return None,
     })
 }
@@ -521,6 +527,148 @@ fn code_lists_html_and_pdf_and_exports_a_rust_file_through_its_own_module() {
     let rc = String::from_utf8(bytes).unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
     assert!(rc.contains("<span class=\"x-"), "{rc}");
+}
+
+/// The real grammars and names of the Code extension, the way the app registers them.
+fn code_imports() -> (
+    margin::extensions::manifest::FileEditor,
+    std::sync::Arc<margin::component::imports::Imports>,
+) {
+    use margin::component::imports::Imports;
+
+    isolate();
+    let editor = editors().unwrap().remove(0);
+    let mut names = Vec::new();
+    for language in &editor.languages {
+        if language.grammar.is_some() {
+            margin::languages::register(language).unwrap();
+        }
+        let extensions: Vec<&str> = language.extensions.iter().map(String::as_str).collect();
+        let aliases: Vec<&str> = language.aliases.iter().map(String::as_str).collect();
+        names.push(margin::languages::Names::new(
+            &language.id,
+            &aliases,
+            &extensions,
+        ));
+    }
+    let imports = Imports::new(
+        Vec::new(),
+        (
+            margin::editors::blocks::diagram::DiagramTheme::from_tokens(
+                &theme::Tokens::light(),
+                margin::editors::blocks::view::code_surface(&theme::Tokens::light()),
+            ),
+            margin::editors::blocks::diagram::DiagramTheme::from_tokens(
+                &theme::Tokens::dark(),
+                margin::editors::blocks::view::code_surface(&theme::Tokens::dark()),
+            ),
+        ),
+        None,
+        names,
+    );
+    (editor, std::sync::Arc::new(imports))
+}
+
+#[test]
+fn code_exports_yaml_sql_xml_go_swift_and_dockerfiles_with_colours() {
+    use margin::export::export;
+    use margin::export::text::{TextProducer, Themes};
+    use std::sync::Arc;
+
+    if !is_code() {
+        eprintln!("not the Code extension; nothing to check");
+        return;
+    }
+    let (editor, imports) = code_imports();
+    let dir = tempfile::tempdir().unwrap();
+    // The shared test theme has four colours. The app's theme also colours tags.
+    let themed = |tokens: &theme::Tokens| {
+        let mut json: serde_json::Value = serde_json::from_str(&export_theme(tokens)).unwrap();
+        json["syntax"]["tag"] = serde_json::json!("#7a3e9d");
+        json.to_string()
+    };
+    // The file name goes through the manifest to the highlighter the editor uses.
+    let cases: [(&str, &str, &[&str]); 8] = [
+        (
+            "a.yaml",
+            "name: margin\nitems:\n  - \"two\"\n",
+            &["x-property", "x-string"],
+        ),
+        ("a.yml", "name: margin\nenabled: true\n", &["x-property"]),
+        (
+            "q.sql",
+            "SELECT id FROM users WHERE id = 1;\n",
+            &["x-keyword"],
+        ),
+        ("a.xml", "<a b=\"c\"><d>text</d></a>\n", &["x-tag"]),
+        (
+            "main.go",
+            "package main\n\nfunc main() {}\n",
+            &["x-keyword"],
+        ),
+        ("a.swift", "let x: Int = 1\nfunc f() {}\n", &["x-keyword"]),
+        (
+            "Dockerfile",
+            "FROM rust:1.83\nRUN cargo build\n",
+            &["x-keyword"],
+        ),
+        ("api.dockerfile", "FROM rust:1.83\n", &["x-keyword"]),
+    ];
+    for (name, text, expected) in cases {
+        let body = text.to_string();
+        let producer = TextProducer::for_editor(
+            &editor,
+            Some(dir.path().join(name)),
+            name.into(),
+            Arc::new(move || body.clone()),
+            Themes {
+                light: themed(&theme::Tokens::light()),
+                dark: themed(&theme::Tokens::dark()),
+            },
+            Some(imports.clone()),
+        )
+        .expect("an exporter");
+        let target = dir.path().join(format!("{name}.html"));
+        let done = export(&producer, "html", &target, false, Duration::from_secs(120)).unwrap();
+        assert!(done.warnings.is_empty(), "{name}: {:?}", done.warnings);
+        let html = std::fs::read_to_string(&target).unwrap();
+        assert!(
+            expected
+                .iter()
+                .any(|class| html.contains(&format!("<span class=\"{class}\">"))),
+            "{name} has none of {expected:?}: {html}"
+        );
+    }
+}
+
+#[test]
+fn code_blocks_in_the_new_languages_are_highlighted_in_markdown() {
+    use margin::component::imports::Highlighters;
+
+    if !is_code() {
+        eprintln!("not the Code extension; nothing to check");
+        return;
+    }
+    let (_, imports) = code_imports();
+    let samples = [
+        ("yaml", "name: margin\nenabled: true\n"),
+        ("yml", "name: margin\nenabled: true\n"),
+        ("sql", "SELECT id FROM users WHERE id = 1;\n"),
+        ("xml", "<a b=\"c\"><d>text</d></a>\n"),
+        ("go", "package main\n\nfunc main() {}\n"),
+        ("golang", "package main\n\nfunc main() {}\n"),
+        ("swift", "let x: Int = 1\nfunc f() {}\n"),
+        ("dockerfile", "FROM rust:1.83\nRUN cargo build\n"),
+        ("docker", "FROM rust:1.83\nRUN cargo build\n"),
+    ];
+    let mut pool = Highlighters::default();
+    for (fence, code) in samples {
+        let captures = imports.highlight(&mut pool, fence, code);
+        assert!(
+            captures.is_some_and(|c| !c.is_empty()),
+            "```{fence} is not highlighted"
+        );
+    }
 }
 
 // The HTML extension's exporter, through the core's export service.

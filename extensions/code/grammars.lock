@@ -1,5 +1,5 @@
 # crate version sha256 subfolder output
-# The sha256 is the checksum of the .crate file in the root Cargo.lock. Use . for the crate root.
+# The sha256 is the sha256 of the .crate file on crates.io. Use . for the crate root.
 tree-sitter-rust 0.24.2 439e577dbe07423ec2582ac62c7531120dbfccfa6e5f92406f93dd271a120e45 . rust
 tree-sitter-toml-ng 0.7.0 e9adc2c898ae49730e857d75be403da3f92bb81d8e37a2f918a08dd10de5ebb1 . toml
 tree-sitter-typescript 0.23.2 6c5f76ed8d947a75cc446d5fccd8b602ebf0cde64ccf2ffa434d873d7a575eff typescript typescript
@@ -8,3 +8,9 @@ tree-sitter-python 0.23.6 3d065aaa27f3aaceaf60c1f0e0ac09e1cb9eb8ed28e7bcdaa52129
 tree-sitter-bash 0.23.3 329a4d48623ac337d42b1df84e81a1c9dbb2946907c102ca72db158c1964a52e . bash
 tree-sitter-md 0.5.4 8ed661bfe3c264961425f77cd89ad2998bf5d629e71ce8bab1e5d7e940d6246e tree-sitter-markdown markdown
 tree-sitter-md 0.5.4 8ed661bfe3c264961425f77cd89ad2998bf5d629e71ce8bab1e5d7e940d6246e tree-sitter-markdown-inline markdown_inline
+tree-sitter-yaml 0.7.2 53c223db85f05e34794f065454843b0668ebc15d240ada63e2b5939f43ce7c97 . yaml
+tree-sitter-sequel 0.3.13 711e236e1ae0708f911d8413c3b5656f522416cba683ea91589aebc49eda1b5a . sql
+tree-sitter-xml 0.7.0 e670041f591d994f54d597ddcd8f4ebc930e282c4c76a42268743b71f0c8b6b3 xml xml
+tree-sitter-go 0.25.0 c8560a4d2f835cc0d4d2c2e03cbd0dde2f6114b43bc491164238d333e28b16ea . go
+tree-sitter-swift 0.7.3 fe36052155b9dd69ca82b3b8f1b4ccfb2d867125ac1a4db1dd7331829242668c . swift
+tree-sitter-dockerfile 0.2.0 ba46310efcac616744ca79aa4b0e228202e388913ebcd4a1ba107072f7f4432a . dockerfile

@@ -1,11 +1,11 @@
 {
   "id": "code",
   "name": "Code",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "type": "component",
   "marginApi": 2,
   "bundled": true,
-  "description": "Source files with syntax highlighting for Rust, TOML, JSON, TypeScript, Python and shell, and exports them to a web page or PDF.",
+  "description": "Source files with syntax highlighting for Rust, TOML, JSON, TypeScript, Python, shell, YAML, SQL, XML, Go, Swift and Dockerfiles, and exports them to a web page or PDF.",
   "permissions": [],
   "exporter": {
     "module": "export.wasm",
@@ -39,7 +39,15 @@
           ".bashrc",
           ".zshrc",
           ".profile",
-          ".bash_profile"
+          ".bash_profile",
+          "*.yaml",
+          "*.yml",
+          "*.sql",
+          "*.xml",
+          "*.go",
+          "*.swift",
+          "Dockerfile",
+          "*.dockerfile"
         ],
         "default": true,
         "text": true,
@@ -247,7 +255,9 @@
           "*.swift",
           "*.kt",
           "*.sql",
-          "*.xml"
+          "*.xml",
+          "Dockerfile",
+          "*.dockerfile"
         ],
         "category": {
           "label": "Code",
@@ -347,6 +357,64 @@
         "highlights": "queries/bash/highlights.scm"
       },
       {
+        "id": "yaml",
+        "label": "YAML",
+        "selector": [
+          "*.yaml",
+          "*.yml"
+        ],
+        "grammar": "grammars/yaml.wasm",
+        "highlights": "queries/yaml/highlights.scm"
+      },
+      {
+        "id": "sql",
+        "label": "SQL",
+        "selector": [
+          "*.sql"
+        ],
+        "grammar": "grammars/sql.wasm",
+        "highlights": "queries/sql/highlights.scm"
+      },
+      {
+        "id": "xml",
+        "label": "XML",
+        "selector": [
+          "*.xml"
+        ],
+        "grammar": "grammars/xml.wasm",
+        "highlights": "queries/xml/highlights.scm"
+      },
+      {
+        "id": "go",
+        "label": "Go",
+        "aliases": ["golang"],
+        "selector": [
+          "*.go"
+        ],
+        "grammar": "grammars/go.wasm",
+        "highlights": "queries/go/highlights.scm"
+      },
+      {
+        "id": "swift",
+        "label": "Swift",
+        "selector": [
+          "*.swift"
+        ],
+        "grammar": "grammars/swift.wasm",
+        "highlights": "queries/swift/highlights.scm"
+      },
+      {
+        "id": "dockerfile",
+        "label": "Dockerfile",
+        "aliases": ["docker"],
+        "selector": [
+          "Dockerfile",
+          "*.dockerfile"
+        ],
+        "grammar": "grammars/dockerfile.wasm",
+        "highlights": "queries/dockerfile/highlights.scm"
+      },
+      {
         "id": "markdown",
         "label": "Markdown",
         "selector": [
@@ -359,7 +427,8 @@
         "injects": [
           "markdown_inline",
           "html",
-          "toml"
+          "toml",
+          "yaml"
         ]
       },
       {
