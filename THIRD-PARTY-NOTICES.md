@@ -147,3 +147,36 @@ files state the same licence.
 
 The marks belong to their owners. Margin shows them only to name each agent. The MIT licence covers
 the SVG files, not the trademarks.
+
+## Excalidraw extension
+
+The Excalidraw extension (`extensions/excalidraw`) bundles these when `build.sh` runs. Nothing from
+them is committed, except the licence texts in `extensions/excalidraw/licenses/`. The archive
+carries those texts in its `licenses/` folder.
+
+### Excalidraw
+
+- Upstream: https://github.com/excalidraw/excalidraw, `@excalidraw/excalidraw` 0.18.1
+- Copyright (c) 2020 Excalidraw
+- Licence: MIT, `extensions/excalidraw/licenses/Excalidraw-MIT.txt`
+- Location: bundled into `dist/` of the extension archive.
+
+### React and React DOM
+
+- Upstream: https://github.com/facebook/react, `react` and `react-dom` 19.2.0
+- Licence: MIT, copied from the packages into `licenses/React-MIT.txt` and
+  `licenses/ReactDOM-MIT.txt` of the archive
+- Location: bundled into `dist/` of the extension archive.
+
+### Excalidraw fonts
+
+Excalidraw's fonts, copied into `dist/fonts/` of the archive. The Xiaolai font (Chinese and
+Japanese handwriting, 12 MB) is left out.
+
+- Excalifont and Virgil: SIL OFL 1.1, `licenses/OFL-Excalifont-Virgil.txt`
+- Assistant: SIL OFL 1.1, `licenses/OFL-Assistant.txt`
+- Cascadia Code: SIL OFL 1.1, `licenses/OFL-CascadiaCode.txt`
+- Liberation Sans: SIL OFL 1.1, `licenses/OFL-LiberationSans.txt`
+- Lilita One: SIL OFL 1.1, `licenses/OFL-LilitaOne.txt`
+- Nunito: SIL OFL 1.1, `licenses/OFL-Nunito.txt`
+- Comic Shanns: MIT, `licenses/MIT-ComicShanns.txt`

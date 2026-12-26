@@ -1,0 +1,25 @@
+html, body, #root { margin: 0; height: 100%; background: var(--margin-bg-editor, #fff); }
+
+/* Margin owns undo and redo, so Excalidraw's buttons would act on a history that is empty. */
+.excalidraw .undo-redo-buttons,
+.excalidraw .layer-ui__wrapper__footer-left .undo-redo-buttons { display: none; }
+/* The library's link to the online libraries, and the links of the help dialog. */
+.excalidraw .library-menu-browse-button,
+.excalidraw .HelpDialog__header a { display: none; }
+
+#margin-error {
+  position: fixed; inset: 0; z-index: 10; box-sizing: border-box; padding: 32px;
+  background: var(--margin-bg-editor, #fff); color: var(--margin-text, #1d1d1f);
+  font-size: 13px; line-height: 20px;
+  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+}
+#margin-error h1 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
+#margin-error p { margin: 0 0 8px; max-width: 640px; }
+#margin-error .where { color: var(--margin-warn, #b45309); font-family: ui-monospace, Menlo, monospace; }
+#margin-error .hint { color: var(--margin-text-secondary, #6e6e73); }
+
+#margin-notice {
+  position: fixed; left: 50%; bottom: 64px; transform: translateX(-50%); z-index: 11; padding: 6px 12px; border-radius: 6px;
+  font-size: 12px; line-height: 16px; font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+  background: var(--margin-bg-elevated, #fff); color: var(--margin-warn, #b45309); border: 1px solid var(--margin-border, rgba(0, 0, 0, .16));
+}
