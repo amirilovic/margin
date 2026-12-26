@@ -194,6 +194,8 @@ else
   ( sleep 9; ps -eo pid,ppid,comm,args | grep -i '[W]ebKitWebProces' > "$OUT/s3-ps.txt" ) &
   run s3 180 "open:$PAGE" wait:3000 mode:rendered wait:3000 "shot:$OUT/s3-apparmor.png" quit
   wait
+  fresh
+  MARGIN_APPEARANCE=dark run s3-dark 180 "open:$PAGE" wait:3000 mode:rendered wait:3000 "shot:$OUT/s3-apparmor-dark.png" quit
   card=$(card_text "$OUT/s3.out")
   note S3-card "$card"
   if printf '%s' "$card" | grep -q 'cannot open safely' && grep -q 'capture step quit' "$OUT/s3.out"; then
@@ -201,6 +203,8 @@ else
   else fail S3-card "no sandbox card in s3.out, or Margin stopped"; fi
   if [ ! -s "$OUT/s3-ps.txt" ]; then pass S3-ps "no WebKitWebProcess ran while the card showed (s3-ps.txt is empty)"
   else fail S3-ps "a web process ran: $(head -3 "$OUT/s3-ps.txt")"; fi
+  if [ -s "$OUT/s3-apparmor-dark.png" ]; then pass S3-dark "the dark card was captured (s3-apparmor-dark.png)"
+  else fail S3-dark "no s3-apparmor-dark.png"; fi
 
   # S7: the export fails the same way for HTML, Markdown and a code file.
   printf '# Print me\n\ntext\n' > "$WORK/p7.md"
