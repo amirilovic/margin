@@ -61,12 +61,19 @@ fn a_web_editor_for_a_made_up_format_opens_in_the_text_editor_with_its_page(
     let doc = f.file("guide.webdoc", b"<p>hi</p>");
     let (view, cx, _tx) = open(cx, &f.home, vec![doc]);
     let editor = active_editor(&view, cx);
-    // The test platform has no system web view, so the page is attached but cannot show.
+    // The test platform has no system web view, so the page is attached but cannot show. On
+    // Linux the Rendered mode stays selectable to show the card that says why, and the tab opens
+    // in Source; elsewhere there is no mode to choose.
+    let mode = if cfg!(target_os = "linux") {
+        Some(ViewMode::Source)
+    } else {
+        None
+    };
     editor.read_with(cx, |e, _| {
         assert!(e.page().is_some(), "the page view");
         assert!(e.blocks_view().is_none());
         assert_eq!(e.rendered_label(), Some("Web doc"));
-        assert_eq!(e.view_mode(), None);
+        assert_eq!(e.view_mode(), mode);
     });
     assert_eq!(editor_ids(&view, cx), ["webdoc.editor"]);
 }
