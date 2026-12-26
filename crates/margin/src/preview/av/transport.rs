@@ -17,7 +17,7 @@ pub enum Phase {
     Failed(Failure),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     /// The pipeline prerolled. `video_streams` is how many video streams it decodes.
     Prerolled {
@@ -29,8 +29,13 @@ pub enum Event {
     EndOfStream,
     Play,
     Pause,
-    /// A seek was sent.
-    Seeked,
+    /// A seek to `to` seconds was sent.
+    Seeked {
+        to: f64,
+    },
+    /// The pipeline finished a flushing seek (`ASYNC_DONE`). With no seek pending, as for the
+    /// first preroll, it changes nothing.
+    SeekDone,
 }
 
 #[derive(Clone, Debug)]
@@ -40,6 +45,8 @@ pub struct Transport {
     phase: Phase,
     playing: bool,
     ended: bool,
+    /// Where the last seek went, until the pipeline reports it finished.
+    seek_target: Option<f64>,
     saw_missing_plugin: bool,
 }
 
@@ -50,6 +57,7 @@ impl Transport {
             phase: Phase::Loading,
             playing: false,
             ended: false,
+            seek_target: None,
             saw_missing_plugin: false,
         }
     }
@@ -66,6 +74,12 @@ impl Transport {
     /// Whether playback reached the end and has not moved since.
     pub fn is_ended(&self) -> bool {
         self.ended
+    }
+
+    /// Whether a seek was sent and has not been reported finished.
+    #[cfg(any(test, target_os = "linux"))]
+    pub fn is_seeking(&self) -> bool {
+        self.seek_target.is_some()
     }
 
     pub fn apply(&mut self, event: Event) {
@@ -102,8 +116,21 @@ impl Transport {
                 }
             }
             Event::Pause => self.playing = false,
-            Event::Seeked => self.ended = false,
+            Event::Seeked { to } => {
+                self.ended = false;
+                self.seek_target = Some(to);
+            }
+            Event::SeekDone => self.seek_target = None,
         }
+    }
+
+    /// The position to show. A flushing seek is asynchronous, so until it finishes the pipeline
+    /// still reports the old position: the target stands in. At the end the duration wins.
+    pub fn shown_position(&self, queried: Option<f64>, duration: Option<f64>) -> f64 {
+        if self.ended {
+            return duration.unwrap_or(0.);
+        }
+        self.seek_target.or(queried).unwrap_or(0.)
     }
 }
 
@@ -140,8 +167,61 @@ mod tests {
         t.apply(Event::EndOfStream);
         assert!(!t.is_playing());
         assert!(t.is_ended());
-        t.apply(Event::Seeked);
+        t.apply(Event::Seeked { to: 0. });
         assert!(!t.is_ended());
+    }
+
+    fn ready() -> Transport {
+        let mut t = Transport::new(false);
+        t.apply(Event::Prerolled { video_streams: 0 });
+        t
+    }
+
+    #[test]
+    fn a_seek_shows_its_target_until_it_finishes() {
+        let mut t = ready();
+        t.apply(Event::SeekDone); // the first preroll: nothing pending
+        assert_eq!(t.shown_position(Some(0.5), Some(4.)), 0.5);
+        t.apply(Event::Seeked { to: 2. });
+        assert!(t.is_seeking());
+        assert_eq!(t.shown_position(Some(0.), Some(4.)), 2.);
+        assert_eq!(t.shown_position(None, Some(4.)), 2.);
+        t.apply(Event::SeekDone);
+        assert!(!t.is_seeking());
+        assert_eq!(t.shown_position(Some(2.1), Some(4.)), 2.1);
+        assert_eq!(t.shown_position(None, Some(4.)), 0.);
+    }
+
+    #[test]
+    fn a_finished_seek_with_no_target_changes_nothing() {
+        let mut loading = Transport::new(false);
+        loading.apply(Event::SeekDone);
+        assert_eq!(loading.phase(), &Phase::Loading);
+        let mut t = ready();
+        t.apply(Event::Play);
+        let before = t.clone();
+        t.apply(Event::SeekDone);
+        assert_eq!(t.phase(), before.phase());
+        assert_eq!(t.is_playing(), before.is_playing());
+        assert_eq!(t.is_ended(), before.is_ended());
+        assert_eq!(t.shown_position(Some(1.), Some(4.)), 1.);
+    }
+
+    #[test]
+    fn a_second_seek_replaces_the_target() {
+        let mut t = ready();
+        t.apply(Event::Seeked { to: 2. });
+        t.apply(Event::Seeked { to: 3. });
+        assert_eq!(t.shown_position(Some(0.), None), 3.);
+    }
+
+    #[test]
+    fn the_end_wins_over_a_pending_target() {
+        let mut t = ready();
+        t.apply(Event::Seeked { to: 2. });
+        t.apply(Event::EndOfStream);
+        assert_eq!(t.shown_position(Some(2.), Some(4.)), 4.);
+        assert_eq!(t.shown_position(Some(2.), None), 0.);
     }
 
     #[test]
