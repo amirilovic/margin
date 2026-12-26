@@ -1,0 +1,21 @@
+{
+  "id": "solidcraft-trial",
+  "name": "SolidCraft trial",
+  "version": "0.1.0",
+  "marginApi": 1,
+  "contributes": {
+    "fileEditors": [
+      {
+        "id": "model",
+        "label": "3D model",
+        "selector": ["*.stl", "*.step", "*.stp"],
+        "writes": ["*.stl", "*.step", "*.stp"],
+        "default": true,
+        "binary": true,
+        "executable": {
+          "macos-arm64": "bin/solidcraft-margin"
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,27 @@
+[package]
+name = "solidcraft-margin"
+description = "SolidCraft 3D models as a Margin extension editor (a trial)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "solidcraft-margin"
+path = "src/main.rs"
+
+[dependencies]
+margin-editor.workspace = true
+solidcraft-ui-egui.workspace = true
+egui-wgpu.workspace = true
+wgpu.workspace = true
+solidcraft-engine.workspace = true
+solidcraft-viewport-gpu.workspace = true
+egui.workspace = true
+anyhow.workspace = true
+log.workspace = true
+serde_json.workspace = true
+env_logger.workspace = true
+
+[lints]
+workspace = true

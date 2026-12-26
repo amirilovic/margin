@@ -1,0 +1,38 @@
+[package]
+name = "margin-editor"
+description = "The child side of Margin's editor protocol: offscreen egui on wgpu into the host's shared surfaces"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Outside Margin's root workspace: each extension builds this against its own egui. The egui and
+# egui-wgpu requirements below resolve through the extension's own lock and [patch] section.
+[dependencies]
+margin-editor-protocol = { path = "../../../crates/margin-editor-protocol" }
+egui = { version = "0.38", default-features = false }
+egui-wgpu = { version = "0.38", default-features = false }
+anyhow = "1"
+log = "0.4"
+libc = "0.2"
+serde_json = "1"
+futures = "0.3"
+# The wgpu egui-wgpu 0.37 uses, with the one backend of each system.
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "parking_lot"] }
+
+# Pictures, HTML and file lists on the clipboard. Text uses the code in src/clipboard.
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+arboard = "=3.7.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "30", default-features = false, features = ["std", "metal", "wgsl", "parking_lot"] }
+objc2-core-foundation = "0.3"
+objc2-io-surface = "0.3"
+objc2-metal = { version = "0.3", features = ["objc2-io-surface"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
