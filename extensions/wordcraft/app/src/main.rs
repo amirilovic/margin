@@ -13,6 +13,8 @@
 mod editor;
 mod export;
 mod files;
+#[cfg(target_os = "linux")]
+mod margin_clipboard;
 mod mcp;
 
 use std::process::ExitCode;

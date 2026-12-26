@@ -41,8 +41,9 @@ LINUX_JOBS="changes extension-versions ci"
 VERSIONS_JOB=extension-versions
 MACOS_JOBS="core extension publish-extensions"
 # Jobs that run only on a hosted Ubuntu runner, never on the self-hosted labels: linux-core
-# needs the hosted image's packages and has no self-hosted form, as windows-core has none.
-HOSTED_LINUX_JOBS="linux-core linux-appimage"
+# needs the hosted image's packages and has no self-hosted form, as windows-core has none. The Linux
+# extension jobs are the same.
+HOSTED_LINUX_JOBS="linux-core linux-appimage linux-extension publish-linux-extensions"
 
 # facts <workflow>: one tab-separated line per fact.
 #   job <name>
@@ -269,6 +270,7 @@ lint() {
   needs_words=${ci_needs//[\[\],]/ }
   [[ " $needs_words " == *" linux-core "* ]] || complain "ci: needs does not list linux-core"
   [[ " $needs_words " == *" linux-appimage "* ]] || complain "ci: needs does not list linux-appimage"
+  [[ " $needs_words " == *" linux-extension "* ]] || complain "ci: needs does not list linux-extension"
   [[ " $needs_words " == *" $VERSIONS_JOB "* ]] || complain "ci: needs does not list $VERSIONS_JOB"
   line=$(grep -c . <<< "$facts" || true)
   [ "$line" -gt 0 ] || complain "no jobs found in $file"
@@ -373,7 +375,7 @@ if [ -z "${CI_WORKFLOW:-}" ]; then
   { sed '/^  ci:$/,$d' "$WORKFLOW"; printf '  margin-editor:\n    needs: changes\n    runs-on: %s\n    steps:\n      - run: true\n\n' "$LINUX_EXPR"; sed -n '/^  ci:$/,$p' "$WORKFLOW"; } > "$TMP/editor.yml"
   expect_fail "S8 a margin-editor build job on Linux" "$TMP/editor.yml" "margin-editor: runs on \"ubuntu-24.04\" when public"
   expect_fail "S2 extension-versions missing from the needs of ci" \
-    "$(mutate ci '    needs:' '    needs: [changes, core, extension, linux-core, windows-core, windows-extension]')" "ci: needs does not list $VERSIONS_JOB"
+    "$(mutate ci '    needs:' '    needs: [changes, core, extension, linux-core, linux-extension, windows-core, windows-extension]')" "ci: needs does not list $VERSIONS_JOB"
   expect_fail "linux-core on ubuntu-latest" \
     "$(mutate linux-core '    runs-on:' '    runs-on: ubuntu-latest')" "linux-core: runs-on must be ubuntu-<number>.<number>"
   expect_fail "linux-core on the self-hosted labels" \
@@ -381,9 +383,15 @@ if [ -z "${CI_WORKFLOW:-}" ]; then
   expect_fail "linux-appimage on ubuntu-latest" \
     "$(mutate linux-appimage '    runs-on:' '    runs-on: ubuntu-latest')" "linux-appimage: runs-on must be ubuntu-<number>.<number>"
   expect_fail "linux-appimage missing from the needs of ci" \
-    "$(mutate ci '    needs:' '    needs: [changes, core, extension, linux-core, windows-core, windows-extension, extension-versions]')" "ci: needs does not list linux-appimage"
+    "$(mutate ci '    needs:' '    needs: [changes, core, extension, linux-core, linux-extension, windows-core, windows-extension, extension-versions]')" "ci: needs does not list linux-appimage"
   expect_fail "linux-core missing from the needs of ci" \
-    "$(mutate ci '    needs:' '    needs: [changes, core, extension, windows-core, windows-extension, extension-versions]')" "ci: needs does not list linux-core"
+    "$(mutate ci '    needs:' '    needs: [changes, core, extension, linux-appimage, linux-extension, windows-core, windows-extension, extension-versions]')" "ci: needs does not list linux-core"
+  expect_fail "linux-extension missing from the needs of ci" \
+    "$(mutate ci '    needs:' '    needs: [changes, core, extension, linux-core, linux-appimage, windows-core, windows-extension, extension-versions]')" "ci: needs does not list linux-extension"
+  expect_fail "linux-extension on ubuntu-latest" \
+    "$(mutate linux-extension '    runs-on:' '    runs-on: ubuntu-latest')" "linux-extension: runs-on must be ubuntu-<number>.<number>"
+  expect_fail "publish-linux-extensions on the self-hosted labels" \
+    "$(mutate publish-linux-extensions '    runs-on:' "    runs-on: $PRIVATE_EXPR")" "publish-linux-extensions: runs-on must be ubuntu-<number>.<number>"
   expect_fail "S2 extension-versions moved to macOS" \
     "$(mutate "$VERSIONS_JOB" '    runs-on:' "    runs-on: $PRIVATE_EXPR")" "$VERSIONS_JOB: must run on ubuntu"
   expect_fail "S2 extension-versions without the pull_request condition" \

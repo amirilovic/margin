@@ -381,6 +381,78 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The same gates as windows-extension, on a hosted Ubuntu runner, for pull requests that change a
+  # surface extension (the list is the same as for Windows: affected.sh makes one list).
+  linux-extension:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.windows_extensions != '[]'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        name: ${{ fromJSON(needs.changes.outputs.windows_extensions) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the build packages
+        run: scripts/ci/linux-core.sh deps
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: extensions/${{ matrix.name }}
+          shared-key: linux-extension-${{ matrix.name }}
+          cache-on-failure: true
+          save-if: false
+      - name: Clippy, tests and package
+        run: scripts/ci/linux-extension.sh "${{ matrix.name }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: extension-${{ matrix.name }}-linux-x64
+          path: |
+            dist/catalog/${{ matrix.name }}-*-linux-x64.tar.gz
+            dist/catalog/index.json
+          if-no-files-found: error
+          retention-days: 14
+
+  # The linux-x64 archives of the surface extensions, for the catalog. Only on main, built on
+  # ubuntu-22.04 so they run on glibc 2.35 and newer. A job that finds the published version
+  # already has its archive builds nothing. publish-extensions downloads what is built here and
+  # publishes a version with macos-arm64, windows-x64 and linux-x64 or not at all, and adds
+  # linux-x64 to a version that was published without it.
+  publish-linux-extensions:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [deckcraft, figcraft, gridcraft, pdfcraft, wordcraft]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Does the catalog need this archive
+        id: plan
+        run: scripts/ci/linux-publish-plan.sh "${{ matrix.name }}"
+      - name: Install the build packages
+        if: steps.plan.outputs.build == 'true'
+        run: scripts/ci/linux-core.sh deps
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.plan.outputs.build == 'true'
+        with:
+          workspaces: extensions/${{ matrix.name }}
+          key: linux-publish-deps-${{ matrix.name }}
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-targets: false
+      - name: Build and pack
+        if: steps.plan.outputs.build == 'true'
+        run: scripts/ci/linux-extension-publish.sh "${{ matrix.name }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.plan.outputs.build == 'true'
+        with:
+          name: publish-${{ matrix.name }}-linux-x64
+          path: dist/catalog/${{ matrix.name }}-*-linux-x64.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
   extension-versions:
     if: github.event_name == 'pull_request'
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","macOS","ARM64","margin"]') || 'ubuntu-24.04' }}
@@ -394,7 +466,7 @@ jobs:
         run: scripts/ci/publish-extensions.sh --dry-run
 
   ci:
-    needs: [changes, core, extension, linux-core, linux-appimage, windows-core, windows-extension, extension-versions]
+    needs: [changes, core, extension, linux-core, linux-appimage, linux-extension, windows-core, windows-extension, extension-versions]
     if: always()
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","macOS","ARM64","margin"]') || 'ubuntu-24.04' }}
     steps:
@@ -407,7 +479,7 @@ jobs:
         run: printf '%s' "$NEEDS" | scripts/ci/verdict.sh
 
   publish-extensions:
-    needs: [ci, publish-windows-extensions]
+    needs: [ci, publish-windows-extensions, publish-linux-extensions]
     # Without a status function GitHub adds success(), which is false when core or extension was skipped.
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.ci.result == 'success' }}
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","macOS","ARM64","margin"]') || 'macos-26' }}
@@ -430,26 +502,29 @@ jobs:
       - name: Set up hosted runner
         if: ${{ !github.event.repository.private }}
         run: scripts/ci/setup-hosted.sh
-      - name: Download the windows-x64 archives
+      - name: Download the windows-x64 and linux-x64 archives
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p "$RUNNER_TEMP/windows-archives"
+          mkdir -p "$RUNNER_TEMP/windows-archives" "$RUNNER_TEMP/linux-archives"
           # No artifact when every archive is already published.
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'publish-*-windows-x64' \
             --dir "$RUNNER_TEMP/windows-archives" || echo "no windows-x64 archives to publish"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'publish-*-linux-x64' \
+            --dir "$RUNNER_TEMP/linux-archives" || echo "no linux-x64 archives to publish"
       # Most pushes to main publish nothing. Then the certificate is never imported.
       - name: Is there an extension to publish
         id: plan
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           WINDOWS_DIR: ${{ runner.temp }}/windows-archives
+          LINUX_DIR: ${{ runner.temp }}/linux-archives
         run: |
           rc=0
           out=$(scripts/ci/publish-extensions.sh --dry-run) || rc=$?
           echo "$out"
           # A failed dry run goes on to the real run, which prints the same failure.
-          if [ "$rc" != 0 ] || grep -E '^to (publish|add windows-x64):' <<< "$out" >/dev/null; then
+          if [ "$rc" != 0 ] || grep -E '^to (publish|add [a-z0-9-]+):' <<< "$out" >/dev/null; then
             echo "publish=true" >> "$GITHUB_OUTPUT"
           else
             echo "publish=false" >> "$GITHUB_OUTPUT"
@@ -472,6 +547,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           WINDOWS_DIR: ${{ runner.temp }}/windows-archives
+          LINUX_DIR: ${{ runner.temp }}/linux-archives
           SIGN_IDENTITY: ${{ steps.keychain.outputs.identity }}
           SIGN_KEYCHAIN: ${{ steps.keychain.outputs.keychain }}
         run: scripts/ci/publish-extensions.sh

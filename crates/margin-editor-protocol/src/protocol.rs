@@ -17,6 +17,21 @@ pub const EDITOR_ARG: &str = "--margin-editor";
 /// The control channel is always this file descriptor in the editor process.
 pub const CONTROL_FD: i32 = 3;
 
+/// Linux only: the environment variable that names the GPU the host draws on, as the 32 hex
+/// digits of its Vulkan device UUID. The editor opens its device on the same GPU, which matters
+/// where a machine has more than one.
+pub const SURFACE_ADAPTER_ENV: &str = "MARGIN_SURFACE_ADAPTER";
+
+/// How the frames of a Linux surface reach the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SurfaceMode {
+    /// A linear BGRA Vulkan image whose memory is a dma-buf. Both processes map it on the GPU.
+    Dmabuf,
+    /// A memfd. The editor copies each finished frame into it and the host uploads it.
+    Memfd,
+}
+
 /// The capability an editor declares in `hello` to ask for file panels (`files/pick`).
 pub const CAP_FILES: &str = "files";
 
@@ -156,6 +171,35 @@ pub enum HostMessage {
         width: u32,
         height: u32,
     },
+    /// Linux only. Two shared surfaces for a document, sent just before the `init` or `resize`
+    /// that names `ids`. The descriptors of the two surfaces are attached to this message with
+    /// `SCM_RIGHTS`, in the order of `ids`. `stride` is the row pitch in bytes. `config` names
+    /// the Vulkan handle type and layout of a `dmabuf` surface, for example `dmabuf/linear`.
+    SurfaceFds {
+        doc: String,
+        ids: [u32; 2],
+        width: u32,
+        height: u32,
+        stride: u32,
+        mode: SurfaceMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        config: Option<String>,
+    },
+    /// Linux only. The answer to `clipboard/read`: the text on the clipboard, or `None` when it
+    /// holds none.
+    #[serde(rename = "clipboard/text")]
+    ClipboardText {
+        id: u64,
+        #[serde(default)]
+        text: Option<String>,
+    },
+    /// Linux only. The answer to `clipboard/write`: `error` says why the text was not written.
+    #[serde(rename = "clipboard/written")]
+    ClipboardWritten {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Open a document. The file's bytes follow the JSON. The two surfaces travel over the
     /// surface channel just before this message, tagged with the same ids.
     Init {
@@ -280,6 +324,26 @@ pub enum EditorMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// Linux only. The editor could not use the surfaces `ids` (for example it cannot import the
+    /// dma-buf). Margin answers with a pair in `memfd` mode.
+    SurfaceFailed {
+        doc: String,
+        ids: [u32; 2],
+        reason: String,
+    },
+    /// Linux only. The editor wants the text on the clipboard. Answered by `clipboard/text` with
+    /// the same `id`. On Wayland only the process with a window may read the clipboard, so the
+    /// editor asks Margin.
+    #[serde(rename = "clipboard/read")]
+    ClipboardRead {
+        id: u64,
+    },
+    /// Linux only. The editor puts `text` on the clipboard. Answered by `clipboard/written`.
+    #[serde(rename = "clipboard/write")]
+    ClipboardWrite {
+        id: u64,
+        text: String,
+    },
     /// The surface holds a finished frame. Sent only after the GPU work completed.
     Frame {
         doc: String,
@@ -369,9 +433,10 @@ impl HostMessage {
     /// The document the message is about, `None` for `hello`.
     pub fn doc(&self) -> Option<&str> {
         match self {
-            Self::Hello { .. } => None,
+            Self::Hello { .. } | Self::ClipboardText { .. } | Self::ClipboardWritten { .. } => None,
             Self::Init { doc, .. }
             | Self::Surfaces { doc, .. }
+            | Self::SurfaceFds { doc, .. }
             | Self::Resize { doc, .. }
             | Self::FrameDone { doc, .. }
             | Self::Input { doc, .. }
@@ -397,8 +462,9 @@ impl EditorMessage {
     /// The document the message is about, `None` for `hello`.
     pub fn doc(&self) -> Option<&str> {
         match self {
-            Self::Hello { .. } => None,
-            Self::Ready { doc, .. }
+            Self::Hello { .. } | Self::ClipboardRead { .. } | Self::ClipboardWrite { .. } => None,
+            Self::SurfaceFailed { doc, .. }
+            | Self::Ready { doc, .. }
             | Self::Frame { doc, .. }
             | Self::Caret { doc, .. }
             | Self::Cursor { doc, .. }
@@ -593,6 +659,69 @@ mod tests {
             id: None,
         })?;
         assert_eq!(save, r#"{"type":"requestSave","doc":"d1"}"#);
+        Ok(())
+    }
+
+    #[test]
+    fn linux_surface_and_clipboard_messages_round_trip() -> anyhow::Result<()> {
+        let surfaces = HostMessage::SurfaceFds {
+            doc: "d1".into(),
+            ids: [3, 4],
+            width: 1280,
+            height: 960,
+            stride: 5120,
+            mode: SurfaceMode::Dmabuf,
+            config: Some("dmabuf/linear".into()),
+        };
+        let json = serde_json::to_string(&surfaces)?;
+        assert_eq!(
+            json,
+            r#"{"type":"surfaceFds","doc":"d1","ids":[3,4],"width":1280,"height":960,"stride":5120,"mode":"dmabuf","config":"dmabuf/linear"}"#
+        );
+        assert_eq!(serde_json::from_str::<HostMessage>(&json)?, surfaces);
+        assert_eq!(surfaces.doc(), Some("d1"));
+
+        let read = EditorMessage::ClipboardRead { id: 5 };
+        assert_eq!(
+            serde_json::to_string(&read)?,
+            r#"{"type":"clipboard/read","id":5}"#
+        );
+        assert_eq!(read.doc(), None);
+        let write = EditorMessage::ClipboardWrite {
+            id: 6,
+            text: "a\nb".into(),
+        };
+        let json = serde_json::to_string(&write)?;
+        assert_eq!(serde_json::from_str::<EditorMessage>(&json)?, write);
+
+        let text = HostMessage::ClipboardText {
+            id: 5,
+            text: Some("é".into()),
+        };
+        let json = serde_json::to_string(&text)?;
+        assert_eq!(json, r#"{"type":"clipboard/text","id":5,"text":"é"}"#);
+        assert_eq!(serde_json::from_str::<HostMessage>(&json)?, text);
+        // An empty clipboard: `text` is null or left out.
+        assert_eq!(
+            serde_json::from_str::<HostMessage>(r#"{"type":"clipboard/text","id":5}"#)?,
+            HostMessage::ClipboardText { id: 5, text: None }
+        );
+        let written = HostMessage::ClipboardWritten {
+            id: 6,
+            error: Some("busy".into()),
+        };
+        let json = serde_json::to_string(&written)?;
+        assert_eq!(serde_json::from_str::<HostMessage>(&json)?, written);
+        assert_eq!(written.doc(), None);
+
+        let failed = EditorMessage::SurfaceFailed {
+            doc: "d1".into(),
+            ids: [3, 4],
+            reason: "no dma-buf".into(),
+        };
+        let json = serde_json::to_string(&failed)?;
+        assert_eq!(serde_json::from_str::<EditorMessage>(&json)?, failed);
+        assert_eq!(failed.doc(), Some("d1"));
         Ok(())
     }
 

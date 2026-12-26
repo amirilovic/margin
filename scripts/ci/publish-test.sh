@@ -174,6 +174,7 @@ publish() {
   (
     cd "$REPO"
     if [ -n "${WIN-}" ]; then export WINDOWS_DIR=$WIN; else unset WINDOWS_DIR; fi
+    if [ -n "${LIN-}" ]; then export LINUX_DIR=$LIN; else unset LINUX_DIR; fi
     export STATE FAKE_CUT_AFTER FAKE_CUT_COUNT FAKE_PATCH_FAILS FAKE_FAIL_BUILD PUBLISH_RETRY_SLEEP=0 PUBLISH_HTTP=$TMP/fake-http.sh PACKAGE=$TMP/fake-package.sh BUILDSLOT="" \
       CI_ROOT=$TMP/ci GITHUB_TOKEN=secret-token GITHUB_SHA=abc123 GITHUB_REPOSITORY=o/r
     "$SCRIPT" "$@"
@@ -474,7 +475,7 @@ check "dry run no writes" "" "$(writes)"
 check "dry run says the release is missing" "release extensions is missing" "$(sed -n 1p <<< "$OUT")"
 check "dry run lists all nine" "to publish: $NAMES" "$(sed -n 2p <<< "$OUT")"
 
-# --- windows-x64: a surface extension version goes up with both platforms or not at all.
+# --- windows-x64: a surface extension version goes up with every platform whose folder is set, or not at all.
 SURFACE="deckcraft figcraft gridcraft pdfcraft wordcraft"
 # win_archives <dir> <version> <name>...: a stand-in for what the Windows job uploads.
 win_archives() {
@@ -514,7 +515,7 @@ commit "bump gridcraft and code"
 win_archives "$TMP/win-w2b" 1.0.0 $SURFACE
 WIN=$TMP/win-w2b publish
 check "W2 exit status" 1 "$RC"
-check "W2 names the extension" "publish-extensions: gridcraft 1.1.0 has no windows-x64 archive; a version is published with both platforms or not at all" "$(grep 'has no windows-x64' <<< "$ERR")"
+check "W2 names the extension" "publish-extensions: gridcraft 1.1.0 has no windows-x64 archive; a version is published with all platforms or not at all" "$(grep 'has no windows-x64' <<< "$ERR")"
 check "W2 nothing of gridcraft 1.1.0 goes up" 0 "$(grep -c '^POST upload gridcraft-1.1.0' <<< "$LOG" || true)"
 check "W2 code still goes up" 1 "$(grep -c '^POST upload code-1.0.1-macos-arm64.tar.gz' <<< "$LOG")"
 check "W2 index still has gridcraft 1.0.0" 1.0.0 "$(published_index | jq -r '.extensions[] | select(.id == "gridcraft") | .version')"
@@ -551,6 +552,81 @@ WIN=$TMP/win-w4 publish
 check "W4 exit status" 0 "$RC"
 check "W4 wordcraft is reported" "publish-extensions: wordcraft 1.0.0 has no windows-x64 archive yet; not added" "$ERR"
 check "W4 four windows uploads" 4 "$(grep -c '^POST upload .*-windows-x64.tar.gz' <<< "$LOG")"
+
+# --- linux-x64 next to windows-x64: a version goes up with all three platforms or not at all.
+# arch_files <dir> <platform> <version> <name>...: a stand-in for what a platform's job uploads.
+arch_files() {
+  local dir=$1 platform=$2 version=$3 n
+  shift 3
+  mkdir -p "$dir/publish-x"
+  for n in "$@"; do echo "$platform build of $n $version" > "$dir/publish-x/$n-$version-$platform.tar.gz"; done
+}
+# publish3 <windows dir> <linux dir> [args]: publish with both folders set.
+publish3() {
+  local w=$1 l=$2
+  shift 2
+  LIN=$l WIN=$w publish "$@"
+}
+# L1: first publish with both folders. Surface entries list all three platforms.
+new_fixture l1
+rm -rf "$TMP/l1w" "$TMP/l1l"
+arch_files "$TMP/l1w" windows-x64 1.0.0 $SURFACE
+arch_files "$TMP/l1l" linux-x64 1.0.0 $SURFACE
+publish3 "$TMP/l1w" "$TMP/l1l"
+check "L1 exit status" 0 "$RC"
+check "L1 five linux uploads" 5 "$(grep -c '^POST upload .*-linux-x64.tar.gz' <<< "$LOG")"
+check "L1 surface entries list all three" "deckcraft:linux-x64,macos-arm64,windows-x64 figcraft:linux-x64,macos-arm64,windows-x64 gridcraft:linux-x64,macos-arm64,windows-x64 pdfcraft:linux-x64,macos-arm64,windows-x64 wordcraft:linux-x64,macos-arm64,windows-x64" \
+  "$(platforms_of $SURFACE)"
+check "L1 the others stay one platform" "code:macos-arm64 html:macos-arm64 markdown:macos-arm64 media:macos-arm64" "$(platforms_of code html markdown media)"
+asset=$(jq -r '[.assets[] | select(.name == "gridcraft-1.0.0-linux-x64.tar.gz") | .id][0]' "$STATE/release.json")
+check "L1 linux sha256 and size" "$(shasum -a 256 "$STATE/assets/$asset" | cut -d' ' -f1) $(wc -c < "$STATE/assets/$asset" | tr -d ' ')" \
+  "$(published_index | jq -r '.extensions[] | select(.id == "gridcraft") | .platforms["linux-x64"] | "\(.sha256) \(.size)"')"
+
+# L2: a new version with Windows but without Linux is not published. With both it is.
+arch_files "$TMP/l1w" windows-x64 1.1.0 gridcraft
+printf '{"id":"gridcraft","version":"1.1.0"}\n' > "$REPO/extensions/gridcraft/margin-extension.json"
+commit "bump gridcraft"
+publish3 "$TMP/l1w" "$TMP/l1l"
+check "L2 exit status" 1 "$RC"
+check "L2 names the missing platform" "publish-extensions: gridcraft 1.1.0 has no linux-x64 archive; a version is published with all platforms or not at all" "$(grep 'has no linux-x64' <<< "$ERR")"
+check "L2 nothing of gridcraft 1.1.0 goes up" 0 "$(grep -c '^POST upload gridcraft-1.1.0' <<< "$LOG" || true)"
+arch_files "$TMP/l1l" linux-x64 1.1.0 gridcraft
+publish3 "$TMP/l1w" "$TMP/l1l"
+check "L2 with all three: exit status" 0 "$RC"
+check "L2 with all three: three uploads" "POST upload gridcraft-1.1.0-linux-x64.tar.gz
+POST upload gridcraft-1.1.0-macos-arm64.tar.gz
+POST upload gridcraft-1.1.0-windows-x64.tar.gz" "$(grep '^POST upload gridcraft' <<< "$LOG" | LC_ALL=C sort)"
+check "L2 old linux archive stays" 1 "$(jq '[.assets[] | select(.name == "gridcraft-1.0.0-linux-x64.tar.gz")] | length' "$STATE/release.json")"
+
+# L3: backfill. Versions published with macOS and Windows get linux-x64 added, nothing is replaced.
+new_fixture l3
+rm -rf "$TMP/l3w" "$TMP/l3l"
+arch_files "$TMP/l3w" windows-x64 1.0.0 $SURFACE
+WIN=$TMP/l3w publish
+index_before=$(published_index)
+arch_files "$TMP/l3l" linux-x64 1.0.0 $SURFACE
+publish3 "$TMP/l3w" "$TMP/l3l" --dry-run
+check "L3 dry run says what it adds" "to add linux-x64: $SURFACE" "$(grep '^to add' <<< "$OUT")"
+check "L3 dry run writes nothing" "" "$(writes)"
+publish3 "$TMP/l3w" "$TMP/l3l"
+check "L3 exit status" 0 "$RC"
+check "L3 only the five linux archives go up" "$(for n in $SURFACE; do echo "POST upload $n-1.0.0-linux-x64.tar.gz"; done)" "$(grep '^POST upload .*tar.gz' <<< "$LOG")"
+check "L3 no archive deleted" 0 "$(grep -c '^DELETE asset .*tar.gz' <<< "$LOG" || true)"
+check "L3 other platforms unchanged" "$(jq -c '[.extensions[] | {id, version, source, mac: .platforms["macos-arm64"], win: .platforms["windows-x64"]}]' <<< "$index_before")" \
+  "$(published_index | jq -c '[.extensions[] | {id, version, source, mac: .platforms["macos-arm64"], win: .platforms["windows-x64"]}]')"
+check "L3 surface entries list linux-x64" 5 "$(published_index | jq '[.extensions[] | select(.platforms["linux-x64"].url != null)] | length')"
+publish3 "$TMP/l3w" "$TMP/l3l"
+check "L3 second run: nothing to publish" "nothing to publish" "$(grep nothing <<< "$OUT")"
+
+# L4: a published version whose linux archive is not ready is left alone, with a note.
+new_fixture l4
+rm -rf "$TMP/l4l"
+publish
+arch_files "$TMP/l4l" linux-x64 1.0.0 deckcraft figcraft gridcraft pdfcraft
+LIN=$TMP/l4l publish
+check "L4 exit status" 0 "$RC"
+check "L4 wordcraft is reported" "publish-extensions: wordcraft 1.0.0 has no linux-x64 archive yet; not added" "$ERR"
+check "L4 four linux uploads" 4 "$(grep -c '^POST upload .*-linux-x64.tar.gz' <<< "$LOG")"
 
 # Signing: the packager gets SIGN_IDENTITY and SIGN_KEYCHAIN as the job sets them, and without them
 # they stay unset, so the packager signs ad hoc.

@@ -61,6 +61,9 @@ impl Write for Writer {
 }
 
 impl Writer {
+    /// Nothing travels with a message on this system.
+    pub fn prepare(&mut self, _message: &HostMessage) {}
+
     /// Closes the pipe, so the editor reads the end of its input.
     pub fn close(self) {
         drop(self.0);

@@ -1,6 +1,6 @@
 [package]
 name = "margin-editor-protocol"
-description = "Margin's editor protocol: message types, the control channel framing and the surface channel (Mach ports on macOS, shared D3D11 handles on Windows)"
+description = "Margin's editor protocol: message types, the control channel framing and the surface channel (Mach ports on macOS, shared D3D11 handles on Windows, descriptors on Linux)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,6 +16,11 @@ log.workspace = true
 mach2 = "0.6"
 objc2-core-foundation = "0.3"
 objc2-io-surface = "0.3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Vulkan handles of the dma-buf surfaces. Both wgpu 30 (editors) and wgpu 31 (GPUI) use ash 0.38.
+ash = "0.38"
+libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [

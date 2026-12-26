@@ -1,7 +1,7 @@
 {
   "id": "wordcraft",
   "name": "WordCraft",
-  "version": "0.22.2",
+  "version": "0.22.3",
   "marginApi": 1,
   "contributes": {
     "fileEditors": [
@@ -58,7 +58,8 @@
         "tools": "tools.json",
         "executable": {
           "macos-arm64": "bin/wordcraft-margin",
-          "windows-x64": "bin/wordcraft-margin.exe"
+          "windows-x64": "bin/wordcraft-margin.exe",
+          "linux-x64": "bin/wordcraft-margin"
         }
       }
     ],

@@ -57,6 +57,12 @@ Every addition is marked with the capability that turns it on. An editor declare
 - **Handshake:** Margin sends `hello { api: "margin-1" }`. The editor answers `hello { api: "margin-1", capabilities: [...] }`.
 - **Several documents per process:** one process serves every open tab of its editor type. Every message carries `doc`, a string id that Margin assigns in `init`. Band's messages are unchanged apart from this field.
 
+- **Surface channel (Linux):** the host allocates the surfaces and sends their file descriptors with `SCM_RIGHTS` on the control socket (descriptor 3). A `surfaceFds { doc, ids, width, height, stride, mode, config? }` message names the pair and carries the two descriptors in the order of `ids`, ahead of the `init` or `resize` that uses them. The editor reads the control socket with `recvmsg`, so the descriptors that came with a message are queued for it. `stride` is the row pitch in bytes. `mode` is `dmabuf` or `memfd`.
+  - `dmabuf` (the default): a linear BGRA8 Vulkan image whose memory the host exports (`vkGetMemoryFdKHR`) on the renderer's own device. `config` names the handle type and layout (`dmabuf/linear`). The editor imports it on its own Vulkan device and draws into it. The host starts the editor with `MARGIN_SURFACE_ADAPTER` set to the 32 hex digits of its GPU's Vulkan device UUID, and the editor opens its device on that GPU.
+  - `memfd` (the fallback): a memfd of `stride * height` bytes. The editor draws into a private texture, copies it to a buffer and writes the rows into the memfd, then sends `frame`. The host uploads the memfd when `frame` arrives. The host uses it when its renderer is not on Vulkan (`WGPU_BACKEND=gl`), when the adapter cannot export and import a dma-buf, and after a failure: `surfaceFailed { doc, ids, reason }` from an editor that cannot import the pair makes the host send a memfd pair in a `resize`. `SURFACE_SIM_NO_DMABUF=1` switches dma-buf support off for tests.
+  - As on Windows, the editor finishes its GPU work before it sends `frame`, and the host reads the surface only after that message. There are no explicit GPU sync objects.
+- **Clipboard (Linux):** on Wayland only a process with a window may read or set the clipboard, and the editor has none. The editor sends `clipboard/read { id }` and the host answers `clipboard/text { id, text }` (`text` is null when the clipboard holds no text). The editor sends `clipboard/write { id, text }` and the host answers `clipboard/written { id, error? }`. These messages carry no `doc`; any open document's tab answers. Text only: pictures, HTML and file lists do not cross. macOS and Windows editors keep their system pasteboard and never send these.
+
 ### 2. Frames and input (required)
 
 Margin draws the editor's pixels. The editor never opens a window.
@@ -321,5 +327,5 @@ None of them has `highlight`, `history` or the native transport yet. I haven't c
 
 1. How to pass the Mach port: a rendezvous through a bootstrap name, or a port inherited at spawn. Chromium's `MachPortRendezvous` is the reference.
 2. GPUI's `surface()` accepts only NV12 pixel buffers. BGRA needs PR #61291 or a small patch to GPUI.
-3. Linux and Windows surfaces (dmabuf, shared D3D handles). GPUI has no external-surface path on those platforms yet.
+3. ~~Linux and Windows surfaces~~ Done: shared D3D handles on Windows, dma-buf or memfd descriptors on Linux (see the surface channels above).
 4. Whether one process per editor type is enough isolation, or whether a crash in one tab should take down only that tab.

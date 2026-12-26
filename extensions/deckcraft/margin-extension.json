@@ -1,7 +1,7 @@
 {
   "id": "deckcraft",
   "name": "DeckCraft",
-  "version": "0.22.1",
+  "version": "0.22.2",
   "marginApi": 1,
   "contributes": {
     "fileEditors": [
@@ -70,7 +70,8 @@
         ],
         "executable": {
           "macos-arm64": "bin/deckcraft-margin",
-          "windows-x64": "bin/deckcraft-margin.exe"
+          "windows-x64": "bin/deckcraft-margin.exe",
+          "linux-x64": "bin/deckcraft-margin"
         }
       }
     ],

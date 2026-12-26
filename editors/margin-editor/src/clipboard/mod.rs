@@ -11,11 +11,18 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(target_os = "linux")]
+pub(crate) use linux::{deliver, install};
+
+#[cfg(target_os = "linux")]
+use linux as text;
 #[cfg(target_os = "macos")]
 use macos as text;
 #[cfg(windows)]
@@ -143,15 +150,25 @@ impl Pasteboard for SystemPasteboard {
     }
 }
 
-/// Linux has no clipboard here: nothing reads, and a write says so.
+/// Linux: text goes through Margin (see `linux.rs`). Pictures, HTML and file lists do not:
+/// the editor has no window, and the host's clipboard calls carry text only.
 #[cfg(not(any(target_os = "macos", windows)))]
 impl Pasteboard for SystemPasteboard {
     fn read_text(&self) -> Option<String> {
+        #[cfg(target_os = "linux")]
+        return text::read_text();
+        #[cfg(not(target_os = "linux"))]
         None
     }
 
-    fn write_text(&self, _text: &str) -> Result<(), String> {
-        Err("this system has no clipboard support".into())
+    fn write_text(&self, value: &str) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        return text::write_text(value);
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = value;
+            Err("this system has no clipboard support".into())
+        }
     }
 
     fn read_image(&self) -> Option<Image> {

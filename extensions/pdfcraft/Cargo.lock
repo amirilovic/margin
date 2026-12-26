@@ -5253,6 +5253,8 @@ name = "margin-editor-protocol"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ash",
+ "libc",
  "log",
  "mach2",
  "objc2-core-foundation",
@@ -6473,7 +6475,7 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-margin"
-version = "0.24.1"
+version = "0.24.2"
 dependencies = [
  "anyhow",
  "base64 0.23.1",

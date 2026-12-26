@@ -146,3 +146,13 @@ pub struct Target {
     _texture: wgpu::Texture,
     _handle: std::os::windows::io::OwnedHandle,
 }
+
+impl Target {
+    /// Nothing to copy: the GPU drew into the host's surface itself.
+    pub fn copy_out(&self, _encoder: &mut wgpu::CommandEncoder) {}
+
+    /// Nothing to write: the GPU drew into the host's surface itself.
+    pub fn write_out(&mut self, _device: &wgpu::Device) -> Result<()> {
+        Ok(())
+    }
+}

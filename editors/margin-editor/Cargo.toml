@@ -32,6 +32,10 @@ objc2-metal = { version = "0.3", features = ["objc2-io-surface"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Vulkan for dma-buf surfaces, GL for a machine without Vulkan (memfd surfaces only).
+wgpu = { version = "30", default-features = false, features = ["std", "vulkan", "gles", "wgsl", "parking_lot"] }
+
 [target.'cfg(windows)'.dependencies]
 wgpu = { version = "30", default-features = false, features = ["std", "dx12", "wgsl", "parking_lot"] }
 # The windows version wgpu-hal 30 uses, so its D3D12 types are the ones used here.

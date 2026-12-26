@@ -56,6 +56,8 @@ panic = "deny"
 # - gpui_platform_linux: window zoom on Wayland and X11, see its PATCHES.md.
 # - gpui_platform_windows, gpui, gpui_renderer_d3d11: window zoom and shared Direct3D surfaces
 #   on Windows, every change behind cfg(target_os = "windows").
+# - gpui_renderer_wgpu: shared surfaces on Linux (dma-buf and memfd frames of editor processes),
+#   see its PATCHES.md.
 # - gpui-component: a pool for the parsers of injected languages and caches for their grammar and
 #   highlight query, see its PATCHES.md.
 [patch.crates-io]
@@ -65,4 +67,5 @@ gpui_platform_windows = { path = "vendor/gpui_platform_windows" }
 gpui_platform_linux = { path = "vendor/gpui_platform_linux" }
 gpui = { path = "vendor/gpui" }
 gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
+gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
 gpui-component = { path = "vendor/gpui-component" }

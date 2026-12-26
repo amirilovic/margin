@@ -46,6 +46,9 @@ impl Backing {
         })
     }
 
+    /// Nothing to do: the shared image is read as it is.
+    pub fn frame_arrived(&self) {}
+
     pub fn native(&self) -> &Native {
         &self.surface
     }

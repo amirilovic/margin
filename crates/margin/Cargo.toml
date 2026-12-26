@@ -57,6 +57,8 @@ wry = { version = "0.58", default-features = false, features = ["os-webview"] }
 # GPUI's Linux back end needs these two features, which its crate leaves off by default.
 gpui_platform = { workspace = true, features = ["wayland", "x11"] }
 gpui_platform_linux.workspace = true
+# The vendored renderer: it draws the editors' shared surfaces and allocates the dma-bufs.
+gpui_renderer_wgpu = "=0.3.0"
 # What `wry::http` re-exports on the other systems.
 http = "1"
 # GStreamer is opened with dlopen when a media file opens, so the binary links none of it.

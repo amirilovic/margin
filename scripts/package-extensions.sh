@@ -3,7 +3,7 @@
 # them (designs/PROTOCOL.md, "Catalog"; designs/EXTENSIONS.md, "Catalog entry").
 #
 # A surface extension (no "type" in its manifest) is one <id>-<version>-<platform>.tar.gz, where the
-# platform is macos-arm64 (on a Mac) or windows-x64 (in Git Bash on Windows), with its manifest,
+# platform is macos-arm64 (on a Mac), windows-x64 (in Git Bash on Windows) or linux-x64 (on x86_64 Linux), with its manifest,
 # tools.json, the templates its `create` entries name and the executable for this system. A component or web extension is one <id>-<version>-any.tar.gz with its manifest and every
 # file it ships, the same on every platform. If it has a build.sh, that runs first (it builds
 # the .wasm files, which are never committed).
@@ -224,7 +224,7 @@ for name in "${names[@]}"; do
       bundled: (.bundled // false),
       description: (.description // ""),
       selector: ([.contributes.fileEditors[].selector[]] | unique),
-      create: [.contributes.fileEditors[].create // [] | .[] | {label: .label, extension: .extension} + (if .group then {group} else {} end) + (if .order != null then {order} else {} end)],
+      create: [.contributes.fileEditors[].create // [] | .[] | {label: .label, extension: .extension} + (if .group then {group: .group} else {} end) + (if .order != null then {order: .order} else {} end)],
       fileTypes: (.contributes.fileTypes // []),
       platforms: {($p): {url: $url, sha256: $sha, size: $size}}
     }' "$manifest")

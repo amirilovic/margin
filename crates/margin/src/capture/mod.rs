@@ -58,6 +58,10 @@
 //!   add; `sheetwait` waits until the check ended (at most 20 s).
 //! - `menufilter:<text>` types into the agent menu's model filter.
 //! - `draft:<text>` puts text in the active chat's composer and focuses it.
+//! - `clipset:<text>` puts the text on Margin's own clipboard (`\n` is a newline), as a copy in
+//!   Margin does. `clipout:<path>` writes the clipboard's text to the file, `composerout:<path>`
+//!   writes the active chat composer's text to it. They show a copy and paste between Margin and
+//!   an extension editor, which reads and writes the clipboard through Margin on Linux.
 //! - `pastetext:<label>,<file>` pastes the file's text into the active chat's composer as a
 //!   paste does: through `ChatPanel::paste`, and when that does not take it, inserted as the
 //!   input would. It then draws a frame and appends `{label, paste_ms, frame_ms}` to
@@ -532,6 +536,29 @@ async fn run(
                         });
                     }
                 })?;
+            }
+            "clipset" => {
+                let text = arg.replace("\\n", "\n");
+                cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)));
+            }
+            "clipout" => {
+                let text = cx
+                    .update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+                    .unwrap_or_default();
+                std::fs::write(arg, text).with_context(|| format!("writing {arg}"))?;
+            }
+            "composerout" => {
+                let view = view.clone();
+                let text = cx.update_window(window, move |_, _, cx| {
+                    view.read_with(cx, |this, cx| {
+                        this.active_chat()
+                            .map(|chat| chat.read(cx).composer().read(cx).value().to_string())
+                    })
+                    .ok()
+                    .flatten()
+                })?;
+                std::fs::write(arg, text.unwrap_or_default())
+                    .with_context(|| format!("writing {arg}"))?;
             }
             "pastetext" => {
                 let (label, file) = arg
