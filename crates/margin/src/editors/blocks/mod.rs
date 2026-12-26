@@ -4,6 +4,7 @@ pub mod diagram;
 pub mod diagram_dialog;
 mod field_text;
 pub mod view;
+pub mod zoom_canvas;
 
 /// The block model, shared with the extension that parses it.
 pub mod doc {

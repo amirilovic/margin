@@ -27,6 +27,18 @@
             "order": 10
           }
         ]
+      },
+      {
+        "id": "mermaid",
+        "label": "Mermaid",
+        "selector": [
+          "*.mmd",
+          "*.mermaid"
+        ],
+        "default": true,
+        "text": true,
+        "textStyle": "code",
+        "figure": "mermaid"
       }
     ],
     "fileTypes": [
@@ -42,6 +54,21 @@
         "category": {
           "label": "Markdown",
           "order": 10
+        }
+      },
+      {
+        "selector": [
+          "*.mmd",
+          "*.mermaid"
+        ],
+        "badge": {
+          "letter": "D",
+          "color": "#c2477f"
+        },
+        "category": {
+          "label": "Diagrams",
+          "order": 75,
+          "inSentence": "diagrams"
         }
       }
     ]

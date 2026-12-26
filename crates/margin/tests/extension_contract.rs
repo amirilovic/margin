@@ -1764,7 +1764,7 @@ mod markdown {
         let dialog = md
             .read_with(cx, |md, _| md.diagram_dialog().cloned())
             .expect("the dialog opened");
-        let image = dialog.read_with(cx, |d, _| std::sync::Arc::downgrade(d.image()));
+        let image = dialog.read_with(cx, |d, cx| std::sync::Arc::downgrade(&d.image(cx)));
         drop(dialog);
         // Evict the block's own raster, so only the dialog could still hold the image.
         md.update(cx, |md, cx| md.clear_diagram_images(cx));
@@ -1829,7 +1829,7 @@ mod markdown {
         let dialog = md
             .read_with(cx, |md, _| md.diagram_dialog().cloned())
             .expect("the dialog opened");
-        let zoom = |cx: &mut VisualTestContext| dialog.read_with(cx, |d, _| d.zoom().unwrap());
+        let zoom = |cx: &mut VisualTestContext| dialog.read_with(cx, |d, cx| d.zoom(cx).unwrap());
         let fit = zoom(cx);
         assert!(fit > 0.1 && fit <= 8., "{fit}");
         // Escape closes it.
@@ -2040,5 +2040,134 @@ mod markdown {
             eprintln!("rss after open {round}: {:.0} MB", rss());
             keep.push((store, opened));
         }
+    }
+}
+
+/// The Markdown extension's Mermaid editor: `.mmd` and `.mermaid` files open in the core's text
+/// editor with the diagram its `mermaid` module draws.
+mod mermaid_files {
+    use std::sync::Arc;
+
+    use gpui::TestAppContext;
+    use margin::editors::{EditorKind, EditorRegistry, TextEditor, TextKind, ViewMode};
+
+    use super::*;
+
+    const ER: &str = include_str!("../src/editors/blocks/fixtures/mermaid-er.mmd");
+
+    fn is_markdown() -> bool {
+        manifest_json().is_some_and(|m| m["id"] == "markdown")
+    }
+
+    fn mermaid_editor() -> Arc<FileEditor> {
+        let editors = editors().unwrap();
+        let editor = editors
+            .into_iter()
+            .find(|e| e.id == "markdown.mermaid")
+            .expect("the manifest has a Mermaid editor");
+        Arc::new(editor)
+    }
+
+    #[test]
+    fn the_registry_opens_mmd_and_mermaid_files_in_the_text_editor_with_a_view() {
+        if !is_markdown() {
+            return;
+        }
+        let all: Vec<(usize, Arc<FileEditor>)> = editors()
+            .unwrap()
+            .into_iter()
+            .enumerate()
+            .map(|(ix, e)| (ix, Arc::new(e)))
+            .collect();
+        let registry = EditorRegistry::empty().with_extensions(&all);
+        for name in ["a.mmd", "a.mermaid", "A.MMD"] {
+            let spec = registry.resolve(std::path::Path::new(name), Some(b"flowchart LR\n"));
+            assert_eq!(spec.id, "markdown.mermaid", "{name}");
+            assert!(matches!(spec.kind, EditorKind::Text(_)), "{name}");
+            let view = spec.view.expect("a view");
+            assert_eq!(all[view].1.figure.as_deref(), Some("mermaid"));
+        }
+        // Markdown files keep their blocks editor.
+        let spec = registry.resolve(std::path::Path::new("a.md"), Some(b"# A\n"));
+        assert_eq!(spec.id, "markdown.editor");
+    }
+
+    fn open_tab<'a>(
+        text: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (gpui::Entity<TextEditor>, &'a mut gpui::VisualTestContext) {
+        isolate();
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::apply(theme::Appearance::Light, cx);
+        });
+        let (text, editor) = (text.to_string(), mermaid_editor());
+        let (tab, cx) = cx.add_window_view(move |window, cx| {
+            TextEditor::with_extensions(TextKind::Code(""), text, Some(editor), window, cx)
+        });
+        (tab, cx)
+    }
+
+    fn wait(
+        cx: &mut gpui::VisualTestContext,
+        what: &str,
+        ready: impl Fn(&mut gpui::VisualTestContext) -> bool,
+    ) {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(120) {
+            cx.run_until_parked();
+            cx.update(|window, _| window.refresh());
+            if ready(cx) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("timed out: {what}");
+    }
+
+    #[gpui::test]
+    fn the_real_module_draws_the_er_fixture_in_the_tab(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        let (tab, cx) = open_tab(ER, cx);
+        let figure = tab
+            .read_with(cx, |t, _| t.figure_view().cloned())
+            .expect("a figure view");
+        assert_eq!(
+            tab.read_with(cx, |t, _| t.view_mode()),
+            Some(ViewMode::Rendered)
+        );
+        assert_eq!(
+            tab.read_with(cx, |t, _| t.rendered_label().map(str::to_string)),
+            Some("Mermaid".into())
+        );
+        wait(cx, "the drawing", |cx| {
+            figure.read_with(cx, |f, cx| f.is_drawn(cx))
+        });
+        assert!(!tab.read_with(cx, |t, _| t.is_dirty()));
+    }
+
+    #[gpui::test]
+    fn a_source_that_is_not_a_diagram_shows_the_module_message_and_stays_clean(
+        cx: &mut TestAppContext,
+    ) {
+        if !is_markdown() {
+            return;
+        }
+        let (tab, cx) = open_tab("not a diagram", cx);
+        let figure = tab
+            .read_with(cx, |t, _| t.figure_view().cloned())
+            .expect("a figure view");
+        wait(cx, "the message", |cx| {
+            figure.read_with(cx, |f, _| f.message().is_some())
+        });
+        let message = figure
+            .read_with(cx, |f, _| f.message().map(str::to_string))
+            .unwrap();
+        assert!(message.contains("diagram"), "{message}");
+        assert!(!tab.read_with(cx, |t, _| t.is_dirty()));
+        assert_eq!(tab.read_with(cx, |t, cx| t.text(cx)), "not a diagram");
     }
 }
