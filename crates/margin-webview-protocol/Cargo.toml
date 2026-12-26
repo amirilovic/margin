@@ -1,0 +1,21 @@
+[package]
+name = "margin-webview-protocol"
+description = "The wire between Margin and its Linux web view helper, and the install hints for WebKitGTK. No GTK."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+
+[lints]
+workspace = true

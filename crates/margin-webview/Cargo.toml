@@ -1,0 +1,27 @@
+[package]
+name = "margin-webview"
+description = "The Linux web view helper: WebKitGTK draws a page offscreen in its own process, and Margin shows the frames"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "margin-webview"
+path = "src/main.rs"
+
+# GTK 3 and WebKitGTK 4.1 only on Linux, and only in this crate: the core never links them or
+# needs their development packages. On macOS and Windows the binary is a stub.
+[target.'cfg(target_os = "linux")'.dependencies]
+margin-webview-protocol = { path = "../margin-webview-protocol" }
+serde_json.workspace = true
+anyhow.workspace = true
+libc.workspace = true
+async-channel = "2"
+# The versions wry 0.58 links.
+gtk = "0.19"
+webkit2gtk = { version = "3", features = ["v2_40"] }
+wry = { version = "0.58", default-features = false, features = ["linux-body"] }
+
+[lints]
+workspace = true

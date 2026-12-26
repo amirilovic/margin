@@ -3,9 +3,11 @@
 # x86_64-unknown-linux-gnu. Run from anywhere:
 #
 #   scripts/ci/linux-core.sh deps           install the build and session packages (apt)
-#   scripts/ci/linux-core.sh product        the product margin: release, no capture feature
-#   scripts/ci/linux-core.sh check-product  its shared libraries (ldd): no GTK, WebKitGTK or GStreamer
-#   scripts/ci/linux-core.sh build          the capture margin (release) and the fake agent, in dist/capture
+#   scripts/ci/linux-core.sh product        the product margin: release, no capture feature, and the
+#                                           web view helper margin-webview next to it
+#   scripts/ci/linux-core.sh check-product  margin's shared libraries (ldd): no GTK, WebKitGTK or
+#                                           GStreamer; the helper's: GTK and WebKitGTK
+#   scripts/ci/linux-core.sh build          the capture margin (release), the helper and the fake agent, in dist/capture
 #   scripts/ci/linux-core.sh check          clippy, then every test inside an X11 session
 #   scripts/ci/linux-core.sh pi-download    the app's own install code against the real pinned Pi archive (network)
 #   scripts/ci/linux-core.sh warm           clippy, then compile every test without running one (linux-cache.yml)
@@ -13,8 +15,9 @@
 # The workflow builds and uploads the product binary first, then the capture build, then runs
 # "check", so the binaries are available early and a failing check still turns the job red. The
 # three spikes use macOS frameworks, so they are excluded. rustfmt runs on the Mac only.
-# The package list is short on purpose: the core links no GTK, WebKitGTK or GStreamer, and a
-# build on a machine without them proves it.
+# The core links no GTK, WebKitGTK or GStreamer: the web view is the helper binary of
+# crates/margin-webview, the one crate that needs their development packages. A build of
+# `-p margin` alone, on a machine without them, proves the core does not.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
@@ -34,6 +37,8 @@ PACKAGES=(
   # The headless session (scripts/linux/session.sh) and its screenshot tools.
   sway grim xvfb imagemagick mesa-vulkan-drivers libgl1-mesa-dri dbus-x11
   xdg-desktop-portal xdg-desktop-portal-gtk
+  # The web view helper (crates/margin-webview) and the workspace build that includes it.
+  libgtk-3-dev libwebkit2gtk-4.1-dev
 )
 
 case ${1:-} in
@@ -44,6 +49,7 @@ case ${1:-} in
   product)
     # What people install: release, no screenshot hook.
     cargo build --locked --release -p margin --bin margin
+    cargo build --locked --release -p margin-webview
     ;;
   check-product)
     bin=target/release/margin
@@ -55,17 +61,25 @@ case ${1:-} in
       exit 1
     fi
     echo "linux-core: $bin links no GTK, WebKitGTK or GStreamer"
+    helper=target/release/margin-webview
+    if ! ldd "$helper" | grep -q 'libwebkit2gtk-4.1'; then
+      echo "linux-core: $helper does not link WebKitGTK 4.1" >&2
+      exit 1
+    fi
+    echo "linux-core: $helper links WebKitGTK 4.1"
     ;;
   build)
     # With capture: the build the Linux evidence runs on (it adds the screenshot hook). The agent
     # tests start the fake agent and margin-agent-cli, so they are built here too. It overwrites
     # the product binary, which the workflow has uploaded and checked by now, so the artifact is
     # staged in dist/capture.
+    # The helper first: it is the smaller build, so its errors show sooner.
+    cargo build --locked --release -p margin-webview
     cargo build --locked --release -p margin --bin margin --features capture
     cargo build --locked -p margin-agent-cli
     rm -rf dist/capture
     mkdir -p dist/capture
-    cp target/release/margin target/debug/margin-fake-agent dist/capture/
+    cp target/release/margin target/release/margin-webview target/debug/margin-fake-agent dist/capture/
     ;;
   check)
     status=0

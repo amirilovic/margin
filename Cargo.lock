@@ -4880,6 +4880,7 @@ dependencies = [
  "margin-blocks",
  "margin-control",
  "margin-editor-protocol",
+ "margin-webview-protocol",
  "notify 8.2.2",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -4988,6 +4989,30 @@ dependencies = [
  "margin-editor-protocol",
  "serde_json",
  "sha2 0.11.3",
+]
+
+[[package]]
+name = "margin-webview"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "gtk",
+ "libc",
+ "margin-webview-protocol",
+ "serde_json",
+ "webkit2gtk",
+ "wry",
+]
+
+[[package]]
+name = "margin-webview-protocol"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

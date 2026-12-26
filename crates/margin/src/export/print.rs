@@ -65,7 +65,7 @@ pub fn is_pdf_media_type(media_type: &str) -> bool {
 #[cfg(target_os = "macos")]
 use macos as system;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 mod unavailable {
     use std::time::Duration;
 
@@ -80,8 +80,88 @@ mod unavailable {
         Err(ExportError::new(ErrorKind::ExportFailed, message))
     }
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 use unavailable as system;
+
+#[cfg(target_os = "linux")]
+use linux as system;
+
+/// The Linux print: the `margin-webview print` helper prints the page with WebKitGTK's print
+/// operation to a file, as the Mac prints with WebKit. The page loads with JavaScript off, in the
+/// light theme, and only its first navigation is allowed. The helper is a process of its own
+/// because WebKitGTK needs GTK, which Margin does not link. It needs a display, which Margin has.
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    use crate::export::page::apply_policy;
+    use crate::export::{ErrorKind, ExportError};
+
+    pub fn print_page(page: &str, timeout: Duration) -> Result<Vec<u8>, ExportError> {
+        let failed = |message: String| ExportError::new(ErrorKind::ExportFailed, message);
+        let policed = apply_policy(page.as_bytes(), &[]).map_err(failed)?;
+        if let Some(reason) = crate::webview::unavailable_reason() {
+            return Err(failed(reason));
+        }
+        let folder = tempfile::Builder::new()
+            .prefix("margin-print-")
+            .tempdir()
+            .map_err(|e| {
+                failed(format!(
+                    "could not make a temporary folder to print in: {e}"
+                ))
+            })?;
+        let file = folder.path().join("page.pdf");
+        let log = std::fs::File::create(folder.path().join("helper.log"))
+            .map_err(|e| failed(format!("could not make the print log: {e}")))?;
+        let mut child = Command::new(crate::webview::helper_path())
+            .arg("print")
+            .arg("--out")
+            .arg(&file)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(log)
+            .spawn()
+            .map_err(|e| failed(format!("could not start the print helper: {e}")))?;
+        if let Some(mut stdin) = child.stdin.take()
+            && let Err(e) = stdin.write_all(&policed)
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(failed(format!(
+                "could not give the page to the print helper: {e}"
+            )));
+        }
+        let started = Instant::now();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if started.elapsed() >= timeout => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(ExportError::new(
+                        ErrorKind::Timeout,
+                        "the page did not finish printing in time",
+                    ));
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+                Err(e) => return Err(failed(format!("the print helper stopped: {e}"))),
+            }
+        };
+        if !status.success() {
+            let said =
+                std::fs::read_to_string(folder.path().join("helper.log")).unwrap_or_default();
+            let said = said.lines().next().unwrap_or("").trim();
+            return Err(failed(format!(
+                "the system could not print the page to a PDF ({status}){}{said}",
+                if said.is_empty() { "" } else { ": " }
+            )));
+        }
+        std::fs::read(&file).map_err(|e| failed(format!("the printed PDF is missing: {e}")))
+    }
+}
 
 #[cfg(target_os = "macos")]
 mod macos {
