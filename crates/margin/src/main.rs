@@ -100,6 +100,114 @@ fn run_mcp_shim(socket: Option<std::ffi::OsString>) -> std::process::ExitCode {
     }
 }
 
+/// What a start does about a Margin that may already run.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum LaunchMode {
+    /// `--background` and a Margin runs: leave it as it is and exit.
+    ExitNow,
+    /// Send the command line paths (possibly none) to a running Margin, else start.
+    SendNow,
+    /// macOS started this copy to open documents: collect the open-documents event, hand it to
+    /// the running Margin and quit.
+    HandOff,
+    /// Start a Margin.
+    Start,
+}
+
+/// Chooses what a start does. `has_paths` is whether the command line named files, which is false
+/// for a start by Finder or `open`. Those files arrive later, in the open-documents event.
+fn launch_mode(background: bool, has_paths: bool, running: bool) -> LaunchMode {
+    if background {
+        return if running {
+            LaunchMode::ExitNow
+        } else {
+            LaunchMode::Start
+        };
+    }
+    if cfg!(target_os = "macos") && !has_paths && running {
+        return LaunchMode::HandOff;
+    }
+    LaunchMode::SendNow
+}
+
+/// Whether the hand-off must start Margin again with its files: nothing running took them.
+#[cfg(any(target_os = "macos", test))]
+fn handoff_needs_restart(delivered: &anyhow::Result<bool>) -> bool {
+    !matches!(delivered, Ok(true))
+}
+
+/// How long the hand-off copy waits for the open-documents event after it has launched.
+#[cfg(target_os = "macos")]
+const HANDOFF_GRACE: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// Runs a copy that macOS started to open files while a Margin already runs. It takes the
+/// open-documents event, hands the files to the running Margin and quits. It has no window and no
+/// Dock icon, and takes none of the sockets.
+#[cfg(target_os = "macos")]
+fn run_handoff(support_dir: PathBuf) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let received: Rc<RefCell<Vec<PathBuf>>> = Rc::default();
+    let app = gpui_platform::application().with_windowing(gpui::WindowingRequest::Headless);
+    // Before `run`: launch documents can arrive while the app launches.
+    let sink = received.clone();
+    app.on_open_urls(move |urls| {
+        let paths: Vec<PathBuf> = urls.iter().filter_map(|u| path_from_file_url(u)).collect();
+        log::info!(
+            "hand-off: open-documents event with {} path(s) at {} ms",
+            paths.len(),
+            START.get_or_init(Instant::now).elapsed().as_millis()
+        );
+        sink.borrow_mut().extend(paths);
+    });
+    app.run(move |cx: &mut App| {
+        log::info!(
+            "hand-off: launched at {} ms with {} path(s) already received",
+            START.get_or_init(Instant::now).elapsed().as_millis(),
+            received.borrow().len()
+        );
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(HANDOFF_GRACE).await;
+            let paths = std::mem::take(&mut *received.borrow_mut());
+            log::info!(
+                "hand-off: sending {} path(s) at {} ms",
+                paths.len(),
+                START.get_or_init(Instant::now).elapsed().as_millis()
+            );
+            let sent = paths.clone();
+            let delivered = cx
+                .background_executor()
+                .spawn(async move { ipc::send_to_running(&support_dir, &sent) })
+                .await;
+            if handoff_needs_restart(&delivered) {
+                if let Err(err) = &delivered {
+                    log::warn!("hand-off: the running Margin did not answer: {err:#}");
+                }
+                restart_with(&paths);
+            }
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+}
+
+/// Starts this binary again with `paths` as arguments, detached.
+#[cfg(target_os = "macos")]
+fn restart_with(paths: &[PathBuf]) {
+    let started = std::env::current_exe().and_then(|exe| {
+        std::process::Command::new(exe)
+            .args(paths)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+    });
+    if let Err(err) = started {
+        log::error!("hand-off: cannot start Margin again: {err}");
+    }
+}
+
 fn main() -> std::process::ExitCode {
     // Started through the `margin` link from Install margin command…: hand over to the real binary.
     #[cfg(unix)]
@@ -146,12 +254,6 @@ fn main() -> std::process::ExitCode {
     let _ = log::set_logger(&LOGGER);
     log::set_max_level(log::LevelFilter::Info);
     margin::panic_log::install(&session::support_dir());
-    // Started from Finder, Margin has launchd's short PATH and would find no agents. No other
-    // thread runs yet, which setting the environment needs.
-    if !shell_env::started_from_terminal() {
-        shell_env::import_login_shell_env();
-    }
-
     // Started by the CLI for a command: `background` means no focus, and Margin does not become
     // the front app.
     let cwd = std::env::current_dir().unwrap_or_default();
@@ -165,19 +267,31 @@ fn main() -> std::process::ExitCode {
     }
 
     // Hand the files to a running Margin when there is one.
-    if background {
+    let running = ipc::is_running(&support_dir);
+    match launch_mode(background, !paths.is_empty(), running) {
         // A running Margin stays as it is: sending it nothing must not bring it to the front.
-        if ipc::is_running(&support_dir) {
-            return std::process::ExitCode::SUCCESS;
+        LaunchMode::ExitNow => return std::process::ExitCode::SUCCESS,
+        LaunchMode::HandOff => {
+            #[cfg(target_os = "macos")]
+            {
+                run_handoff(support_dir);
+                return std::process::ExitCode::SUCCESS;
+            }
         }
-    } else {
-        match ipc::send_to_running(&support_dir, &paths) {
+        LaunchMode::SendNow => match ipc::send_to_running(&support_dir, &paths) {
             Ok(true) => return std::process::ExitCode::SUCCESS,
             Ok(false) => {}
             Err(err) => {
                 log::warn!("a running Margin did not answer, starting a new one: {err:#}")
             }
-        }
+        },
+        LaunchMode::Start => {}
+    }
+
+    // Started from Finder, Margin has launchd's short PATH and would find no agents. No other
+    // thread runs yet, which setting the environment needs.
+    if !shell_env::started_from_terminal() {
+        shell_env::import_login_shell_env();
     }
 
     let (open_tx, open_rx) = futures::channel::mpsc::unbounded::<Vec<PathBuf>>();
@@ -296,5 +410,39 @@ mod tests {
             Some(PathBuf::from("/tmp/b.rs"))
         );
         assert_eq!(path_from_file_url("https://example.com"), None);
+    }
+
+    #[test]
+    fn launch_mode_covers_every_combination() {
+        let handoff = if cfg!(target_os = "macos") {
+            LaunchMode::HandOff
+        } else {
+            LaunchMode::SendNow
+        };
+        // (background, has_paths, running)
+        let cases = [
+            ((true, false, true), LaunchMode::ExitNow),
+            ((true, true, true), LaunchMode::ExitNow),
+            ((true, false, false), LaunchMode::Start),
+            ((true, true, false), LaunchMode::Start),
+            ((false, true, true), LaunchMode::SendNow),
+            ((false, true, false), LaunchMode::SendNow),
+            ((false, false, false), LaunchMode::SendNow),
+            ((false, false, true), handoff),
+        ];
+        for ((background, has_paths, running), want) in cases {
+            assert_eq!(
+                launch_mode(background, has_paths, running),
+                want,
+                "background {background}, paths {has_paths}, running {running}"
+            );
+        }
+    }
+
+    #[test]
+    fn handoff_restarts_unless_a_margin_took_the_files() {
+        assert!(!handoff_needs_restart(&Ok(true)));
+        assert!(handoff_needs_restart(&Ok(false)));
+        assert!(handoff_needs_restart(&Err(anyhow::anyhow!("gone"))));
     }
 }
