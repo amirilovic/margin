@@ -36,6 +36,9 @@ impl Write for Writer {
 }
 
 impl Writer {
+    /// Nothing travels with a message on this system.
+    pub fn prepare(&mut self, _message: &HostMessage) {}
+
     /// Ends the host's side of the channel, so the editor reads the end of its input.
     pub fn close(self) {
         let _ = self.0.shutdown(std::net::Shutdown::Write);

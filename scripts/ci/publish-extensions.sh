@@ -12,9 +12,12 @@
 #   BUILDSLOT           command prefix for the packager (default: "buildslot --" when buildslot is on PATH, else
 #                       empty; an empty value in the environment is kept, as the tests use it).
 #   WINDOWS_DIR         a folder (searched recursively) with the windows-x64 archives built from the same
-#                       commit, named <id>-<version>-windows-x64.tar.gz. When it is set, a new version of a
-#                       surface extension is published with macos-arm64 and windows-x64 or not at all, and a
-#                       published version that lacks windows-x64 gets that archive added. Unset: macOS only.
+#                       commit, named <id>-<version>-windows-x64.tar.gz.
+#   LINUX_DIR           the same for linux-x64, named <id>-<version>-linux-x64.tar.gz.
+#                       With either folder set, a new version of a surface extension is published with
+#                       macos-arm64 and every platform whose folder is set, or not at all (CI sets both,
+#                       so a version has all three), and a published version that lacks one of those
+#                       platforms gets that archive added. Neither set: macOS only.
 #   PUBLISH_HTTP        replaces curl (used by the tests). Called as
 #                       `$PUBLISH_HTTP <method> <url> <out> <body-file|-> <content-type|-> <accept|->`,
 #                       it writes the response body to <out> and prints the HTTP status.
@@ -99,10 +102,22 @@ fingerprint() {
   git ls-tree -r HEAD -- "extensions/$1" | grep -v -E '\.md$' | shasum -a 256 | cut -d' ' -f1
 }
 
-# The windows-x64 archive of <id> <version> in $WINDOWS_DIR, or nothing.
-windows_archive() {
-  [ -n "${WINDOWS_DIR:-}" ] || return 0
-  find "$WINDOWS_DIR" -type f -name "$1-$2-windows-x64.tar.gz" 2>/dev/null | LC_ALL=C sort | head -n 1
+# The platforms besides macos-arm64 that this run publishes: those whose archive folder is set.
+extra_platforms() {
+  [ -z "${WINDOWS_DIR:-}" ] || echo windows-x64
+  [ -z "${LINUX_DIR:-}" ] || echo linux-x64
+}
+
+# platform_archive <platform> <id> <version>: the archive in that platform's folder, or nothing.
+platform_archive() {
+  local dir
+  case $1 in
+    windows-x64) dir=${WINDOWS_DIR:-} ;;
+    linux-x64) dir=${LINUX_DIR:-} ;;
+    *) return 0 ;;
+  esac
+  [ -n "$dir" ] || return 0
+  find "$dir" -type f -name "$2-$3-$1.tar.gz" 2>/dev/null | LC_ALL=C sort | head -n 1
 }
 
 # Whether an extension is a surface extension (no "type"): a program with a build per platform.
@@ -157,6 +172,7 @@ compare='
 
 to_publish=()
 to_add=()
+add_lines=()
 failures=()
 while IFS= read -r path; do
   name=$(basename "$(dirname "$path")")
@@ -177,14 +193,17 @@ while IFS= read -r path; do
     eq)
       if [ "$pub_source" != "$source" ]; then
         failures+=("$id $version changed since it was published; raise its version")
-      elif [ -n "${WINDOWS_DIR:-}" ] && is_surface "$name" \
-        && [ "$(jq -r '.platforms["windows-x64"].url // empty' <<< "$published")" = "" ]; then
-        # Same version, same source, and the second platform is missing: add it when its archive is here.
-        if [ -n "$(windows_archive "$id" "$version")" ]; then
-          to_add+=("$name")
-        else
-          echo "publish-extensions: $id $version has no windows-x64 archive yet; not added" >&2
-        fi
+      elif is_surface "$name"; then
+        # Same version, same source, and a platform is missing: add it when its archive is here.
+        for platform in $(extra_platforms); do
+          [ "$(jq -r --arg p "$platform" '.platforms[$p].url // empty' <<< "$published")" = "" ] || continue
+          if [ -n "$(platform_archive "$platform" "$id" "$version")" ]; then
+            add_lines+=("$name $platform")
+            case " ${to_add[*]-} " in *" $name "*) ;; *) to_add+=("$name") ;; esac
+          else
+            echo "publish-extensions: $id $version has no $platform archive yet; not added" >&2
+          fi
+        done
       fi
       ;;
   esac
@@ -238,7 +257,10 @@ if [ ${#to_publish[@]} -eq 0 ] && [ ${#to_add[@]} -eq 0 ]; then
   exit 0
 fi
 [ ${#to_publish[@]} -eq 0 ] || echo "to publish: ${to_publish[*]}"
-[ ${#to_add[@]} -eq 0 ] || echo "to add windows-x64: ${to_add[*]}"
+for platform in $(extra_platforms); do
+  names=$(for l in ${add_lines[@]+"${add_lines[@]/ /:}"}; do if [ "${l#*:}" = "$platform" ]; then echo -n "${l%%:*} "; fi; done)
+  [ -z "$names" ] || echo "to add $platform: ${names% }"
+done
 if [ $dry = 1 ]; then
   echo "dry run: nothing written"
   summary
@@ -317,13 +339,13 @@ put_entry() {
   swap_index "$running"
 }
 
-# with_windows <entry> <id>: the entry with a windows-x64 platform whose archive is copied into
+# with_platform <platform> <entry> <id>: the entry with that platform, whose archive is copied into
 # $catalog; the sha256 and size are filled in by the upload.
-with_windows() {
-  local win
-  win=$(windows_archive "$2" "$(jq -r .version <<< "$1")")
-  cp "$win" "$catalog/$(basename "$win")"
-  jq -c --arg u "$(basename "$win")" '.platforms["windows-x64"] = {url: $u, sha256: "", size: 0}' <<< "$1"
+with_platform() {
+  local file
+  file=$(platform_archive "$1" "$3" "$(jq -r .version <<< "$2")")
+  cp "$file" "$catalog/$(basename "$file")"
+  jq -c --arg p "$1" --arg u "$(basename "$file")" '.platforms[$p] = {url: $u, sha256: "", size: 0}' <<< "$2"
 }
 
 # --- Publish each extension: build, upload its archives, swap in an index that lists it.
@@ -337,15 +359,21 @@ for name in ${to_publish[@]+"${to_publish[@]}"}; do
   echo '{"catalogVersion":1,"extensions":[]}' > "$catalog/index.json"
   id=$(git show "HEAD:extensions/$name/margin-extension.json" | jq -r .id)
   version=$(git show "HEAD:extensions/$name/margin-extension.json" | jq -r .version)
-  # A version is published with both platforms or not at all.
-  windows=0
-  if [ -n "${WINDOWS_DIR:-}" ] && is_surface "$name"; then
-    windows=1
-    if [ -z "$(windows_archive "$id" "$version")" ]; then
-      echo "publish-extensions: $id $version has no windows-x64 archive; a version is published with both platforms or not at all" >&2
-      failed_names+=("$name")
-      continue
-    fi
+  # A version is published with all its platforms or not at all.
+  extras=()
+  missing=0
+  if is_surface "$name"; then
+    for platform in $(extra_platforms); do
+      extras+=("$platform")
+      if [ -z "$(platform_archive "$platform" "$id" "$version")" ]; then
+        echo "publish-extensions: $id $version has no $platform archive; a version is published with all platforms or not at all" >&2
+        missing=1
+      fi
+    done
+  fi
+  if [ $missing = 1 ]; then
+    failed_names+=("$name")
+    continue
   fi
   if ! (
     # shellcheck disable=SC1091
@@ -364,7 +392,9 @@ for name in ${to_publish[@]+"${to_publish[@]}"}; do
     failed_names+=("$name")
     continue
   fi
-  [ $windows = 0 ] || entry=$(with_windows "$entry" "$id")
+  for platform in ${extras[@]+"${extras[@]}"}; do
+    entry=$(with_platform "$platform" "$entry" "$id")
+  done
   platforms=()
   while IFS= read -r platform; do platforms+=("$platform"); done < <(jq -r '.platforms | keys[]' <<< "$entry")
   upload_platforms "$entry" "${platforms[@]}"
@@ -372,7 +402,7 @@ for name in ${to_publish[@]+"${to_publish[@]}"}; do
   published_names+=("$name")
 done
 
-# A published version that lacks windows-x64: only that archive goes up, and its entry keeps the
+# A published version that lacks a platform: only that archive goes up, and its entry keeps the
 # other platforms as they are.
 added_names=()
 for name in ${to_add[@]+"${to_add[@]}"}; do
@@ -380,8 +410,13 @@ for name in ${to_add[@]+"${to_add[@]}"}; do
   mkdir -p "$catalog"
   id=$(git show "HEAD:extensions/$name/margin-extension.json" | jq -r .id)
   entry=$(jq -c --arg id "$id" '[.extensions[] | select(.id == $id)][0]' "$running")
-  entry=$(with_windows "$entry" "$id")
-  upload_platforms "$entry" windows-x64
+  add=()
+  for l in ${add_lines[@]+"${add_lines[@]/ /:}"}; do
+    [ "${l%%:*}" = "$name" ] || continue
+    add+=("${l#*:}")
+    entry=$(with_platform "${l#*:}" "$entry" "$id")
+  done
+  upload_platforms "$entry" "${add[@]}"
   put_entry "$ENTRY"
   added_names+=("$name")
 done
@@ -390,7 +425,7 @@ if [ ${#published_names[@]} -gt 0 ]; then
   echo "published: ${published_names[*]}"
 fi
 if [ ${#added_names[@]} -gt 0 ]; then
-  echo "added windows-x64: ${added_names[*]}"
+  echo "added platforms: ${added_names[*]}"
 fi
 if [ ${#failed_names[@]} -gt 0 ]; then
   echo "publish-extensions: failed to build: ${failed_names[*]}" >&2

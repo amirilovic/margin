@@ -1,20 +1,26 @@
 //! Linux: the control channel is a Unix socket passed as file descriptor 3, as on macOS. Surfaces
-//! are not available yet, so [`spawn`] refuses to start an extension process until they are.
+//! are file descriptors (dma-bufs or memfds) sent with `SCM_RIGHTS` on that same socket, attached
+//! to a `surfaceFds` message. The editor learns the renderer's GPU from the environment.
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, bail};
-use margin_editor_protocol::protocol::HostMessage;
-use margin_editor_protocol::surface::UNAVAILABLE;
+use anyhow::{Context as _, Result};
+use margin_editor_protocol::protocol::{HostMessage, SURFACE_ADAPTER_ENV};
+use margin_editor_protocol::surface::fd::FdWriter;
 
 use super::Started;
 use crate::extensions::surface::Native;
+
+/// Descriptors waiting to go out with the `surfaceFds` message that names them, by the ids.
+type Waiting = Arc<Mutex<HashMap<[u32; 2], Vec<OwnedFd>>>>;
 
 /// The host's ends of the control channel.
 pub struct Control {
@@ -22,22 +28,38 @@ pub struct Control {
     pub writer: Writer,
 }
 
-pub struct Writer(UnixStream);
+pub struct Writer {
+    inner: FdWriter,
+    waiting: Waiting,
+}
 
 impl Write for Writer {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.write(buf)
+        self.inner.write(buf)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        self.0.flush()
+        self.inner.flush()
     }
 }
 
 impl Writer {
+    /// Gets the descriptors of a `surfaceFds` message ready to go out with it.
+    pub fn prepare(&mut self, message: &HostMessage) {
+        if let HostMessage::SurfaceFds { ids, .. } = message {
+            let fds = self
+                .waiting
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(ids)
+                .unwrap_or_default();
+            self.inner.attach(fds);
+        }
+    }
+
     /// Ends the host's side of the channel, so the editor reads the end of its input.
     pub fn close(self) {
-        let _ = self.0.shutdown(std::net::Shutdown::Write);
+        self.inner.shutdown();
     }
 }
 
@@ -54,44 +76,71 @@ impl Child {
     }
 }
 
-/// The surface side of the channel. Linux has no surfaces yet.
-pub struct SurfaceLink;
+/// The surface side of the channel: descriptors travel with the `surfaceFds` message.
+pub struct SurfaceLink {
+    waiting: Waiting,
+}
 
 impl SurfaceLink {
-    /// There is no check-in to wait for.
+    /// The editor takes descriptors from its socket as soon as it runs.
     pub fn wait_ready(&self, _timeout: Duration) -> Result<()> {
         Ok(())
     }
 
-    pub fn forget(&self) {}
+    pub fn forget(&self) {
+        self.waiting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
 
-    /// Fails: no surface can be made on Linux yet.
+    /// Keeps duplicates of the pair's descriptors for the writer thread, and returns the
+    /// `surfaceFds` message that names them. The writer attaches them when it sends it.
     pub fn send(
         &self,
-        _doc: &str,
-        _ids: [u32; 2],
-        _surfaces: [&Native; 2],
-        _width: u32,
-        _height: u32,
+        doc: &str,
+        ids: [u32; 2],
+        surfaces: [&Native; 2],
+        width: u32,
+        height: u32,
     ) -> Result<Option<HostMessage>> {
-        bail!(UNAVAILABLE)
+        let first = surfaces[0];
+        let fds = vec![
+            surfaces[0]
+                .duplicate_fd()
+                .context("duplicating a surface")?,
+            surfaces[1]
+                .duplicate_fd()
+                .context("duplicating a surface")?,
+        ];
+        self.waiting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(ids, fds);
+        Ok(Some(HostMessage::SurfaceFds {
+            doc: doc.to_string(),
+            ids,
+            width,
+            height,
+            stride: first.stride,
+            mode: first.mode,
+            config: first.config.map(|config| config.name()),
+        }))
     }
 }
 
-/// Whether an extension process can show its surfaces on this system.
-const SURFACES_AVAILABLE: bool = false;
-
 /// Starts `executable --margin-editor` with the control channel on fd 3.
 pub(super) fn spawn(executable: &Path, arg: &str) -> Result<Started> {
-    if !SURFACES_AVAILABLE {
-        bail!(UNAVAILABLE);
-    }
     let (host_end, child_end) = UnixStream::pair().context("socketpair")?;
     let child_fd: OwnedFd = child_end.into();
     let raw = child_fd.as_raw_fd();
     let mut command = Command::new(executable);
+    command.arg(arg);
+    // The editor opens its device on the GPU the renderer draws on.
+    if let Some(uuid) = crate::extensions::surface::adapter_uuid() {
+        command.env(SURFACE_ADAPTER_ENV, uuid);
+    }
     command
-        .arg(arg)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
@@ -116,7 +165,11 @@ pub(super) fn spawn(executable: &Path, arg: &str) -> Result<Started> {
         .stderr
         .take()
         .map(|e| Box::new(e) as Box<dyn std::io::Read + Send>);
-    let writer = Writer(host_end.try_clone()?);
+    let waiting = Waiting::default();
+    let writer = Writer {
+        inner: FdWriter::new(host_end.try_clone()?),
+        waiting: waiting.clone(),
+    };
     Ok(Started {
         pid,
         control: Control {
@@ -125,7 +178,7 @@ pub(super) fn spawn(executable: &Path, arg: &str) -> Result<Started> {
         },
         stderr,
         child: Child(child),
-        link: SurfaceLink,
+        link: SurfaceLink { waiting },
     })
 }
 

@@ -35,7 +35,9 @@ use super::agent::DocLink;
 use super::manifest::FileEditor;
 use super::panels::{self, PanelRequest};
 use super::process::{DocEvent, ExtensionProcess};
-use super::surface::{HostSurface, hide_cursor_until_mouse_moves};
+use super::surface::{
+    HostSurface, fall_back_to_memfd, fallback_epoch, hide_cursor_until_mouse_moves,
+};
 use crate::menus;
 use crate::theme::{self, Appearance};
 use gpui_component::input;
@@ -144,6 +146,8 @@ pub struct ExtensionView {
     edited_at: Option<Instant>,
     /// Every surface the editor may still draw into or that is still shown, by id.
     surfaces: HashMap<u32, HostSurface>,
+    /// The surface fallback epoch this view last saw (Linux), see `surface::fallback_epoch`.
+    fallback_seen: u64,
     current_pair: Option<[u32; 2]>,
     displayed: Option<u32>,
     origin: Point<Pixels>,
@@ -228,6 +232,7 @@ impl ExtensionView {
             pointer_down: false,
             edited_at: None,
             surfaces: HashMap::new(),
+            fallback_seen: fallback_epoch(),
             current_pair: None,
             displayed: None,
             origin: Point::default(),
@@ -668,6 +673,30 @@ impl ExtensionView {
                 cx.emit(ExtensionViewEvent::StatusChanged);
             }
             EditorMessage::Frame { surface, .. } => self.on_frame(surface, window, cx),
+            EditorMessage::SurfaceFailed { reason, .. } => {
+                // Linux: the editor could not use the dma-buf pair. Every new pair is a memfd.
+                let switched = fall_back_to_memfd(&reason);
+                self.fallback_seen = fallback_epoch();
+                if switched {
+                    self.restart_surfaces(cx);
+                } else {
+                    log::error!("{}: the editor cannot use its surfaces: {reason}", self.doc);
+                }
+            }
+            EditorMessage::ClipboardRead { id } => {
+                // Linux: only this process may read the clipboard on Wayland.
+                let text = cx.read_from_clipboard().and_then(|item| item.text());
+                log::info!(
+                    "clipboard: the editor read {} bytes of text",
+                    text.as_ref().map_or(0, String::len)
+                );
+                self.send(HostMessage::ClipboardText { id, text });
+            }
+            EditorMessage::ClipboardWrite { id, text } => {
+                log::info!("clipboard: the editor wrote {} bytes of text", text.len());
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                self.send(HostMessage::ClipboardWritten { id, error: None });
+            }
             EditorMessage::Caret { rect, .. } => {
                 self.caret = rect;
                 self.caret_moved = true;
@@ -720,10 +749,11 @@ impl ExtensionView {
     }
 
     fn on_frame(&mut self, surface: u32, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.surfaces.contains_key(&surface) {
+        let Some(shown) = self.surfaces.get(&surface) else {
             log::debug!("frame for released surface {surface}");
             return;
-        }
+        };
+        shown.frame_arrived();
         if self.first_frame.is_none() {
             let elapsed = self.started_at.elapsed();
             log::info!(
@@ -800,6 +830,20 @@ impl ExtensionView {
             }
         })
         .detach();
+    }
+
+    /// Replaces the pair the editor draws into by a new one at the same size, with a `resize`.
+    fn restart_surfaces(&mut self, cx: &mut App) {
+        if self.sent.is_none() {
+            return;
+        }
+        self.resize_in_flight = false;
+        self.sent = self.wanted.map(|size| PixelSize {
+            width: 0,
+            height: 0,
+            scale: size.scale,
+        });
+        self.sync_size(cx);
     }
 
     /// Sends a new pair of surfaces, with `init` the first time, when the view's pixel size or
@@ -908,6 +952,12 @@ impl ExtensionView {
             height,
             scale,
         });
+        // Surfaces made before the dma-buf fallback cannot be shown.
+        let epoch = fallback_epoch();
+        if self.fallback_seen != epoch {
+            self.fallback_seen = epoch;
+            self.restart_surfaces(cx);
+        }
         // Cheap when nothing changed; also retries a pair that failed to go out.
         self.sync_size(cx);
         // Margin's light or dark mode changed since the editor last heard.

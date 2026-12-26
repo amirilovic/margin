@@ -186,6 +186,7 @@ impl ExtensionProcess {
             .name("extension-writer".into())
             .spawn(move || {
                 for (message, bytes) in outbox {
+                    write_stream.prepare(&message);
                     if let Err(error) =
                         write_message_with_bytes(&mut write_stream, &message, bytes.as_deref())
                     {
@@ -526,6 +527,17 @@ fn route(shared: &Shared, message: EditorMessage, bytes: Option<Vec<u8>>) {
         EditorMessage::Hello { api, capabilities } => {
             log::debug!("the editor speaks {api} with {capabilities:?}");
             *lock(&shared.capabilities) = capabilities;
+        }
+        EditorMessage::ClipboardRead { .. } | EditorMessage::ClipboardWrite { .. } => {
+            // Linux editors have no clipboard of their own. Any open document's view answers,
+            // because the clipboard belongs to the window, not to a document.
+            let docs = lock(&shared.docs);
+            match docs.values().next() {
+                Some(sender) => {
+                    let _ = sender.unbounded_send(DocEvent::Message(message, bytes));
+                }
+                None => log::debug!("a clipboard request with no open document"),
+            }
         }
         other => {
             let Some(doc) = other.doc().map(str::to_string) else {

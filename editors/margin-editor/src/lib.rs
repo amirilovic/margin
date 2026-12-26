@@ -271,6 +271,12 @@ pub fn run(options: Options, mut new_editor: impl NewEditor) -> Result<()> {
             loop {
                 match read_message::<HostMessage>(&mut reader) {
                     Ok(Some(received)) => {
+                        // Linux: the main loop may be waiting for this answer inside a
+                        // clipboard call, so it cannot be the one to read it.
+                        #[cfg(target_os = "linux")]
+                        if clipboard::deliver(&received.message) {
+                            continue;
+                        }
                         if reader_tx.send(Wake::Host(received)).is_err() {
                             break;
                         }
@@ -362,6 +368,22 @@ impl Host {
     #[cfg(not(windows))]
     fn inbox_insert(&mut self, _: [u32; 2], _: [u64; 2], _: u32, _: u32) {
         log::warn!("a surfaces message arrived on a system that sends surfaces another way");
+    }
+
+    /// Linux: keeps the pair that a `surfaceFds` message announced, with its descriptors.
+    #[cfg(target_os = "linux")]
+    fn inbox_insert_fds(
+        &mut self,
+        ids: [u32; 2],
+        width: u32,
+        height: u32,
+        stride: u32,
+        mode: margin_editor_protocol::protocol::SurfaceMode,
+        config: Option<&str>,
+    ) {
+        if let Err(error) = self.inbox.insert(ids, width, height, stride, mode, config) {
+            log::error!("surfaceFds: {error:#}");
+        }
     }
 
     /// The earliest time a document wants to draw or report its selection.
@@ -477,6 +499,15 @@ impl Host {
                 );
                 if let Err(error) = opened.set_surfaces(&self.gpu, received) {
                     log::error!("{doc}: {error:#}");
+                    // Linux: the document opens without surfaces, and Margin answers with a
+                    // pair it can share (a memfd) in a `resize`.
+                    #[cfg(target_os = "linux")]
+                    self.send(&EditorMessage::SurfaceFailed {
+                        doc: doc.clone(),
+                        ids: surfaces,
+                        reason: format!("{error:#}"),
+                    })?;
+                    #[cfg(not(target_os = "linux"))]
                     return self.send(&EditorMessage::Ready {
                         doc,
                         error: Some(format!("the editor can't draw: {error:#}")),
@@ -501,6 +532,17 @@ impl Host {
                 height,
                 ..
             } => self.inbox_insert(ids, handles, width, height),
+            // The Linux surface channel: the descriptors came with this message.
+            #[cfg(target_os = "linux")]
+            HostMessage::SurfaceFds {
+                ids,
+                width,
+                height,
+                stride,
+                mode,
+                config,
+                ..
+            } => self.inbox_insert_fds(ids, width, height, stride, mode, config.as_deref()),
             other => self.handle_doc_message(other, bytes)?,
         }
         Ok(())

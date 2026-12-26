@@ -23,7 +23,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use craft::host::target::ShellInfo;
-use craft::platform::clipboard::{Clipboard, SystemClipboard};
+use craft::platform::clipboard::Clipboard;
+#[cfg(not(target_os = "linux"))]
+use craft::platform::clipboard::SystemClipboard;
 use craft::ui::InstallSpec;
 use craft::ui::shell::embed;
 use craft::window::system::NoWindows;
@@ -61,6 +63,17 @@ pub struct WordcraftEditor {
     encoded: Option<(Version, Vec<u8>)>,
 }
 
+/// The system clipboard; on Linux the one through Margin (`margin_clipboard.rs`).
+#[cfg(not(target_os = "linux"))]
+fn system_clipboard() -> SystemClipboard {
+    SystemClipboard::new()
+}
+
+#[cfg(target_os = "linux")]
+fn system_clipboard() -> crate::margin_clipboard::MarginClipboard {
+    crate::margin_clipboard::MarginClipboard::new()
+}
+
 impl WordcraftEditor {
     pub fn new(ctx: &egui::Context, files: MarginFiles) -> Self {
         // The craft UI runtime WordCraft's interface needs, with no native windows: Margin owns the
@@ -69,7 +82,7 @@ impl WordcraftEditor {
         let lang = wordcraft_ui_egui::i18n::Lang::from_pref("");
         let spec = InstallSpec::new(ShellInfo::current(), Arc::new(NoWindows))
             .app_id("wordcraft")
-            .clipboard(Clipboard::new(SystemClipboard::new()));
+            .clipboard(Clipboard::new(system_clipboard()));
         if let Err(error) = embed::install(ctx, spec, &wordcraft_ui_egui::ui_fonts(lang)) {
             log::error!("the craft runtime did not install: {error:?}");
         }

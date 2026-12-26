@@ -192,7 +192,20 @@ impl Doc {
                     scale,
                 };
                 let received = host.inbox.take(surfaces, SURFACE_TIMEOUT)?;
-                self.set_surfaces(&host.gpu, received)?;
+                if let Err(error) = self.set_surfaces(&host.gpu, received) {
+                    // Linux: the host can send a pair of another kind.
+                    #[cfg(target_os = "linux")]
+                    {
+                        log::error!("{}: {error:#}", self.id);
+                        return host.send(&EditorMessage::SurfaceFailed {
+                            doc: self.id.clone(),
+                            ids: surfaces,
+                            reason: format!("{error:#}"),
+                        });
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    return Err(error);
+                }
             }
             HostMessage::FrameDone { surface, .. } => {
                 for slot in &mut self.slots {
@@ -324,11 +337,15 @@ impl Doc {
                 // The tool may have changed the document: show it while the turn runs.
                 self.needs_frame = true;
             }
-            // `Surfaces` is handled before the document exists (the Windows surface channel).
+            // `Surfaces` and `SurfaceFds` are handled before the document exists (the Windows and
+            // Linux surface channels), and the clipboard answers go to the waiting call.
             HostMessage::Hello { .. }
             | HostMessage::Init { .. }
             | HostMessage::Close { .. }
-            | HostMessage::Surfaces { .. } => {}
+            | HostMessage::Surfaces { .. }
+            | HostMessage::SurfaceFds { .. }
+            | HostMessage::ClipboardText { .. }
+            | HostMessage::ClipboardWritten { .. } => {}
         }
         Ok(())
     }
@@ -526,12 +543,14 @@ impl Doc {
                 .forget_lifetime();
             self.renderer.render(&mut pass, &primitives, &screen);
         }
+        slot.target.copy_out(&mut encoder);
         commands.push(encoder.finish());
         queue.submit(commands);
         // The protocol says to announce a frame only once the GPU finished it.
         device
             .poll(wgpu::PollType::wait_indefinitely())
             .context("waiting for the GPU")?;
+        slot.target.write_out(device)?;
         for id in textures.free.drain() {
             self.renderer.free_texture(&id);
         }

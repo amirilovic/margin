@@ -13,7 +13,8 @@
         "tools": "tools.json",
         "executable": {
           "macos-arm64": "bin/margin-test-editor",
-          "windows-x64": "bin/margin-test-editor.exe"
+          "windows-x64": "bin/margin-test-editor.exe",
+          "linux-x64": "bin/margin-test-editor"
         },
         "exports": [
           { "id": "text", "label": "Plain text", "extension": "txt", "mediaType": "text/plain" },
