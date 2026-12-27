@@ -100,6 +100,16 @@ sync_wav cam4k 48000 2; apple_aac cam4k aac 192000
 mux "$TMP/cam4k-v.mp4" "$TMP/cam4k.m4a" "$OUT/camera-h264-4k.mp4" -timecode 01:00:00:00 -write_tmcd 1 -movflags +faststart
 fi
 
+if ! have h264-1080p30-sync.mp4; then
+# h264-1080p30-sync.mp4: the S11 drop fixture h264-1080p30 with sync marks. 1920x1080 H.264 High,
+# 30 fps, about 10 Mbit/s, AAC-LC 48 kHz stereo from Apple's encoder
+sync_wav h1080 48000 2; apple_aac h1080 aac 160000
+"$FFMPEG" -y -hide_banner -loglevel error -f lavfi -i "$(sync_video 1920 1080 30)" \
+  -c:v libx264 -preset fast -profile:v high -b:v 10M -maxrate 12M -bufsize 20M -g 60 -pix_fmt yuv420p \
+  "$TMP/h1080-v.mp4"
+mux "$TMP/h1080-v.mp4" "$TMP/h1080.m4a" "$OUT/h264-1080p30-sync.mp4" -movflags +faststart
+fi
+
 if ! have camera-hevc-4k10.mov; then
 # camera-hevc-4k10.mov: 3840x2160 HEVC Main 10, 25 fps, AAC-LC 48 kHz stereo
 sync_wav cam10 48000 2; apple_aac cam10 aac 192000

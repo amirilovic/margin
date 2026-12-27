@@ -226,6 +226,68 @@ fn the_agent_cannot_open_save_or_name_a_file() {
     assert!(!editor.is_dirty());
 }
 
+/// One frame as Margin's host runs it: the editor sees the input first, then the pass draws.
+fn pass(editor: &mut FilmcraftEditor, mut raw: egui::RawInput) {
+    let ctx = editor.ctx.clone();
+    editor.before_input(&ctx, &mut raw);
+    ctx.run_ui(raw, |ui| editor.ui(ui)).textures_delta.clear();
+}
+
+/// Blocked ids that have a default key binding. Each also has a menu entry in the full app.
+const KEYED_BLOCKED: [&str; 4] = ["file.open", "file.saveAs", "file.newProject", "app.quit"];
+
+#[test]
+fn a_blocked_command_through_a_menu_is_refused_and_changes_nothing() {
+    let (dir, path) = clip("menu-route");
+    let mut editor = editor();
+    editor.open(&info(&path), Vec::new()).unwrap();
+    let ctx = editor.ctx.clone();
+    for id in KEYED_BLOCKED {
+        let refusal =
+            filmcraft_ui_egui::menus::invoke(&mut editor.app, &ctx, id, json!({})).expect_err(id);
+        assert!(refusal.contains(id), "{id}: {refusal}");
+    }
+    assert_eq!(files_in(&dir), ["clip.mp4"]);
+    assert!(!editor.is_dirty());
+}
+
+#[test]
+fn a_blocked_command_through_a_key_binding_is_refused_and_changes_nothing() {
+    let (dir, path) = clip("key-route");
+    let mut editor = editor();
+    editor.open(&info(&path), Vec::new()).unwrap();
+    // The first passes load the fonts, and a key pressed before that is not read.
+    for _ in 0..3 {
+        pass(&mut editor, egui::RawInput::default());
+    }
+    let mut pressed = 0;
+    for id in KEYED_BLOCKED {
+        let Some(keys) = editor.app.session.shortcuts.primary(id) else {
+            continue;
+        };
+        let (modifiers, key) =
+            filmcraft_ui_egui::menus::parse_shortcut(&keys).expect("a binding that parses");
+        editor.app.ui.status.clear();
+        let raw = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            ..Default::default()
+        };
+        pass(&mut editor, raw);
+        let status = editor.app.ui.status.clone();
+        assert!(status.contains(id), "{id} on {keys}: {status:?}");
+        pressed += 1;
+    }
+    assert!(pressed >= 2, "only {pressed} of the blocked ids have a key");
+    assert_eq!(files_in(&dir), ["clip.mp4"]);
+    assert!(!editor.is_dirty());
+}
+
 #[test]
 fn the_agent_lists_only_commands_it_may_run() {
     let (_dir, path) = clip("list");
