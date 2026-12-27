@@ -1,7 +1,7 @@
 {
   "id": "excalidraw",
   "name": "Excalidraw",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "web",
   "marginApi": 2,
   "description": "Opens .excalidraw drawings in Excalidraw's own editor, to draw by hand or have the agent change them.",
@@ -15,6 +15,14 @@
         "label": "Excalidraw",
         "selector": [
           "*.excalidraw"
+        ],
+        "create": [
+          {
+            "label": "Excalidraw drawing",
+            "extension": "excalidraw",
+            "template": "templates/drawing.excalidraw",
+            "order": 1010
+          }
         ],
         "default": true,
         "text": true,

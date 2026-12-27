@@ -5433,6 +5433,47 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_new_drawing_and_a_new_diagram_open_untitled_in_their_own_editors(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        cx.update(|cx| {
+            crate::extensions::init_fixtures(&["excalidraw", "drawio"], cx);
+        });
+        let (view, cx, _tx) = open(cx, &f.home, vec![]);
+        let cases = [
+            ("Excalidraw drawing", "excalidraw.editor"),
+            ("Diagram", "drawio.editor"),
+        ];
+        for (ix, (label, editor_id)) in cases.into_iter().enumerate() {
+            let kind = cx.update(|_, cx| {
+                new_file_types(cx)
+                    .into_iter()
+                    .find(|k| k.label == label)
+                    .unwrap()
+            });
+            let template = kind.initial_bytes().unwrap();
+            view.update_in(cx, |this, window, cx| {
+                this.choose_new_file_type(kind, window, cx)
+            });
+            cx.run_until_parked();
+            assert!(untitled(&view, cx)[ix]);
+            let opened = view.read_with(cx, |this, _| this.tabs[ix].editor_id.to_string());
+            assert_eq!(opened, editor_id);
+            assert_eq!(
+                view.read_with(cx, |this, cx| this.tab_editor_kind(ix, cx))
+                    .as_deref(),
+                Some("text")
+            );
+            let editor = view
+                .read_with(cx, |this, _| this.active_text_editor())
+                .unwrap();
+            let text = editor.read_with(cx, |e, cx| e.text(cx));
+            assert_eq!(text.as_bytes(), template.as_slice());
+            assert!(editor.read_with(cx, |e, _| e.page().is_some()));
+        }
+    }
+
+    #[gpui::test]
     fn a_save_during_an_autosave_writes_the_bytes_of_its_own_request(cx: &mut TestAppContext) {
         init(cx);
         let f = Fixture::new();

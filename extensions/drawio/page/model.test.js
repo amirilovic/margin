@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Model } from "./model.js";
+import { readFileSync } from "node:fs";
 import { applyEdit, parseDoc, cellEdit, formatCell, styleOf } from "./doc.js";
 
 const PAGE1 = `  <diagram id="p1" name="Page-1">
@@ -371,4 +372,38 @@ test("Margin may answer a replace with a smaller change: that is still the echo"
   // A second edit goes out at once.
   const [next] = post(model.localEdit("p1", { removed: ["e"], order: ["0", "1", "a", "w"] }));
   assert.equal(next.base, 2);
+});
+
+// The file the "+" menu creates (templates/diagram.drawio), as it is on disk.
+const TEMPLATE = readFileSync(new URL("../templates/diagram.drawio", import.meta.url), "utf8");
+const EMPTY_CELLS = `<mxCell id="a" value="Hi" style="rounded=1;" vertex="1" parent="1"><mxGeometry x="1" y="2" width="3" height="4" as="geometry"/></mxCell>`;
+
+test("the template has one empty page and opening it sends nothing (S2, S4)", () => {
+  const doc = parseDoc(TEMPLATE);
+  assert.equal(doc.pages.length, 1);
+  assert.equal(doc.pages[0].name, "Page-1");
+  assert.deepEqual(doc.pages[0].graph.cells.map((c) => c.id), ["0", "1"]);
+  const model = new Model();
+  const effects = model.init(TEMPLATE, 1);
+  assert.deepEqual(effects, [{ kind: "load", text: TEMPLATE }]);
+  assert.deepEqual(post(model.localEdit("page-1", { xml: {}, order: ["0", "1"] })), []);
+});
+
+test("the first cell drawn in the template is one replace and the file reads back with it (S4)", () => {
+  const model = opened(TEMPLATE);
+  const messages = post(model.localEdit("page-1", { xml: { a: EMPTY_CELLS }, order: ["0", "1", "a"] }));
+  assert.equal(messages.length, 1);
+  const next = applyEdit(TEMPLATE, [messages[0].range[0], messages[0].range[1], messages[0].text]);
+  const doc = parseDoc(next);
+  assert.deepEqual(doc.pages[0].graph.cells.map((c) => c.id), ["0", "1", "a"]);
+  assert.equal(next.slice(0, next.indexOf("<root>")), TEMPLATE.slice(0, TEMPLATE.indexOf("<root>")));
+});
+
+test("an edit from outside on the template text reaches the diagram (S5)", () => {
+  const model = opened(TEMPLATE);
+  const at = byteAt(TEMPLATE, TEMPLATE.indexOf("</root>"));
+  const effects = model.changed([{ range: [at, at], text: EMPTY_CELLS }], 2);
+  assert.ok(effects.some((e) => e.kind === "apply" || e.kind === "load"));
+  assert.deepEqual(parseDoc(model.text).pages[0].graph.cells.map((c) => c.id), ["0", "1", "a"]);
+  assert.deepEqual(post(effects), []);
 });

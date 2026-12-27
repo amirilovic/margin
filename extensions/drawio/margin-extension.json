@@ -1,7 +1,7 @@
 {
   "id": "drawio",
   "name": ".drawio diagrams",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "web",
   "marginApi": 2,
   "description": "Opens .drawio files with the open source editor from github.com/jgraph/drawio. Draw and edit by hand or ask the agent. Not made by or affiliated with draw.io.",
@@ -15,6 +15,14 @@
         "label": "draw.io",
         "selector": [
           "*.drawio"
+        ],
+        "create": [
+          {
+            "label": "Diagram",
+            "extension": "drawio",
+            "template": "templates/diagram.drawio",
+            "order": 1020
+          }
         ],
         "default": true,
         "text": true,
