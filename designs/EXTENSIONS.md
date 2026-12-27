@@ -387,6 +387,7 @@ JSON messages over the bridge. The page posts with `margin.post(message)` (which
 | page → core | `configure { command }` | A command for the inspector in the user's frame, run as `__marginConfigure(command)` in the inspector's world |
 | core → page | `inspect { message }` | What the inspector said, as the JSON string it posted. `{"t":"hello"}` comes at the start of every load of the user's frame, and the page answers with `configure` |
 | core → page | `view { mode }` | Which view of the page the tab shows, `"edit"` or `"preview"`. Sent after every `init` and when the person switches. In `preview` the page turns the inspector off with `configure`, clears the selection and ignores the inspector's `select`, `edit`, `editgap` and `delete`. It does not load the frame again. Only an editor with `preview: true` gets it |
+| page → core | `failed { message }` | The page cannot go on, for example its editor threw while starting or did not come up in time. The core shows "The page stopped" with Reload, as for a crash, and logs the message |
 | page → core | `log { message }` | A line for Margin's log |
 
 The core keeps the text and applies every edit itself. The page keeps a copy that it moves forward with `changed`, and it never sends a whole document back. It debounces its own reloads (120 ms), waits while the person types in the page, and restores the scroll position and the selected element after a load.
@@ -432,6 +433,7 @@ The web view takes the keyboard when it has focus. Margin's window-wide keys are
 - WebKit's content process can die. The navigation delegate gets `webViewWebContentProcessDidTerminate`, and the tab switches to Source (the text component on the same text) with a banner "The page stopped. Your text is safe." and a Reload button. Only that tab is affected.
 - The core holds the text and applied every edit before the page heard about it, so nothing typed or saved is lost. Reload loads the page again from the core's text and shows it.
 - A page that does not send `ready` within 5 s shows the same banner. The core does not wait on the page for any edit.
+- A page that sent `ready` and then cannot go on, because its editor threw while starting or did not come up within 10 s of visible time, sends `failed { message }`. The core shows the same banner and logs the message. An older Margin logs the message as not understood and shows the page as it is.
 
 ### Packaging in the catalog
 

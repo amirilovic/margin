@@ -4,6 +4,7 @@
 // in model.js; this file is the part that needs the editor.
 import { Model } from "./model.js";
 import { newFile } from "./doc.js";
+import { FirstView } from "./fit.js";
 
 const model = new Model();
 const errorBox = document.getElementById("marginError");
@@ -161,6 +162,76 @@ function sendPages() {
   run(model.localPages(pages));
 }
 
+// --- The first view -----------------------------------------------------------------------
+
+// The editor fits the diagram when it loads, against the size its container has then. A tab opened
+// in the background has no real size yet (the fit comes out at 11%), so the view is made again
+// once the size has held, the way a front open shows it, until the person touches the view.
+// fit.js holds the rule.
+const firstView = new FirstView();
+let fitTimer = 0;
+let loaded = false;
+
+function fitCheck() {
+  fitTimer = 0;
+  // Check readiness first: due() counts the fit as made, so a fit that comes due before the file
+  // has loaded would be lost.
+  if (!ui || !loaded) return;
+  if (!firstView.due(performance.now())) return;
+  try {
+    // What a load does: start at 100% (the fit only works from there, it does not zoom back in
+    // from a small scale), then fit the diagram to the container and put the scroll where a load
+    // puts it. These change the view only, and onChange ignores view changes, so no `replace` is
+    // sent.
+    graph().zoomTo(1);
+    ui.fitInitialView();
+    ui.resetScrollbars();
+  } catch (error) {
+    log(`first view: ${error && (error.stack || error)}`);
+  }
+}
+
+function feedSize() {
+  const box = graph().container;
+  firstView.size(box.clientWidth, box.clientHeight, performance.now());
+  clearTimeout(fitTimer);
+  fitTimer = setTimeout(fitCheck, firstView.settle + 10);
+}
+
+let watchingView = false;
+function watchFirstView() {
+  if (watchingView) return;
+  watchingView = true;
+  new ResizeObserver(feedSize).observe(graph().container);
+  for (const type of ["pointerdown", "wheel", "keydown"]) window.addEventListener(type, () => firstView.touch(), true);
+  feedSize();
+}
+
+// A page that cannot go on tells Margin once, and Margin shows its Reload card.
+let failedSent = false;
+function fail(message) {
+  if (failedSent) return;
+  failedSent = true;
+  post({ t: "failed", message: String(message).slice(0, 400) });
+}
+
+// The editor has 10 s of visible time to come up. A web view outside a window pauses its timers,
+// so only time spent visible counts.
+function watchStart() {
+  let visibleMs = 0;
+  let last = performance.now();
+  const tick = setInterval(() => {
+    const now = performance.now();
+    if (document.visibilityState === "visible") visibleMs += Math.min(now - last, 1000);
+    last = now;
+    if (ui || failedSent) return clearInterval(tick);
+    if (visibleMs >= 10000) {
+      clearInterval(tick);
+      fail("the editor did not start within 10 s");
+    }
+  }, 500);
+}
+
 function resetKnown() {
   known = new Set(allCells().map((cell) => cell.getId()));
 }
@@ -182,6 +253,10 @@ function load(text, empty) {
     ui.editor.undoManager.clear();
     ui.editor.graph.setEnabled(!readOnly);
     resetKnown();
+    const firstLoad = !loaded;
+    loaded = true;
+    // A size that settled before the file loaded was not fitted; let it be fitted now.
+    if (firstLoad && watchingView) feedSize();
   } finally {
     loading = false;
   }
@@ -409,6 +484,7 @@ function started(editor) {
   ui.editor.graph.model.addListener(mxEvent.CHANGE, onChange);
   watchGestures();
   releaseUndoKeys();
+  watchFirstView();
   if (darkMode !== null) ui.setDarkMode(darkMode);
   const waiting = queue;
   queue = [];
@@ -422,6 +498,8 @@ window.addEventListener("load", () => {
     App.main(started);
   } catch (error) {
     log(`start: ${error && (error.stack || error)}`);
+    fail(`the editor threw while starting: ${error && error.message ? error.message : error}`);
   }
+  watchStart();
 });
 post({ t: "ready" });

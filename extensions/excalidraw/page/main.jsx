@@ -1,12 +1,13 @@
 // The Excalidraw extension's page. Excalidraw draws the file and takes the person's hand edits.
 // Margin holds the text. The model (model.js) turns each finished edit into one `replace`, and
 // follows every change Margin reports (the agent, undo, another program).
-import React, { useEffect, useState } from "react";
+import React, { Component, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { CaptureUpdateAction, Excalidraw, MainMenu, restoreElements, serializeAsJSON } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import "./page.css";
 import { Model } from "./model.js";
+import { FirstView } from "./fit.js";
 
 let api = null;
 let ui = { error: null, notice: null, theme: "light", initial: null };
@@ -116,6 +117,7 @@ function receive(message) {
   try {
     switch (message.t) {
       case "init":
+        watchStart();
         run(model.theme(message.theme));
         run(model.init(message.text, message.version));
         break;
@@ -164,23 +166,89 @@ window.addEventListener(
 );
 
 // The file has no view of its own (scroll and zoom are not in it), so the first view shows all of
-// it. A tab opened in the background has no real size yet, so this waits for the first size a
-// person can see, and fits once.
-function fitOnce() {
-  let done = false;
-  const fit = () => {
-    if (done || !api || document.documentElement.clientWidth < 400) return;
-    done = true;
-    observer.disconnect();
-    // Excalidraw reads its own size on resize too; let it do that first.
-    setTimeout(() => {
-      const elements = api.getSceneElements();
-      if (elements.length) api.scrollToContent(elements, { fitToViewport: true, viewportZoomFactor: 0.9, animate: false });
-    }, 100);
-  };
-  const observer = new ResizeObserver(fit);
-  observer.observe(document.documentElement);
-  fit();
+// it. A tab opened in the background has no real size, or a small one, until it is shown, and then
+// gets the window's size in one or more steps. fit.js holds the rule: fit once a size has held for
+// 150 ms, fit again on later size changes, and stop for good at the person's first touch.
+const firstView = new FirstView();
+let fitTimer = 0;
+
+function fitCheck() {
+  fitTimer = 0;
+  const fit = firstView.due(performance.now());
+  if (!fit || !api) return;
+  // Excalidraw reads its own size on resize; make it measure the current container first.
+  api.refresh();
+  const elements = api.getSceneElements();
+  if (elements.length) api.scrollToContent(elements, { fitToViewport: true, viewportZoomFactor: 0.9, animate: false });
+}
+
+function feedSize() {
+  const root = document.documentElement;
+  firstView.size(root.clientWidth, root.clientHeight, performance.now());
+  clearTimeout(fitTimer);
+  fitTimer = setTimeout(fitCheck, firstView.settle + 10);
+}
+
+let watchingView = false;
+function watchFirstView() {
+  if (watchingView) return;
+  watchingView = true;
+  new ResizeObserver(feedSize).observe(document.documentElement);
+  feedSize();
+}
+
+for (const type of ["pointerdown", "wheel", "keydown"]) window.addEventListener(type, () => firstView.touch(), true);
+
+// A page that cannot go on tells Margin once, and Margin shows its Reload card.
+let failedSent = false;
+function fail(message) {
+  if (failedSent) return;
+  failedSent = true;
+  post({ t: "failed", message: String(message).slice(0, 400) });
+}
+
+class Boundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { failed: false };
+  }
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  componentDidCatch(error) {
+    log("error: render: " + (error && error.stack ? error.stack.slice(0, 400) : error));
+    fail("Excalidraw threw while rendering: " + (error && error.message ? error.message : error));
+  }
+  render() {
+    return this.state.failed ? null : this.props.children;
+  }
+}
+
+// Time the page has been visible since `init`. A web view outside a window pauses timers, and the
+// visible time is counted in whole ticks only while the page is visible.
+const START_LIMIT_MS = 10000;
+let visibleMs = 0;
+let watching = false;
+function watchStart() {
+  if (watching) return;
+  watching = true;
+  let last = performance.now();
+  const tick = setInterval(() => {
+    const now = performance.now();
+    if (document.visibilityState === "visible") visibleMs += Math.min(now - last, 1000);
+    last = now;
+    if (api || failedSent) return clearInterval(tick);
+    // A file that does not parse shows its own error and never mounts Excalidraw. That is not a
+    // failed start, so the clock waits for a file that does.
+    if (ui.error && !ui.initial) {
+      visibleMs = 0;
+      return;
+    }
+    if (visibleMs >= START_LIMIT_MS) {
+      clearInterval(tick);
+      fail("Excalidraw did not start within 10 s");
+    }
+  }, 500);
 }
 
 function ErrorView({ error }) {
@@ -200,6 +268,9 @@ function App() {
   const [state, setState] = useState(ui);
   useEffect(() => {
     listener = setState;
+    // A change that came after the first render and before this effect ran found no listener. A tab
+    // opened in the background can wait a long time for its effects, so catch up with `ui` now.
+    setState(ui);
     return () => {
       listener = null;
     };
@@ -207,28 +278,30 @@ function App() {
   if (!state.initial) return state.error ? <ErrorView error={state.error} /> : null;
   return (
     <div style={{ position: "fixed", inset: 0 }}>
-      <Excalidraw
-        excalidrawAPI={(a) => {
-          api = a;
-          // Set only in the build the probes use (EXCALIDRAW_TEST_HOOKS=1 build.sh); the shipped bundle has none.
-          if (__TEST_HOOKS__) window.__excalidraw = a;
-          fitOnce();
-        }}
-        initialData={state.initial}
-        onChange={onChange}
-        onLinkOpen={onLinkOpen}
-        theme={state.theme}
-        autoFocus
-        aiEnabled={false}
-        UIOptions={{
-          canvasActions: { loadScene: false, saveToActiveFile: false, export: false, saveAsImage: false, toggleTheme: false, changeViewBackgroundColor: false },
-        }}
-      >
-        <MainMenu>
-          <MainMenu.DefaultItems.SearchMenu />
-          <MainMenu.DefaultItems.ClearCanvas />
-        </MainMenu>
-      </Excalidraw>
+      <Boundary>
+        <Excalidraw
+          excalidrawAPI={(a) => {
+            api = a;
+            // Set only in the build the probes use (EXCALIDRAW_TEST_HOOKS=1 build.sh); the shipped bundle has none.
+            if (__TEST_HOOKS__) window.__excalidraw = a;
+            watchFirstView();
+          }}
+          initialData={state.initial}
+          onChange={onChange}
+          onLinkOpen={onLinkOpen}
+          theme={state.theme}
+          autoFocus
+          aiEnabled={false}
+          UIOptions={{
+            canvasActions: { loadScene: false, saveToActiveFile: false, export: false, saveAsImage: false, toggleTheme: false, changeViewBackgroundColor: false },
+          }}
+        >
+          <MainMenu>
+            <MainMenu.DefaultItems.SearchMenu />
+            <MainMenu.DefaultItems.ClearCanvas />
+          </MainMenu>
+        </Excalidraw>
+      </Boundary>
       {state.error ? <ErrorView error={state.error} /> : null}
       {state.notice ? (
         <div id="margin-notice" role="status">
@@ -239,7 +312,11 @@ function App() {
   );
 }
 
-createRoot(document.getElementById("root")).render(<App />);
+const rootError = (error) => {
+  log("error: react: " + (error && error.stack ? error.stack.slice(0, 400) : error));
+  fail("React reported an error: " + (error && error.message ? error.message : error));
+};
+createRoot(document.getElementById("root"), { onUncaughtError: rootError, onCaughtError: rootError }).render(<App />);
 window.margin.receive = receive;
 window.margin.flush();
 post({ t: "ready" });

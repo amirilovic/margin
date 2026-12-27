@@ -47,6 +47,9 @@ pub enum PageMessage {
     /// Script for the inspector in the user's frame, run when it says hello and again whenever
     /// the page sends it. It calls `__marginConfigure(command)` there.
     Configure { command: Value },
+    /// The page cannot go on, for example its editor threw while starting or never came up.
+    /// Margin treats it as a crash: the tab shows its text and the Reload card.
+    Failed { message: String },
     /// Something for Margin's log.
     Log { message: String },
 }
@@ -255,6 +258,12 @@ mod tests {
             }
         );
         assert!(parse(r#"{"t":"ready"}"#).is_ok());
+        assert_eq!(
+            parse(r#"{"t":"failed","message":"x"}"#).unwrap(),
+            PageMessage::Failed {
+                message: "x".into()
+            }
+        );
         assert_eq!(
             parse(r#"{"t":"mode","mode":"source"}"#).unwrap(),
             PageMessage::Mode {

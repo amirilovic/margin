@@ -4209,6 +4209,12 @@ mod tests {
         assert_eq!(text(cx), before.replace(line, ""));
         undo(false, cx);
         assert_eq!(text(cx), before);
+
+        // A page that cannot go on says so, and the tab shows its text with the Reload card.
+        page_view.read_with(cx, |h, _| assert!(!h.is_stopped()));
+        send(r#"{"t":"failed","message":"x"}"#.to_string(), cx);
+        page_view.read_with(cx, |h, _| assert!(h.is_stopped()));
+        assert_eq!(text(cx), before);
     }
 
     #[gpui::test]

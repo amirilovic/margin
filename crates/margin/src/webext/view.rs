@@ -650,6 +650,9 @@ impl WebExtView {
                     web.eval_inspector(&bridge::configure_script(&command));
                 }
             }
+            PageMessage::Failed { message } => {
+                self.stop(&format!("the page failed: {message}"), cx)
+            }
             PageMessage::Log { message } => log::info!("{}: {message}", self.editor.id),
         }
     }
