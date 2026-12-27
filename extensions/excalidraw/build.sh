@@ -10,7 +10,7 @@ for tool in node npm shasum; do
 done
 
 STAMP=node_modules/.margin-build-stamp
-want=$( (echo "hooks=${EXCALIDRAW_TEST_HOOKS:-0}"; cat package-lock.json package.json build.sh page/main.jsx page/model.js page/scan.js page/page.css) | shasum -a 256 | cut -d' ' -f1)
+want=$( (echo "hooks=${EXCALIDRAW_TEST_HOOKS:-0}"; cat package-lock.json package.json build.sh page/main.jsx page/model.js page/fit.js page/scan.js page/page.css) | shasum -a 256 | cut -d' ' -f1)
 if [ -f "$STAMP" ] && [ -f dist/main.js ] && [ "$(cat "$STAMP")" = "$want" ]; then
   echo "build.sh: dist/ is current"
   exit 0
