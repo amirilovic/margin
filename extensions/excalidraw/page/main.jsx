@@ -8,11 +8,14 @@ import "@excalidraw/excalidraw/index.css";
 import "./page.css";
 import { Model } from "./model.js";
 import { FirstView } from "./fit.js";
+import { Reporter, describe } from "./selection.js";
 
 let api = null;
 let ui = { error: null, notice: null, theme: "light", initial: null };
 let listener = null;
 let noticeTimer = 0;
+let fileName = "the file";
+const reporter = new Reporter();
 
 const model = new Model({
   restore: (elements) => restoreElements(elements, null, { repairBindings: true }),
@@ -52,6 +55,18 @@ function inGesture(state) {
     state.isRotating ||
     (state.selectedLinearElement && state.selectedLinearElement.isDragging)
   );
+}
+
+// Tells Margin what is selected, when that differs from the last report. Never touches the model,
+// so a selection cannot cause a `replace`.
+function reportSelection() {
+  if (!api) return;
+  try {
+    const message = reporter.next(describe(api.getSceneElements(), api.getAppState().selectedElementIds, fileName));
+    if (message) post(message);
+  } catch (error) {
+    log("could not report the selection: " + (error && error.message ? error.message : error));
+  }
 }
 
 function run(effects) {
@@ -118,16 +133,23 @@ function receive(message) {
     switch (message.t) {
       case "init":
         watchStart();
+        fileName = String(message.file || "").split(/[\\/]/).pop() || "the file";
+        reporter.reset();
         run(model.theme(message.theme));
         run(model.init(message.text, message.version));
+        reportSelection();
         break;
       case "changed":
-        if (api) run(model.changed(message.changes, message.version, scene()));
-        else onEarly(model.changed(message.changes, message.version, { elements: [], files: {} }));
+        if (api) {
+          run(model.changed(message.changes, message.version, scene()));
+          reportSelection();
+        } else onEarly(model.changed(message.changes, message.version, { elements: [], files: {} }));
         break;
       case "rebase":
-        if (api) run(model.rebase(message.text, message.version, scene()));
-        else onEarly(model.rebase(message.text, message.version, { elements: [], files: {} }));
+        if (api) {
+          run(model.rebase(message.text, message.version, scene()));
+          reportSelection();
+        } else onEarly(model.rebase(message.text, message.version, { elements: [], files: {} }));
         break;
       case "theme":
         run(model.theme(message.theme));
@@ -145,6 +167,7 @@ function onChange(_elements, appState) {
   } catch (error) {
     log("could not follow a change: " + (error && error.stack ? error.stack : error));
   }
+  if (!inGesture(appState)) reportSelection();
 }
 
 function onLinkOpen(element, event) {
@@ -285,6 +308,7 @@ function App() {
             // Set only in the build the probes use (EXCALIDRAW_TEST_HOOKS=1 build.sh); the shipped bundle has none.
             if (__TEST_HOOKS__) window.__excalidraw = a;
             watchFirstView();
+            reportSelection();
           }}
           initialData={state.initial}
           onChange={onChange}

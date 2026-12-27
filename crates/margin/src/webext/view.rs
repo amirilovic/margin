@@ -82,6 +82,9 @@ pub struct PageSelection {
     pub label: String,
     /// A way for the agent to find it again, such as a CSS selector.
     pub address: Option<String>,
+    /// The sentence the agent gets instead of the default one, from a page that has no CSS
+    /// selector to give.
+    pub about: Option<String>,
     /// The element's bytes in the text, or `None` for one a script made.
     pub range: Option<Range<usize>>,
 }
@@ -628,6 +631,7 @@ impl WebExtView {
                 range,
                 label,
                 address,
+                about,
             } => {
                 if self.preview {
                     return;
@@ -637,6 +641,7 @@ impl WebExtView {
                     PageSelection {
                         label,
                         address,
+                        about,
                         range: range
                             .filter(|[s, e]| s <= e && *e <= text_len)
                             .map(|[s, e]| s..e),

@@ -378,6 +378,7 @@ mod ask;
 mod call_tools;
 mod commands;
 mod control;
+mod diagram_selection;
 mod document;
 #[cfg(target_os = "macos")]
 mod edit_photocraft;
