@@ -335,6 +335,13 @@ impl TextEditor {
         self.blocks.as_ref()
     }
 
+    /// Shows the page although the test platform has no web view, so the chip follows its selection.
+    #[cfg(test)]
+    pub fn show_page_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.page_available = true;
+        self.set_page_mode(ViewMode::Rendered, window, cx);
+    }
+
     /// Shows the file rendered or as source. The caret stays in the same block.
     pub fn set_view_mode(&mut self, mode: ViewMode, window: &mut Window, cx: &mut Context<Self>) {
         if self.page.is_some() {

@@ -5,8 +5,10 @@
 import { Model } from "./model.js";
 import { newFile } from "./doc.js";
 import { FirstView } from "./fit.js";
+import { Reporter, describe } from "./selection.js";
 
 const model = new Model();
+const reporter = new Reporter();
 const errorBox = document.getElementById("marginError");
 
 let ui = null;
@@ -21,6 +23,7 @@ let known = new Set();
 let mouseDown = false;
 let editing = false;
 let gestureTimer = 0;
+let selectionPending = false;
 let darkMode = null;
 
 function post(message) {
@@ -64,13 +67,17 @@ function handle(message) {
       fileName = (message.file || "diagram.drawio").split("/").pop();
       readOnly = !!message.readOnly;
       run(model.theme(message.theme));
+      reporter.reset();
       run(model.init(message.text, message.version));
+      reportSelection();
       break;
     case "changed":
       run(model.changed(message.changes, message.version));
+      reportSelection();
       break;
     case "rebase":
       run(model.rebase(message.text, message.version));
+      reportSelection();
       break;
     case "theme":
       run(model.theme(message.theme));
@@ -232,6 +239,38 @@ function watchStart() {
   }, 500);
 }
 
+
+// The text of a cell's label: an HTML label is read in an inert document, so nothing in it runs.
+function plainLabel(cell) {
+  const value = graph().convertValueToString(cell);
+  if (typeof value !== "string" || !value) return "";
+  if (!graph().isHtmlLabel(cell)) return value;
+  return new DOMParser().parseFromString(value, "text/html").body.textContent || "";
+}
+
+// Tells Margin which cells are selected on the current page, when that differs from the last
+// report. Nothing here reaches the model, so a selection cannot cause a `replace`. A report waits
+// while the person drags or types; the end of the gesture sends it.
+function reportSelection() {
+  if (!ui || !ui.currentPage || loading || applying) return;
+  if (mouseDown || editing) {
+    selectionPending = true;
+    return;
+  }
+  selectionPending = false;
+  try {
+    const live = graph().model;
+    const chosen = new Set(graph().getSelectionCells().filter((cell) => live.contains(cell) && cell !== live.getRoot()));
+    const cells = chosen.size ? allCells().filter((cell) => chosen.has(cell)) : [];
+    const records = cells.map((cell) => ({ id: cell.getId(), label: plainLabel(cell), edge: live.isEdge(cell) }));
+    const page = { id: pageKey(ui.currentPage), name: ui.currentPage.getName() };
+    const message = reporter.next(describe(records, page, fileName));
+    if (message) post(message);
+  } catch (error) {
+    log(`selection: ${error && (error.stack || error)}`);
+  }
+}
+
 function resetKnown() {
   known = new Set(allCells().map((cell) => cell.getId()));
 }
@@ -242,6 +281,7 @@ function compact(cell) {
 
 function load(text, empty) {
   errorBox.hidden = true;
+  reporter.reset();
   loading = true;
   try {
     const keep = ui.pages ? currentIndex() : 0;
@@ -394,6 +434,7 @@ function gestureChanged() {
     if (!mouseDown && !editing) {
       try {
         run(model.endGesture());
+        if (selectionPending) reportSelection();
       } catch (error) {
         log(`gesture: ${error && (error.stack || error)}`);
       }
@@ -482,6 +523,8 @@ function started(editor) {
   ui = editor;
   customize();
   ui.editor.graph.model.addListener(mxEvent.CHANGE, onChange);
+  graph().getSelectionModel().addListener(mxEvent.CHANGE, reportSelection);
+  ui.editor.addListener("pageSelected", reportSelection);
   watchGestures();
   releaseUndoKeys();
   watchFirstView();

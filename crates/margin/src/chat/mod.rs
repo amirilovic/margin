@@ -230,6 +230,8 @@ pub struct SelectionChip {
     pub label: String,
     /// An extension editor's address for the selection, which its tools accept.
     pub address: Option<String>,
+    /// The sentence the agent gets about the selection, when the page wrote its own.
+    pub about: Option<String>,
 }
 
 /// The agent menu while it is open.
@@ -1664,6 +1666,7 @@ impl ChatPanel {
                     range: 0..0,
                     label: s.label.clone(),
                     address: Some(s.address.clone()),
+                    about: None,
                 });
                 if chip != self.selection {
                     self.selection = chip;
@@ -1678,6 +1681,7 @@ impl ChatPanel {
                 range: element.range.clone().unwrap_or(0..0),
                 label: element.label.clone(),
                 address: element.address.clone(),
+                about: element.about.clone(),
             };
             if Some(&chip) != self.selection.as_ref() {
                 self.selection = Some(chip);
@@ -1712,6 +1716,7 @@ impl ChatPanel {
                 range: range.clone(),
                 label,
                 address: None,
+                about: None,
             }
         });
         if chip != self.selection {
@@ -2079,6 +2084,9 @@ impl ChatPanel {
         let context = chip.as_ref().and_then(|chip| match self.editor.as_ref()? {
             PanelEditor::Text(editor) => {
                 let text = editor.read(cx).text(cx);
+                if let Some(about) = &chip.about {
+                    return Some(about_context(&chip.label, about, &text, chip.range.clone()));
+                }
                 match &chip.address {
                     Some(selector) => Some(element_context(
                         &self.file_name,
@@ -2722,6 +2730,26 @@ fn element_context(
     }
 }
 
+/// What the agent gets for a selection whose page wrote the sentence itself, as the diagram
+/// editors do. The source is quoted only when the selection stands for bytes of it.
+fn about_context(
+    label: &str,
+    about: &str,
+    text: &str,
+    range: std::ops::Range<usize>,
+) -> PromptContext {
+    let mut body = about.to_string();
+    if let Some(source) = text.get(range).filter(|s| !s.is_empty()) {
+        body.push_str(&format!("\nIts source:\n```\n{source}\n```"));
+    }
+    PromptContext {
+        label: label.to_string(),
+        text: body,
+        quote: None,
+        sender: None,
+    }
+}
+
 /// What the agent gets with every prompt in an extension editor's tab: how to change the file,
 /// and the person's selection if there is one. Without a selection the label is empty, so the
 /// prompt shows no chip.
@@ -2760,7 +2788,19 @@ fn extension_context(
 
 #[cfg(test)]
 mod extension_context_tests {
-    use super::extension_context;
+    use super::{about_context, extension_context};
+
+    #[test]
+    fn a_chip_with_about_puts_that_sentence_in_the_prompt() {
+        let about = "The person selected 2 shapes in a.excalidraw, in the Excalidraw editor: the elements with id a, b. Only these are selected.";
+        let context = about_context("2 shapes", about, "{}", 0..0);
+        assert_eq!(context.label, "2 shapes");
+        assert_eq!(context.text, about);
+        assert!(!context.text.contains("CSS selector"));
+        let quoted = about_context("Box", about, "<p>hi</p>", 0..9);
+        assert!(quoted.text.starts_with(about));
+        assert!(quoted.text.contains("<p>hi</p>"));
+    }
     use margin_editor_protocol::protocol::Selection;
 
     #[test]

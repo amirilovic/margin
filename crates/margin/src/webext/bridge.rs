@@ -41,6 +41,9 @@ pub enum PageMessage {
         label: String,
         #[serde(default)]
         address: Option<String>,
+        /// The sentence the agent gets about the selection instead of the default one.
+        #[serde(default)]
+        about: Option<String>,
     },
     /// A link was clicked: a local file opens in a tab, a web or mail address in the system.
     Open { url: String },
@@ -246,7 +249,18 @@ mod tests {
             PageMessage::Selection {
                 range: Some([1, 2]),
                 label: "p".into(),
-                address: Some("p.a".into())
+                address: Some("p.a".into()),
+                about: None
+            }
+        );
+        assert_eq!(
+            parse(r#"{"t":"selection","label":"Rectangle","address":"a,b","about":"The person selected it."}"#)
+                .unwrap(),
+            PageMessage::Selection {
+                range: None,
+                label: "Rectangle".into(),
+                address: Some("a,b".into()),
+                about: Some("The person selected it.".into())
             }
         );
         assert_eq!(
@@ -254,7 +268,8 @@ mod tests {
             PageMessage::Selection {
                 range: None,
                 label: String::new(),
-                address: None
+                address: None,
+                about: None
             }
         );
         assert!(parse(r#"{"t":"ready"}"#).is_ok());
