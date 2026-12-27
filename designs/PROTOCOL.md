@@ -214,6 +214,16 @@ A `contributes.languages` entry may list `aliases`, other names a fenced code bl
 
 `writes` (Margin's addition, optional) lists the selectors of the formats the editor can write. A file of another type it opens is saved as `<name>.<first of these>` next to it, and the tab moves to that file. FigCraft opens `*.jam` and `*.fig` but writes only `*.figcraft`.
 
+`opensPath` (Margin's addition, optional, `true` or `false`) is for a surface editor that opens a file too large to pass through the control channel, such as a video, and has `writes`. A file of a type the editor opens and does not write opens by path:
+
+- `init` carries `file.path` and no bytes (`bytesLen` 0). The editor opens the file itself, from the path.
+- The core never reads the file, not when the tab opens, not when the file changes on disk and not when the tab saves. It tells a change by the file's modification time, size and identity. For a clean tab a change sends `reload` with no bytes, and the editor opens its file again from the path it has. For a tab with unsaved edits it only flags the change, as it does for any file.
+- The core keeps no copy of the file, and the file never goes into the history. The tab's history holds what the editor writes, which is the project in a type listed in `writes`.
+- A save writes the bytes the editor sends to `<name>.<first of writes>` next to the file, in a name nobody uses yet (`<name> 2.<ext>` when that one exists), and the tab, its chat and its history move there. The file it came from stays as it was.
+- A file of a type in `writes` (the project the editor saved) opens with its bytes as any file does, so `init`, `reload` and the saves of a tab that moved to its project follow the usual path. A restored copy of unsaved changes also arrives as bytes, whatever the file's type.
+
+An editor with `opensPath` must open a file from `file.path` when `init` or `reload` has no bytes. The field is ignored for an editor that is not a surface editor and for one with no `writes`. An older Margin ignores it and sends the bytes, which a file over 64 MiB cannot do.
+
 `create` (Margin's addition, optional) lists the file types the editor creates. Each one is an entry in the "+" menu after the last tab, which ⌘N also opens:
 
 ```json

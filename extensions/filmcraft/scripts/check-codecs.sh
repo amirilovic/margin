@@ -1,0 +1,146 @@
+#!/bin/bash
+# Checks that FilmCraft's own software H.264, HEVC and AAC codecs are not in the extension (#109).
+#
+#   check-codecs.sh features            the dependency graph (cargo tree and cargo metadata)
+#   check-codecs.sh symbols [binary]    the unstripped release binary (default: target/release)
+#   check-codecs.sh all [binary]        both
+#   check-codecs.sh counts [binary]     only count the removed symbols, for a positive control
+#
+# Exits 1 and names what it found when a check fails. Set CARGO_FLAGS=--offline to stay offline.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+HERE=$(pwd)
+FAIL=0
+
+# Codecs removed from the build besides the software H.264, HEVC and AAC. One line each, in the
+# form  name|craft-video or craft-audio feature|symbol pattern  where the pattern is an extended
+# regular expression over mangled names (it may hold `|`). The feature is the one `cargo tree -e
+# features` prints for the removed part, and it must not be on; `a,b` means either one, so an
+# umbrella feature that brings the part back is caught too. A decision to drop another codec
+# adds its line here and takes its feature out of the lists in vendor/filmcraft/Cargo.toml in the
+# same commit. The patterns name the removed code and not what stays: the MPEG-2 encoder is
+# 5mpeg26encode and the decoder 5mpeg27Decoder, and the E-AC-3 entry points are read_bsi,
+# FrameInfo::read and decode_eac3_substream, and not the AC-3 decoder.
+EXTRA_REMOVED=(
+  "ProRes decoder|prores-decode,prores|11craft_video6prores6decode"
+  "ProRes encoder|prores-encode,prores|11craft_video6prores6encode|ProResEncoder"
+  "DNxHD and DNxHR decoder|dnx-decode,dnx|11craft_video3dnx6decode"
+  "DNxHD and DNxHR encoder|dnx-encode,dnx|11craft_video3dnx6encode|DnxEncoder"
+  "E-AC-3 decoder|eac3-decode|21decode_eac3_substream|3ac34eac38read_bsi|3ac34eac3.*9FrameInfo4read"
+  "MPEG-2 encoder|mpeg2-encode|11craft_video5mpeg26encode"
+)
+
+# Decoders that stay. The binary must still have symbols for each, so a pattern above that cuts too
+# much is caught. One line each, in the form  name|symbol pattern.
+KEPT=(
+  "AC-3 decoder|3ac3.*7Decoder(11audio_block|6decode)"
+  "MPEG-2 and MPEG-1 decoder|11craft_video5mpeg27Decoder"
+)
+
+fail() { echo "FAIL: $*"; FAIL=1; }
+
+check_features() {
+  local tree vendored name
+  tree=$(cargo tree ${CARGO_FLAGS:-} -e features -p filmcraft-margin 2>&1) || { echo "$tree"; fail "cargo tree failed"; return; }
+
+  local hits
+  hits=$(echo "$tree" | grep -oE '(craft-video|craft-audio) feature "(h264-decode|h264-encode|hevc-decode|aac-decode|aac-encode)"' | sort -u)
+  if [ -n "$hits" ]; then
+    fail "codec features are on:"; echo "$hits" | sed 's/^/  /'
+  fi
+
+  local line name feature
+  for line in ${EXTRA_REMOVED[@]+"${EXTRA_REMOVED[@]}"}; do
+    IFS='|' read -r name feature _ <<< "$line"
+    if grep -qE "(craft-video|craft-audio) feature \"(${feature//,/|})\"" <<< "$tree"; then
+      fail "the feature $feature ($name) is on"
+    fi
+  done
+
+  if grep -qE 'symphonia-codec-aac v' <<< "$tree"; then
+    fail "package symphonia-codec-aac is in the graph:"
+    echo "$tree" | grep -E 'symphonia-codec-aac v' | sort -u | head -3 | sed 's/^/  /'
+  fi
+
+  hits=$(echo "$tree" | grep -oE 'symphonia feature "aac"' | sort -u)
+  if [ -n "$hits" ]; then
+    fail "symphonia has its aac feature on:"; echo "$hits" | sed 's/^/  /'
+  fi
+
+  if grep -qE '(^|[^a-z_-])craft v[0-9]' <<< "$tree"; then
+    fail "the craft umbrella crate is in the graph"
+  fi
+
+  # Every FilmCraft crate that touches craft-video or craft-audio must come from vendor/.
+  local meta
+  meta=$(cargo metadata ${CARGO_FLAGS:-} --format-version 1 2>/dev/null) || { fail "cargo metadata failed"; return; }
+  for name in craft-video craft-audio filmcraft-codecs filmcraft-export filmcraft-platform filmcraft-media filmcraft-interchange; do
+    local where
+    where=$(echo "$meta" | jq -r --arg n "$name" '[.packages[] | select(.name == $n) | (if .source == null then .manifest_path else .source end)] | join(" ")')
+    if [ -z "$where" ]; then
+      fail "$name is not in the graph at all"
+    elif ! echo "$where" | grep -q "$HERE/vendor/"; then
+      fail "$name does not come from vendor/: $where"
+    elif echo "$where" | grep -qE 'git\+'; then
+      fail "$name also comes from git: $where"
+    fi
+  done
+  [ "$FAIL" = 0 ] && echo "features: ok (no software H.264, HEVC or AAC features, every codec crate from vendor/)"
+}
+
+# Mangled Rust names keep each identifier whole, prefixed with its length, so a module path reads
+# like 11craft_video4h2646decode5cavlc.
+PATTERNS=(
+  'H264Decoder' 'HevcDecoder' 'H264Encoder' '[0-9]AacEncoder'
+  '11craft_video4h2646decode(5cabac|5cavlc|7deblock|5inter|5intra|9transform|8slicedec|7picture|7decoder)'
+  '11craft_video4hevc6decode(5cabac|7deblock|5inter|5intra|9transform|8slicedec|7picture|7decoder|3sao)'
+  '11craft_video4h2646encode'
+  '11craft_audio3aac(7decoder|7encoder|3sbr|7huffman|4mdct|3tns|3ics)'
+  '19symphonia_codec_aac'
+)
+
+for line in ${EXTRA_REMOVED[@]+"${EXTRA_REMOVED[@]}"}; do
+  IFS='|' read -r _ _ rest <<< "$line"
+  PATTERNS+=("$rest")
+done
+
+count_symbols() { # binary pattern
+  nm "$1" 2>/dev/null | grep -cE "$2"
+}
+
+check_symbols() {
+  local bin=${1:-$(cd "$HERE/../.." && echo "${CARGO_TARGET_DIR:-target}")/release/filmcraft-margin}
+  [ -f "$bin" ] || { fail "no binary at $bin"; return; }
+  echo "binary: $bin"
+  local p n total=0 line
+  for p in "${PATTERNS[@]}"; do
+    n=$(count_symbols "$bin" "$p")
+    printf '  %-110s %s\n' "$p" "$n"
+    total=$((total + n))
+  done
+  echo "removed-code symbols found: $total"
+  local kept name
+  for line in "${KEPT[@]}"; do
+    IFS='|' read -r name p <<< "$line"
+    n=$(count_symbols "$bin" "$p")
+    printf '  kept: %-40s %s\n' "$name" "$n"
+    [ "$n" -gt 0 ] || { [ "${COUNTS_ONLY:-0}" = 1 ] || fail "the binary has no symbols for $name, which stays"; }
+  done
+  if [ "${COUNTS_ONLY:-0}" = 1 ]; then return; fi
+  [ "$total" -gt 0 ] && fail "the binary still has symbols of the removed codecs"
+  local imports sym
+  imports=$(nm -u "$bin" 2>/dev/null)
+  for sym in VTDecompressionSessionCreate VTCompressionSessionCreate AudioConverterNew; do
+    if grep -qE "^ *(U )?_$sym\$" <<<"$imports"; then echo "  imports $sym"; else fail "the binary does not import $sym"; fi
+  done
+  [ "$FAIL" = 0 ] && echo "symbols: ok"
+}
+
+case "${1:-all}" in
+  features) check_features ;;
+  symbols) check_symbols "${2:-}" ;;
+  counts) COUNTS_ONLY=1 check_symbols "${2:-}" ;;
+  all) check_features; check_symbols "${2:-}" ;;
+  *) echo "usage: $0 features|symbols [binary]|counts [binary]|all [binary]"; exit 2 ;;
+esac
+exit "$FAIL"

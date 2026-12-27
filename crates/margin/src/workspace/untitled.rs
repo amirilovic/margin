@@ -786,7 +786,7 @@ impl MarginWindow {
         tab.disk_stamp = super::DiskStamp::of(target);
         tab.disk_changed = false;
         if let TabEditor::Extension(view) = tab.editor.clone() {
-            tab.set_known(std::fs::read(target).ok());
+            tab.set_known(super::read_known(view.read(cx).editor(), target));
             let path = target.to_path_buf();
             view.update(cx, |view, _| view.set_path(path));
         }

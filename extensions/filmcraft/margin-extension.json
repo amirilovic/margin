@@ -1,0 +1,124 @@
+{
+  "id": "filmcraft",
+  "name": "FilmCraft",
+  "version": "0.21.1",
+  "marginApi": 1,
+  "contributes": {
+    "fileEditors": [
+      {
+        "id": "video",
+        "label": "FilmCraft",
+        "selector": [
+          "*.mp4",
+          "*.m4v",
+          "*.mov",
+          "*.fcproj"
+        ],
+        "writes": [
+          "*.fcproj"
+        ],
+        "default": false,
+        "preview": true,
+        "binary": true,
+        "opensPath": true,
+        "tools": "tools.json",
+        "executable": {
+          "macos-arm64": "bin/filmcraft-margin"
+        }
+      }
+    ],
+    "fileTypes": [
+      {
+        "selector": [
+          "*.mp4",
+          "*.m4v"
+        ],
+        "badge": {
+          "letter": "V",
+          "color": "#c4532a"
+        },
+        "category": {
+          "label": "Video and audio",
+          "order": 100,
+          "inSentence": "video and audio"
+        },
+        "media": "video",
+        "magic": [
+          [
+            {
+              "offset": 4,
+              "hex": "66747970"
+            }
+          ]
+        ]
+      },
+      {
+        "selector": [
+          "*.mov"
+        ],
+        "badge": {
+          "letter": "V",
+          "color": "#c4532a"
+        },
+        "category": {
+          "label": "Video and audio",
+          "order": 100,
+          "inSentence": "video and audio"
+        },
+        "media": "video",
+        "magic": [
+          [
+            {
+              "offset": 4,
+              "hex": "66747970"
+            }
+          ],
+          [
+            {
+              "offset": 4,
+              "hex": "6d6f6f76"
+            }
+          ],
+          [
+            {
+              "offset": 4,
+              "hex": "6d646174"
+            }
+          ],
+          [
+            {
+              "offset": 4,
+              "hex": "77696465"
+            }
+          ],
+          [
+            {
+              "offset": 4,
+              "hex": "66726565"
+            }
+          ],
+          [
+            {
+              "offset": 4,
+              "hex": "736b6970"
+            }
+          ]
+        ]
+      },
+      {
+        "selector": [
+          "*.fcproj"
+        ],
+        "badge": {
+          "letter": "V",
+          "color": "#c4532a"
+        },
+        "category": {
+          "label": "Video and audio",
+          "order": 100,
+          "inSentence": "video and audio"
+        }
+      }
+    ]
+  }
+}

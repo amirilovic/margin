@@ -367,8 +367,11 @@ impl ExtensionView {
         self.started_at = Instant::now();
         cx.emit(ExtensionViewEvent::StatusChanged);
 
+        // A file the editor opens by path is never read here: `init` has no bytes and the editor
+        // opens `FileInfo.path` itself.
         let read = match self.start_with.take() {
             Some(bytes) => Ok(bytes),
+            None if self.editor.opens_by_path(&self.path) => Ok(Vec::new()),
             None => std::fs::read(&self.path),
         };
         match read {
@@ -547,6 +550,12 @@ impl ExtensionView {
                 bytes,
             );
         }
+    }
+
+    /// The file changed on disk, and the editor opens it by path ([`FileEditor::opens_by_path`]):
+    /// `reload` carries no bytes and the editor opens its file again.
+    pub fn reload_by_path(&self) {
+        self.reload(Vec::new());
     }
 
     /// Starts the editor on the document without a layout, for a tab that gets no frame: one

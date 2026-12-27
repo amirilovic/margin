@@ -1,0 +1,9 @@
+bin/
+target/
+fixtures/*.mp4
+fixtures/*.mov
+fixtures/*.webm
+# the small fixture the tests open (fixtures/make_small.sh), 45 KB
+!fixtures/small.mp4
+# made by fixtures/make_fixtures.sh with SET=formats, too big to commit
+fixtures/formats/dnxhd.mov

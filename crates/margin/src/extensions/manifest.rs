@@ -151,6 +151,9 @@ pub struct FileEditor {
     /// File extensions it can write, lowercase. Empty means every type it opens. A file of
     /// another type is saved as `<name>.<first of these>` next to it.
     pub writes: Vec<String>,
+    /// A surface editor opens the files it does not write by path (`opensPath`): `init` carries
+    /// no bytes, and the core never reads such a file. See [`FileEditor::opens_by_path`].
+    pub opens_path: bool,
     /// The executable of a surface extension. Empty for the other types.
     pub executable: PathBuf,
     pub kind: ExtensionType,
@@ -343,6 +346,10 @@ struct ManifestEditor {
     /// Margin's addition: the selectors of the formats the editor can write.
     #[serde(default)]
     writes: Vec<String>,
+    /// Margin's addition for surface editors: files of the types it opens but does not write
+    /// open by path, with no bytes.
+    #[serde(default)]
+    opens_path: bool,
     #[serde(default)]
     executable: std::collections::HashMap<String, String>,
     #[serde(default)]
@@ -397,6 +404,21 @@ struct ManifestCreate {
 }
 
 impl FileEditor {
+    /// Whether `path` opens by path: the editor says `opensPath` and does not write the type of
+    /// `path`, so the file is a source the editor reads itself (a video), not a document of the
+    /// editor's own. The core sends no bytes for such a file and never reads it. A file of a
+    /// type in `writes` (the editor's project file) opens with its bytes as any file does.
+    pub fn opens_by_path(&self, path: &Path) -> bool {
+        if !self.opens_path {
+            return false;
+        }
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        !self.writes.contains(&ext)
+    }
+
     /// Where a save of `path` goes when the editor can't write its format: `<name>.<ext>` next
     /// to it, with the first extension the editor writes. `None` when it writes `path` itself.
     pub fn save_path(&self, path: &Path) -> Option<PathBuf> {
@@ -615,12 +637,23 @@ pub fn load_extension(folder: &Path) -> Result<Vec<FileEditor>> {
                 None => file_names.push(selector.clone()),
             }
         }
-        let writes = editor
+        let writes: Vec<String> = editor
             .writes
             .iter()
             .filter_map(|w| w.strip_prefix("*."))
             .map(str::to_ascii_lowercase)
             .collect();
+        let opens_path = editor.opens_path && {
+            let ok = kind == ExtensionType::Surface && !writes.is_empty();
+            if !ok {
+                log::warn!(
+                    "{}.{}: opensPath needs a surface editor with `writes`; ignored",
+                    manifest.id,
+                    editor.id
+                );
+            }
+            ok
+        };
         let mut create = Vec::new();
         for entry in editor.create {
             let extension = entry.extension.trim_start_matches('.').to_ascii_lowercase();
@@ -710,6 +743,7 @@ pub fn load_extension(folder: &Path) -> Result<Vec<FileEditor>> {
             extensions,
             file_names,
             writes,
+            opens_path,
             executable,
             kind,
             folder: folder.to_path_buf(),
@@ -1014,6 +1048,42 @@ mod tests {
         assert_eq!(ids, vec!["a", "c"]);
         write("");
         assert!(load_extension(&ext).unwrap()[0].exports.is_empty());
+    }
+
+    /// `opensPath` marks the files the editor does not write as opened by path. The editor's own
+    /// types keep their bytes, and the field means nothing without `writes`.
+    #[test]
+    fn opens_path_covers_only_the_types_the_editor_does_not_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let ext = dir.path().join("x");
+        std::fs::create_dir_all(ext.join("bin")).unwrap();
+        std::fs::write(ext.join("bin/x"), b"").unwrap();
+        let write = |extra: &str| {
+            std::fs::write(
+                ext.join(MANIFEST),
+                format!(
+                    r#"{{"id":"x","marginApi":1,"contributes":{{"fileEditors":[{{"id":"e",
+                    "label":"E","selector":["*.vid","*.proj"],{extra}"executable":{{"{PLATFORM}":"bin/x"}}}}]}}}}"#
+                ),
+            )
+            .unwrap();
+        };
+        write(r#""writes":["*.proj"],"opensPath":true,"#);
+        let editor = load_extension(&ext).unwrap().remove(0);
+        assert!(editor.opens_path);
+        assert!(editor.opens_by_path(Path::new("/a/clip.vid")));
+        assert!(editor.opens_by_path(Path::new("/a/CLIP.VID")));
+        assert!(!editor.opens_by_path(Path::new("/a/clip.proj")));
+        assert!(!editor.opens_by_path(Path::new("/a/CLIP.PROJ")));
+        // Without the field nothing opens by path.
+        write(r#""writes":["*.proj"],"#);
+        let editor = load_extension(&ext).unwrap().remove(0);
+        assert!(!editor.opens_by_path(Path::new("/a/clip.vid")));
+        // With no `writes` every type is the editor's own, so the field is ignored.
+        write(r#""opensPath":true,"#);
+        let editor = load_extension(&ext).unwrap().remove(0);
+        assert!(!editor.opens_path);
+        assert!(!editor.opens_by_path(Path::new("/a/clip.vid")));
     }
 
     /// Whether a manifest with `preview` and `media` types gives the editor `preview_mode`, and

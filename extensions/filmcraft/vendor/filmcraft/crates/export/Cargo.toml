@@ -1,0 +1,51 @@
+[package]
+name = "filmcraft-export"
+description = "Export pipeline: parallel render → encode → mux, presets, progress/cancel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# FilmCraft's own H.264 and AAC encoders. On by default, so the crate builds as it always did; a host
+# that encodes through the operating system turns them off. Off, hardware encoding is the default
+# and a setting the system encoder declines is an error.
+default = []
+# ProRes and DNxHD / DNxHR encoders. Without them those formats stay in the settings but have no
+# encoder, so an export in one of them is refused.
+prores = ["craft-video/prores-encode"]
+dnx = ["craft-video/dnx-encode"]
+software-h264 = ["craft-video/h264-encode"]
+software-aac = ["craft-audio/aac-encode"]
+
+[dependencies]
+craft-audio = { workspace = true }
+craft-jpeg = { git = "https://github.com/storytold/craft-libs", rev = "a4db799563c9ccd7217e1731ec34c58f6ba57248" }
+craft-exr = { workspace = true }
+craft-png = { git = "https://github.com/storytold/craft-libs", rev = "a4db799563c9ccd7217e1731ec34c58f6ba57248" }
+craft-tga = { workspace = true }
+craft-tiff = { workspace = true, features = ["plain-rgba16"] }
+craft-dpx = { workspace = true }
+craft-video = { workspace = true }
+filmcraft-time = { workspace = true }
+filmcraft-frame = { workspace = true }
+filmcraft-color = { workspace = true }
+filmcraft-media = { workspace = true }
+craft-media = { workspace = true, features = ["mxf"] }
+filmcraft-codecs = { workspace = true }
+filmcraft-project = { workspace = true }
+filmcraft-render = { workspace = true }
+filmcraft-audio-dsp = { workspace = true }
+filmcraft-geom = { workspace = true }
+filmcraft-text = { workspace = true }
+filmcraft-isobmff = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+rayon = { workspace = true }
+log = { workspace = true }
+web-time = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "tiff", "bmp"] }
