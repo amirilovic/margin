@@ -14,15 +14,17 @@
 #                         media). The core job checks them.
 #   surface_extensions=   the extensions without a "type". Each has its own extension job. When the
 #                         editor is affected, the figcraft job also runs the margin-editor checks.
-#   windows_extensions=   the same list as surface_extensions. Only surface extensions have a
-#                         Windows build, so only they run the Windows job.
+#   windows_extensions=   the surface extensions whose manifest names a windows-x64 executable.
+#                         Only they run the Windows job.
+#   linux_extensions=     the surface extensions whose manifest names a linux-x64 executable.
+#                         Only they run the Linux job.
 # The Windows core job runs when core is true.
 #
 # The editor checks run in the figcraft job, so figcraft must exist at the head tree when the editor
 # is affected. If it does not, this script exits 1 and says so.
 #
-# With --windows, stdout is {"core":bool,"extensions":[...]} for the Windows jobs: core as above
-# and only the surface extensions.
+# With --windows or --linux, stdout is {"core":bool,"extensions":[...]} for the Windows or Linux
+# jobs: core as above and only the surface extensions with an executable for that platform.
 #
 # Rules are in scripts/ci/README.md. The first matching rule wins for each path, and the results
 # of all paths are combined.
@@ -32,12 +34,13 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
 usage() {
-  echo "usage: affected.sh [--windows] --base <sha> --head <sha> | --before <sha> --after <sha> | --paths" >&2
+  echo "usage: affected.sh [--windows | --linux] --base <sha> --head <sha> | --before <sha> --after <sha> | --paths" >&2
   exit 2
 }
 
 mode=""
 windows=0
+linux=0
 base="" head="" before="" after=""
 while [ $# -gt 0 ]; do
   case $1 in
@@ -47,6 +50,7 @@ while [ $# -gt 0 ]; do
     --after) after=${2:?}; shift 2 ;;
     --paths) mode=paths; shift ;;
     --windows) windows=1; shift ;;
+    --linux) linux=1; shift ;;
     *) usage ;;
   esac
 done
@@ -156,19 +160,40 @@ is_surface() {
     git show "$head_ref:extensions/$1/margin-extension.json" 2> /dev/null | jq -e 'has("type") | not' > /dev/null 2>&1
   fi
 }
+# Whether the manifest names an executable for a platform (windows-x64, linux-x64).
+has_executable() {
+  local filter='[.contributes.fileEditors[]?.executable[$p]? // empty] | length > 0'
+  if [ "$mode" = paths ]; then
+    jq -e --arg p "$2" "$filter" "extensions/$1/margin-extension.json" > /dev/null 2>&1
+  else
+    git show "$head_ref:extensions/$1/margin-extension.json" 2> /dev/null | jq -e --arg p "$2" "$filter" > /dev/null 2>&1
+  fi
+}
 surface_names=""
 typed_names=""
+windows_names=""
+linux_names=""
 while IFS= read -r name; do
   [ -n "$name" ] || continue
-  if is_surface "$name"; then surface_names+="$name"$'\n'; else typed_names+="$name"$'\n'; fi
+  if is_surface "$name"; then
+    surface_names+="$name"$'\n'
+    has_executable "$name" windows-x64 && windows_names+="$name"$'\n'
+    has_executable "$name" linux-x64 && linux_names+="$name"$'\n'
+  else
+    typed_names+="$name"$'\n'
+  fi
 done <<< "$selected"
-win_exts=$(printf '%s' "$surface_names" | jq -Rnc '[inputs | select(length > 0)]')
+surf_exts=$(printf '%s' "$surface_names" | jq -Rnc '[inputs | select(length > 0)]')
+win_exts=$(printf '%s' "$windows_names" | jq -Rnc '[inputs | select(length > 0)]')
+lin_exts=$(printf '%s' "$linux_names" | jq -Rnc '[inputs | select(length > 0)]')
 core_exts=$(printf '%s' "$typed_names" | jq -Rnc '[inputs | select(length > 0)]')
 tf() { [ "$1" = 1 ] && echo true || echo false; }
 json=$(jq -nc --argjson core "$(tf $core)" --argjson editor "$(tf $editor)" --argjson ext "$exts" \
   '{core: $core, editor: $editor, extensions: $ext}')
 if [ $windows = 1 ]; then
   jq -nc --argjson core "$(tf $core)" --argjson ext "$win_exts" '{core: $core, extensions: $ext}'
+elif [ $linux = 1 ]; then
+  jq -nc --argjson core "$(tf $core)" --argjson ext "$lin_exts" '{core: $core, extensions: $ext}'
 else
   echo "$json"
 fi
@@ -180,8 +205,9 @@ if [ -n "${GITHUB_OUTPUT:-}" ]; then
     echo "editor=$(jq -r .editor <<< "$json")"
     echo "extensions=$exts"
     echo "core_extensions=$core_exts"
-    echo "surface_extensions=$win_exts"
+    echo "surface_extensions=$surf_exts"
     echo "windows_extensions=$win_exts"
+    echo "linux_extensions=$lin_exts"
     echo "any=$any"
   } >> "$GITHUB_OUTPUT"
 fi

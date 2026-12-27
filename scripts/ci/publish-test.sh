@@ -19,6 +19,8 @@ check() { # name expected actual
   fi
 }
 
+# What a surface manifest names: an executable for each of the three platforms.
+EXE='"contributes":{"fileEditors":[{"executable":{"macos-arm64":"bin/x","windows-x64":"bin/x.exe","linux-x64":"bin/x"}}]}'
 NAMES="code deckcraft figcraft gridcraft html markdown media pdfcraft wordcraft"
 
 # The fake backend. State lives in $STATE: release.json, assets/<id>, requests.log.
@@ -152,7 +154,7 @@ new_fixture() {
     mkdir -p "$REPO/extensions/$n"
     case $n in
       code | html | markdown | media) printf '{"id":"%s","type":"component","version":"1.0.0"}\n' "$n" ;;
-      *) printf '{"id":"%s","version":"1.0.0"}\n' "$n" ;;
+      *) printf '{"id":"%s","version":"1.0.0",%s}\n' "$n" "$EXE" ;;
     esac > "$REPO/extensions/$n/margin-extension.json"
     echo "code of $n" > "$REPO/extensions/$n/main.rs"
     echo "# $n" > "$REPO/extensions/$n/README.md"
@@ -242,7 +244,7 @@ check "markdown change: exit status" 0 "$RC"
 check "markdown change: no writes" "" "$(writes)"
 
 # S2: one version bump.
-printf '{"id":"gridcraft","version":"1.1.0"}\n' > "$REPO/extensions/gridcraft/margin-extension.json"
+printf '{"id":"gridcraft","version":"1.1.0",%s}\n' "$EXE" > "$REPO/extensions/gridcraft/margin-extension.json"
 commit "bump gridcraft"
 old_index_id=$(jq -r '[.assets[] | select(.name == "index.json") | .id][0]' "$STATE/release.json")
 publish
@@ -303,7 +305,7 @@ check "S4 code stays at 1.0.0" 1.0.0 "$(published_index | jq -r '.extensions[] |
 # S5: an archive already uploaded for a version that is not in index.json yet.
 new_fixture s5
 publish
-printf '{"id":"pdfcraft","version":"2.0.0"}\n' > "$REPO/extensions/pdfcraft/margin-extension.json"
+printf '{"id":"pdfcraft","version":"2.0.0",%s}\n' "$EXE" > "$REPO/extensions/pdfcraft/margin-extension.json"
 commit "bump pdfcraft"
 echo "leftover archive" > "$TMP/leftover"
 jq '.assets += [{id: 900, name: "pdfcraft-2.0.0-macos-arm64.tar.gz", size: 17, state: "uploaded"}]' "$STATE/release.json" > "$STATE/release.tmp"
@@ -426,7 +428,7 @@ check "S11 rerun has nine entries" 9 "$(published_index | jq '.extensions | leng
 # S12: unfinished uploads.
 new_fixture s12
 publish
-printf '{"id":"pdfcraft","version":"2.0.0"}\n' > "$REPO/extensions/pdfcraft/margin-extension.json"
+printf '{"id":"pdfcraft","version":"2.0.0",%s}\n' "$EXE" > "$REPO/extensions/pdfcraft/margin-extension.json"
 commit "bump pdfcraft"
 inject "pdfcraft-2.0.0-macos-arm64.tar.gz" 900 open "half"
 publish
@@ -458,7 +460,7 @@ check "S13 gives up after 3 tries" 3 "$(grep -c '^PATCH asset index.json.new -> 
 # A leftover index.json.new from a failed run is replaced.
 new_fixture stale
 publish
-printf '{"id":"code","version":"1.0.1"}\n' > "$REPO/extensions/code/margin-extension.json"
+printf '{"id":"code","version":"1.0.1",%s}\n' "$EXE" > "$REPO/extensions/code/margin-extension.json"
 commit "bump code"
 jq '.assets += [{id: 901, name: "index.json.new", size: 3, state: "uploaded"}]' "$STATE/release.json" > "$STATE/release.tmp"
 mv "$STATE/release.tmp" "$STATE/release.json"
@@ -509,7 +511,7 @@ check "W1 windows sha256 and size" "$(shasum -a 256 "$STATE/assets/$asset" | cut
 new_fixture w2
 win_archives "$TMP/win-w2" 1.0.0 $SURFACE
 WIN=$TMP/win-w2 publish
-printf '{"id":"gridcraft","version":"1.1.0"}\n' > "$REPO/extensions/gridcraft/margin-extension.json"
+printf '{"id":"gridcraft","version":"1.1.0",%s}\n' "$EXE" > "$REPO/extensions/gridcraft/margin-extension.json"
 printf '{"id":"code","type":"component","version":"1.0.1"}\n' > "$REPO/extensions/code/margin-extension.json"
 commit "bump gridcraft and code"
 win_archives "$TMP/win-w2b" 1.0.0 $SURFACE
@@ -584,7 +586,7 @@ check "L1 linux sha256 and size" "$(shasum -a 256 "$STATE/assets/$asset" | cut -
 
 # L2: a new version with Windows but without Linux is not published. With both it is.
 arch_files "$TMP/l1w" windows-x64 1.1.0 gridcraft
-printf '{"id":"gridcraft","version":"1.1.0"}\n' > "$REPO/extensions/gridcraft/margin-extension.json"
+printf '{"id":"gridcraft","version":"1.1.0",%s}\n' "$EXE" > "$REPO/extensions/gridcraft/margin-extension.json"
 commit "bump gridcraft"
 publish3 "$TMP/l1w" "$TMP/l1l"
 check "L2 exit status" 1 "$RC"
@@ -627,6 +629,20 @@ LIN=$TMP/l4l publish
 check "L4 exit status" 0 "$RC"
 check "L4 wordcraft is reported" "publish-extensions: wordcraft 1.0.0 has no linux-x64 archive yet; not added" "$ERR"
 check "L4 four linux uploads" 4 "$(grep -c '^POST upload .*-linux-x64.tar.gz' <<< "$LOG")"
+
+# L5: a surface extension whose manifest names only a macos-arm64 executable is published with that
+# platform alone and needs no Windows or Linux archive. The others still need all three.
+new_fixture l5
+rm -rf "$TMP/l5w" "$TMP/l5l"
+printf '{"id":"wordcraft","version":"1.0.0","contributes":{"fileEditors":[{"executable":{"macos-arm64":"bin/x"}}]}}\n' > "$REPO/extensions/wordcraft/margin-extension.json"
+commit "wordcraft is macOS only"
+arch_files "$TMP/l5w" windows-x64 1.0.0 deckcraft figcraft gridcraft pdfcraft
+arch_files "$TMP/l5l" linux-x64 1.0.0 deckcraft figcraft gridcraft pdfcraft
+publish3 "$TMP/l5w" "$TMP/l5l"
+check "L5 exit status" 0 "$RC"
+check "L5 the macOS-only extension lists one platform" "wordcraft:macos-arm64" "$(platforms_of wordcraft)"
+check "L5 the others list all three" "deckcraft:linux-x64,macos-arm64,windows-x64 figcraft:linux-x64,macos-arm64,windows-x64 gridcraft:linux-x64,macos-arm64,windows-x64 pdfcraft:linux-x64,macos-arm64,windows-x64" \
+  "$(platforms_of deckcraft figcraft gridcraft pdfcraft)"
 
 # Signing: the packager gets SIGN_IDENTITY and SIGN_KEYCHAIN as the job sets them, and without them
 # they stay unset, so the packager signs ad hoc.

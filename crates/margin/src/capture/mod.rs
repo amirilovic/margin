@@ -1714,7 +1714,16 @@ fn state_json(this: &MarginWindow, cx: &App) -> serde_json::Value {
                 &margin_agent::policy::canonical(&path),
             )
             .ok()?;
-            Some(history.breaks(std::fs::read(&path).ok().as_deref()))
+            // A file the editor opens by path (a video) is not read.
+            let by_path = this
+                .extension_view_at(ix)
+                .is_some_and(|view| view.read(cx).editor().opens_by_path(&path));
+            let disk = if by_path {
+                None
+            } else {
+                std::fs::read(&path).ok()
+            };
+            Some(history.breaks(disk.as_deref()))
         });
         tabs.push(serde_json::json!({
             "path": this.tab_path(ix),

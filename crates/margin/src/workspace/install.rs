@@ -88,9 +88,13 @@ impl MarginWindow {
                 new.executable.display()
             );
             let view = view.clone();
+            let spec = new.clone();
             view.update(cx, |view, cx| view.switch_editor(new, window, cx));
             let tab = &mut self.tabs[ix];
-            let bytes = tab.path.as_deref().and_then(|p| std::fs::read(p).ok());
+            let bytes = tab
+                .path
+                .as_deref()
+                .and_then(|p| super::read_known(&spec, p));
             tab.set_known(bytes);
         }
     }

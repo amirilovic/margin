@@ -321,6 +321,17 @@ fn next_after_toggle(current: ViewMode, last_page_mode: ViewMode) -> ViewMode {
     }
 }
 
+/// An extension tab's file as the core keeps it to tell its own saves from changes by others.
+/// `None` for a file the editor opens by path: the core never reads it (a video), and tells a
+/// change by its [`DiskStamp`].
+fn read_known(editor: &crate::extensions::manifest::FileEditor, path: &Path) -> Option<Vec<u8>> {
+    if editor.opens_by_path(path) {
+        None
+    } else {
+        std::fs::read(path).ok()
+    }
+}
+
 fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -1037,7 +1048,7 @@ impl MarginWindow {
             }
             EditorKind::Extension(index) => match (ExtensionHost::editor(index, cx), &path) {
                 (Some(ext), Some(file)) => {
-                    known_bytes = std::fs::read(file).ok();
+                    known_bytes = read_known(&ext, file);
                     let file = file.clone();
                     let start_with = self.restore_bytes.take();
                     // A file the media view shows opens in Preview, with the editor idle. Bytes
@@ -1121,8 +1132,9 @@ impl MarginWindow {
                         let tab = &mut this.tabs[ix];
                         tab.disk_changed = false;
                         tab.disk_stamp = tab.path.as_deref().and_then(DiskStamp::of);
-                        if matches!(tab.editor, TabEditor::Extension(_)) {
-                            let bytes = tab.path.as_deref().and_then(|p| std::fs::read(p).ok());
+                        if let TabEditor::Extension(view) = &tab.editor {
+                            let spec = view.read(cx).editor().clone();
+                            let bytes = tab.path.as_deref().and_then(|p| read_known(&spec, p));
                             tab.set_known(bytes);
                             // The disk holds what the editor showed: nothing recovered is left.
                             tab.recovery.ext_dirty = false;
@@ -1834,13 +1846,20 @@ impl MarginWindow {
         if let (TabEditor::Extension(view), Some(path)) =
             (self.tabs[ix].editor.clone(), self.tabs[ix].path.clone())
         {
-            match std::fs::read(&path) {
-                Ok(bytes) => {
-                    self.tabs[ix].set_known(Some(bytes.clone()));
-                    view.read(cx).reload(bytes);
-                    self.reload_surface_preview(ix, cx);
+            if view.read(cx).editor().opens_by_path(&path) {
+                // The editor reads its own file: no bytes pass through Margin.
+                self.tabs[ix].set_known(None);
+                view.read(cx).reload_by_path();
+                self.reload_surface_preview(ix, cx);
+            } else {
+                match std::fs::read(&path) {
+                    Ok(bytes) => {
+                        self.tabs[ix].set_known(Some(bytes.clone()));
+                        view.read(cx).reload(bytes);
+                        self.reload_surface_preview(ix, cx);
+                    }
+                    Err(err) => log::warn!("cannot reload {}: {err}", path.display()),
                 }
-                Err(err) => log::warn!("cannot reload {}: {err}", path.display()),
             }
         }
         cx.notify();
@@ -1856,6 +1875,10 @@ impl MarginWindow {
         let Some(path) = self.tabs[ix].path.clone() else {
             return;
         };
+        if view.read(cx).editor().opens_by_path(&path) {
+            self.extension_disk_change_by_path(ix, view, &path, cx);
+            return;
+        }
         let Ok(bytes) = std::fs::read(&path) else {
             return;
         };
@@ -1869,6 +1892,32 @@ impl MarginWindow {
         } else {
             self.tabs[ix].set_known(Some(bytes.clone()));
             view.read(cx).reload(bytes);
+            self.reload_surface_preview(ix, cx);
+            log::info!("reloaded {} after it changed on disk", path.display());
+        }
+        cx.notify();
+    }
+
+    /// [`Self::extension_disk_change`] for a file the editor opens by path. The core never reads
+    /// it, so a change is a new modification time, size or identity, not new bytes.
+    fn extension_disk_change_by_path(
+        &mut self,
+        ix: usize,
+        view: &Entity<ExtensionView>,
+        path: &Path,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(stamp) = DiskStamp::of(path) else {
+            return;
+        };
+        if self.tabs[ix].disk_stamp == Some(stamp) {
+            return;
+        }
+        self.tabs[ix].disk_stamp = Some(stamp);
+        if view.read(cx).is_dirty() || self.tabs[ix].recovery.ext_dirty {
+            self.tabs[ix].disk_changed = true;
+        } else {
+            view.read(cx).reload_by_path();
             self.reload_surface_preview(ix, cx);
             log::info!("reloaded {} after it changed on disk", path.display());
         }
@@ -2307,7 +2356,7 @@ impl MarginWindow {
         }
         match tab.editor.clone() {
             TabEditor::Extension(view) => {
-                let bytes = std::fs::read(&path).ok();
+                let bytes = read_known(view.read(cx).editor(), &path);
                 tab.set_known(bytes);
                 view.update(cx, |view, _| view.set_path(path.clone()));
                 if let Some(surface) = &tab.surface {
@@ -3747,6 +3796,7 @@ mod tests {
     mod export;
     mod export_text;
     mod install_card;
+    mod path_only;
     mod recovery;
     mod rename;
     mod settings_extensions;

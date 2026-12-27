@@ -964,7 +964,16 @@ impl MarginWindow {
             return false;
         };
         let missing = !target.exists();
-        let disk = std::fs::read(&target).ok();
+        // A file the editor opens by path (a video) is never read: only its project is recovered.
+        let by_path = match &self.tabs[ix].editor {
+            TabEditor::Extension(view) => view.read(cx).editor().opens_by_path(&target),
+            _ => false,
+        };
+        let disk = if by_path {
+            None
+        } else {
+            std::fs::read(&target).ok()
+        };
         let disk_changed = disk
             .as_deref()
             .is_some_and(|d| Saved::of(d) != entry.meta.saved)

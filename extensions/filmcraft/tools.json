@@ -1,0 +1,245 @@
+{
+  "tools": [
+    {
+      "agent": true,
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "List commands (id, label, menu path, parameter doc, enabled now). Pass {\"filter\": text} for the ones whose id or label contains it, {\"enabled_only\": true} for the ones that can run now. Commands that open, save or export files are not listed.",
+      "inputSchema": {
+        "properties": {
+          "enabled_only": {
+            "type": "boolean"
+          },
+          "filter": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "command_list"
+    },
+    {
+      "agent": true,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Run a command by id with JSON params, e.g. {\"id\":\"timeline.razor\",\"params\":{\"seconds\":3.5}}. One edit is one undo step: run edit.undo to take it back.",
+      "inputSchema": {
+        "properties": {
+          "id": {
+            "description": "Command id, e.g. `timeline.razor` or `effects.apply`.",
+            "type": "string"
+          },
+          "params": {
+            "description": "Parameters (see `params` in `command_list`).",
+            "type": "object"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "name": "command_run"
+    },
+    {
+      "agent": true,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Run several commands in order: {steps: [{id, params?}], stop_on_error?: true}. Returns {completed, failed, results: [{ok, result | error}]}; each edit is its own undo step.",
+      "inputSchema": {
+        "properties": {
+          "steps": {
+            "items": {
+              "properties": {
+                "id": {
+                  "description": "Command id, e.g. `timeline.razor` or `effects.apply`.",
+                  "type": "string"
+                },
+                "params": {
+                  "description": "Parameters (see `params` in `command_list`).",
+                  "type": "object"
+                }
+              },
+              "required": [
+                "id"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "stop_on_error": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "steps"
+        ],
+        "type": "object"
+      },
+      "name": "command_batch"
+    },
+    {
+      "agent": true,
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "The project as JSON: the tree (as project_inspect) plus the active sequence (as sequence_inspect; null when there is none).",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "doc_inspect"
+    },
+    {
+      "agent": true,
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Project tree (bins and items with ids, types, durations), active sequence, source clip.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "project_inspect"
+    },
+    {
+      "agent": true,
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "The active sequence as JSON: settings, tracks, clips (ids, start and duration in ticks and frames, effects), transitions, markers, in and out, playhead, selection. 254016000000 ticks is 1 second.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "sequence_inspect"
+    },
+    {
+      "agent": true,
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "The active sequence's frame at the playhead as a PNG (longest side `max_side`, default 960, at most 1600).",
+      "inputSchema": {
+        "properties": {
+          "max_side": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "name": "render_preview"
+    },
+    {
+      "agent": false,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Not available in Margin: Margin owns the file and its window.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "media_import"
+    },
+    {
+      "agent": false,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Not available in Margin: Margin owns the file and its window.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "ui_inspect"
+    },
+    {
+      "agent": false,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Not available in Margin: Margin owns the file and its window.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "ui_elements"
+    },
+    {
+      "agent": false,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Not available in Margin: Margin owns the file and its window.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "ui_click"
+    },
+    {
+      "agent": false,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Not available in Margin: Margin owns the file and its window.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "ui_drag"
+    },
+    {
+      "agent": false,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Not available in Margin: Margin owns the file and its window.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "ui_key"
+    },
+    {
+      "agent": false,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Not available in Margin: Margin owns the file and its window.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "ui_type"
+    },
+    {
+      "agent": false,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Not available in Margin: Margin owns the file and its window.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "ui_screenshot"
+    },
+    {
+      "agent": false,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Not available in Margin: Margin owns the file and its window.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "ui_control"
+    }
+  ]
+}

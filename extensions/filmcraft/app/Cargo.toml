@@ -1,0 +1,38 @@
+[package]
+name = "filmcraft-margin"
+description = "FilmCraft video in a Margin tab"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "filmcraft-margin"
+path = "src/main.rs"
+
+[[bin]]
+name = "tools-json"
+path = "src/tools_json.rs"
+
+[dependencies]
+filmcraft-codecs = { git = "https://github.com/storytold/filmcraft.git", rev = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df", package = "filmcraft-codecs" }
+margin-editor.workspace = true
+filmcraft-ui-egui.workspace = true
+filmcraft-engine.workspace = true
+filmcraft-platform.workspace = true
+filmcraft-export.workspace = true
+filmcraft-os-codecs = { path = "../os-codecs" }
+filmcraft-project.workspace = true
+filmcraft-media.workspace = true
+egui.workspace = true
+eframe.workspace = true
+anyhow.workspace = true
+log.workspace = true
+serde_json.workspace = true
+env_logger.workspace = true
+cpal = "0.16"
+base64 = "0.23"
+png = "0.18"
+
+[lints]
+workspace = true

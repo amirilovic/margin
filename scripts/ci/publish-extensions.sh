@@ -108,6 +108,13 @@ extra_platforms() {
   [ -z "${LINUX_DIR:-}" ] || echo linux-x64
 }
 
+# Whether the extension's manifest at HEAD names an executable for the platform. A surface extension
+# is published with the platforms it has an executable for and no others.
+has_platform() {
+  git show "HEAD:extensions/$1/margin-extension.json" \
+    | jq -e --arg p "$2" '[.contributes.fileEditors[]?.executable[$p]? // empty] | length > 0' > /dev/null
+}
+
 # platform_archive <platform> <id> <version>: the archive in that platform's folder, or nothing.
 platform_archive() {
   local dir
@@ -196,6 +203,7 @@ while IFS= read -r path; do
       elif is_surface "$name"; then
         # Same version, same source, and a platform is missing: add it when its archive is here.
         for platform in $(extra_platforms); do
+          has_platform "$name" "$platform" || continue
           [ "$(jq -r --arg p "$platform" '.platforms[$p].url // empty' <<< "$published")" = "" ] || continue
           if [ -n "$(platform_archive "$platform" "$id" "$version")" ]; then
             add_lines+=("$name $platform")
@@ -364,6 +372,7 @@ for name in ${to_publish[@]+"${to_publish[@]}"}; do
   missing=0
   if is_surface "$name"; then
     for platform in $(extra_platforms); do
+      has_platform "$name" "$platform" || continue
       extras+=("$platform")
       if [ -z "$(platform_archive "$platform" "$id" "$version")" ]; then
         echo "publish-extensions: $id $version has no $platform archive; a version is published with all platforms or not at all" >&2

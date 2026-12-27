@@ -962,6 +962,41 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_with_only_a_mac_archive_is_listed_on_a_mac_and_nowhere_else() {
+        // FilmCraft is published for macos-arm64 only: its entry has no windows-x64 or linux-x64
+        // archive, and the other extensions' entries have all three.
+        let dir = tempfile::tempdir().unwrap();
+        let index = serde_json::json!({
+            "extensions": [{
+                "id": "filmcraft", "name": "FilmCraft", "version": "0.1.0",
+                "selector": ["*.mp4", "*.fcproj"],
+                "platforms": {"macos-arm64": {"url": "filmcraft.tar.gz", "sha256": "00", "size": 1}},
+            }, {
+                "id": "gridcraft", "name": "Grid", "version": "1.0.0", "selector": ["*.xlsx"],
+                "platforms": {
+                    "macos-arm64": {"url": "g-mac.tar.gz", "sha256": "00", "size": 1},
+                    "windows-x64": {"url": "g-win.tar.gz", "sha256": "00", "size": 1},
+                    "linux-x64": {"url": "g-linux.tar.gz", "sha256": "00", "size": 1},
+                },
+            }]
+        });
+        let path = dir.path().join("index.json");
+        std::fs::write(&path, serde_json::to_vec(&index).unwrap()).unwrap();
+        let catalog = Catalog::fetch(&file_url(&path)).unwrap();
+        let film = catalog.get("filmcraft");
+        if PLATFORM == "macos-arm64" {
+            let film = film.unwrap();
+            assert_eq!(film.archive().unwrap().url, "filmcraft.tar.gz");
+            assert!(catalog.for_path(Path::new("/a/clip.MP4")).is_some());
+            assert!(catalog.for_path(Path::new("/a/clip.fcproj")).is_some());
+        } else {
+            assert!(film.is_none());
+            assert!(catalog.for_path(Path::new("/a/clip.fcproj")).is_none());
+        }
+        assert!(catalog.get("gridcraft").unwrap().archive().is_some());
+    }
+
+    #[test]
     fn installs_into_id_and_version_and_lists_it() {
         let dir = tempfile::tempdir().unwrap();
         let catalog = packed(dir.path(), "gridcraft", "0.20.0", true);

@@ -2,6 +2,7 @@
 //! replace a range, get the selection.
 
 use std::ops::Range;
+use std::path::Path;
 use std::sync::Mutex;
 
 /// The person's current selection in a text document.
@@ -74,6 +75,14 @@ pub trait TextBuffer: Send + Sync {
     /// A PNG of the rendered page as the editor shows it now.
     fn render_page(&self) -> anyhow::Result<Vec<u8>> {
         anyhow::bail!("this editor has no rendered page")
+    }
+
+    /// Whether the file at `path` holds the document's bytes. An editor that opens a file by
+    /// path (a video it edits as a project) says false: the file is a source the core never
+    /// reads and never copies into the history, and an outside change to it is not a change of
+    /// the document. The default is true.
+    fn file_holds_document(&self, _path: &Path) -> bool {
+        true
     }
 
     /// Whether the agent core follows the document: reloads it when the file changes, saves it
