@@ -409,6 +409,18 @@ fn svg_of(markup: &str) -> Outcome {
     })
 }
 
+/// A blue rectangle `width` × `height` as a drawn diagram. For tests.
+#[cfg(test)]
+pub(crate) fn test_diagram(width: u32, height: u32, svg: &SvgRenderer) -> Option<Diagram> {
+    let markup = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}"><rect width="{width}" height="{height}" fill="blue"/></svg>"#
+    );
+    let Outcome::Drawn(drawn) = svg_of(&markup) else {
+        return None;
+    };
+    Some(drawn.with_image(rasterize_at(&markup, width, height, svg)?))
+}
+
 /// The device pixels to draw a diagram `width` × `height` logical pixels big on a screen with
 /// `scale` device pixels per logical pixel: at least as many as it covers, the width rounded up
 /// to [`RASTER_STEP`], and no side past [`MAX_PIXELS`].

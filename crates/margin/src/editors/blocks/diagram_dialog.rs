@@ -43,7 +43,7 @@ impl DiagramDialog {
         };
         Self {
             block,
-            canvas: cx.new(|cx| ZoomCanvas::new(diagram, surface, MAX_ZOOM, false, None, cx)),
+            canvas: cx.new(|cx| ZoomCanvas::new(diagram, surface, false, None, cx)),
             title: title.to_string().into(),
         }
     }

@@ -29,6 +29,9 @@ pub const MAX_ZOOM: f32 = 8.;
 const SHARPEN_AFTER: Duration = Duration::from_millis(150);
 /// Room around the diagram when it fits.
 const FIT_MARGIN: f32 = 24.;
+/// How much of the drawn diagram stays on the canvas, per axis, in logical pixels. A diagram
+/// drawn smaller than this, or a canvas smaller than this, keeps all of it.
+const KEEP_VISIBLE: f32 = 64.;
 
 /// What a key does on the canvas. ⌘+, ⌘− and ⌘0 arrive as the window zoom's actions, which
 /// the canvas handles before the window does (a binding of its own would lose to the window's,
@@ -71,22 +74,31 @@ pub struct View {
 impl View {
     /// The view that shows the whole `diagram` (w, h) centred in a `canvas` (w, h).
     pub fn fit(diagram: (f32, f32), canvas: (f32, f32)) -> Self {
-        Self::fit_up_to(diagram, canvas, MAX_ZOOM)
-    }
-
-    /// Like [`Self::fit`], but never zooms in past `most`.
-    pub fn fit_up_to(diagram: (f32, f32), canvas: (f32, f32), most: f32) -> Self {
         let room = (
             (canvas.0 - 2. * FIT_MARGIN).max(1.),
             (canvas.1 - 2. * FIT_MARGIN).max(1.),
         );
         let zoom = (room.0 / diagram.0)
             .min(room.1 / diagram.1)
-            .clamp(MIN_ZOOM, most.clamp(MIN_ZOOM, MAX_ZOOM));
+            .clamp(MIN_ZOOM, MAX_ZOOM);
         Self {
             zoom,
             x: (canvas.0 - diagram.0 * zoom) / 2.,
             y: (canvas.1 - diagram.1 * zoom) / 2.,
+        }
+    }
+
+    /// Moves the view so that at least [`KEEP_VISIBLE`] pixels of the drawn `diagram` (w, h)
+    /// stay on the `canvas` (w, h) on each axis. The zoom is not touched. A canvas that is not
+    /// laid out yet leaves the view as it is.
+    pub fn clamp(self, diagram: (f32, f32), canvas: (f32, f32)) -> Self {
+        if !(canvas.0 > 0. && canvas.1 > 0.) {
+            return self;
+        }
+        Self {
+            zoom: self.zoom,
+            x: clamp_axis(self.x, diagram.0 * self.zoom, canvas.0),
+            y: clamp_axis(self.y, diagram.1 * self.zoom, canvas.1),
         }
     }
 
@@ -112,13 +124,22 @@ impl View {
     }
 }
 
+/// Keeps `keep` pixels of a drawn size `drawn` on an axis of length `canvas`, where `pos` is
+/// the drawn part's start.
+fn clamp_axis(pos: f32, drawn: f32, canvas: f32) -> f32 {
+    let keep = KEEP_VISIBLE.min(drawn).min(canvas);
+    let (lo, hi) = (keep - drawn, canvas - keep);
+    if pos.is_nan() || lo.is_nan() || hi.is_nan() || lo > hi {
+        return (canvas - drawn) / 2.;
+    }
+    pos.clamp(lo, hi)
+}
+
 pub struct ZoomCanvas {
     focus: FocusHandle,
     diagram: Diagram,
     /// What the canvas is drawn on.
     surface: Hsla,
-    /// The most a fit zooms in: the dialog fills its canvas, a tab never scales up past 100%.
-    fit_up_to: f32,
     /// Whether the canvas takes its size from its layout (a tab) or is told it (the dialog).
     measured: bool,
     /// Where the canvas was last laid out, written by its paint.
@@ -145,7 +166,6 @@ impl ZoomCanvas {
     pub fn new(
         diagram: Diagram,
         surface: Hsla,
-        fit_up_to: f32,
         measured: bool,
         focus: Option<FocusHandle>,
         cx: &mut Context<Self>,
@@ -154,7 +174,6 @@ impl ZoomCanvas {
             focus: focus.unwrap_or_else(|| cx.focus_handle()),
             diagram,
             surface,
-            fit_up_to,
             measured,
             bounds: Rc::default(),
             view: None,
@@ -175,8 +194,12 @@ impl ZoomCanvas {
             diagram.width != self.diagram.width || diagram.height != self.diagram.height;
         self.diagram = diagram;
         self.sharp = None;
-        if size_changed && self.fitted {
-            self.view = None;
+        if size_changed {
+            if self.fitted {
+                self.view = None;
+            } else {
+                self.clamp_view();
+            }
         }
         self.changed(cx);
     }
@@ -202,6 +225,12 @@ impl ZoomCanvas {
         self.view
     }
 
+    /// The diagram's size and the canvas's. For tests.
+    #[cfg(test)]
+    pub fn sizes(&self) -> ((f32, f32), (f32, f32)) {
+        ((self.diagram.width, self.diagram.height), self.canvas)
+    }
+
     /// Whether the view fits the whole diagram.
     pub fn is_fitted(&self) -> bool {
         self.fitted
@@ -216,8 +245,15 @@ impl ZoomCanvas {
         if self.fitted || self.view.is_none() {
             self.fit(cx);
         } else {
+            self.clamp_view();
             self.changed(cx);
         }
+    }
+
+    /// Pulls a moved view back so part of the diagram shows. `fitted` stays as it was.
+    fn clamp_view(&mut self) {
+        let diagram = (self.diagram.width, self.diagram.height);
+        self.view = self.view.map(|v| v.clamp(diagram, self.canvas));
     }
 
     /// Sets the zoom around the canvas centre. For captures and tests.
@@ -244,17 +280,16 @@ impl ZoomCanvas {
 
     pub fn fit(&mut self, cx: &mut Context<Self>) {
         self.fitted = true;
-        self.view = Some(View::fit_up_to(
+        self.view = Some(View::fit(
             (self.diagram.width, self.diagram.height),
             self.canvas,
-            self.fit_up_to,
         ));
         self.changed(cx);
     }
 
     fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
         self.fitted = false;
-        self.view = Some(view);
+        self.view = Some(view.clamp((self.diagram.width, self.diagram.height), self.canvas));
         self.changed(cx);
     }
 
@@ -543,6 +578,17 @@ mod tests {
         assert_eq!(key("cmd-c"), None);
     }
 
+    const CANVAS: (f32, f32) = (800., 600.);
+
+    /// How many logical pixels of the drawn diagram are on the canvas, per axis.
+    fn on_canvas(v: View, diagram: (f32, f32), canvas: (f32, f32)) -> (f32, f32) {
+        let span = |pos: f32, drawn: f32, len: f32| (pos + drawn).min(len) - pos.max(0.);
+        (
+            span(v.x, diagram.0 * v.zoom, canvas.0),
+            span(v.y, diagram.1 * v.zoom, canvas.1),
+        )
+    }
+
     #[test]
     fn fit_centres_the_whole_diagram() {
         let v = View::fit((1000., 500.), (1048., 548.));
@@ -550,6 +596,243 @@ mod tests {
         assert_eq!((v.x, v.y), (24., 24.));
         let v = View::fit((100., 100.), (2000., 2000.));
         assert_eq!(v.zoom, MAX_ZOOM);
+        // A diagram larger than the canvas shrinks to show whole, centred.
+        let v = View::fit((2000., 1000.), (1048., 548.));
+        assert!((v.zoom - 0.5).abs() < 1e-6);
+        assert!((v.x - 24.).abs() < 1e-3 && (v.y - 24.).abs() < 1e-3);
+        // A small diagram in a large canvas scales up past 100%, within the margin, centred.
+        let v = View::fit((200., 100.), CANVAS);
+        assert!(v.zoom > 1. && v.zoom <= MAX_ZOOM);
+        assert!(200. * v.zoom <= CANVAS.0 - 2. * FIT_MARGIN + 1e-3);
+        assert!(100. * v.zoom <= CANVAS.1 - 2. * FIT_MARGIN + 1e-3);
+        assert!((v.x - (CANVAS.0 - 200. * v.zoom) / 2.).abs() < 1e-3);
+        assert!((v.y - (CANVAS.1 - 100. * v.zoom) / 2.).abs() < 1e-3);
+        // The fit is already inside the clamp.
+        assert_eq!(v.clamp((200., 100.), CANVAS), v);
+    }
+
+    #[test]
+    fn panning_far_keeps_part_of_the_diagram_on_the_canvas() {
+        let diagram = (200., 100.);
+        let start = View::fit(diagram, CANVAS);
+        for (dx, dy) in [
+            (10_000., 0.),
+            (-10_000., 0.),
+            (0., 10_000.),
+            (0., -10_000.),
+            (10_000., 10_000.),
+            (-10_000., -10_000.),
+        ] {
+            let v = View {
+                x: start.x + dx,
+                y: start.y + dy,
+                ..start
+            }
+            .clamp(diagram, CANVAS);
+            let (w, h) = on_canvas(v, diagram, CANVAS);
+            assert!(
+                w >= KEEP_VISIBLE - 1e-3 && h >= KEEP_VISIBLE - 1e-3,
+                "{dx} {dy}"
+            );
+            assert_eq!(v.zoom, start.zoom);
+        }
+    }
+
+    #[test]
+    fn zooming_to_the_maximum_far_from_the_diagram_keeps_part_of_it() {
+        let diagram = (200., 100.);
+        let start = View::fit(diagram, CANVAS);
+        for at in [(0., 0.), (800., 600.), (800., 0.), (0., 600.)] {
+            let v = start.zoom_by(1000., at).clamp(diagram, CANVAS);
+            assert_eq!(v.zoom, MAX_ZOOM);
+            let (w, h) = on_canvas(v, diagram, CANVAS);
+            assert!(w >= KEEP_VISIBLE - 1e-3 && h >= KEEP_VISIBLE - 1e-3);
+        }
+    }
+
+    #[test]
+    fn a_large_diagram_can_reach_each_edge_and_corner() {
+        let diagram = (2000., 1500.);
+        let zoom = 1.;
+        let left = View {
+            zoom,
+            x: 10_000.,
+            y: 0.,
+        }
+        .clamp(diagram, CANVAS);
+        assert!(
+            left.x >= 0. && left.x < CANVAS.0,
+            "left edge inside the canvas"
+        );
+        let right = View {
+            zoom,
+            x: -10_000.,
+            y: 0.,
+        }
+        .clamp(diagram, CANVAS);
+        assert!(right.x + diagram.0 * zoom <= CANVAS.0, "right edge inside");
+        assert!(right.x + diagram.0 * zoom > 0.);
+        let top = View {
+            zoom,
+            x: 0.,
+            y: 10_000.,
+        }
+        .clamp(diagram, CANVAS);
+        assert!(top.y >= 0. && top.y < CANVAS.1, "top edge inside");
+        let bottom = View {
+            zoom,
+            x: 0.,
+            y: -10_000.,
+        }
+        .clamp(diagram, CANVAS);
+        assert!(
+            bottom.y + diagram.1 * zoom <= CANVAS.1,
+            "bottom edge inside"
+        );
+        assert!(bottom.y + diagram.1 * zoom > 0.);
+        // A view that already shows part of it is not moved.
+        let inside = View {
+            zoom,
+            x: -300.,
+            y: -200.,
+        };
+        assert_eq!(inside.clamp(diagram, CANVAS), inside);
+    }
+
+    #[test]
+    fn a_smaller_canvas_or_diagram_pulls_a_moved_view_back() {
+        let moved = View {
+            zoom: 2.,
+            x: 700.,
+            y: 500.,
+        };
+        // On an 800 by 600 canvas this shows a good part of a 200 by 100 diagram.
+        assert_eq!(moved.clamp((200., 100.), CANVAS), moved);
+        // A canvas of 300 by 200 leaves it off to the right and below.
+        let v = moved.clamp((200., 100.), (300., 200.));
+        let (w, h) = on_canvas(v, (200., 100.), (300., 200.));
+        assert!(w >= KEEP_VISIBLE - 1e-3 && h >= KEEP_VISIBLE - 1e-3);
+        // The same view over a diagram that shrank to 20 by 20 keeps all of it.
+        let v = View {
+            zoom: 1.,
+            x: -500.,
+            y: 900.,
+        }
+        .clamp((20., 20.), CANVAS);
+        let (w, h) = on_canvas(v, (20., 20.), CANVAS);
+        assert!((w - 20.).abs() < 1e-3 && (h - 20.).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_tiny_diagram_stays_wholly_on_the_canvas() {
+        let v = View {
+            zoom: 1.,
+            x: 5_000.,
+            y: -5_000.,
+        }
+        .clamp((30., 10.), CANVAS);
+        assert!(v.x >= 0. && v.x + 30. <= CANVAS.0);
+        assert!(v.y >= 0. && v.y + 10. <= CANVAS.1);
+    }
+
+    #[test]
+    fn a_canvas_not_laid_out_leaves_the_view_alone() {
+        let v = View {
+            zoom: 3.,
+            x: -9_000.,
+            y: 9_000.,
+        };
+        assert_eq!(v.clamp((200., 100.), (0., 0.)), v);
+        assert_eq!(v.clamp((200., 100.), (800., 0.)), v);
+    }
+
+    fn canvas_of(
+        width: u32,
+        height: u32,
+        size: (f32, f32),
+        cx: &mut gpui::TestAppContext,
+    ) -> gpui::Entity<ZoomCanvas> {
+        let svg = cx.update(|cx| cx.svg_renderer());
+        let diagram = super::super::diagram::test_diagram(width, height, &svg).unwrap();
+        let canvas = cx.new(|cx| ZoomCanvas::new(diagram, gpui::black(), false, None, cx));
+        canvas.update(cx, |c, cx| c.set_canvas(size, cx));
+        canvas
+    }
+
+    fn visible_enough(c: &ZoomCanvas) -> bool {
+        let v = c.view().unwrap();
+        let (w, h) = on_canvas(v, (c.diagram.width, c.diagram.height), c.canvas);
+        let need = |len: f32, canvas: f32| KEEP_VISIBLE.min(len * v.zoom).min(canvas);
+        w >= need(c.diagram.width, c.canvas.0) - 1e-3
+            && h >= need(c.diagram.height, c.canvas.1) - 1e-3
+    }
+
+    #[gpui::test]
+    fn the_canvas_keeps_the_diagram_in_view_through_every_gesture(cx: &mut gpui::TestAppContext) {
+        let canvas = canvas_of(200, 100, CANVAS, cx);
+        let fitted = canvas.read_with(cx, |c, _| c.view().unwrap());
+        assert!(fitted.zoom > 1.);
+        assert!(canvas.read_with(cx, |c, _| c.is_fitted()));
+        for (dx, dy) in [
+            (-10_000., -10_000.),
+            (10_000., 10_000.),
+            (-10_000., 10_000.),
+        ] {
+            canvas.update(cx, |c, cx| {
+                c.pan(dx, dy, cx);
+                assert!(visible_enough(c));
+            });
+        }
+        canvas.update(cx, |c, cx| {
+            c.fit(cx);
+            c.zoom_at(1000., (0., 0.), cx);
+            assert_eq!(c.zoom(), Some(MAX_ZOOM));
+            assert!(visible_enough(c));
+            c.set_zoom(0.01, cx);
+            assert_eq!(c.zoom(), Some(MIN_ZOOM));
+            assert!(visible_enough(c));
+            // Fit shows the whole diagram, centred, as on open.
+            c.fit(cx);
+        });
+        assert_eq!(canvas.read_with(cx, |c, _| c.view().unwrap()), fitted);
+    }
+
+    #[gpui::test]
+    fn a_resize_refits_a_fitted_view_and_only_clamps_a_moved_one(cx: &mut gpui::TestAppContext) {
+        let canvas = canvas_of(200, 100, CANVAS, cx);
+        canvas.update(cx, |c, cx| c.set_canvas((1000., 700.), cx));
+        let refit = canvas.read_with(cx, |c, _| c.view().unwrap());
+        assert_eq!(refit, View::fit((200., 100.), (1000., 700.)));
+        assert!(canvas.read_with(cx, |c, _| c.is_fitted()));
+        // A moved view keeps its place when the canvas grows ...
+        canvas.update(cx, |c, cx| c.pan(100., 50., cx));
+        let moved = canvas.read_with(cx, |c, _| c.view().unwrap());
+        canvas.update(cx, |c, cx| c.set_canvas((1200., 900.), cx));
+        assert_eq!(canvas.read_with(cx, |c, _| c.view().unwrap()), moved);
+        assert!(!canvas.read_with(cx, |c, _| c.is_fitted()));
+        // ... and is pulled back when the canvas shrinks under it.
+        canvas.update(cx, |c, cx| c.pan(1_000., 1_000., cx));
+        canvas.update(cx, |c, cx| c.set_canvas((300., 200.), cx));
+        canvas.read_with(cx, |c, _| {
+            assert!(visible_enough(c));
+            assert!(!c.is_fitted());
+        });
+    }
+
+    #[gpui::test]
+    fn a_smaller_diagram_after_an_edit_stays_in_view(cx: &mut gpui::TestAppContext) {
+        let canvas = canvas_of(2000, 1000, CANVAS, cx);
+        canvas.update(cx, |c, cx| {
+            c.zoom_at(4., (400., 300.), cx);
+            c.pan(-3_000., -3_000., cx);
+        });
+        let svg = cx.update(|cx| cx.svg_renderer());
+        let smaller = super::super::diagram::test_diagram(40, 30, &svg).unwrap();
+        canvas.update(cx, |c, cx| {
+            c.set_diagram(smaller, cx);
+            assert!(!c.is_fitted());
+            assert!(visible_enough(c));
+        });
     }
 
     #[test]
