@@ -201,7 +201,7 @@ impl FigureView {
                             }),
                             None => {
                                 this.canvas = Some(cx.new(|cx| {
-                                    ZoomCanvas::new(drawing, surface, 1., true, Some(focus), cx)
+                                    ZoomCanvas::new(drawing, surface, true, Some(focus), cx)
                                 }));
                             }
                         }

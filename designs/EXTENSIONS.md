@@ -683,7 +683,7 @@ When a splice does not fit the core's blocks (its first block is past the end), 
 
 ### Mermaid files
 
-A second editor of the manifest, `markdown.mermaid`, opens `.mmd` and `.mermaid` files with `"figure": "mermaid"`: the core's text editor shows the diagram the same module draws for a fenced block, fitted to the tab and never past 100% on open, with Rendered and Source buttons and the same zoom and pan as the diagram dialog. The diagram redraws 300 ms after the text stops changing, and when the theme changes. A source the module cannot draw shows its message above the source text, and the file is never written on open. Without a `figure` module the editor would register as a blocks editor, because every editor of the extension carries the extension's `component`; the registry checks `figure` first. Source shows as plain text.
+A second editor of the manifest, `markdown.mermaid`, opens `.mmd` and `.mermaid` files with `"figure": "mermaid"`: the core's text editor shows the diagram the same module draws for a fenced block, with Rendered and Source buttons and the same zoom and pan as the diagram dialog. The diagram opens fitted to the tab and centred, as in the dialog, and panning or zooming always leaves part of it on the canvas. The diagram redraws 300 ms after the text stops changing, and when the theme changes. A source the module cannot draw shows its message above the source text, and the file is never written on open. Without a `figure` module the editor would register as a blocks editor, because every editor of the extension carries the extension's `component`; the registry checks `figure` first. Source shows as plain text.
 
 ### Exports
 

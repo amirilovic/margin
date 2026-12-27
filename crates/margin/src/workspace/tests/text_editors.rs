@@ -9,6 +9,7 @@ use serde_json::json;
 
 use super::*;
 use crate::editors::TextKind;
+use crate::editors::blocks::zoom_canvas::{MAX_ZOOM, MIN_ZOOM, View};
 use crate::session::Session;
 
 fn active_editor(view: &Entity<MarginWindow>, cx: &mut VisualTestContext) -> Entity<TextEditor> {
@@ -316,12 +317,14 @@ fn the_drawing_fits_the_tab_centred_and_zooms_and_pans(cx: &mut TestAppContext) 
         canvas.read_with(cx, |c, _| c.view().is_some())
     });
     let fitted = canvas.read_with(cx, |c, _| c.view().unwrap());
-    // A 200 by 100 drawing in a large tab shows at 100%, not scaled up.
-    assert_eq!(fitted.zoom, 1.);
+    // The drawing fills the tab within the margin, centred, and a small one scales up.
+    let (diagram, size) = canvas.read_with(cx, |c, _| c.sizes());
+    assert_eq!(fitted, View::fit(diagram, size));
+    assert!(fitted.zoom > 1.);
     assert!(canvas.read_with(cx, |c, _| c.is_fitted()));
     cx.update(|_, cx| canvas.update(cx, |c, cx| c.zoom_step(1.25, cx)));
     let zoomed = canvas.read_with(cx, |c, _| c.view().unwrap());
-    assert_eq!(zoomed.zoom, 1.25);
+    assert_eq!(zoomed.zoom, (fitted.zoom * 1.25).min(MAX_ZOOM));
     assert!(!canvas.read_with(cx, |c, _| c.is_fitted()));
     cx.update(|_, cx| canvas.update(cx, |c, cx| c.pan(10., -5., cx)));
     let panned = canvas.read_with(cx, |c, _| c.view().unwrap());
@@ -334,9 +337,40 @@ fn the_drawing_fits_the_tab_centred_and_zooms_and_pans(cx: &mut TestAppContext) 
     dispatch(crate::menus::ActualSize, cx);
     assert_eq!(canvas.read_with(cx, |c, _| c.view().unwrap()), fitted);
     dispatch(crate::menus::ZoomIn, cx);
-    assert_eq!(canvas.read_with(cx, |c, _| c.view().unwrap().zoom), 1.25);
+    let zoom_in = (fitted.zoom * 1.25).min(MAX_ZOOM);
+    assert_eq!(canvas.read_with(cx, |c, _| c.view().unwrap().zoom), zoom_in);
     dispatch(crate::menus::ZoomOut, cx);
-    assert_eq!(canvas.read_with(cx, |c, _| c.view().unwrap().zoom), 1.);
+    assert_eq!(
+        canvas.read_with(cx, |c, _| c.view().unwrap().zoom),
+        (zoom_in * 0.8).clamp(MIN_ZOOM, MAX_ZOOM)
+    );
+}
+
+#[gpui::test]
+fn a_background_tab_fits_when_first_shown(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    init(cx);
+    cx.executor().allow_parking();
+    cx.update(|cx| crate::extensions::init_fixtures(&["glyph"], cx));
+    let first = f.file("a.glyph", FLOW);
+    let second = f.file("b.glyph", FLOW);
+    let (view, cx, _tx) = open(cx, &f.home, vec![first, second]);
+    // The second file is active; the first has not been shown yet.
+    assert_eq!(view.read_with(cx, |this, _| this.active), Some(1));
+    view.update_in(cx, |this, window, cx| this.activate(0, window, cx));
+    let figure = figure_of(&view, cx);
+    wait_figure("the drawing", cx, |cx| drawn(&figure, cx));
+    let canvas = figure.read_with(cx, |f, _| f.canvas().cloned()).unwrap();
+    wait_figure("the canvas to fit", cx, |cx| {
+        cx.update(|window, _| window.refresh());
+        canvas.read_with(cx, |c, _| c.view().is_some())
+    });
+    let (diagram, size) = canvas.read_with(cx, |c, _| c.sizes());
+    assert!(size.0 > 0. && size.1 > 0.);
+    assert_eq!(
+        canvas.read_with(cx, |c, _| c.view().unwrap()),
+        View::fit(diagram, size)
+    );
 }
 
 #[gpui::test]
