@@ -1,0 +1,95 @@
+# FilmCraft trial as a Margin extension (spike for #109). Its own Cargo workspace with FilmCraft's
+# Cargo.lock at the pinned rev, because FilmCraft pins forks of egui and winit through
+# [patch.crates-io]. The root workspace excludes it.
+[workspace]
+resolver = "3"
+members = ["app", "os-codecs"]
+# vendor/filmcraft and vendor/craft-libs are their own workspace roots, so the patched crates inherit
+# FilmCraft's and craft-libs' settings.
+exclude = ["vendor"]
+
+[workspace.package]
+version = "0.21.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+margin-editor = { path = "../../editors/margin-editor" }
+filmcraft-ui-egui = { git = "https://github.com/storytold/filmcraft.git", rev = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df", package = "filmcraft-ui-egui" }
+filmcraft-engine = { git = "https://github.com/storytold/filmcraft.git", rev = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df", package = "filmcraft-engine" }
+filmcraft-platform = { git = "https://github.com/storytold/filmcraft.git", rev = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df", package = "filmcraft-platform" }
+filmcraft-export = { git = "https://github.com/storytold/filmcraft.git", rev = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df", package = "filmcraft-export" }
+filmcraft-project = { git = "https://github.com/storytold/filmcraft.git", rev = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df", package = "filmcraft-project" }
+filmcraft-media = { git = "https://github.com/storytold/filmcraft.git", rev = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df", package = "filmcraft-media" }
+egui = "0.37"
+eframe = { version = "0.37", default-features = false }
+anyhow = "1"
+log = "0.4"
+serde_json = { version = "1", features = ["float_roundtrip"] }
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+# Cargo ignores a dependency's profiles and [patch] sections, so FilmCraft's are repeated here.
+# The release profile differs from FilmCraft's (one codegen unit): 16 units keep the link step small.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.dev.package.filmcraft-dng]
+opt-level = 3
+
+[profile.dev.package.craft-audio]
+opt-level = 3
+
+[profile.dev.package.craft-video]
+opt-level = 3
+
+[profile.dev.package.filmcraft-audio-dsp]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+debug = 0
+
+[patch.crates-io]
+ecolor = { git = "https://github.com/storytold/egui.git", rev = "f5025284445ea19c35f746d96fc0b75468b3f560" }
+emath = { git = "https://github.com/storytold/egui.git", rev = "f5025284445ea19c35f746d96fc0b75468b3f560" }
+epaint = { git = "https://github.com/storytold/egui.git", rev = "f5025284445ea19c35f746d96fc0b75468b3f560" }
+epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "f5025284445ea19c35f746d96fc0b75468b3f560" }
+egui = { git = "https://github.com/storytold/egui.git", rev = "f5025284445ea19c35f746d96fc0b75468b3f560" }
+egui-winit = { git = "https://github.com/storytold/egui.git", rev = "f5025284445ea19c35f746d96fc0b75468b3f560" }
+egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "f5025284445ea19c35f746d96fc0b75468b3f560" }
+egui_glow = { git = "https://github.com/storytold/egui.git", rev = "f5025284445ea19c35f746d96fc0b75468b3f560" }
+egui_extras = { git = "https://github.com/storytold/egui.git", rev = "f5025284445ea19c35f746d96fc0b75468b3f560" }
+egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "f5025284445ea19c35f746d96fc0b75468b3f560" }
+egui_system_font_provider = { git = "https://github.com/storytold/egui.git", rev = "f5025284445ea19c35f746d96fc0b75468b3f560" }
+eframe = { git = "https://github.com/storytold/egui.git", rev = "f5025284445ea19c35f746d96fc0b75468b3f560" }
+egui_demo_lib = { git = "https://github.com/storytold/egui.git", rev = "f5025284445ea19c35f746d96fc0b75468b3f560" }
+egui_inspection = { git = "https://github.com/storytold/egui.git", rev = "f5025284445ea19c35f746d96fc0b75468b3f560" }
+winit = { git = "https://github.com/storytold/winit.git", rev = "a517b3846ee8457d84ee4975110bfda6797c44dc" }
+
+# Margin's patches of FilmCraft and craft-libs: the codec crates swapped in from vendor/, so the
+# software H.264, HEVC and AAC codecs can be left out. The diffs are in vendor/PATCHES.md. The URLs
+# are written as FilmCraft's own manifests write them, or Cargo does not match them.
+[patch."https://github.com/storytold/filmcraft.git"]
+filmcraft-codecs = { path = "vendor/filmcraft/crates/codecs" }
+filmcraft-export = { path = "vendor/filmcraft/crates/export" }
+filmcraft-platform = { path = "vendor/filmcraft/crates/platform" }
+filmcraft-media = { path = "vendor/filmcraft/crates/media" }
+filmcraft-interchange = { path = "vendor/filmcraft/crates/interchange" }
+filmcraft-ui-egui = { path = "vendor/filmcraft/crates/ui-egui" }
+
+[patch."https://github.com/storytold/craft-libs"]
+craft-video = { path = "vendor/craft-libs/crates/video" }
+craft-audio = { path = "vendor/craft-libs/crates/audio" }

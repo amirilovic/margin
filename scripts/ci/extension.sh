@@ -60,6 +60,22 @@ CATALOG_DIR=$(mktemp -d)
 trap 'rm -rf "$CATALOG_DIR"' EXIT
 PROFILE=debug CATALOG_DIR=$CATALOG_DIR ci_run scripts/package-extensions.sh "$NAME"
 
+# A surface extension's own checks on what the package step built, and its test against the host
+# (check.sh and host-check.sh, for the extensions that have them).
+if [ "$TYPE" = surface ]; then
+  EXT_TARGET=$CARGO_TARGET_DIR
+  if [ -x "extensions/$NAME/check.sh" ]; then
+    (cd "extensions/$NAME" && PROFILE=debug ci_run ./check.sh)
+  fi
+  if [ -x "extensions/$NAME/host-check.sh" ]; then
+    bin=$(jq -r '[.contributes.fileEditors[].executable["macos-arm64"] // empty] | .[0] | split("/") | last' "extensions/$NAME/margin-extension.json")
+    (
+      . scripts/ci/env.sh core
+      ci_run "extensions/$NAME/host-check.sh" "$EXT_TARGET/debug/$bin" "$CARGO_TARGET_DIR"
+    )
+  fi
+fi
+
 # The extension against the host, in the core's target folder (the jobs of one runner run one
 # after the other, so the folder is not shared by two builds at once).
 case $TYPE in

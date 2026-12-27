@@ -470,6 +470,8 @@ The core holds no list of media types and no table of first bytes. The Media ext
 
 A surface editor can declare `"preview": true`. For a file whose type has a `media` kind in `contributes.fileTypes`, its tab then has Preview and Edit in the tab bar switch, drawn like the HTML tab's, with no Source. The tab opens in Preview, and the core's media element draws the file, so no process of the extension starts. A type of the editor with no `media` kind opens in Edit and has no switch.
 
+A surface editor of very large files, such as a video editor, also declares `"opensPath": true`. A file of a type it opens but does not write then opens by path: the core sends `init` with `file.path` and no bytes, never reads or copies the file, and saves what the editor sends to a project file next to it. `PROTOCOL.md`, "Manifest", has the rules.
+
 - Edit starts the editor in the same tab, on the same file, with the same chat. The tab keeps one view and one link to the editor for its whole life, so the chat's tools, exports and history follow the editor when it starts.
 - Preview, from a running editor, asks it to `encode` the document and shows those bytes, so unsaved changes show. The editor keeps its process and document, hidden, and Edit shows it again at once.
 - A call of the agent to one of the editor's tools switches the tab to Edit first. An export (File > Export, the chat's export tool, `margin export`) starts the editor behind the Preview and leaves the tab in Preview.

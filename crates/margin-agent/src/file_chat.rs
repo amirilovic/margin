@@ -569,7 +569,7 @@ impl FileChat {
             store.save(&record)?;
         }
 
-        let known_disk = if buffer.tracks_document() {
+        let known_disk = if buffer.tracks_document() && buffer.file_holds_document(&path) {
             std::fs::read(&path).ok()
         } else {
             None
@@ -762,7 +762,7 @@ impl FileChat {
         // document has no unsaved edits; otherwise the turn's end treats it
         // as a conflict.
         let tracks = self.buffer.tracks_document();
-        let disk_now = if tracks {
+        let disk_now = if tracks && self.buffer.file_holds_document(&self.path) {
             std::fs::read(&self.path).ok()
         } else {
             self.known_disk.clone()
@@ -1098,7 +1098,12 @@ impl FileChat {
         if !self.buffer.tracks_document() {
             return Ok(outcome);
         }
-        let disk_after = std::fs::read(&self.path).ok();
+        // A file the editor opens by path is not read: it is no copy of the document.
+        let disk_after = if self.buffer.file_holds_document(&self.path) {
+            std::fs::read(&self.path).ok()
+        } else {
+            disk_before.map(<[u8]>::to_vec)
+        };
         if disk_after.as_deref() != disk_before
             && let Some(disk) = &disk_after
         {
@@ -1216,6 +1221,15 @@ impl FileChat {
         Ok(outcome)
     }
 
+    /// The file at `path` as the core knows it, or `None` when the editor opens it by path.
+    fn read_disk(&self, path: &Path) -> Option<Vec<u8>> {
+        if self.buffer.file_holds_document(path) {
+            std::fs::read(path).ok()
+        } else {
+            None
+        }
+    }
+
     fn emit(&mut self, event: SessionEvent, on_event: &mut impl FnMut(&SessionEvent)) {
         self.apply(&event);
         on_event(&event);
@@ -1251,7 +1265,7 @@ impl FileChat {
             log::warn!("cannot move the chat to {}: {err:#}", path.display());
             return false;
         }
-        self.known_disk = std::fs::read(&path).ok();
+        self.known_disk = self.read_disk(&path);
         true
     }
 
@@ -1295,7 +1309,7 @@ impl FileChat {
     /// in the editor, so the next turn does not treat it as an outside
     /// change.
     pub fn sync_disk(&mut self) {
-        self.known_disk = std::fs::read(&self.path).ok();
+        self.known_disk = self.read_disk(&self.path);
     }
 
     /// Put `bytes` back as the document, for example the version the file

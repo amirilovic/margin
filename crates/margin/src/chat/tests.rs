@@ -381,6 +381,7 @@ mod control;
 mod diagram_selection;
 mod document;
 #[cfg(target_os = "macos")]
+mod edit_filmcraft;
 mod edit_photocraft;
 #[cfg(target_os = "macos")]
 mod edit_vectorcraft;

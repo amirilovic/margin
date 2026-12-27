@@ -1,0 +1,21 @@
+[package]
+name = "filmcraft-os-codecs"
+description = "FilmCraft's AAC decoder and encoder through the operating system (AudioToolbox on macOS)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+filmcraft-codecs = { git = "https://github.com/storytold/filmcraft.git", rev = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df", package = "filmcraft-codecs" }
+filmcraft-export.workspace = true
+filmcraft-isobmff = { git = "https://github.com/storytold/filmcraft.git", rev = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df", package = "filmcraft-isobmff" }
+
+[dev-dependencies]
+filmcraft-platform.workspace = true
+filmcraft-frame = { git = "https://github.com/storytold/filmcraft.git", rev = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df", package = "filmcraft-frame" }
+filmcraft-time = { git = "https://github.com/storytold/filmcraft.git", rev = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df", package = "filmcraft-time" }
+filmcraft-media = { git = "https://github.com/storytold/filmcraft.git", rev = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df", package = "filmcraft-media" }
+
+[lints]
+workspace = true

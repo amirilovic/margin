@@ -1,0 +1,7 @@
+bin/
+target/
+fixtures/*.mp4
+fixtures/*.mov
+fixtures/*.webm
+# the small fixture the tests open (fixtures/make_small.sh), 45 KB
+!fixtures/small.mp4

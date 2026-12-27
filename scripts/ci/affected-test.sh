@@ -9,7 +9,7 @@ unset GITHUB_OUTPUT
 
 fail=0
 pass=0
-ALL='["code","deckcraft","drawio","excalidraw","figcraft","gridcraft","html","markdown","media","pdfcraft","photocraft","vectorcraft","wordcraft"]'
+ALL='["code","deckcraft","drawio","excalidraw","figcraft","filmcraft","gridcraft","html","markdown","media","pdfcraft","photocraft","vectorcraft","wordcraft"]'
 
 check() { # name expected actual
   if [ "$2" = "$3" ]; then
@@ -102,7 +102,7 @@ trap 'rm -rf "$TMP"' EXIT
   git config user.name t
   git config commit.gpgsign false
   mkdir -p extensions/figcraft extensions/wordcraft crates/margin designs
-  echo '{}' > extensions/figcraft/margin-extension.json
+  echo '{"contributes":{"fileEditors":[{"executable":{"macos-arm64":"bin/f","windows-x64":"bin/f.exe","linux-x64":"bin/f"}}]}}' > extensions/figcraft/margin-extension.json
   echo '{}' > extensions/wordcraft/margin-extension.json
   echo a > crates/margin/a.rs
   echo a > designs/a.md
@@ -194,10 +194,10 @@ check "rename counts both sides" '{"core":true,"editor":false,"extensions":[]}' 
 # GITHUB_OUTPUT lines.
 out=$TMP/gh-output
 GITHUB_OUTPUT=$out git_affected --before "$BASE" --after "$AFTER" > /dev/null
-check "GITHUB_OUTPUT" $'core=true\neditor=false\nextensions=["figcraft"]\ncore_extensions=[]\nsurface_extensions=["figcraft"]\nwindows_extensions=["figcraft"]\nany=true' "$(cat "$out")"
+check "GITHUB_OUTPUT" $'core=true\neditor=false\nextensions=["figcraft"]\ncore_extensions=[]\nsurface_extensions=["figcraft"]\nwindows_extensions=["figcraft"]\nlinux_extensions=["figcraft"]\nany=true' "$(cat "$out")"
 : > "$out"
 printf 'designs/a.md\n' | GITHUB_OUTPUT=$out "$AFFECTED" --paths > /dev/null
-check "GITHUB_OUTPUT none" $'core=false\neditor=false\nextensions=[]\ncore_extensions=[]\nsurface_extensions=[]\nwindows_extensions=[]\nany=false' "$(cat "$out")"
+check "GITHUB_OUTPUT none" $'core=false\neditor=false\nextensions=[]\ncore_extensions=[]\nsurface_extensions=[]\nwindows_extensions=[]\nlinux_extensions=[]\nany=false' "$(cat "$out")"
 
 # The lists that split the extensions by job (S1, S2, S5 of part 3). Run in the real repo.
 gh_lines() { # path... ; prints the core_extensions= and surface_extensions= lines
@@ -205,7 +205,7 @@ gh_lines() { # path... ; prints the core_extensions= and surface_extensions= lin
   printf '%s\n' "$@" | GITHUB_OUTPUT=$out "$AFFECTED" --paths > /dev/null
   grep -E '^(core|core_extensions|surface_extensions)=' "$out"
 }
-ALL_SURFACE='["deckcraft","figcraft","gridcraft","pdfcraft","photocraft","vectorcraft","wordcraft"]'
+ALL_SURFACE='["deckcraft","figcraft","filmcraft","gridcraft","pdfcraft","photocraft","vectorcraft","wordcraft"]'
 check "S1 a full round is core plus seven extension jobs" \
   $'core=true\ncore_extensions=["code","drawio","excalidraw","html","markdown","media"]\nsurface_extensions='"$ALL_SURFACE" \
   "$(gh_lines .github/workflows/ci.yml)"
@@ -242,6 +242,20 @@ win_case "S9 a component extension has no Windows job" '{"core":true,"extensions
 win_case "S9 a web extension has no Windows job" '{"core":false,"extensions":[]}' extensions/html/page.js
 win_case "S9 the editor library runs every surface extension" '{"core":false,"extensions":["deckcraft","figcraft","gridcraft","pdfcraft","photocraft","vectorcraft","wordcraft"]}' editors/margin-editor/src/lib.rs
 win_case "S9 docs change runs nothing" '{"core":false,"extensions":[]}' designs/PLAN.md
+# S12: FilmCraft has a macos-arm64 executable only, so it has an extension job on the Mac and none
+# for Windows or Linux.
+win_case "S12 filmcraft has no Windows job" '{"core":false,"extensions":[]}' extensions/filmcraft/app/src/main.rs
+win_case "S12 filmcraft and figcraft together run only figcraft on Windows" '{"core":false,"extensions":["figcraft"]}' extensions/filmcraft/app/src/main.rs extensions/figcraft/app/src/main.rs
+lin_case() { # name expected path...
+  local name=$1 expected=$2
+  shift 2
+  check "$name" "$expected" "$(printf '%s\n' "$@" | "$AFFECTED" --linux --paths)"
+}
+lin_case "S12 filmcraft has no Linux job" '{"core":false,"extensions":[]}' extensions/filmcraft/app/src/main.rs
+lin_case "S12 a surface extension with a linux-x64 executable runs its Linux job" '{"core":false,"extensions":["figcraft"]}' extensions/figcraft/app/src/main.rs
+lin_case "S12 the editor library runs every Linux extension but filmcraft" '{"core":false,"extensions":["deckcraft","figcraft","gridcraft","pdfcraft","photocraft","vectorcraft","wordcraft"]}' editors/margin-editor/src/lib.rs
+paths_case "S12 filmcraft only" '{"core":false,"editor":false,"extensions":["filmcraft"]}' extensions/filmcraft/app/src/main.rs
+paths_case "S12 filmcraft vendored crate" '{"core":false,"editor":false,"extensions":["filmcraft"]}' extensions/filmcraft/vendor/filmcraft/crates/export/src/run.rs
 # linux-core runs when core is true, so it uses the same rule as the Windows core job.
 win_case "linux-core runs for the vendored Linux platform layer" '{"core":true,"extensions":[]}' vendor/gpui_platform_linux/src/linux/zoom.rs
 win_case "linux-core runs for the Linux core script change" '{"core":true,"extensions":["deckcraft","figcraft","gridcraft","pdfcraft","photocraft","vectorcraft","wordcraft"]}' scripts/ci/linux-core.sh

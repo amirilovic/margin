@@ -108,6 +108,32 @@ fn with_no_extension_loaded_markdown_is_plain_text_and_binary_has_no_editor(
     assert!(!state.source_shown);
 }
 
+/// FilmCraft is a separate install. Without it a video opens in Margin's media preview, as it
+/// always did. A FilmCraft project is JSON, so it opens in the text editor like any other text
+/// file; no editor card is shown for it.
+#[gpui::test]
+fn without_filmcraft_a_video_opens_in_the_media_preview_and_a_project_as_text(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    cx.executor().allow_parking();
+    cx.update(|cx| crate::extensions::init_fixtures(&crate::extensions::BUNDLED_FIXTURES, cx));
+    let f = Fixture::new();
+    let clip = f.file("clip.mp4", b"\0\0\0\x18ftypmp42");
+    let project = f.file(
+        "clip.fcproj",
+        br#"{"format":"filmcraft.project","schema_version":18,"project":{}}"#,
+    );
+    let (view, cx, _tx) = open(cx, &f.home, vec![clip, project]);
+    view.read_with(cx, |this, cx| {
+        assert_eq!(
+            this.tab_editor_kind(0, cx).as_deref(),
+            Some("preview video")
+        );
+        assert_eq!(this.tab_editor_kind(1, cx).as_deref(), Some("text"));
+    });
+}
+
 #[gpui::test]
 fn a_session_and_choices_saved_by_the_last_version_keep_working(cx: &mut TestAppContext) {
     init(cx);

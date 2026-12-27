@@ -28,6 +28,7 @@ jobs:
       extensions: ${{ steps.affected.outputs.extensions }}
       any: ${{ steps.affected.outputs.any }}
       windows_extensions: ${{ steps.affected.outputs.windows_extensions }}
+      linux_extensions: ${{ steps.affected.outputs.linux_extensions }}
       core_extensions: ${{ steps.affected.outputs.core_extensions }}
       surface_extensions: ${{ steps.affected.outputs.surface_extensions }}
     steps:
@@ -385,13 +386,13 @@ jobs:
   # surface extension (the list is the same as for Windows: affected.sh makes one list).
   linux-extension:
     needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.windows_extensions != '[]'
+    if: github.event_name == 'pull_request' && needs.changes.outputs.linux_extensions != '[]'
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        name: ${{ fromJSON(needs.changes.outputs.windows_extensions) }}
+        name: ${{ fromJSON(needs.changes.outputs.linux_extensions) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install the build packages

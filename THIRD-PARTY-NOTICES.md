@@ -72,8 +72,25 @@ These crates are copied into the tree with changes. Each folder keeps the upstre
   `LICENSE-APACHE`, `NOTICE`, `ATTRIBUTION.md`, `licenses/`. The folder also holds the icons and
   app icon the crate includes from outside its own folder.
 
-The seven crates above name the ArtCraft Team in their notices. The ArtCraft name and logos are
-trademarks of the ArtCraft Team and are not covered by the licence of the code.
+### FilmCraft and craft-libs crates (`filmcraft-ui-egui` and five more, `craft-video`, `craft-audio`)
+
+- Upstream: https://github.com/storytold/filmcraft (`filmcraft-codecs`, `filmcraft-export`,
+  `filmcraft-platform`, `filmcraft-media`, `filmcraft-interchange`, `filmcraft-ui-egui`) and
+  https://github.com/storytold/craft-libs (`craft-video`, `craft-audio`)
+- Version: FilmCraft v0.21.1, revision `b2853f13f27f3bafdaf96666f9c5f121bf98f7df`. craft-libs
+  revision `a4db799563c9ccd7217e1731ec34c58f6ba57248`.
+- Licence: MIT OR Apache-2.0
+- Location: `extensions/filmcraft/vendor/filmcraft/` and `extensions/filmcraft/vendor/craft-libs/`.
+  Licence files: `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE` in each. `vendor/PATCHES.md` lists the
+  changes to them, each as one commit. The FilmCraft folder also holds the app icon its crates
+  include from outside their own folders.
+- The FilmCraft extension is built with Symphonia (MPL-2.0, https://github.com/pdeljanov/Symphonia)
+  for the audio containers it reads. It is not vendored: Cargo fetches it from crates.io, and the
+  binary links the unmodified crates. MPL-2.0 covers the files of those crates only. Their source is
+  at the address above, at the versions in `extensions/filmcraft/Cargo.lock`.
+
+The crates above, the FilmCraft ones included, name the ArtCraft Team in their notices. The ArtCraft
+name and logos are trademarks of the ArtCraft Team and are not covered by the licence of the code.
 
 ### GPUI platform crates (`gpui_platform_apple`, `gpui_platform_macos`)
 

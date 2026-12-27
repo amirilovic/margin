@@ -107,7 +107,15 @@ impl PanelEditor {
     fn bytes(&self, path: Option<&std::path::Path>, cx: &App) -> Option<Vec<u8>> {
         match self {
             PanelEditor::Text(editor) => Some(editor.read(cx).text(cx).into_bytes()),
-            PanelEditor::Extension(_) => std::fs::read(path?).ok(),
+            // A file the editor opens by path (a video) is not read: Margin keeps no copy of it.
+            PanelEditor::Extension(view) => {
+                let path = path?;
+                if view.read(cx).editor().opens_by_path(path) {
+                    None
+                } else {
+                    std::fs::read(path).ok()
+                }
+            }
             // A preview keeps no versions.
             PanelEditor::Preview(_) => None,
         }
@@ -894,7 +902,11 @@ impl ChatPanel {
                     let tools =
                         crate::export::agent::wrap(tools, &spec, &link, &path, &self.untitled);
                     (
-                        Arc::new(ExtensionBuffer::new(link, &spec.label).with_file(path.clone())),
+                        Arc::new(
+                            ExtensionBuffer::new(link, &spec.label)
+                                .with_editor(spec.clone())
+                                .with_file(path.clone()),
+                        ),
                         Some(tools),
                         spec.save_path(&path),
                     )

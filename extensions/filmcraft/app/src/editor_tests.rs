@@ -1,0 +1,493 @@
+//! The editor on a small committed clip (`fixtures/small.mp4`, made by `fixtures/make_small.sh`).
+//! The tests drive it as Margin does (`open`, `save`, `save_answered`, `reload`, `mcp`) and as
+//! an agent does (`tools/call`).
+
+use std::path::{Path, PathBuf};
+
+use margin_editor::{Editor, FileInfo, MarginFiles};
+use serde_json::{Value, json};
+
+use crate::editor::{FilmcraftEditor, project_path_for};
+
+/// The clip, copied into a fresh folder so a test can look for what is written beside it.
+fn clip(name: &str) -> (PathBuf, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("filmcraft-editor-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("clip.mp4");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/small.mp4"),
+        &path,
+    )
+    .unwrap();
+    (dir, path)
+}
+
+fn editor() -> FilmcraftEditor {
+    let ctx = egui::Context::default();
+    FilmcraftEditor::new(&ctx, MarginFiles::new(ctx.clone()))
+}
+
+fn info(path: &Path) -> FileInfo {
+    FileInfo {
+        name: path.file_name().unwrap().to_string_lossy().into_owned(),
+        path: Some(path.to_string_lossy().into_owned()),
+        read_only: false,
+    }
+}
+
+/// One MCP `tools/call`: its text, and whether it failed.
+fn call(editor: &mut FilmcraftEditor, tool: &str, arguments: Value) -> (String, bool) {
+    let reply = editor
+        .mcp(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments},
+        }))
+        .unwrap();
+    let result = &reply["result"];
+    (
+        result["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+        result["isError"].as_bool().unwrap(),
+    )
+}
+
+fn run(editor: &mut FilmcraftEditor, id: &str, params: Value) -> (String, bool) {
+    call(editor, "command_run", json!({"id": id, "params": params}))
+}
+
+fn files_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_video_opens_by_path_and_is_clean() {
+    let (dir, path) = clip("open");
+    let mut editor = editor();
+    editor.open(&info(&path), Vec::new()).unwrap();
+    assert!(!editor.is_dirty());
+    let (text, failed) = call(&mut editor, "sequence_inspect", json!({}));
+    assert!(!failed, "{text}");
+    assert!(text.contains("\"items\""), "{text}");
+    assert_eq!(files_in(&dir), ["clip.mp4"]);
+}
+
+#[test]
+fn an_edit_is_saved_as_project_bytes_and_the_video_is_not_touched() {
+    let (dir, path) = clip("save");
+    let before = std::fs::read(&path).unwrap();
+    let mut editor = editor();
+    editor.open(&info(&path), Vec::new()).unwrap();
+    let (text, failed) = run(&mut editor, "timeline.razor", json!({"seconds": 1.0}));
+    assert!(!failed, "{text}");
+    assert!(editor.is_dirty());
+    let bytes = editor.save().unwrap();
+    assert!(bytes.len() < 64 * 1024, "{} bytes", bytes.len());
+    assert!(String::from_utf8_lossy(&bytes).contains("clip.mp4"));
+    editor.save_answered(true);
+    assert!(!editor.is_dirty());
+    // FilmCraft wrote nothing itself: Margin writes the project.
+    assert_eq!(files_in(&dir), ["clip.mp4"]);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(
+        project_path_for(path.to_str().unwrap()),
+        dir.join("clip.fcproj").to_string_lossy()
+    );
+}
+
+#[test]
+fn one_undo_makes_an_edited_tab_clean_again() {
+    let (_dir, path) = clip("undo");
+    let mut editor = editor();
+    editor.open(&info(&path), Vec::new()).unwrap();
+    let (text, failed) = run(&mut editor, "timeline.razor", json!({"seconds": 1.0}));
+    assert!(!failed, "{text}");
+    assert!(editor.is_dirty());
+    let (text, failed) = run(&mut editor, "edit.undo", json!({}));
+    assert!(!failed, "{text}");
+    assert!(!editor.is_dirty());
+}
+
+#[test]
+fn an_undo_after_a_save_is_a_change_to_save() {
+    let (_dir, path) = clip("undo-saved");
+    let mut editor = editor();
+    editor.open(&info(&path), Vec::new()).unwrap();
+    run(&mut editor, "timeline.razor", json!({"seconds": 1.0}));
+    editor.save().unwrap();
+    editor.save_answered(true);
+    assert!(!editor.is_dirty());
+    run(&mut editor, "edit.undo", json!({}));
+    assert!(editor.is_dirty());
+}
+
+#[test]
+fn a_refused_save_leaves_the_tab_dirty() {
+    let (_dir, path) = clip("refused");
+    let mut editor = editor();
+    editor.open(&info(&path), Vec::new()).unwrap();
+    run(&mut editor, "timeline.razor", json!({"seconds": 1.0}));
+    editor.save().unwrap();
+    editor.save_answered(false);
+    assert!(editor.is_dirty());
+}
+
+#[test]
+fn the_saved_project_opens_from_its_bytes() {
+    let (dir, path) = clip("reopen");
+    let mut editor = editor();
+    editor.open(&info(&path), Vec::new()).unwrap();
+    run(&mut editor, "timeline.razor", json!({"seconds": 1.0}));
+    let bytes = editor.save().unwrap();
+    editor.save_answered(true);
+    let (before, _) = call(&mut editor, "sequence_inspect", json!({}));
+    let project = dir.join("clip.fcproj");
+    std::fs::write(&project, &bytes).unwrap();
+    let mut second = self::editor();
+    second.open(&info(&project), bytes.clone()).unwrap();
+    assert!(!second.is_dirty());
+    let (after, failed) = call(&mut second, "sequence_inspect", json!({}));
+    assert!(!failed, "{after}");
+    // The selection is the tab's, not the project's.
+    let tracks = |text: &str| {
+        let value: Value = serde_json::from_str(text).unwrap();
+        (value["video"].clone(), value["audio"].clone())
+    };
+    assert_eq!(tracks(&before), tracks(&after));
+    // Saving it again gives the same project.
+    assert_eq!(second.encode().unwrap(), bytes);
+}
+
+#[test]
+fn a_project_whose_source_moved_still_opens() {
+    let (dir, path) = clip("missing");
+    let mut editor = editor();
+    editor.open(&info(&path), Vec::new()).unwrap();
+    let bytes = editor.save().unwrap();
+    editor.save_answered(true);
+    let project = dir.join("clip.fcproj");
+    std::fs::write(&project, &bytes).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let mut second = self::editor();
+    second.open(&info(&project), bytes).unwrap();
+    assert!(!second.is_dirty());
+    let (text, failed) = call(&mut second, "project_inspect", json!({}));
+    assert!(!failed, "{text}");
+    assert!(text.contains("clip.mp4"), "{text}");
+}
+
+#[test]
+fn a_video_that_does_not_exist_does_not_open_and_is_not_saved() {
+    let (dir, path) = clip("gone");
+    std::fs::remove_file(&path).unwrap();
+    let mut editor = editor();
+    let why = editor.open(&info(&path), Vec::new()).unwrap_err();
+    assert!(why.contains("clip.mp4"), "{why}");
+    assert!(!editor.is_dirty());
+    assert!(editor.save().unwrap_err().contains("did not open"));
+    assert!(files_in(&dir).is_empty());
+}
+
+#[test]
+fn the_agent_cannot_open_save_or_name_a_file() {
+    let (dir, path) = clip("refusals");
+    let mut editor = editor();
+    editor.open(&info(&path), Vec::new()).unwrap();
+    for (id, params) in [
+        ("file.open", json!({"path": "/tmp/other.fcproj"})),
+        ("file.saveAs", json!({"path": "/tmp/other.fcproj"})),
+        ("file.newProject", json!({})),
+        ("file.import", json!({"paths": ["/tmp/other.mp4"]})),
+        ("app.quit", json!({})),
+        ("window.panel.MediaBrowser", json!({})),
+        ("prefs.set", json!({})),
+    ] {
+        let (text, failed) = run(&mut editor, id, params);
+        assert!(failed, "{id}: {text}");
+        assert!(
+            text.contains(id) || text.contains("not available"),
+            "{id}: {text}"
+        );
+    }
+    for tool in ["media_import", "ui_control", "ui_screenshot"] {
+        let (text, failed) = call(&mut editor, tool, json!({}));
+        assert!(failed && text.contains("not available"), "{tool}: {text}");
+    }
+    assert_eq!(files_in(&dir), ["clip.mp4"]);
+    assert!(!editor.is_dirty());
+}
+
+#[test]
+fn the_agent_lists_only_commands_it_may_run() {
+    let (_dir, path) = clip("list");
+    let mut editor = editor();
+    editor.open(&info(&path), Vec::new()).unwrap();
+    let (text, failed) = call(&mut editor, "command_list", json!({}));
+    assert!(!failed, "{text}");
+    let rows: Vec<Value> = serde_json::from_str(&text).unwrap();
+    assert!(rows.len() > 100, "{} commands", rows.len());
+    let ids: Vec<&str> = rows.iter().filter_map(|r| r["id"].as_str()).collect();
+    assert!(ids.contains(&"timeline.razor"));
+    for blocked in ["file.open", "file.saveAs", "app.quit", "mode.import"] {
+        assert!(!ids.contains(&blocked), "{blocked}");
+    }
+}
+
+#[test]
+fn every_command_is_decided_and_the_blocked_ones_say_why() {
+    use filmcraft_ui_egui::embedded::{blocked, decided, refusal};
+    let mut ids: Vec<String> = filmcraft_engine::command_specs()
+        .iter()
+        .map(|spec| spec.id.to_string())
+        .collect();
+    ids.extend(
+        filmcraft_ui_egui::menus::external_commands()
+            .iter()
+            .map(|command| command.id.to_string()),
+    );
+    let undecided: Vec<&String> = ids.iter().filter(|id| !decided(id)).collect();
+    assert!(
+        undecided.is_empty(),
+        "commands in neither the blocked nor the allowed list: {undecided:?}"
+    );
+    for id in [
+        "file.newProject",
+        "file.openDemoProject",
+        "file.open",
+        "file.save",
+        "file.saveAs",
+        "file.close",
+        "file.revert",
+        "file.recover",
+        "file.projectManager",
+        "file.exportEdl",
+        "mode.import",
+        "app.quit",
+        "app.about",
+        "app.checkForUpdates",
+        "app.settings.general",
+        "prefs.set",
+        "help.discord",
+        "window.workspace.saveAs",
+        "window.toggleFullScreen",
+        "window.panel.Project",
+        "window.panel.MediaBrowser",
+        "window.panel.Libraries",
+        "window.panel.ProjectNotes",
+        "window.panel.Events",
+        "script.run",
+        "tts.generate",
+    ] {
+        if ids.iter().any(|known| known == id) {
+            assert!(blocked(id), "{id} must be blocked");
+            assert!(refusal(id).contains(id));
+        }
+    }
+    for id in [
+        "timeline.razor",
+        "edit.undo",
+        "file.newSequence",
+        "file.exportMedia",
+        "export.quick",
+        "export.queue.add",
+        "media.relink",
+        "window.panel.Timeline",
+        "window.panel.Program",
+    ] {
+        if ids.iter().any(|known| known == id) {
+            assert!(!blocked(id), "{id} must be allowed");
+        }
+    }
+}
+
+/// How many of the jobs `jobs.list` gives have not finished.
+fn running_jobs(jobs: &Value) -> usize {
+    jobs.as_array().map_or(0, |all| {
+        all.iter()
+            .filter(|job| job["finished"].as_bool() != Some(true))
+            .count()
+    })
+}
+
+/// Waits until no export job is running, up to `seconds`.
+fn wait_for_jobs(editor: &mut FilmcraftEditor, seconds: u64) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    loop {
+        let jobs = editor.app.session.execute("jobs.list", json!({})).unwrap();
+        if running_jobs(&jobs) == 0 || std::time::Instant::now() > end {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// The Export screen offers the clip's own folder and name, so the path it hands the session can be
+/// the video itself. The export refuses it and the video stays as it was.
+#[test]
+fn an_export_onto_the_clip_itself_is_refused_and_the_clip_stays() {
+    let (dir, path) = clip("export-onto-source");
+    let before = std::fs::read(&path).unwrap();
+    let mut editor = editor();
+    editor.open(&info(&path), Vec::new()).unwrap();
+    for target in [path.clone(), dir.join(".").join("clip.mp4")] {
+        let why = editor
+            .app
+            .session
+            .execute(
+                "file.exportMedia",
+                json!({"path": target, "format": "h264", "wait": true}),
+            )
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(why.contains("write over"), "{why}");
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(files_in(&dir), vec!["clip.mp4".to_string()]);
+    assert!(!editor.is_dirty());
+}
+
+/// The Progress panel is hidden in a tab, so a job that fails has to say why in the status line.
+#[test]
+fn a_failed_export_says_why_in_the_status_line_once() {
+    let (dir, path) = clip("export-status");
+    let mut editor = editor();
+    editor.open(&info(&path), Vec::new()).unwrap();
+    // A job that fails after it started: the encoder declines the setting.
+    editor
+        .app
+        .session
+        .execute(
+            "file.exportMedia",
+            json!({"path": dir.join("declined.mp4"), "format": "h264", "bitrateMode": "crf", "wait": false}),
+        )
+        .unwrap();
+    wait_for_jobs(&mut editor, 20);
+    editor.app.embedded_prepare();
+    let status = editor.app.ui.status.clone();
+    assert!(
+        status.contains("failed") && status.contains("declined"),
+        "{status}"
+    );
+    assert!(!dir.join("declined.mp4").exists());
+    // The same status is not set again for the same job.
+    editor.app.ui.status.clear();
+    editor.app.embedded_prepare();
+    assert_eq!(editor.app.ui.status, "");
+}
+
+/// The export runs the way the Export screen runs it once Margin's Save panel has answered: the
+/// session's own command, with the chosen path. An agent cannot start it.
+#[test]
+fn an_export_writes_an_mp4_beside_the_clip_and_a_cancelled_one_leaves_nothing() {
+    let (dir, path) = clip("export");
+    let mut editor = editor();
+    editor.open(&info(&path), Vec::new()).unwrap();
+    let (text, failed) = run(
+        &mut editor,
+        "file.exportMedia",
+        json!({"path": dir.join("agent.mp4")}),
+    );
+    assert!(failed && text.contains("not available"), "{text}");
+    // A finished export.
+    let done = dir.join("done.mp4");
+    editor
+        .app
+        .session
+        .execute(
+            "file.exportMedia",
+            json!({"path": done, "format": "h264", "wait": true}),
+        )
+        .unwrap();
+    assert!(done.metadata().unwrap().len() > 1000);
+    assert!(!editor.is_dirty());
+    // A cancelled one: start it, cancel it at once, and look for the target and for leftovers.
+    let cancelled = dir.join("cancelled.mp4");
+    let started = editor
+        .app
+        .session
+        .execute(
+            "file.exportMedia",
+            json!({"path": cancelled, "format": "h264", "scale": 24.0}),
+        )
+        .unwrap();
+    let job = started["job"].as_u64().expect("the export names its job");
+    // Wait for the file to appear: the export is under way, so the cancel stops it mid-file.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !cancelled.exists() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(cancelled.exists(), "the export never started");
+    let running = editor.app.session.execute("jobs.list", json!({})).unwrap();
+    assert_eq!(
+        running_jobs(&running),
+        1,
+        "the export ended before it was cancelled: {running}"
+    );
+    editor
+        .app
+        .session
+        .execute("jobs.cancel", json!({"job": job}))
+        .unwrap();
+    wait_for_jobs(&mut editor, 30);
+    assert!(!cancelled.exists(), "{:?}", files_in(&dir));
+    assert_eq!(files_in(&dir), ["clip.mp4", "done.mp4"]);
+}
+
+#[test]
+fn a_missing_source_is_named_and_relinking_it_changes_what_the_next_save_stores() {
+    let (dir, path) = clip("relink");
+    let mut editor = editor();
+    editor.open(&info(&path), Vec::new()).unwrap();
+    let bytes = editor.save().unwrap();
+    editor.save_answered(true);
+    let project = dir.join("clip.fcproj");
+    std::fs::write(&project, &bytes).unwrap();
+    // The video moves to another folder while the project stays.
+    let moved = dir.join("moved");
+    std::fs::create_dir(&moved).unwrap();
+    std::fs::rename(&path, moved.join("clip.mp4")).unwrap();
+    let mut second = self::editor();
+    second.open(&info(&project), bytes).unwrap();
+    let missing = second
+        .app
+        .session
+        .execute("media.findMissing", json!({}))
+        .unwrap();
+    let list = missing["missing"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{missing}");
+    let text = list[0].to_string();
+    assert!(text.contains("clip.mp4"), "{text}");
+    assert!(text.contains(dir.to_str().unwrap()), "{text}");
+    assert!(!second.is_dirty());
+    // Margin's Open panel answered with the new place: the same command the Link Media dialog runs.
+    let item = list[0]["item"].as_u64().unwrap();
+    second
+        .app
+        .session
+        .execute(
+            "media.relink",
+            json!({"item": item, "path": moved.join("clip.mp4")}),
+        )
+        .unwrap();
+    assert!(second.is_dirty());
+    let saved = String::from_utf8(second.save().unwrap()).unwrap();
+    second.save_answered(true);
+    assert!(!second.is_dirty());
+    assert!(saved.contains("moved/clip.mp4"), "{saved}");
+    let again = second
+        .app
+        .session
+        .execute("media.findMissing", json!({}))
+        .unwrap();
+    assert!(again["missing"].as_array().unwrap().is_empty(), "{again}");
+}

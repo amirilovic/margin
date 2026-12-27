@@ -1,0 +1,2137 @@
+# Patches to FilmCraft and craft-libs
+
+`vendor/filmcraft` holds six crates of FilmCraft v0.21.1 (`filmcraft-codecs`, `-export`, `-platform`, `-media`, `-interchange`, `-ui-egui`, rev `b2853f13f27f3bafdaf96666f9c5f121bf98f7df`). `vendor/craft-libs` holds two crates of craft-libs (`craft-video`, `craft-audio`, rev `a4db799563c9ccd7217e1731ec34c58f6ba57248`). The extension workspace swaps them in with `[patch."https://github.com/storytold/filmcraft.git"]` and `[patch."https://github.com/storytold/craft-libs"]`. Every other FilmCraft and craft-libs crate comes from the same revs unchanged.
+
+Each vendor root (`vendor/filmcraft/Cargo.toml`, `vendor/craft-libs/Cargo.toml`) is the upstream workspace root cut to the vendored crates, with the other members as git dependencies at the same rev, so the crates inherit upstream's versions and lints. Left out of the vendored crates: `tests/`, `examples/`, `benches/` and the dev-dependencies, because nothing here runs them. The first vendoring commit holds the sources unchanged. Each patch below is one commit that touches only `vendor/` (patch 6 also updates `Cargo.lock`, which lives outside it), and `vendor/gen-patches.sh` regenerates the diff blocks from those commits.
+
+Why the patches exist: Margin's FilmCraft build must play and export phone and camera files with the operating system's codecs only, so FilmCraft's own H.264, HEVC and AAC decoders and encoders are not allowed in the binary. FilmCraft's H.264 and HEVC parsers, and the AAC header parsers, stay because the container code and the hardware decoders use them.
+
+Patches 1 to 5 are written so they could go upstream as they are: each adds Cargo features and leaves the default build unchanged. Patch 6 is Margin's choice of what to turn off. Patch 7 is the one patch to FilmCraft's own interface: a host switch. Patch 8 makes a cancelled export remove its file. Patch 9 refuses an export that would write over one of the project's own media files. Patch 10 removes the demo project button from an empty timeline in embedded mode. Patch 11 reports a failed job in the status line in embedded mode.
+
+## 1. craft-video: h264-parse and hevc-parse
+
+New features `h264-parse` and `hevc-parse` hold the bitstream parsers (parameter sets, slice headers, the decoded picture buffer's reference logic, tables). `h264-decode` and `hevc-decode` now imply them and add the pixel decoder: CABAC, CAVLC, inter and intra prediction, transforms, deblocking and the `Decoder` types. Without the decode features, `craft_video::h264::decode` and `craft_video::hevc::decode` still exist with the parsers, which `filmcraft-codecs` and the platform decoders use. Upstream's default features compile exactly as before.
+
+<!-- patch 1 -->
+Changed: 7 files, +49 -6 lines.
+
+```diff
+diff --git a/craft-libs/crates/video/Cargo.toml b/craft-libs/crates/video/Cargo.toml
+index 75a07773..ee4a2efb 100644
+--- a/craft-libs/crates/video/Cargo.toml
++++ b/craft-libs/crates/video/Cargo.toml
+@@ -47,11 +47,17 @@ mjpeg = ["dep:craft-jpeg"]
+ prores = ["craft-media/bitstream"]
+ # H.264 / AVC: decoder and encoder; `h264-decode` or `h264-encode` for one of them.
+ h264 = ["h264-decode", "h264-encode"]
+-h264-decode = ["craft-media/bitstream"]
++# The H.264 parameter set, slice header and decoded picture buffer parsers (`h264::decode::{params, slice, dpb}`)
++# for hardware decoders, probing and colour detection, without the pixel decoder.
++h264-parse = ["craft-media/bitstream"]
++h264-decode = ["h264-parse", "craft-media/bitstream"]
+ h264-encode = ["craft-media/isobmff"]
+ # H.265 / HEVC: decoder and encoder; `hevc-decode` or `hevc-encode` for one of them.
+ hevc = ["hevc-decode", "hevc-encode"]
+-hevc-decode = ["craft-media/bitstream"]
++# The HEVC parameter set, slice header and decoded picture buffer parsers (`hevc::decode::{params, slice, dpb}`),
++# without the pixel decoder.
++hevc-parse = ["craft-media/bitstream"]
++hevc-decode = ["hevc-parse", "craft-media/bitstream"]
+ hevc-encode = ["craft-media/isobmff"]
+ # VP9: decoder and encoder; `vp9-decode` or `vp9-encode` for one of them.
+ vp9 = ["vp9-decode", "vp9-encode"]
+diff --git a/craft-libs/crates/video/src/error.rs b/craft-libs/crates/video/src/error.rs
+index 387f4f38..c4b1ae5d 100644
+--- a/craft-libs/crates/video/src/error.rs
++++ b/craft-libs/crates/video/src/error.rs
+@@ -23,6 +23,7 @@ pub enum VideoError {
+ }
+ 
+ #[cfg(feature = "h264-decode")]
++#[cfg(feature = "h264-parse")]
+ impl From<crate::h264::decode::Error> for VideoError {
+     fn from(e: crate::h264::decode::Error) -> Self {
+         match e {
+@@ -33,6 +34,7 @@ impl From<crate::h264::decode::Error> for VideoError {
+ }
+ 
+ #[cfg(feature = "hevc-decode")]
++#[cfg(feature = "hevc-parse")]
+ impl From<crate::hevc::decode::Error> for VideoError {
+     fn from(e: crate::hevc::decode::Error) -> Self {
+         match e {
+diff --git a/craft-libs/crates/video/src/h264/decode/mod.rs b/craft-libs/crates/video/src/h264/decode/mod.rs
+index 6552cb34..a3e17f15 100644
+--- a/craft-libs/crates/video/src/h264/decode/mod.rs
++++ b/craft-libs/crates/video/src/h264/decode/mod.rs
+@@ -16,31 +16,49 @@
+ //! ```
+ 
+ #![allow(clippy::needless_range_loop, clippy::type_complexity)]
++// With `h264-parse` alone the tables the pixel decoder uses are not read.
++#![cfg_attr(not(feature = "h264-decode"), allow(dead_code))]
+ 
++#[cfg(feature = "h264-decode")]
+ mod cabac;
++#[cfg(feature = "h264-decode")]
+ mod cabac_mb;
+ #[rustfmt::skip]
++#[cfg(feature = "h264-decode")]
+ mod cabac_tables;
++#[cfg(feature = "h264-decode")]
+ mod cavlc;
+ #[rustfmt::skip]
++#[cfg(feature = "h264-decode")]
+ mod cavlc_tables;
++#[cfg(feature = "h264-decode")]
+ mod deblock;
++#[cfg(feature = "h264-decode")]
+ mod decoder;
+ pub mod dpb;
+ mod error;
++#[cfg(feature = "h264-decode")]
+ mod inter;
++#[cfg(feature = "h264-decode")]
+ mod intra;
++#[cfg(feature = "h264-decode")]
+ mod mbtypes;
+ pub mod params;
++#[cfg(feature = "h264-decode")]
+ mod picture;
++#[cfg(feature = "h264-decode")]
+ pub use picture::set_plane_allocator;
+ pub mod slice;
++#[cfg(feature = "h264-decode")]
+ mod slicedec;
+ #[cfg(test)]
++#[cfg(feature = "h264-decode")]
+ mod synth_tests;
+ mod tables;
++#[cfg(feature = "h264-decode")]
+ mod transform;
+ 
++#[cfg(feature = "h264-decode")]
+ pub use decoder::{DecodeStats, Decoder, default_threads};
+ pub use error::{Error, Result};
+ 
+@@ -55,6 +73,7 @@ pub struct ColorInfo {
+ }
+ 
+ /// A decoded, cropped picture in 8-bit planar 4:2:0.
++#[cfg(feature = "h264-decode")]
+ #[derive(Clone, Debug)]
+ pub struct Picture {
+     /// Cropped luma width.
+diff --git a/craft-libs/crates/video/src/h264/mod.rs b/craft-libs/crates/video/src/h264/mod.rs
+index f70fbc86..3548f730 100644
+--- a/craft-libs/crates/video/src/h264/mod.rs
++++ b/craft-libs/crates/video/src/h264/mod.rs
+@@ -7,7 +7,7 @@
+ //!
+ //! Feature `h264` turns on both.
+ 
+-#[cfg(feature = "h264-decode")]
++#[cfg(feature = "h264-parse")]
+ pub mod decode;
+ 
+ #[cfg(feature = "h264-encode")]
+diff --git a/craft-libs/crates/video/src/hevc/decode/mod.rs b/craft-libs/crates/video/src/hevc/decode/mod.rs
+index 9a731d3b..92bdadbe 100644
+--- a/craft-libs/crates/video/src/hevc/decode/mod.rs
++++ b/craft-libs/crates/video/src/hevc/decode/mod.rs
+@@ -18,27 +18,40 @@
+ //! ```
+ 
+ #![allow(clippy::needless_range_loop, clippy::type_complexity)]
++// With `hevc-parse` alone the tables the pixel decoder uses are not read.
++#![cfg_attr(not(feature = "hevc-decode"), allow(dead_code))]
+ 
++#[cfg(feature = "hevc-decode")]
+ mod cabac;
++#[cfg(feature = "hevc-decode")]
+ mod decoder;
+ pub mod dpb;
+ mod error;
++#[cfg(feature = "hevc-decode")]
+ mod filter;
++#[cfg(feature = "hevc-decode")]
+ mod inter;
++#[cfg(feature = "hevc-decode")]
+ mod intra;
++#[cfg(feature = "hevc-decode")]
+ mod mvpred;
+ pub mod params;
++#[cfg(feature = "hevc-decode")]
+ mod picture;
+ pub mod slice;
++#[cfg(feature = "hevc-decode")]
+ mod slicedec;
+ #[rustfmt::skip]
+ #[allow(dead_code)]
+ mod spec_tables;
+ #[cfg(test)]
++#[cfg(feature = "hevc-decode")]
+ mod synth_tests;
+ mod tables;
++#[cfg(feature = "hevc-decode")]
+ mod transform;
+ 
++#[cfg(feature = "hevc-decode")]
+ pub use decoder::{DecodeStats, Decoder};
+ pub use error::{Error, Result};
+ 
+@@ -91,6 +104,7 @@ impl ChromaFormat {
+     }
+ }
+ 
++#[cfg(feature = "hevc-decode")]
+ /// Samples of one plane: 8-bit streams produce `U8`, higher bit depths `U16` (value range
+ /// `0..(1 << bit_depth)`).
+ #[derive(Clone, Debug, PartialEq, Eq)]
+@@ -99,6 +113,7 @@ pub enum Plane {
+     U16(Vec<u16>),
+ }
+ 
++#[cfg(feature = "hevc-decode")]
+ impl Plane {
+     pub fn len(&self) -> usize {
+         match self {
+@@ -138,6 +153,7 @@ impl Plane {
+ }
+ 
+ /// A decoded, cropped picture in planar 4:2:0 or 4:2:2 ([`Picture::chroma`]).
++#[cfg(feature = "hevc-decode")]
+ #[derive(Clone, Debug)]
+ pub struct Picture {
+     /// Cropped luma width.
+diff --git a/craft-libs/crates/video/src/hevc/mod.rs b/craft-libs/crates/video/src/hevc/mod.rs
+index 260d854f..9d63a785 100644
+--- a/craft-libs/crates/video/src/hevc/mod.rs
++++ b/craft-libs/crates/video/src/hevc/mod.rs
+@@ -7,7 +7,7 @@
+ //!
+ //! Feature `hevc` turns on both.
+ 
+-#[cfg(feature = "hevc-decode")]
++#[cfg(feature = "hevc-parse")]
+ pub mod decode;
+ 
+ #[cfg(feature = "hevc-encode")]
+diff --git a/craft-libs/crates/video/src/lib.rs b/craft-libs/crates/video/src/lib.rs
+index c1cd894e..468720e6 100644
+--- a/craft-libs/crates/video/src/lib.rs
++++ b/craft-libs/crates/video/src/lib.rs
+@@ -97,10 +97,10 @@ pub mod mjpeg;
+ #[cfg(feature = "prores")]
+ pub mod prores;
+ 
+-#[cfg(any(feature = "h264-decode", feature = "h264-encode"))]
++#[cfg(any(feature = "h264-parse", feature = "h264-encode"))]
+ pub mod h264;
+ 
+-#[cfg(any(feature = "hevc-decode", feature = "hevc-encode"))]
++#[cfg(any(feature = "hevc-parse", feature = "hevc-encode"))]
+ pub mod hevc;
+ 
+ #[cfg(any(feature = "vp9-decode", feature = "vp9-encode"))]
+```
+<!-- end patch 1 -->
+
+## 2. craft-audio: aac-header
+
+A new feature `aac-header` holds the AAC `AudioSpecificConfig` parser, ADTS and LATM framing and the speaker-layout helpers that the MP4, MPEG-TS and ADTS readers need. `aac-decode` and `aac-encode` imply it. `decode-native` and `symphonia` get `-base` variants without the AAC decoder, and the symphonia AAC codec moves from the dependency's feature list to the `symphonia` feature. Without `aac-decode`, `craft_audio::aac::output_rate` reads only the explicit SBR signalling of the config, so an HE-AAC stream that signals SBR implicitly reads at the core rate.
+
+<!-- patch 2 -->
+Changed: 13 files, +95 -69 lines.
+
+```diff
+diff --git a/craft-libs/crates/audio/Cargo.toml b/craft-libs/crates/audio/Cargo.toml
+index 55f85b4b..aee0cc1d 100644
+--- a/craft-libs/crates/audio/Cargo.toml
++++ b/craft-libs/crates/audio/Cargo.toml
+@@ -20,9 +20,14 @@ workspace = true
+ # µ-law and free-format MP3 through symphonia.
+ decode = ["decode-native", "symphonia"]
+ # `decode` without symphonia: only the formats with a native decoder (others are Unsupported).
+-decode-native = ["aac-decode", "alac-decode", "opus-decode", "ac3-decode", "mpa-decode", "mp3-decode", "craft-media/isobmff", "craft-media/matroska", "craft-media/ogg", "dep:log", "dep:craft-xml"]
++decode-native = ["decode-native-base", "aac-decode"]
++# `decode-native` without the AAC decoder: the container readers and the other native decoders, and
++# the AAC header parsers (`aac-header`), so MP4, ADTS and LATM files still probe.
++decode-native-base = ["aac-header", "alac-decode", "opus-decode", "ac3-decode", "mpa-decode", "mp3-decode", "craft-media/isobmff", "craft-media/matroska", "craft-media/ogg", "dep:log", "dep:craft-xml"]
+ # The symphonia fallback for the formats with no native decoder yet.
+-symphonia = ["decode-native", "dep:symphonia"]
++symphonia = ["symphonia-base", "decode-native", "symphonia/aac"]
++# `symphonia` without symphonia's own AAC decoder.
++symphonia-base = ["decode-native-base", "dep:symphonia"]
+ # Every encoder: the lossless file writers and the AAC, ALAC, AC-3/E-AC-3, MP3 and Opus encoders.
+ # All but Opus are also file formats of `encode` and `FileEncoder`.
+ encode = ["lossless-encode", "aac-encode", "alac-encode", "ac3-encode", "eac3-encode", "mp3-encode", "opus-encode", "vorbis-encode"]
+@@ -39,10 +44,13 @@ flac-encode = ["craft-media/bitstream"]
+ vorbis-encode = ["craft-media/ogg"]
+ # The pure-Rust Vorbis decoder (`vorbis::decoder`), packets and whole Ogg Vorbis files.
+ vorbis-decode = ["craft-media/ogg"]
++# The AAC header parsers on their own (`aac`: AudioSpecificConfig, ADTS and LATM headers, channel
++# layouts and the output rate), without the decoder and the encoder.
++aac-header = ["craft-media/bitstream"]
+ # Codec modules on their own, for packet-level use.
+-aac-decode = ["craft-media/bitstream"]
++aac-decode = ["aac-header", "craft-media/bitstream"]
+ # The AAC encoder (`aac::Encoder`), and AAC in M4A through `encode` and `FileEncoder`.
+-aac-encode = ["craft-media/bitstream", "craft-media/isobmff"]
++aac-encode = ["aac-header", "craft-media/bitstream", "craft-media/isobmff"]
+ opus-decode = []
+ # ADPCM (`adpcm`): IMA WAV, Microsoft, Yamaha and Flash (SWF) decoders and encoders.
+ adpcm = ["craft-media/bitstream"]
+@@ -95,5 +103,5 @@ thiserror = { workspace = true }
+ serde = { workspace = true, optional = true }
+ log = { version = "0.4", optional = true }
+ rayon = { workspace = true, optional = true }
+-# symphonia keeps its AAC decoder for AAC in CAF, a container craft-media does not read.
+-symphonia = { version = "0.6.1", optional = true, default-features = false, features = ["mp3", "flac", "vorbis", "ogg", "wav", "pcm", "aiff", "isomp4", "aac", "alac", "adpcm", "caf", "mkv"] }
++# symphonia keeps its AAC decoder (feature `symphonia`) for AAC in CAF, a container craft-media does not read.
++symphonia = { version = "0.6.1", optional = true, default-features = false, features = ["mp3", "flac", "vorbis", "ogg", "wav", "pcm", "aiff", "isomp4", "alac", "adpcm", "caf", "mkv"] }
+diff --git a/craft-libs/crates/audio/src/aac/mod.rs b/craft-libs/crates/audio/src/aac/mod.rs
+index fb79ae74..243de746 100644
+--- a/craft-libs/crates/audio/src/aac/mod.rs
++++ b/craft-libs/crates/audio/src/aac/mod.rs
+@@ -47,18 +47,23 @@ mod config;
+ mod decoder;
+ #[cfg(feature = "aac-encode")]
+ mod encoder;
++#[cfg(any(feature = "aac-decode", feature = "aac-encode"))]
+ mod huffman;
++#[cfg(any(feature = "aac-decode", feature = "aac-encode"))]
+ mod huffman_tables;
++#[cfg(any(feature = "aac-decode", feature = "aac-encode"))]
+ mod ics;
+-#[cfg(feature = "aac-decode")]
+ mod latm;
++#[cfg(any(feature = "aac-decode", feature = "aac-encode"))]
+ mod mdct;
+ #[cfg(feature = "aac-decode")]
+ mod sbr;
+ mod tables;
++#[cfg(any(feature = "aac-decode", feature = "aac-encode"))]
+ mod tns;
+ 
+-#[cfg(feature = "aac-decode")]
++// Read by the packet decoders (`track`), not by the header parsers alone.
++#[allow(unused_imports)]
+ pub(crate) use config::split_adts_upto;
+ pub use config::{AdtsConfig, AdtsConfigError, AdtsHeader, AudioSpecificConfig, ElementType, ProgramConfig, config_layout, split_adts};
+ #[cfg(feature = "aac-decode")]
+@@ -67,8 +72,8 @@ pub use decoder::Decoder;
+ pub(crate) use encoder::cbr_range;
+ #[cfg(feature = "aac-encode")]
+ pub use encoder::{BitrateMode, Encoder, EncoderConfig, EncoderStats};
+-#[cfg(feature = "aac-decode")]
+ pub use latm::{LatmConfig, latm_config, latm_split};
++#[cfg(any(feature = "aac-decode", feature = "aac-encode"))]
+ pub use mdct::WindowShape;
+ pub use tables::{SAMPLE_RATES, sample_rate_index};
+ 
+@@ -135,7 +140,6 @@ pub fn wav_order(channel_config: u8) -> Option<&'static [usize]> {
+ /// pair and goes on with exactly the elements of a configuration has that configuration's speakers
+ /// (and [`wav_order`]). Any other list has no speaker order that can be told, and gives 0: ffmpeg's
+ /// 5.1(side), for one, lists the pair first and already decodes in WAV order.
+-#[cfg(feature = "aac-decode")]
+ pub fn speaker_config(asc: &AudioSpecificConfig) -> u8 {
+     if asc.channel_config != 0 {
+         return asc.channel_config;
+@@ -194,6 +198,15 @@ pub fn output_rate<'a>(asc: &[u8], first_units: impl IntoIterator<Item = &'a [u8
+     Some(core)
+ }
+ 
++/// [`output_rate`] without the decoder (feature `aac-header` alone): only the rate the
++/// `AudioSpecificConfig` names. HE-AAC signalled implicitly, in fill elements of the access units,
++/// reads as its core rate. `None` if `asc` does not parse.
++#[cfg(not(feature = "aac-decode"))]
++pub fn output_rate<'a>(asc: &[u8], _first_units: impl IntoIterator<Item = &'a [u8]>) -> Option<u32> {
++    let config = AudioSpecificConfig::parse(asc).ok()?;
++    Some(config.extension_sample_rate.unwrap_or(config.sample_rate))
++}
++
+ /// Taps on each side of the interpolation point in [`Upsample2x`].
+ #[cfg(feature = "aac-decode")]
+ const UPSAMPLE_HALF: usize = 12;
+diff --git a/craft-libs/crates/audio/src/alac/mod.rs b/craft-libs/crates/audio/src/alac/mod.rs
+index 14bbbf6c..bd6676d0 100644
+--- a/craft-libs/crates/audio/src/alac/mod.rs
++++ b/craft-libs/crates/audio/src/alac/mod.rs
+@@ -40,7 +40,7 @@ mod matrix;
+ 
+ #[cfg(feature = "alac-decode")]
+ pub use decoder::Decoder;
+-#[cfg(feature = "decode-native")]
++#[cfg(feature = "decode-native-base")]
+ pub(crate) use decoder::header_frames;
+ #[cfg(feature = "alac-encode")]
+ pub use encoder::{Encoder, EncoderConfig};
+diff --git a/craft-libs/crates/audio/src/flac_layout.rs b/craft-libs/crates/audio/src/flac_layout.rs
+index f1f53e5b..21a3a86e 100644
+--- a/craft-libs/crates/audio/src/flac_layout.rs
++++ b/craft-libs/crates/audio/src/flac_layout.rs
+@@ -5,7 +5,7 @@ use crate::pcm::{be_u32, le_u32};
+ 
+ /// The layout of the FLAC stream at `at`, from its STREAMINFO channel count and its channel mask
+ /// comment, or `None` when it does not start with a STREAMINFO block.
+-#[cfg(feature = "symphonia")]
++#[cfg(feature = "symphonia-base")]
+ pub(crate) fn layout(b: &[u8], at: usize) -> Option<ChannelLayout> {
+     let head = be_u32(b, at.checked_add(4)?)?;
+     if (head >> 24) & 0x7f != 0 {
+diff --git a/craft-libs/crates/audio/src/layout.rs b/craft-libs/crates/audio/src/layout.rs
+index 08abe542..8b4ffd0e 100644
+--- a/craft-libs/crates/audio/src/layout.rs
++++ b/craft-libs/crates/audio/src/layout.rs
+@@ -274,7 +274,7 @@ impl std::fmt::Display for ChannelLayout {
+ /// The layout decoders assume for 1–8 FLAC channels with no channel mask comment, as a WAV mask.
+ /// RFC 9639 §9.1.3 leaves "back/surround" open for 5 and 6 channels; libFLAC and ffmpeg read side
+ /// surrounds. 7 channels are 6.1 with sides (FL FR FC LFE BC SL SR).
+-#[cfg(any(feature = "symphonia", feature = "flac-encode", feature = "flac-decode"))]
++#[cfg(any(feature = "symphonia-base", feature = "flac-encode", feature = "flac-decode"))]
+ pub(crate) fn flac_assumed_mask(channels: usize) -> u32 {
+     match channels {
+         5 => 0x607,
+diff --git a/craft-libs/crates/audio/src/lib.rs b/craft-libs/crates/audio/src/lib.rs
+index 29054288..7754a698 100644
+--- a/craft-libs/crates/audio/src/lib.rs
++++ b/craft-libs/crates/audio/src/lib.rs
+@@ -38,7 +38,7 @@
+ //!
+ //! The shared types below build with no features.
+ 
+-#[cfg(any(feature = "aac-decode", feature = "aac-encode"))]
++#[cfg(feature = "aac-header")]
+ pub mod aac;
+ #[cfg(any(feature = "ac3-decode", feature = "ac3-encode", feature = "eac3-encode"))]
+ pub mod ac3;
+@@ -49,7 +49,7 @@ pub mod alac;
+ mod buffer;
+ #[cfg(feature = "dsd")]
+ pub mod dsd;
+-#[cfg(any(feature = "flac-decode", feature = "symphonia"))]
++#[cfg(any(feature = "flac-decode", feature = "symphonia-base"))]
+ mod flac_layout;
+ #[cfg(feature = "g722")]
+ pub mod g722;
+@@ -77,7 +77,7 @@ mod pcm;
+ pub mod peaks;
+ #[cfg(any(feature = "qoa-decode", feature = "qoa-encode"))]
+ pub mod qoa;
+-#[cfg(feature = "decode-native")]
++#[cfg(feature = "decode-native-base")]
+ mod read;
+ #[cfg(feature = "sbc")]
+ pub mod sbc;
+@@ -94,7 +94,7 @@ mod track;
+ pub mod vmd;
+ #[cfg(any(feature = "vorbis-decode", feature = "vorbis-encode"))]
+ pub mod vorbis;
+-#[cfg(any(feature = "decode-native", feature = "pcm-encode"))]
++#[cfg(any(feature = "decode-native-base", feature = "pcm-encode"))]
+ mod wav;
+ /// Bounded WAV/RF64 cue, adtl and XMP marker metadata, without audio decoding.
+ pub mod wav_markers;
+@@ -157,14 +157,14 @@ pub use buffer::AudioBuffer;
+ pub use craft_media;
+ pub use craft_media::{ByteSource, CodecId, CodecParams, Container, PcmFormat, ReadSeekSource};
+ pub use layout::{ChannelLayout, Speaker};
+-#[cfg(feature = "decode-native")]
++#[cfg(feature = "decode-native-base")]
+ pub use read::SharedSource;
+-#[cfg(feature = "decode-native")]
++#[cfg(feature = "decode-native-base")]
+ pub use read::{
+     DECODE_EXTENSIONS, DEFAULT_MAX_SAMPLES, DecodeOptions, Decoder, TrackInfo, decode, decode_with, detect_container, probe, probe_with, tracks,
+     tracks_of,
+ };
+-#[cfg(feature = "decode-native")]
++#[cfg(feature = "decode-native-base")]
+ pub use read::{RawPcm, aiff_pcm, wav_pcm};
+ #[cfg(any(
+     feature = "aac-decode",
+@@ -230,7 +230,7 @@ pub type Result<T> = std::result::Result<T, AudioError>;
+ // use `?` throughout: a codec's "unsupported" stays `Unsupported`, anything else in the input is
+ // `Malformed`, and an encoder's refusal is `Encode`.
+ 
+-#[cfg(any(feature = "aac-decode", feature = "aac-encode"))]
++#[cfg(feature = "aac-header")]
+ impl From<aac::Error> for AudioError {
+     fn from(e: aac::Error) -> Self {
+         match e {
+@@ -667,7 +667,7 @@ pub struct AudioInfo {
+ 
+ impl AudioInfo {
+     /// Info for a stream with `layout`'s channels and no BWF metadata.
+-    #[cfg(feature = "decode-native")]
++    #[cfg(feature = "decode-native-base")]
+     pub(crate) fn new(
+         container: Container,
+         codec: CodecId,
+diff --git a/craft-libs/crates/audio/src/pcm.rs b/craft-libs/crates/audio/src/pcm.rs
+index 6cef7527..d2f09293 100644
+--- a/craft-libs/crates/audio/src/pcm.rs
++++ b/craft-libs/crates/audio/src/pcm.rs
+@@ -7,50 +7,50 @@ use crate::{AudioError, Result};
+ pub(crate) const MAX_DECODE_SAMPLES: u64 = (4u64 << 30) / 4;
+ 
+ /// Little-endian `u16` at `pos`.
+-#[cfg(feature = "decode-native")]
++#[cfg(feature = "decode-native-base")]
+ pub(crate) fn le_u16(b: &[u8], pos: usize) -> Option<u16> {
+     let s = b.get(pos..pos.checked_add(2)?)?;
+     Some(u16::from_le_bytes([*s.first()?, *s.get(1)?]))
+ }
+ 
+ /// Little-endian `u32` at `pos`.
+-#[cfg(any(feature = "decode-native", feature = "flac-decode"))]
++#[cfg(any(feature = "decode-native-base", feature = "flac-decode"))]
+ pub(crate) fn le_u32(b: &[u8], pos: usize) -> Option<u32> {
+     let s: [u8; 4] = b.get(pos..pos.checked_add(4)?)?.try_into().ok()?;
+     Some(u32::from_le_bytes(s))
+ }
+ 
+ /// Little-endian `u64` at `pos`.
+-#[cfg(feature = "decode-native")]
++#[cfg(feature = "decode-native-base")]
+ pub(crate) fn le_u64(b: &[u8], pos: usize) -> Option<u64> {
+     let s: [u8; 8] = b.get(pos..pos.checked_add(8)?)?.try_into().ok()?;
+     Some(u64::from_le_bytes(s))
+ }
+ 
+ /// Big-endian `u16` at `pos`.
+-#[cfg(feature = "decode-native")]
++#[cfg(feature = "decode-native-base")]
+ pub(crate) fn be_u16(b: &[u8], pos: usize) -> Option<u16> {
+     let s: [u8; 2] = b.get(pos..pos.checked_add(2)?)?.try_into().ok()?;
+     Some(u16::from_be_bytes(s))
+ }
+ 
+ /// Big-endian `u32` at `pos`.
+-#[cfg(any(feature = "decode-native", feature = "flac-decode"))]
++#[cfg(any(feature = "decode-native-base", feature = "flac-decode"))]
+ pub(crate) fn be_u32(b: &[u8], pos: usize) -> Option<u32> {
+     let s: [u8; 4] = b.get(pos..pos.checked_add(4)?)?.try_into().ok()?;
+     Some(u32::from_be_bytes(s))
+ }
+ 
+ /// Big-endian `u64` at `pos`.
+-#[cfg(feature = "symphonia")]
+-#[cfg(feature = "decode-native")]
++#[cfg(feature = "symphonia-base")]
++#[cfg(feature = "decode-native-base")]
+ pub(crate) fn be_u64(b: &[u8], pos: usize) -> Option<u64> {
+     let s: [u8; 8] = b.get(pos..pos.checked_add(8)?)?.try_into().ok()?;
+     Some(u64::from_be_bytes(s))
+ }
+ 
+ /// Four-byte tag at `pos`.
+-#[cfg(feature = "decode-native")]
++#[cfg(feature = "decode-native-base")]
+ pub(crate) fn tag(b: &[u8], pos: usize) -> Option<[u8; 4]> {
+     b.get(pos..pos.checked_add(4)?)?.try_into().ok()
+ }
+diff --git a/craft-libs/crates/audio/src/read/mod.rs b/craft-libs/crates/audio/src/read/mod.rs
+index fad1841e..a0c7f1cd 100644
+--- a/craft-libs/crates/audio/src/read/mod.rs
++++ b/craft-libs/crates/audio/src/read/mod.rs
+@@ -7,16 +7,16 @@
+ //! `symphonia-bundle-flac` profile override.
+ 
+ mod aiff;
+-#[cfg(feature = "symphonia")]
++#[cfg(feature = "symphonia-base")]
+ mod caf;
+-#[cfg(feature = "symphonia")]
++#[cfg(feature = "symphonia-base")]
+ mod flac;
+-#[cfg(feature = "symphonia")]
++#[cfg(feature = "symphonia-base")]
+ mod mp4;
+ mod native;
+ mod raw;
+ mod source;
+-#[cfg(feature = "symphonia")]
++#[cfg(feature = "symphonia-base")]
+ mod symph;
+ mod wav;
+ 
+@@ -26,7 +26,7 @@ pub use raw::{RawPcm, aiff_pcm, wav_pcm};
+ pub use source::SharedSource;
+ use source::Src;
+ use std::sync::Arc;
+-#[cfg(feature = "symphonia")]
++#[cfg(feature = "symphonia-base")]
+ use symph::Symph;
+ 
+ /// The decode limit [`decode`] applies unless [`DecodeOptions::max_samples`] says otherwise:
+@@ -96,7 +96,7 @@ fn detect_by_magic(b: &[u8], depth: u32) -> Option<Container> {
+ /// file picker or a browser filters by. Each is a hint [`detect_container`] knows; a file's
+ /// contents still decide what it is. Without the `symphonia` feature the formats only symphonia
+ /// decodes (FLAC, CAF) are left out.
+-#[cfg(feature = "symphonia")]
++#[cfg(feature = "symphonia-base")]
+ pub const DECODE_EXTENSIONS: &[&str] = &[
+     "wav", "wave", "bwf", "rf64", "aif", "aiff", "aifc", "flac", "mp3", "mp2", "mp1", "mpa", "ogg", "oga", "opus", "m4a", "m4b", "mp4", "mov", "aac",
+     "adts", "ac3", "eac3", "ec3", "caf", "mkv", "mka", "webm",
+@@ -105,7 +105,7 @@ pub const DECODE_EXTENSIONS: &[&str] = &[
+ /// file picker or a browser filters by. Each is a hint [`detect_container`] knows; a file's
+ /// contents still decide what it is. Without the `symphonia` feature the formats only symphonia
+ /// decodes (FLAC, CAF) are left out.
+-#[cfg(not(feature = "symphonia"))]
++#[cfg(not(feature = "symphonia-base"))]
+ pub const DECODE_EXTENSIONS: &[&str] = &[
+     "wav", "wave", "bwf", "rf64", "aif", "aiff", "aifc", "mp3", "mp2", "mp1", "mpa", "ogg", "oga", "opus", "m4a", "m4b", "mp4", "mov", "aac", "adts",
+     "ac3", "eac3", "ec3", "mkv", "mka", "webm",
+@@ -202,7 +202,7 @@ pub struct TrackInfo {
+ /// The decoder behind a [`Decoder`].
+ enum Inner<'a> {
+     Native(Box<Native<'a>>),
+-    #[cfg(feature = "symphonia")]
++    #[cfg(feature = "symphonia-base")]
+     Symph(Box<Symph>),
+ }
+ 
+@@ -266,7 +266,7 @@ impl<'a> Decoder<'a> {
+     }
+ 
+     /// A file the native path does not read: symphonia's.
+-    #[cfg(feature = "symphonia")]
++    #[cfg(feature = "symphonia-base")]
+     fn fallback(src: Src<'a>, container: Option<Container>, opts: &DecodeOptions) -> Result<Decoder<'a>> {
+         let mut s = Symph::open(src.whole()?, container, opts.track).map_err(|e| damaged_or(&src, container, e))?;
+         // A WAV with a codec symphonia reads (ADPCM, A-law, ...) keeps its BWF metadata.
+@@ -279,7 +279,7 @@ impl<'a> Decoder<'a> {
+     }
+ 
+     /// A file the native path does not read, without symphonia.
+-    #[cfg(not(feature = "symphonia"))]
++    #[cfg(not(feature = "symphonia-base"))]
+     fn fallback(src: Src<'a>, _container: Option<Container>, _opts: &DecodeOptions) -> Result<Decoder<'a>> {
+         Err(not_built(&src))
+     }
+@@ -289,7 +289,7 @@ impl<'a> Decoder<'a> {
+     pub fn info(&self) -> &AudioInfo {
+         match &self.inner {
+             Inner::Native(n) => n.info(),
+-            #[cfg(feature = "symphonia")]
++            #[cfg(feature = "symphonia-base")]
+             Inner::Symph(s) => s.info(),
+         }
+     }
+@@ -299,7 +299,7 @@ impl<'a> Decoder<'a> {
+     pub fn length_known(&self) -> bool {
+         match &self.inner {
+             Inner::Native(n) => n.frames_known(),
+-            #[cfg(feature = "symphonia")]
++            #[cfg(feature = "symphonia-base")]
+             Inner::Symph(s) => s.frames_known(),
+         }
+     }
+@@ -337,7 +337,7 @@ impl<'a> Decoder<'a> {
+     pub fn next_block(&mut self) -> Result<Option<AudioBuffer>> {
+         match &mut self.inner {
+             Inner::Native(n) => n.next_block(),
+-            #[cfg(feature = "symphonia")]
++            #[cfg(feature = "symphonia-base")]
+             Inner::Symph(s) => s.next_block(),
+         }
+     }
+@@ -347,7 +347,7 @@ impl<'a> Decoder<'a> {
+     pub fn seek(&mut self, frame: u64) -> Result<u64> {
+         match &mut self.inner {
+             Inner::Native(n) => n.seek(frame),
+-            #[cfg(feature = "symphonia")]
++            #[cfg(feature = "symphonia-base")]
+             Inner::Symph(s) => s.seek(frame),
+         }
+     }
+@@ -393,7 +393,7 @@ pub fn probe_with(bytes: &[u8], ext_hint: Option<&str>, opts: &DecodeOptions) ->
+ /// file instead, and [`decode_with`] for another track or size limit.
+ ///
+ /// ```
+-/// # #[cfg(all(feature = "flac-encode", feature = "symphonia"))] {
++/// # #[cfg(all(feature = "flac-encode", feature = "symphonia-base"))] {
+ /// use craft_audio::{AudioBuffer, EncodeFormat, EncodeOptions, decode, encode};
+ ///
+ /// let tone: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+@@ -519,7 +519,7 @@ fn tracks_in(src: &Src<'_>, ext_hint: Option<&str>) -> Result<Vec<TrackInfo>> {
+             let i = n.info();
+             Ok(list(vec![(i.codec, (i.sample_rate > 0).then_some(i.sample_rate), (i.channels > 0).then_some(i.channels))]))
+         }
+-        #[cfg(feature = "symphonia")]
++        #[cfg(feature = "symphonia-base")]
+         None => Ok(list(
+             symph::tracks(src.whole()?, container)
+                 .map_err(|e| damaged_or(src, container, e))?
+@@ -527,7 +527,7 @@ fn tracks_in(src: &Src<'_>, ext_hint: Option<&str>) -> Result<Vec<TrackInfo>> {
+                 .map(|(c, r, n)| (c, (r > 0).then_some(r), (n > 0).then_some(n)))
+                 .collect(),
+         )),
+-        #[cfg(not(feature = "symphonia"))]
++        #[cfg(not(feature = "symphonia-base"))]
+         None => Err(not_built(src)),
+     }
+ }
+@@ -535,7 +535,7 @@ fn tracks_in(src: &Src<'_>, ext_hint: Option<&str>) -> Result<Vec<TrackInfo>> {
+ /// symphonia's error for a file it cannot read, or the native demuxer's finding when symphonia
+ /// calls unsupported a file the native path found damaged: a damaged file is malformed whichever
+ /// path last tried it.
+-#[cfg(feature = "symphonia")]
++#[cfg(feature = "symphonia-base")]
+ fn damaged_or(src: &Src<'_>, container: Option<Container>, e: AudioError) -> AudioError {
+     if matches!(e, AudioError::Unsupported(_))
+         && let Some(m) = native::damage(src, container)
+@@ -547,7 +547,7 @@ fn damaged_or(src: &Src<'_>, container: Option<Container>, e: AudioError) -> Aud
+ 
+ /// The error for a file the native path does not read, in a build without symphonia: the build
+ /// is blamed only when the bytes name a format.
+-#[cfg(not(feature = "symphonia"))]
++#[cfg(not(feature = "symphonia-base"))]
+ fn not_built(src: &Src<'_>) -> AudioError {
+     let head = match src.head_checked() {
+         Ok(head) => head,
+diff --git a/craft-libs/crates/audio/src/read/native.rs b/craft-libs/crates/audio/src/read/native.rs
+index a42aec6d..e20e38ac 100644
+--- a/craft-libs/crates/audio/src/read/native.rs
++++ b/craft-libs/crates/audio/src/read/native.rs
+@@ -1081,7 +1081,7 @@ pub(crate) fn tracks(src: &Src<'_>, detected: Option<Container>) -> Option<Resul
+ /// truncated or structurally invalid: the error to return when symphonia cannot read it either.
+ /// Ogg is left out: `ogg::open` skips damaged pages and calls a file with none it can read not
+ /// Ogg, and symphonia reports a damaged Ogg stream as malformed itself.
+-#[cfg(feature = "symphonia")]
++#[cfg(feature = "symphonia-base")]
+ pub(crate) fn damage(src: &Src<'_>, detected: Option<Container>) -> Option<String> {
+     let head = src.head_checked().ok()?;
+     let failure = match super::detect_container(&head, None).or(detected) {
+@@ -1118,8 +1118,8 @@ fn demuxed<T, E>(r: std::result::Result<T, E>, why: fn(E) -> Failure) -> Option<
+     };
+     match e {
+         Failure::Io(e) if e.kind() != std::io::ErrorKind::UnexpectedEof => Some(Err(AudioError::Io(e))),
+-        Failure::Io(e) if cfg!(not(feature = "symphonia")) => Some(Err(AudioError::Malformed(e.to_string()))),
+-        Failure::Damaged(m) if cfg!(not(feature = "symphonia")) => Some(Err(AudioError::Malformed(m))),
++        Failure::Io(e) if cfg!(not(feature = "symphonia-base")) => Some(Err(AudioError::Malformed(e.to_string()))),
++        Failure::Damaged(m) if cfg!(not(feature = "symphonia-base")) => Some(Err(AudioError::Malformed(m))),
+         _ => None,
+     }
+ }
+diff --git a/craft-libs/crates/audio/src/read/source.rs b/craft-libs/crates/audio/src/read/source.rs
+index a7a4ccca..4effa9f3 100644
+--- a/craft-libs/crates/audio/src/read/source.rs
++++ b/craft-libs/crates/audio/src/read/source.rs
+@@ -2,7 +2,7 @@
+ 
+ use crate::{AudioError, Result};
+ use craft_media::ByteSource;
+-#[cfg(feature = "symphonia")]
++#[cfg(feature = "symphonia-base")]
+ use std::borrow::Cow;
+ use std::io;
+ use std::sync::Arc;
+@@ -112,7 +112,7 @@ impl Src<'_> {
+     }
+ 
+     /// The whole source in memory: borrowed for a buffer, read once for a shared source.
+-    #[cfg(feature = "symphonia")]
++    #[cfg(feature = "symphonia-base")]
+     pub(crate) fn whole(&self) -> Result<Cow<'_, [u8]>> {
+         match self {
+             Src::Slice(b) => Ok(Cow::Borrowed(b)),
+diff --git a/craft-libs/crates/audio/src/read/symph/precheck.rs b/craft-libs/crates/audio/src/read/symph/precheck.rs
+index 6697f802..72d18eb4 100644
+--- a/craft-libs/crates/audio/src/read/symph/precheck.rs
++++ b/craft-libs/crates/audio/src/read/symph/precheck.rs
+@@ -175,7 +175,11 @@ fn scores_supported<R: Scoreable>(stream: &mut MediaSourceStream<'_>, at: usize,
+ /// scan before a later FLAC/CAF/MP4 candidate.
+ pub(super) fn audio_sync_at<'a>(b: &'a [u8], at: usize, stream: &mut Option<MediaSourceStream<'a>>, budget: &mut ScoreBudget) -> Result<bool> {
+     let rest = b.get(at..).unwrap_or_default();
++    // symphonia's ADTS reader comes with its AAC decoder (`symphonia/aac`, feature `symphonia`).
++    #[cfg(feature = "symphonia")]
+     let adts = has_probe_marker::<symphonia::default::formats::AdtsReader<'static>>(rest);
++    #[cfg(not(feature = "symphonia"))]
++    let adts = false;
+     let mpa = has_probe_marker::<symphonia::default::formats::MpaReader<'static>>(rest);
+     if !adts && !mpa {
+         return Ok(false);
+@@ -185,6 +189,7 @@ pub(super) fn audio_sync_at<'a>(b: &'a [u8], at: usize, stream: &mut Option<Medi
+     }
+     let Some(mss) = stream.as_mut() else { return Ok(false) };
+     let depth = ProbeOptions::default().max_score_depth;
++    #[cfg(feature = "symphonia")]
+     if adts && budget.take() && scores_supported::<symphonia::default::formats::AdtsReader<'static>>(mss, at, depth)? {
+         return Ok(true);
+     }
+diff --git a/craft-libs/crates/audio/src/read/wav.rs b/craft-libs/crates/audio/src/read/wav.rs
+index 2cc52027..ecbb1887 100644
+--- a/craft-libs/crates/audio/src/read/wav.rs
++++ b/craft-libs/crates/audio/src/read/wav.rs
+@@ -22,7 +22,7 @@ pub(crate) enum WavParse {
+     /// A PCM / float layout we decode natively.
+     Native(WavLayout),
+     /// A valid WAV whose codec we hand to symphonia (ADPCM, A-law, ...).
+-    #[cfg_attr(not(feature = "symphonia"), allow(dead_code))]
++    #[cfg_attr(not(feature = "symphonia-base"), allow(dead_code))]
+     Foreign { bwf: Option<BwfInfo> },
+ }
+ 
+@@ -162,7 +162,7 @@ fn ixml_time_reference(bytes: &[u8]) -> Option<u64> {
+ /// Refuse the WAVE file at `at`, which symphonia reads (A-law, ADPCM, ...), if an INFO entry
+ /// claims more bytes than the file holds: symphonia allocates each entry's length. Chunks are
+ /// walked where symphonia reads them: after the bytes a chunk's parser used, not its length.
+-#[cfg(feature = "symphonia")]
++#[cfg(feature = "symphonia-base")]
+ pub(crate) fn check_info(b: &[u8], at: usize) -> Result<()> {
+     if tag(b, at + 8) != Some(*b"WAVE") {
+         return Ok(());
+@@ -188,7 +188,7 @@ pub(crate) fn check_info(b: &[u8], at: usize) -> Result<()> {
+ }
+ 
+ /// The bytes symphonia reads of a `fmt ` chunk: some formats' parsers go by their own extra size.
+-#[cfg(feature = "symphonia")]
++#[cfg(feature = "symphonia-base")]
+ fn fmt_used(b: &[u8], body: usize, len: usize) -> usize {
+     match le_u16(b, body) {
+         Some(2 | 6 | 7 | 0x11) => le_u16(b, body + 16).map_or(len, |extra| 18 + usize::from(extra)),
+@@ -199,7 +199,7 @@ fn fmt_used(b: &[u8], body: usize, len: usize) -> usize {
+ 
+ /// Check the INFO entries in the `len` bytes from `start`; returns the bytes symphonia reads of
+ /// them, with the pad it reads after an odd entry.
+-#[cfg(feature = "symphonia")]
++#[cfg(feature = "symphonia-base")]
+ fn info_entries(b: &[u8], start: usize, len: usize) -> Result<usize> {
+     let mut used = 0;
+     while used + 8 <= len {
+diff --git a/craft-libs/crates/audio/src/track.rs b/craft-libs/crates/audio/src/track.rs
+index cc1d9d70..812db000 100644
+--- a/craft-libs/crates/audio/src/track.rs
++++ b/craft-libs/crates/audio/src/track.rs
+@@ -2,7 +2,7 @@
+ //! codec. The file-level [`crate::decode`] and [`crate::Decoder`] use it for their native routes;
+ //! an app with its own demuxer (MXF, MPEG-TS, a network stream) uses it directly.
+ 
+-#[cfg(feature = "aac-decode")]
++#[cfg(feature = "aac-header")]
+ use crate::aac;
+ #[cfg(feature = "ac3-decode")]
+ use crate::ac3;
+@@ -73,7 +73,7 @@ enum Inner {
+ }
+ 
+ /// Reads the frames a packet holds from its data, given the frames of a full packet.
+-#[cfg(feature = "decode-native")]
++#[cfg(feature = "decode-native-base")]
+ pub(crate) type PacketFrames = fn(&[u8], u64) -> Option<u64>;
+ 
+ /// Decodes the packets of one audio track to planar `f32`, in WAV channel order when
+@@ -553,7 +553,7 @@ impl TrackDecoder {
+     /// The frames of a full packet, for codecs whose packets all have that length except ones
+     /// at the end of the stream: ALAC's frame length (only the last packet is shorter). Where
+     /// [`Self::frames_per_packet`] is `Some`, the same value.
+-    #[cfg(feature = "decode-native")]
++    #[cfg(feature = "decode-native-base")]
+     pub(crate) fn full_packet_frames(&self) -> Option<usize> {
+         match &self.inner {
+             #[cfg(feature = "alac-decode")]
+@@ -564,7 +564,7 @@ impl TrackDecoder {
+ 
+     /// How many frames a packet holds, read from the packet alone, for codecs whose packets
+     /// say: ALAC's headers (given the frame length).
+-    #[cfg(feature = "decode-native")]
++    #[cfg(feature = "decode-native-base")]
+     pub(crate) fn packet_frames_reader(&self) -> Option<PacketFrames> {
+         match &self.inner {
+             #[cfg(feature = "alac-decode")]
+@@ -642,7 +642,7 @@ fn unsupported(codec: CodecId) -> AudioError {
+     match feature {
+         // A codec this crate decodes, in a build without its feature.
+         Some(f) => AudioError::Unsupported(format!("decoding {} needs the `{f}` feature", codec.name())),
+-        None if cfg!(feature = "symphonia") && codec == CodecId::Vorbis => {
++        None if cfg!(feature = "symphonia-base") && codec == CodecId::Vorbis => {
+             AudioError::Unsupported(format!("no native {} packet decoder yet (craft_audio::decode reads it through symphonia)", codec.name()))
+         }
+         None => AudioError::Unsupported(format!("no native {} packet decoder yet", codec.name())),
+@@ -725,12 +725,12 @@ fn append(out: &mut Vec<Vec<f32>>, more: Vec<Vec<f32>>) -> Result<()> {
+ 
+ /// The most ADTS frames a packet may hold: its audio is decoded and held in memory before any
+ /// decode limit applies. 1024 frames is the 2^20 frames the demuxers allow a packet.
+-#[cfg(feature = "aac-decode")]
++#[cfg(feature = "aac-header")]
+ const MAX_ADTS_FRAMES_PER_PACKET: usize = 1024;
+ 
+ /// The header of the format most of `headers` share, the earliest on a tie, so one damaged header
+ /// does not decide a stream's format.
+-#[cfg(feature = "aac-decode")]
++#[cfg(feature = "aac-header")]
+ pub(crate) fn adts_stream_header(headers: &[aac::AdtsHeader]) -> Option<aac::AdtsHeader> {
+     headers.iter().rev().max_by_key(|h| headers.iter().filter(|o| adts_format_of(o) == adts_format_of(h)).count()).copied()
+ }
+@@ -781,7 +781,7 @@ fn ac3_packet_frames(packet: &[u8]) -> usize {
+ }
+ 
+ /// The ADTS frames `packet` holds, 0 when it is not ADTS-framed.
+-#[cfg(feature = "decode-native")]
++#[cfg(feature = "decode-native-base")]
+ pub(crate) fn adts_frame_count(packet: &[u8]) -> usize {
+     adts_frames(packet).map_or(0, |f| f.len())
+ }
+@@ -806,7 +806,7 @@ fn adts_config(header: &aac::AdtsHeader, first_units: &[&[u8]]) -> Result<Vec<u8
+ /// The whole frames at the start of an ADTS-framed packet, without a damaged or truncated end, or
+ /// `None` when the packet does not start with one. A raw access unit never looks like one: its first
+ /// three bits would be 7, ID_END, leaving nothing to decode.
+-#[cfg(feature = "aac-decode")]
++#[cfg(feature = "aac-header")]
+ fn adts_frames(packet: &[u8]) -> Option<Vec<(aac::AdtsHeader, &[u8])>> {
+     if packet.len() < 7 || packet[0] != 0xFF || packet[1] & 0xF6 != 0xF0 {
+         return None;
+@@ -817,10 +817,10 @@ fn adts_frames(packet: &[u8]) -> Option<Vec<(aac::AdtsHeader, &[u8])>> {
+ 
+ /// What an ADTS frame says the stream's format is: profile, sampling frequency index and channel
+ /// configuration.
+-#[cfg(feature = "aac-decode")]
++#[cfg(feature = "aac-header")]
+ pub(crate) type AdtsFormat = (u8, u8, u8);
+ 
+-#[cfg(feature = "aac-decode")]
++#[cfg(feature = "aac-header")]
+ pub(crate) fn adts_format_of(h: &aac::AdtsHeader) -> AdtsFormat {
+     (h.object_type, h.sf_index, h.channel_config)
+ }
+```
+<!-- end patch 2 -->
+
+## 3. filmcraft-codecs: software features and a host AAC decoder hook
+
+Features `software-h264`, `software-hevc` and `software-aac` (on by default) put FilmCraft's own H.264, HEVC and AAC decoders, and symphonia 0.5's AAC codec, behind switches. With them off, the Annex B paths (MPEG-TS, AVI, MXF) answer `Unsupported` instead of building a software decoder, and `make_video_decoder` and `software_video_decoder` have no H.264 or HEVC entry.
+
+For AAC there is a new hook, `audio::register_aac_decoder`, taking a factory from an `AudioSpecificConfig` and output rate to a `HostAacDecoder` (one access unit in, planar `f32` in WAV channel order out, and `reset`). `PacketDecoder::aac` and `ensure_aac` ask it first. With no host decoder and `software-aac` off, they return `Unsupported`.
+
+<!-- patch 3 -->
+Changed: 7 files, +173 -40 lines.
+
+```diff
+diff --git a/filmcraft/crates/codecs/Cargo.toml b/filmcraft/crates/codecs/Cargo.toml
+index fc4a9f95..d2c320f4 100644
+--- a/filmcraft/crates/codecs/Cargo.toml
++++ b/filmcraft/crates/codecs/Cargo.toml
+@@ -9,6 +9,14 @@ rust-version.workspace = true
+ [lints]
+ workspace = true
+ 
++[features]
++# FilmCraft's own software decoders. All on by default, so the crate builds as it always did; a host
++# that decodes H.264, HEVC and AAC through the operating system turns them off.
++default = ["software-h264", "software-hevc", "software-aac"]
++software-h264 = ["craft-video/h264-decode"]
++software-hevc = ["craft-video/hevc-decode"]
++software-aac = ["craft-audio/aac-decode", "symphonia/aac"]
++
+ [dependencies]
+ craft-y4m = { workspace = true }
+ craft-audio = { workspace = true }
+@@ -28,4 +36,4 @@ log = { workspace = true }
+ # Decode timing counters (`gop_stats`); std's Instant panics on wasm32.
+ web-time = "1"
+ # Bootstrap audio decoding (MPL-2.0, used unmodified); replaced by own decoders over time.
+-symphonia = { version = "0.5.5", default-features = false, features = ["aac", "mp1", "mp2", "mp3", "flac", "alac", "pcm", "wav", "aiff", "ogg", "vorbis", "isomp4"] }
++symphonia = { version = "0.5.5", default-features = false, features = ["mp1", "mp2", "mp3", "flac", "alac", "pcm", "wav", "aiff", "ogg", "vorbis", "isomp4"] }
+diff --git a/filmcraft/crates/codecs/src/audio.rs b/filmcraft/crates/codecs/src/audio.rs
+index c9b15ed9..acc3505b 100644
+--- a/filmcraft/crates/codecs/src/audio.rs
++++ b/filmcraft/crates/codecs/src/audio.rs
+@@ -7,7 +7,9 @@ use filmcraft_frame::{AudioBuffer, VideoFrame};
+ use filmcraft_media::{AudioStreamInfo, FrameRequest, MediaError, MediaInfo, MediaKind, MediaSource, SharedSource};
+ use filmcraft_time::Tick;
+ use symphonia::core::audio::SampleBuffer;
+-use symphonia::core::codecs::{CODEC_TYPE_AAC, CODEC_TYPE_ALAC, CODEC_TYPE_FLAC, CODEC_TYPE_MP3, CodecParameters, CodecType, Decoder, DecoderOptions};
++#[cfg(feature = "software-aac")]
++use symphonia::core::codecs::CODEC_TYPE_AAC;
++use symphonia::core::codecs::{CODEC_TYPE_ALAC, CODEC_TYPE_FLAC, CODEC_TYPE_MP3, CodecParameters, CodecType, Decoder, DecoderOptions};
+ use symphonia::core::formats::{FormatOptions, Packet};
+ use symphonia::core::io::MediaSourceStream;
+ use symphonia::core::meta::MetadataOptions;
+@@ -78,11 +80,56 @@ impl SymphoniaDecoder {
+     }
+ }
+ 
++/// An AAC decoder the host supplies, normally the operating system's codec. One access unit in,
++/// planar `f32` out, channels in WAV order (5.1 is L, R, C, LFE, Ls, Rs), the order the rest of
++/// FilmCraft mixes in. The container's edit list, not the decoder, removes the encoder's priming
++/// samples.
++pub trait HostAacDecoder: Send {
++    /// Decode one raw access unit (no ADTS header).
++    fn decode(&mut self, access_unit: &[u8]) -> Result<Vec<Vec<f32>>>;
++    /// Forget the signal state, after a seek. The stream's configuration stays.
++    fn reset(&mut self);
++}
++
++/// Builds a [`HostAacDecoder`] for an `AudioSpecificConfig` whose stream plays at `output_rate`
++/// (twice the core rate for HE-AAC, see [`aac_output_rate`]).
++pub type HostAacFactory = fn(asc: &[u8], output_rate: u32) -> Result<Box<dyn HostAacDecoder>>;
++
++fn host_aac() -> &'static std::sync::RwLock<Option<HostAacFactory>> {
++    static F: std::sync::OnceLock<std::sync::RwLock<Option<HostAacFactory>>> = std::sync::OnceLock::new();
++    F.get_or_init(|| std::sync::RwLock::new(None))
++}
++
++/// Register the host's AAC decoder. It is asked before FilmCraft's own (when that is built), and
++/// a second registration replaces the first.
++pub fn register_aac_decoder(f: HostAacFactory) {
++    *host_aac().write().unwrap_or_else(|e| e.into_inner()) = Some(f);
++}
++
++/// Forget the registered host AAC decoder (tests).
++pub fn unregister_aac_decoder() {
++    *host_aac().write().unwrap_or_else(|e| e.into_inner()) = None;
++}
++
++/// Whether a host AAC decoder is registered (startup diagnostics, tests).
++pub fn aac_decoder_registered() -> bool {
++    host_aac().read().unwrap_or_else(|e| e.into_inner()).is_some()
++}
++
++/// A host decoder for `asc` and its output rate, `None` when none is registered.
++fn make_host_aac(asc: &[u8], output_rate: u32) -> Option<Result<Box<dyn HostAacDecoder>>> {
++    let factory = (*host_aac().read().unwrap_or_else(|e| e.into_inner()))?;
++    Some(factory(asc, output_rate))
++}
++
+ enum Inner {
+     /// Our own AAC decoder (craft-audio): AAC-LC, and HE-AAC with its SBR high band when the
+     /// stream plays at twice the core rate (see [`craft_audio::aac::Decoder::set_sbr`]).
+     /// Surround output is reordered to WAV/SMPTE order (see [`aac_to_wav_order`]).
++    #[cfg(feature = "software-aac")]
+     Aac { dec: Box<craft_audio::aac::Decoder>, asc: Vec<u8> },
++    /// The host's AAC decoder ([`register_aac_decoder`]).
++    HostAac { dec: Box<dyn HostAacDecoder>, asc: Vec<u8> },
+     /// AAC whose configuration arrives with the first frame (ADTS / LATM).
+     AacPending,
+     /// MPEG audio at this rate whose layer arrives with the first frame (MP4 / QuickTime name the
+@@ -123,6 +170,7 @@ fn vorbis_to_wav_order(channels: usize) -> Option<&'static [usize]> {
+     })
+ }
+ 
++#[cfg(feature = "software-aac")]
+ /// Channel order for AAC surround (ISO/IEC 14496-3 Table 1.19, our decoder's element order: C, L R,
+ /// surrounds, LFE): output channel → decoded channel, giving the WAV/SMPTE order (L R C LFE Ls Rs)
+ /// used elsewhere, as the AC-3 decoder does and the AAC encoder's caller undoes on export. Only the
+@@ -140,6 +188,7 @@ fn aac_to_wav_order(channel_config: u8) -> Option<&'static [usize]> {
+     })
+ }
+ 
++#[cfg(feature = "software-aac")]
+ /// [`aac_to_wav_order`] for a stream's configuration. Configuration 0 takes the speakers its
+ /// program config element spells out (`craft_audio::aac::speaker_config`), so a PCE carried in an
+ /// MP4 `esds` or in LATM's `StreamMuxConfig` in the shape of 5.1 is reordered like configuration 6;
+@@ -191,12 +240,23 @@ impl PacketDecoder {
+     /// object types. `sample_rate` is the stream's output rate: when it is twice the core rate
+     /// (HE-AAC, see [`aac_output_rate`]) the SBR high band is decoded at that rate.
+     pub fn aac(asc: &[u8], sample_rate: u32) -> Result<Self> {
+-        if let Ok(mut dec) = craft_audio::aac::Decoder::new(asc) {
+-            let sbr = decodes_sbr(dec.sample_rate(), sample_rate);
+-            dec.set_sbr(sbr);
+-            return Ok(Self { inner: Inner::Aac { dec: Box::new(dec), asc: asc.to_vec() }, channels: 0 });
++        if let Some(host) = make_host_aac(asc, sample_rate) {
++            return Ok(Self { inner: Self::host_aac_inner(host?, asc), channels: 0 });
++        }
++        #[cfg(feature = "software-aac")]
++        {
++            if let Ok(mut dec) = craft_audio::aac::Decoder::new(asc) {
++                let sbr = decodes_sbr(dec.sample_rate(), sample_rate);
++                dec.set_sbr(sbr);
++                return Ok(Self { inner: Inner::Aac { dec: Box::new(dec), asc: asc.to_vec() }, channels: 0 });
++            }
++            Self::new(CODEC_TYPE_AAC, sample_rate, Some(asc.to_vec()))
+         }
+-        Self::new(CODEC_TYPE_AAC, sample_rate, Some(asc.to_vec()))
++        #[cfg(not(feature = "software-aac"))]
++        Err(CodecError::Unsupported("AAC: no decoder is registered".into()))
++    }
++    fn host_aac_inner(dec: Box<dyn HostAacDecoder>, asc: &[u8]) -> Inner {
++        Inner::HostAac { dec, asc: asc.to_vec() }
+     }
+     /// Opus from an `OpusHead` (Matroska `CodecPrivate`, Ogg) or a `dOps` box payload. Output is
+     /// 48 kHz; pre-skip is *not* trimmed here (Matroska `CodecDelay` / MP4 edit lists do that).
+@@ -228,14 +288,25 @@ impl PacketDecoder {
+     }
+     /// (Re)configure for the AudioSpecificConfig `asc` unless it is the current one.
+     pub fn ensure_aac(&mut self, asc: &[u8]) -> Result<()> {
+-        if let Inner::Aac { asc: cur, .. } = &self.inner
+-            && cur == asc
+-        {
++        match &self.inner {
++            #[cfg(feature = "software-aac")]
++            Inner::Aac { asc: cur, .. } if cur == asc => return Ok(()),
++            Inner::HostAac { asc: cur, .. } if cur == asc => return Ok(()),
++            _ => {}
++        }
++        let rate = aac_output_rate(asc, []).unwrap_or(0);
++        if let Some(host) = make_host_aac(asc, rate) {
++            self.inner = Self::host_aac_inner(host.map_err(|e| CodecError::Unsupported(format!("AAC: {e}")))?, asc);
+             return Ok(());
+         }
+-        let dec = craft_audio::aac::Decoder::new(asc).map_err(|e| CodecError::Unsupported(format!("AAC: {e}")))?;
+-        self.inner = Inner::Aac { dec: Box::new(dec), asc: asc.to_vec() };
+-        Ok(())
++        #[cfg(feature = "software-aac")]
++        {
++            let dec = craft_audio::aac::Decoder::new(asc).map_err(|e| CodecError::Unsupported(format!("AAC: {e}")))?;
++            self.inner = Inner::Aac { dec: Box::new(dec), asc: asc.to_vec() };
++            Ok(())
++        }
++        #[cfg(not(feature = "software-aac"))]
++        Err(CodecError::Unsupported("AAC: no decoder is registered".into()))
+     }
+     /// AC-3 and E-AC-3 (ATSC A/52, Annex E).
+     pub fn ac3() -> Result<Self> {
+@@ -265,12 +336,18 @@ impl PacketDecoder {
+             self.inner = Self::mpeg_audio(layer, rate)?.inner;
+         }
+         let dec = match &mut self.inner {
++            #[cfg(feature = "software-aac")]
+             Inner::Aac { dec, .. } => {
+                 let out = dec.decode(data).map_err(|e| CodecError::Decode(e.to_string()))?;
+                 let out = reorder(out, aac_wav_order(dec.config()));
+                 self.channels = out.len();
+                 return Ok(out);
+             }
++            Inner::HostAac { dec, .. } => {
++                let out = dec.decode(data)?;
++                self.channels = out.len();
++                return Ok(out);
++            }
+             Inner::Opus { dec, order } => {
+                 // A corrupt packet is concealed like a lost one (keeps timing and decoder state).
+                 let out = match dec.decode(Some(data)) {
+@@ -342,7 +419,9 @@ impl PacketDecoder {
+             // craft-audio's reset clears the overlap, noise and SBR signal state but keeps the
+             // SBR header the stream last sent, so packets after a seek that carry no header still
+             // get their high band. Rebuilding the decoder would drop it until the next header.
++            #[cfg(feature = "software-aac")]
+             Inner::Aac { dec, .. } => dec.reset(),
++            Inner::HostAac { dec, .. } => dec.reset(),
+             Inner::Mpa(d) => d.reset(),
+             Inner::Opus { dec, .. } => dec.reset(),
+             Inner::Symphonia(d) => {
+@@ -406,7 +485,10 @@ pub enum FixedFrames<'a> {
+ pub fn fixed_packet_samples(codec: FixedFrames, first: &[u8], rate: u32) -> Option<i64> {
+     let mpegts = match codec {
+         FixedFrames::Aac(asc) => {
++            #[cfg(feature = "software-aac")]
+             let core = craft_audio::aac::Decoder::new(asc).ok()?.sample_rate();
++            #[cfg(not(feature = "software-aac"))]
++            let core = craft_audio::aac::AudioSpecificConfig::parse(asc).ok()?.sample_rate;
+             return Some(if decodes_sbr(core, rate) { 2048 } else { 1024 });
+         }
+         FixedFrames::Eac3 => {
+diff --git a/filmcraft/crates/codecs/src/avi.rs b/filmcraft/crates/codecs/src/avi.rs
+index cc18b236..09c4f12d 100644
+--- a/filmcraft/crates/codecs/src/avi.rs
++++ b/filmcraft/crates/codecs/src/avi.rs
+@@ -513,8 +513,8 @@ impl VideoSamples for AviVideo<'_> {
+         let (w, h) = (v.width.min(u32::from(u16::MAX)) as u16, v.height.min(u32::from(u16::MAX)) as u16);
+         match &self.src.vcodec {
+             VCodec::Jpeg => make_video_decoder(&SampleEntry::jpeg(w, h)),
+-            VCodec::H264 => Ok(Box::new(crate::video::H264Decoder::annexb())),
+-            VCodec::Hevc => Ok(Box::new(crate::video::HevcDecoder::annexb())),
++            VCodec::H264 => crate::video::h264_annexb(),
++            VCodec::Hevc => crate::video::hevc_annexb(),
+             VCodec::Raw(f) => Ok(Box::new(RawVideoDecoder::new(*f, v.width, v.height, self.src.bottom_up)?)),
+             VCodec::Unsupported(name) => Err(CodecError::Unsupported(format!("no decoder for {name} video"))),
+         }
+diff --git a/filmcraft/crates/codecs/src/lib.rs b/filmcraft/crates/codecs/src/lib.rs
+index 0647879f..a706a390 100644
+--- a/filmcraft/crates/codecs/src/lib.rs
++++ b/filmcraft/crates/codecs/src/lib.rs
+@@ -76,24 +76,31 @@ impl From<CodecError> for filmcraft_media::MediaError {
+     }
+ }
+ 
+-/// Our own (pure-Rust) decoders, in the order they are tried.
+-const BUILTIN_FACTORIES: [VideoDecoderFactory; 11] = [
+-    video::h264_factory,
+-    video::hevc_factory,
+-    video::vp8_factory,
+-    video::vp9_factory,
+-    video::av1_factory,
+-    video::apv_factory,
+-    video::prores_factory,
+-    video::dnx_factory,
+-    video::mjpeg_factory,
+-    video::mpeg2_factory,
+-    video::raw_factory,
+-];
++/// Our own (pure-Rust) decoders, in the order they are tried. FilmCraft's H.264 and HEVC decoders
++/// are left out when the features `software-h264` and `software-hevc` are off.
++fn builtin_factories() -> Vec<VideoDecoderFactory> {
++    let mut f: Vec<VideoDecoderFactory> = Vec::new();
++    #[cfg(feature = "software-h264")]
++    f.push(video::h264_factory);
++    #[cfg(feature = "software-hevc")]
++    f.push(video::hevc_factory);
++    f.extend([
++        video::vp8_factory as VideoDecoderFactory,
++        video::vp9_factory,
++        video::av1_factory,
++        video::apv_factory,
++        video::prores_factory,
++        video::dnx_factory,
++        video::mjpeg_factory,
++        video::mpeg2_factory,
++        video::raw_factory,
++    ]);
++    f
++}
+ 
+ fn factories() -> &'static RwLock<Vec<VideoDecoderFactory>> {
+     static F: std::sync::OnceLock<RwLock<Vec<VideoDecoderFactory>>> = std::sync::OnceLock::new();
+-    F.get_or_init(|| RwLock::new(BUILTIN_FACTORIES.to_vec()))
++    F.get_or_init(|| RwLock::new(builtin_factories()))
+ }
+ 
+ /// Register a video decoder factory (tried before previously registered ones).
+@@ -123,7 +130,7 @@ pub fn make_video_decoder(entry: &filmcraft_isobmff::SampleEntry) -> Result<Box<
+ /// Create one of our own (software) decoders for a sample entry, skipping registered factories:
+ /// what a hardware decoder falls back to when it fails mid-stream.
+ pub fn software_video_decoder(entry: &filmcraft_isobmff::SampleEntry) -> Result<Box<dyn VideoDecoder>> {
+-    for f in BUILTIN_FACTORIES {
++    for f in builtin_factories() {
+         if let Some(r) = f(entry) {
+             return r;
+         }
+diff --git a/filmcraft/crates/codecs/src/mpeg.rs b/filmcraft/crates/codecs/src/mpeg.rs
+index f9c2715c..e7dd3822 100644
+--- a/filmcraft/crates/codecs/src/mpeg.rs
++++ b/filmcraft/crates/codecs/src/mpeg.rs
+@@ -21,7 +21,7 @@ use filmcraft_time::{FrameRate, Tick};
+ 
+ use crate::CodecError;
+ use crate::gop::{GopCache, VideoSamples};
+-use crate::video::{H264Decoder, HevcDecoder, Mpeg2Decoder, VideoDecoder};
++use crate::video::{Mpeg2Decoder, VideoDecoder};
+ 
+ /// An MPEG-1/2 video elementary stream starts with a sequence header.
+ fn is_video_es(head: &[u8]) -> bool {
+@@ -410,7 +410,7 @@ impl MpegSource {
+             }
+             VKind::H264 | VKind::Hevc => {
+                 // decode up to the first frame for size, aspect and colour
+-                let mut dec: Box<dyn VideoDecoder> = if v.kind == VKind::H264 { Box::new(H264Decoder::annexb()) } else { Box::new(HevcDecoder::annexb()) };
++                let mut dec: Box<dyn VideoDecoder> = if v.kind == VKind::H264 { crate::video::h264_annexb()? } else { crate::video::hevc_annexb()? };
+                 let mut frame = None;
+                 for i in 0..v.units.len().min(32) {
+                     if let Some(f) = dec.decode(&self.read_unit(v, i)?, i as i64)?.into_iter().next() {
+@@ -783,11 +783,11 @@ impl VideoSamples for MpegVideo<'_> {
+         if let Some(why) = &self.src.unsupported_video {
+             return Err(CodecError::Unsupported(why.clone()));
+         }
+-        Ok(match self.v.kind {
+-            VKind::Mpeg2 => Box::new(Mpeg2Decoder::new(self.v.header.clone())),
+-            VKind::H264 => Box::new(H264Decoder::annexb()),
+-            VKind::Hevc => Box::new(HevcDecoder::annexb()),
+-        })
++        match self.v.kind {
++            VKind::Mpeg2 => Ok(Box::new(Mpeg2Decoder::new(self.v.header.clone()))),
++            VKind::H264 => crate::video::h264_annexb(),
++            VKind::Hevc => crate::video::hevc_annexb(),
++        }
+     }
+ }
+ 
+diff --git a/filmcraft/crates/codecs/src/mxf.rs b/filmcraft/crates/codecs/src/mxf.rs
+index b2d62b22..a9675f7c 100644
+--- a/filmcraft/crates/codecs/src/mxf.rs
++++ b/filmcraft/crates/codecs/src/mxf.rs
+@@ -458,7 +458,7 @@ impl VideoSamples for MxfVideo<'_> {
+         let v = self.src.info.video.as_ref().ok_or_else(|| CodecError::Unsupported("no video track".into()))?;
+         let (w, h) = (v.width.min(u16::MAX as u32) as u16, v.height.min(u16::MAX as u32) as u16);
+         match t.codec {
+-            Codec::Avc { .. } => Ok(Box::new(crate::video::H264Decoder::annexb())),
++            Codec::Avc { .. } => crate::video::h264_annexb(),
+             Codec::Mpeg2 => Ok(Box::new(crate::video::Mpeg2Decoder::new(self.src.mpeg2_header.clone()))),
+             Codec::Vc3 => make_video_decoder(&SampleEntry::dnx(FourCc(*b"AVdh"), w, h)),
+             Codec::ProRes { profile } => make_video_decoder(&SampleEntry::prores(prores_fourcc(profile), w, h)),
+diff --git a/filmcraft/crates/codecs/src/video.rs b/filmcraft/crates/codecs/src/video.rs
+index f70e9ab5..29450c7a 100644
+--- a/filmcraft/crates/codecs/src/video.rs
++++ b/filmcraft/crates/codecs/src/video.rs
+@@ -56,6 +56,7 @@ pub trait VideoDecoder: Send {
+ /// Worker threads of the H.264 decoders made for background work (thumbnails): a frame-threaded
+ /// 4K decoder holds `threads + 2` pictures in flight (~0.5 GB with 16 threads), and the frame
+ /// workers already decode different files in parallel.
++#[cfg(feature = "software-h264")]
+ const BACKGROUND_H264_THREADS: usize = 2;
+ 
+ /// NAL unit headers of a length-prefixed (avcC / hvcC) sample: the first two bytes of each unit.
+@@ -232,6 +233,7 @@ pub fn mjpeg_factory(e: &SampleEntry) -> Option<Result<Box<dyn VideoDecoder>>> {
+     matches!(e.codec, CodecConfig::Jpeg { .. }).then(|| Ok(Box::new(MjpegDecoder) as Box<dyn VideoDecoder>))
+ }
+ 
++#[cfg(feature = "software-h264")]
+ /// Our pure-Rust H.264 decoder (frame-threaded).
+ pub struct H264Decoder {
+     avcc: Vec<u8>,
+@@ -242,6 +244,7 @@ pub struct H264Decoder {
+     threads: usize,
+ }
+ 
++#[cfg(feature = "software-h264")]
+ impl H264Decoder {
+     /// The worker threads for a decoder made now.
+     fn threads_now() -> usize {
+@@ -291,6 +294,7 @@ impl H264Decoder {
+     }
+ }
+ 
++#[cfg(feature = "software-h264")]
+ /// An H.264 decoder error as a [`CodecError`]: a feature the decoder does not implement (High
+ /// 4:2:2, field pictures...) is [`CodecError::Unsupported`], so the media pool shows the
+ /// unreadable slate instead of a black picture (#626); anything else is a decode error.
+@@ -301,6 +305,7 @@ fn h264_error(e: craft_video::h264::decode::Error) -> CodecError {
+     }
+ }
+ 
++#[cfg(feature = "software-h264")]
+ impl VideoDecoder for H264Decoder {
+     fn decode(&mut self, sample: &[u8], pts: i64) -> Result<Vec<DecodedFrame>> {
+         let pics = self.dec.decode(sample, pts).map_err(h264_error)?;
+@@ -345,17 +350,20 @@ impl VideoDecoder for H264Decoder {
+     }
+ }
+ 
++#[cfg(feature = "software-h264")]
+ /// The H.264 decoder's output planes come from the frames the caches evicted
+ /// (`filmcraft_frame::pool`) instead of the allocator.
+ fn recycle_h264_planes() {
+     craft_video::h264::decode::set_plane_allocator(filmcraft_frame::pool::take_u8);
+ }
+ 
++#[cfg(feature = "software-h264")]
+ /// Worker threads each H.264 decoder uses (frame threading; 1 on wasm).
+ pub fn h264_threads() -> usize {
+     craft_video::h264::decode::default_threads()
+ }
+ 
++#[cfg(feature = "software-h264")]
+ pub fn h264_factory(e: &SampleEntry) -> Option<Result<Box<dyn VideoDecoder>>> {
+     match &e.codec {
+         CodecConfig::Avc(a) => Some(H264Decoder::new(a.to_bytes()).map(|d| Box::new(d) as Box<dyn VideoDecoder>)),
+@@ -363,6 +371,7 @@ pub fn h264_factory(e: &SampleEntry) -> Option<Result<Box<dyn VideoDecoder>>> {
+     }
+ }
+ 
++#[cfg(feature = "software-hevc")]
+ /// Our pure-Rust HEVC decoder (Main / Main 10 and 4:2:2, frame-threaded).
+ pub struct HevcDecoder {
+     hvcc: Vec<u8>,
+@@ -371,6 +380,7 @@ pub struct HevcDecoder {
+     highest_tid: Option<u8>,
+ }
+ 
++#[cfg(feature = "software-hevc")]
+ impl HevcDecoder {
+     pub fn new(hvcc: Vec<u8>) -> Result<Self> {
+         let dec = craft_video::hevc::decode::Decoder::from_hvcc(&hvcc).map_err(hevc_error)?;
+@@ -417,6 +427,7 @@ impl HevcDecoder {
+     }
+ }
+ 
++#[cfg(feature = "software-hevc")]
+ /// An HEVC decoder error as a [`CodecError`] (see [`h264_error`]).
+ fn hevc_error(e: craft_video::hevc::decode::Error) -> CodecError {
+     match e {
+@@ -425,6 +436,7 @@ fn hevc_error(e: craft_video::hevc::decode::Error) -> CodecError {
+     }
+ }
+ 
++#[cfg(feature = "software-hevc")]
+ impl VideoDecoder for HevcDecoder {
+     fn decode(&mut self, sample: &[u8], pts: i64) -> Result<Vec<DecodedFrame>> {
+         let pics = self.dec.decode(sample, pts).map_err(hevc_error)?;
+@@ -457,6 +469,7 @@ impl VideoDecoder for HevcDecoder {
+     }
+ }
+ 
++#[cfg(feature = "software-hevc")]
+ pub fn hevc_factory(e: &SampleEntry) -> Option<Result<Box<dyn VideoDecoder>>> {
+     match &e.codec {
+         CodecConfig::Hevc(c) => Some(HevcDecoder::new(c.to_bytes()).map(|d| Box::new(d) as Box<dyn VideoDecoder>)),
+@@ -464,6 +477,29 @@ pub fn hevc_factory(e: &SampleEntry) -> Option<Result<Box<dyn VideoDecoder>>> {
+     }
+ }
+ 
++/// Worker threads each H.264 decoder uses: 1 when FilmCraft's own H.264 decoder is not built.
++#[cfg(not(feature = "software-h264"))]
++pub fn h264_threads() -> usize {
++    1
++}
++
++/// A decoder for Annex B H.264 samples (MPEG-TS, AVI, MXF): FilmCraft's own, or `Unsupported` when
++/// it is not built.
++pub fn h264_annexb() -> Result<Box<dyn VideoDecoder>> {
++    #[cfg(feature = "software-h264")]
++    return Ok(Box::new(H264Decoder::annexb()));
++    #[cfg(not(feature = "software-h264"))]
++    Err(CodecError::Unsupported("H.264 in this container needs a software decoder, which this build does not have".into()))
++}
++
++/// [`h264_annexb`] for HEVC.
++pub fn hevc_annexb() -> Result<Box<dyn VideoDecoder>> {
++    #[cfg(feature = "software-hevc")]
++    return Ok(Box::new(HevcDecoder::annexb()));
++    #[cfg(not(feature = "software-hevc"))]
++    Err(CodecError::Unsupported("HEVC in this container needs a software decoder, which this build does not have".into()))
++}
++
+ /// Our pure-Rust VP9 decoder (profiles 0-3, 8/10/12-bit; tile columns and loop filter decode in
+ /// parallel).
+ pub struct Vp9Decoder {
+@@ -1100,7 +1136,7 @@ mod disposable_tests {
+     }
+ }
+ 
+-#[cfg(test)]
++#[cfg(all(test, feature = "software-hevc"))]
+ mod hevc_convert_tests {
+     use super::HevcDecoder;
+     use craft_video::hevc::decode::{ChromaFormat, ColorInfo, Picture, Plane};
+```
+<!-- end patch 3 -->
+
+## 4. filmcraft-export: software-h264 and software-aac
+
+Features `software-h264` and `software-aac` (on by default) put FilmCraft's H.264 encoder (including two-pass) and its AAC encoder behind switches. With `software-h264` off, `HardwareEncoding` defaults to `Auto`, the two-pass statistics type is a placeholder, and an H.264 export the system encoder declines (CRF, two-pass, HDR, odd sizes, non-square pixels, High 10) fails with a sentence that names the reason and the encoder. Nothing falls back to software. With `software-aac` off, an AAC export uses the encoder a host registered with `register_audio_encoder`, and says so when there is none.
+
+<!-- patch 4 -->
+Changed: 8 files, +84 -13 lines.
+
+```diff
+diff --git a/filmcraft/crates/export/Cargo.toml b/filmcraft/crates/export/Cargo.toml
+index f1efe699..07b66bc8 100644
+--- a/filmcraft/crates/export/Cargo.toml
++++ b/filmcraft/crates/export/Cargo.toml
+@@ -9,6 +9,14 @@ rust-version.workspace = true
+ [lints]
+ workspace = true
+ 
++[features]
++# FilmCraft's own H.264 and AAC encoders. On by default, so the crate builds as it always did; a host
++# that encodes through the operating system turns them off. Off, hardware encoding is the default
++# and a setting the system encoder declines is an error.
++default = ["software-h264", "software-aac"]
++software-h264 = ["craft-video/h264-encode"]
++software-aac = ["craft-audio/aac-encode"]
++
+ [dependencies]
+ craft-audio = { workspace = true }
+ craft-jpeg = { git = "https://github.com/storytold/craft-libs", rev = "a4db799563c9ccd7217e1731ec34c58f6ba57248" }
+diff --git a/filmcraft/crates/export/src/aac_out.rs b/filmcraft/crates/export/src/aac_out.rs
+index 5407a0bf..7b019160 100644
+--- a/filmcraft/crates/export/src/aac_out.rs
++++ b/filmcraft/crates/export/src/aac_out.rs
+@@ -89,7 +89,7 @@ pub(crate) fn export(
+         .unwrap_or_else(|e| e.into_inner())
+         .iter()
+         .find_map(|f| f(Format::Aac, a.sr, a.channels as u32, settings))
+-        .ok_or_else(|| ExportError::Unsupported("AAC encoder not available".into()))??;
++        .ok_or_else(|| ExportError::Unsupported("AAC export needs an AAC encoder, and this system has none".into()))??;
+     let entry = enc.sample_entry();
+     let frames = a.remaining();
+     // one second per chunk: memory stays flat however long the range is
+diff --git a/filmcraft/crates/export/src/encoders.rs b/filmcraft/crates/export/src/encoders.rs
+index 48a13081..cfce4a25 100644
+--- a/filmcraft/crates/export/src/encoders.rs
++++ b/filmcraft/crates/export/src/encoders.rs
+@@ -1,10 +1,16 @@
++#[cfg_attr(not(feature = "software-h264"), allow(unused_imports))]
+ use super::convert::{
+     Matrix, Planes444, covers, rgba_to_yuv420_8, rgba_to_yuv420_10, rgba_to_yuv422_10, rgbf_to_yuv420_8, rgbf_to_yuv420_10, rgbf_to_yuv422_10, to_yuv444_10,
+ };
++#[cfg_attr(not(feature = "software-h264"), allow(unused_imports))]
+ use super::format::{ColorSignal, DEFAULT_CRF, ExportSettings, Format, H264Pass};
++#[cfg_attr(not(feature = "software-h264"), allow(unused_imports))]
+ use super::registry::{AudioEncoder, EncodedPacket, EncoderFrame, PrepareAhead, VideoEncoder};
++#[cfg_attr(not(feature = "software-h264"), allow(unused_imports))]
+ use super::stats::{Stage, timed};
++#[cfg_attr(not(feature = "software-h264"), allow(unused_imports))]
+ use super::{BitrateMode, ExportError, FrameRate, H264Profile, Result, SampleEntry, SampleFormat};
++#[cfg_attr(not(feature = "software-h264"), allow(unused_imports))]
+ use std::sync::{Arc, Mutex, PoisonError};
+ 
+ #[path = "mjpeg.rs"]
+@@ -37,6 +43,7 @@ pub(crate) fn mjpeg_factory(format: Format, w: u32, h: u32, rate: FrameRate, s:
+     (format == Format::Mjpeg).then(|| Ok(Box::new(MjpegEncoder { w: w as u16, h: h as u16, quality: s.quality.clamp(1, 100), rate }) as Box<dyn VideoEncoder>))
+ }
+ 
++#[cfg(feature = "software-aac")]
+ /// AAC-LC (our encoder), 320 kbps stereo by default.
+ struct AacEncoder {
+     enc: craft_audio::aac::Encoder,
+@@ -44,6 +51,7 @@ struct AacEncoder {
+     channels: u32,
+ }
+ 
++#[cfg(feature = "software-aac")]
+ impl AudioEncoder for AacEncoder {
+     fn sample_entry(&self) -> SampleEntry {
+         SampleEntry::aac(self.enc.audio_specific_config(), self.channels, self.rate)
+@@ -115,6 +123,7 @@ impl AudioEncoder for FlacAudio {
+     }
+ }
+ 
++#[cfg(feature = "software-aac")]
+ pub(crate) fn aac_factory(_format: Format, sample_rate: u32, channels: u32, s: &ExportSettings) -> Option<Result<Box<dyn AudioEncoder>>> {
+     // AAC caps a frame at 6144 bits per channel (ISO/IEC 14496-3 §4.5.3.2): 6 bits per sample, so
+     // 264.6 kbps for stereo at 22.05 kHz; a higher setting is capped instead of refused
+@@ -355,6 +364,7 @@ pub(crate) fn apv_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &E
+     })
+ }
+ 
++#[cfg(feature = "software-h264")]
+ /// H.264 (shared encoder): sRGB/709 RGBA8 → limited-range BT.709 4:2:0, 8-bit, or 10-bit for High 10
+ /// (HDR frames from their float pixels), length-prefixed samples with the `avcC` in the sample entry.
+ struct H264Encoder {
+@@ -375,8 +385,10 @@ struct H264Encoder {
+     ready: Arc<Mutex<std::collections::HashMap<u64, Yuv420>>>,
+ }
+ 
++#[cfg(feature = "software-h264")]
+ type Yuv420 = (Vec<u8>, Vec<u8>, Vec<u8>);
+ 
++#[cfg(feature = "software-h264")]
+ /// The encoder input of `f`: 8-bit limited-range 4:2:0 in the export's colour signal.
+ fn h264_input(f: &EncoderFrame, signal: ColorSignal, y: &mut Vec<u8>, u: &mut Vec<u8>, v: &mut Vec<u8>) {
+     match f.hdr {
+@@ -388,6 +400,7 @@ fn h264_input(f: &EncoderFrame, signal: ColorSignal, y: &mut Vec<u8>, u: &mut Ve
+     }
+ }
+ 
++#[cfg(feature = "software-h264")]
+ /// The High 10 encoder input of `f`: 10-bit limited-range 4:2:0 in the export's colour signal
+ /// (HDR frames from their float pixels).
+ fn h264_input10(f: &EncoderFrame, signal: ColorSignal, y: &mut Vec<u16>, u: &mut Vec<u16>, v: &mut Vec<u16>) -> Result<()> {
+@@ -401,6 +414,7 @@ fn h264_input10(f: &EncoderFrame, signal: ColorSignal, y: &mut Vec<u16>, u: &mut
+     }
+ }
+ 
++#[cfg(feature = "software-h264")]
+ impl H264Encoder {
+     fn deep(&self) -> bool {
+         self.enc.config().bit_depth > 8
+@@ -422,6 +436,7 @@ impl H264Encoder {
+     }
+ }
+ 
++#[cfg(feature = "software-h264")]
+ impl VideoEncoder for H264Encoder {
+     fn sample_entry(&self) -> SampleEntry {
+         let cfg = filmcraft_isobmff::AvcConfig::parse(&self.enc.avcc()).unwrap_or_else(|_| {
+@@ -487,6 +502,7 @@ impl VideoEncoder for H264Encoder {
+     }
+ }
+ 
++#[cfg(feature = "software-h264")]
+ /// Slices per H.264 picture: one per four macroblock rows. The encoder's default follows the core
+ /// count, which would make the stream (and every decoded picture) depend on the machine; this is
+ /// what it picks on a machine with enough cores.
+@@ -494,6 +510,7 @@ pub(crate) fn h264_slices(height: u32) -> usize {
+     (height.div_ceil(16) as usize).div_ceil(4).max(1)
+ }
+ 
++#[cfg(feature = "software-h264")]
+ pub(crate) fn h264_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
+     if format != Format::H264 {
+         return None;
+diff --git a/filmcraft/crates/export/src/format.rs b/filmcraft/crates/export/src/format.rs
+index 855bbc4d..3d912bba 100644
+--- a/filmcraft/crates/export/src/format.rs
++++ b/filmcraft/crates/export/src/format.rs
+@@ -254,9 +254,19 @@ pub enum H264Pass {
+     #[default]
+     Single,
+     First,
+-    Second(craft_video::h264::PassStats),
++    Second(PassStats),
+ }
+ 
++/// First-pass statistics of a two-pass H.264 encode.
++#[cfg(feature = "software-h264")]
++pub use craft_video::h264::PassStats;
++
++/// Stands in for the statistics of FilmCraft's own two-pass encoder, which this build leaves out:
++/// no encoder produces any.
++#[cfg(not(feature = "software-h264"))]
++#[derive(Clone, Debug, Default, PartialEq)]
++pub struct PassStats;
++
+ /// Every Export-mode setting. Serialized in camelCase; every field is optional on input.
+ #[derive(Clone, Debug, Serialize, Deserialize)]
+ #[serde(default, rename_all = "camelCase")]
+diff --git a/filmcraft/crates/export/src/job.rs b/filmcraft/crates/export/src/job.rs
+index 9cd2382d..b018a07f 100644
+--- a/filmcraft/crates/export/src/job.rs
++++ b/filmcraft/crates/export/src/job.rs
+@@ -261,7 +261,18 @@ fn pick_encoder(
+             None => {}
+         }
+     }
+-    Err(first_failure.unwrap_or_else(|| ExportError::Unsupported(format!("{} encoder not available yet", format.label()))))
++    if let Some(e) = first_failure {
++        return Err(e);
++    }
++    let declined = take_hw_encode_decline();
++    Err(ExportError::Unsupported(match (declined, format) {
++        (Some(why), _) => format!("{} export is not possible with these settings: the system video encoder declined them ({why}), and this build has no software encoder", format.label()),
++        (None, Format::H264) if !cfg!(feature = "software-h264") && settings.hardware_encoding != HardwareEncoding::Auto => {
++            "H.264 export needs the system video encoder: turn Hardware encoding on".into()
++        }
++        (None, Format::H264) if !cfg!(feature = "software-h264") => "H.264 export needs the system video encoder, which is not available here".into(),
++        _ => format!("{} encoder not available yet", format.label()),
++    }))
+ }
+ 
+ impl Exporter {
+@@ -314,7 +325,7 @@ impl Exporter {
+             (Some(a), AudioCodec::Aac) => {
+                 let found =
+                     audio_factories().read().unwrap_or_else(|e| e.into_inner()).iter().find_map(|f| f(settings.format, a.sr, a.channels as u32, &settings));
+-                Some(found.ok_or_else(|| ExportError::Unsupported("AAC encoder not available".into()))??)
++                Some(found.ok_or_else(|| ExportError::Unsupported("AAC export needs an AAC encoder, and this system has none".into()))??)
+             }
+             (Some(a), AudioCodec::Flac) => Some(Box::new(crate::FlacAudio::new(a.sr, a.channels as u32, &settings)?)),
+             _ => None,
+diff --git a/filmcraft/crates/export/src/lib.rs b/filmcraft/crates/export/src/lib.rs
+index 166ea596..9a6a133b 100644
+--- a/filmcraft/crates/export/src/lib.rs
++++ b/filmcraft/crates/export/src/lib.rs
+@@ -58,10 +58,12 @@ pub use convert::{
+     Matrix, Planes444, rgba_to_yuv420_8, rgba_to_yuv420_10, rgba_to_yuv422_10, rgbf_to_yuv420_8, rgbf_to_yuv420_10, rgbf_to_yuv422_10, to_yuv444_10,
+ };
+ pub(crate) use encoders::FlacAudio;
+-#[cfg(test)]
+-use encoders::{aac_factory, h264_factory};
++#[cfg(all(test, feature = "software-aac"))]
++use encoders::aac_factory;
++#[cfg(all(test, feature = "software-h264"))]
++use encoders::h264_factory;
+ pub use encoders::{apv_profile, dnx_profile, prores_profile};
+-pub use format::{ColorSignal, DEFAULT_CRF, ExportSettings, Format, H264Pass};
++pub use format::{ColorSignal, DEFAULT_CRF, ExportSettings, Format, H264Pass, PassStats};
+ use output::Out;
+ pub use output::{OutputSink, path_is_file};
+ #[cfg(test)]
+diff --git a/filmcraft/crates/export/src/registry.rs b/filmcraft/crates/export/src/registry.rs
+index 2e829915..8ecfb435 100644
+--- a/filmcraft/crates/export/src/registry.rs
++++ b/filmcraft/crates/export/src/registry.rs
+@@ -1,6 +1,10 @@
+ #[cfg(test)]
+ use super::Ordering;
+-use super::encoders::{aac_factory, apv_factory, dnx_factory, h264_factory, mjpeg_factory, prores_factory};
++#[cfg(feature = "software-aac")]
++use super::encoders::aac_factory;
++#[cfg(feature = "software-h264")]
++use super::encoders::h264_factory;
++use super::encoders::{apv_factory, dnx_factory, mjpeg_factory, prores_factory};
+ use super::format::{ExportSettings, Format};
+ #[cfg(test)]
+ use super::stats::{GPU_FALLBACKS, GPU_FRAMES};
+@@ -41,7 +45,7 @@ pub trait VideoEncoder: Send {
+         None
+     }
+     /// First-pass statistics of a two-pass encode (H.264).
+-    fn pass_stats(&self) -> Option<craft_video::h264::PassStats> {
++    fn pass_stats(&self) -> Option<crate::PassStats> {
+         None
+     }
+     /// Work on a rendered picture that needs nothing of the encoder's state (H.264: the colour
+@@ -86,12 +90,24 @@ pub type AudioEncoderFactory = fn(format: Format, sample_rate: u32, channels: u3
+ 
+ pub(crate) fn video_factories() -> &'static RwLock<Vec<EncoderFactory>> {
+     static F: OnceLock<RwLock<Vec<EncoderFactory>>> = OnceLock::new();
+-    F.get_or_init(|| RwLock::new(vec![h264_factory, prores_factory, dnx_factory, apv_factory, mjpeg_factory]))
++    F.get_or_init(|| {
++        let mut f: Vec<EncoderFactory> = Vec::new();
++        #[cfg(feature = "software-h264")]
++        f.push(h264_factory);
++        f.extend([prores_factory as EncoderFactory, dnx_factory, apv_factory, mjpeg_factory]);
++        RwLock::new(f)
++    })
+ }
+ 
+ pub(crate) fn audio_factories() -> &'static RwLock<Vec<AudioEncoderFactory>> {
+     static F: OnceLock<RwLock<Vec<AudioEncoderFactory>>> = OnceLock::new();
+-    F.get_or_init(|| RwLock::new(vec![aac_factory]))
++    F.get_or_init(|| {
++        #[cfg_attr(not(feature = "software-aac"), allow(unused_mut))]
++        let mut f: Vec<AudioEncoderFactory> = Vec::new();
++        #[cfg(feature = "software-aac")]
++        f.push(aac_factory);
++        RwLock::new(f)
++    })
+ }
+ 
+ /// Register a video encoder factory (tried before the built-in ones and those registered earlier).
+diff --git a/filmcraft/crates/export/src/settings.rs b/filmcraft/crates/export/src/settings.rs
+index e44669f8..dc8c33e1 100644
+--- a/filmcraft/crates/export/src/settings.rs
++++ b/filmcraft/crates/export/src/settings.rs
+@@ -75,16 +75,23 @@ impl H264Profile {
+ /// (VideoToolbox on macOS, NVENC on NVIDIA GPUs on Windows) instead of FilmCraft's own encoder. Off
+ /// by default: hardware encoders make different streams, and exports are otherwise byte-identical
+ /// from run to run and machine to machine.
+-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+ #[serde(rename_all = "camelCase")]
+ pub enum HardwareEncoding {
+-    #[default]
+     Off,
+     /// Use the hardware encoder when the system has one and it takes the settings; otherwise the
+     /// software encoder.
+     Auto,
+ }
+ 
++/// Off, unless this build has no software H.264 encoder: then hardware encoding is the only way to
++/// get H.264, so it is on.
++impl Default for HardwareEncoding {
++    fn default() -> Self {
++        if cfg!(feature = "software-h264") { Self::Off } else { Self::Auto }
++    }
++}
++
+ /// Whether the picture of an export may be composited on the GPU (`filmcraft-gpu`'s off-screen
+ /// compositor) instead of the CPU reference renderer. Auto = use the GPU when the app registered
+ /// a GPU frame renderer and the machine has an adapter; the CPU result is the fallback either
+```
+<!-- end patch 4 -->
+
+## 5. filmcraft-platform: vt-require-hardware
+
+A feature `vt-require-hardware` (on by default) keeps the VideoToolbox decoder asking for a hardware decoder and failing the stream when there is none. Off, it only enables one, so VideoToolbox may use its own software decoder for what the hardware does not take (for example 4:2:2 on a Mac without that hardware). That decoder is part of the operating system.
+
+<!-- patch 5 -->
+Changed: 2 files, +13 -2 lines.
+
+```diff
+diff --git a/filmcraft/crates/platform/Cargo.toml b/filmcraft/crates/platform/Cargo.toml
+index 77b0959d..171b815a 100644
+--- a/filmcraft/crates/platform/Cargo.toml
++++ b/filmcraft/crates/platform/Cargo.toml
+@@ -22,6 +22,12 @@ needless_range_loop = "allow"
+ type_complexity = "allow"
+ undocumented_unsafe_blocks = "deny"
+ 
++[features]
++# Ask VideoToolbox for a hardware decoder and fail the stream when it has none, so that FilmCraft's
++# own decoder takes over. Off, VideoToolbox may use its own software decoder instead.
++default = ["vt-require-hardware"]
++vt-require-hardware = []
++
+ [dependencies]
+ filmcraft-bitstream = { workspace = true }
+ craft-video = { workspace = true }
+diff --git a/filmcraft/crates/platform/src/videotoolbox.rs b/filmcraft/crates/platform/src/videotoolbox.rs
+index b1c04740..bfcdda70 100644
+--- a/filmcraft/crates/platform/src/videotoolbox.rs
++++ b/filmcraft/crates/platform/src/videotoolbox.rs
+@@ -35,8 +35,11 @@ use objc2_core_video::{
+ };
+ use objc2_video_toolbox::{
+     VTDecodeFrameFlags, VTDecodeInfoFlags, VTDecompressionOutputCallbackRecord, VTDecompressionSession,
+-    kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder,
+ };
++#[cfg(feature = "vt-require-hardware")]
++use objc2_video_toolbox::kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder as HARDWARE_DECODER_KEY;
++#[cfg(not(feature = "vt-require-hardware"))]
++use objc2_video_toolbox::kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder as HARDWARE_DECODER_KEY;
+ 
+ /// `CVPixelBuffer` formats we ask VideoToolbox for: biplanar Y + interleaved CbCr, 8-bit or
+ /// 10-bit in the high bits of 16-bit words.
+@@ -289,7 +292,9 @@ impl Session {
+     fn new(info: &NalStreamInfo, layout: Layout) -> std::result::Result<Session, String> {
+         let format = format_description(info)?;
+         // SAFETY: reading an immutable framework constant.
+-        let key: &CFString = unsafe { kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder };
++        // Require hardware (a stream the hardware cannot take then fails and FilmCraft's own decoder
++        // runs), or only enable it, so that VideoToolbox's own software decoder can take the rest.
++        let key: &CFString = unsafe { HARDWARE_DECODER_KEY };
+         let spec = CFDictionary::<CFString, CFType>::from_slices(&[key], &[CFBoolean::new(true).as_ref()]);
+         let pf = CFNumber::new_i32(layout.pixel_format as i32);
+         // SAFETY: reading an immutable framework constant.
+```
+<!-- end patch 5 -->
+
+## 6. Margin's defaults
+
+Turns the software codecs off: the `craft-audio` and `craft-video` feature lists in `vendor/filmcraft/Cargo.toml` drop `aac-decode`, `aac-encode`, `rayon`, `h264-decode`, `h264-encode` and `hevc-decode` for the `-header`, `-parse` and `-base` forms; `filmcraft-codecs`, `filmcraft-export` and `filmcraft-platform` get empty default features (a git crate such as `filmcraft-engine` depends on them with default features, so a host cannot switch them off from outside); and `craft-audio`'s `decode-native` no longer includes `aac-decode`, because `craft-aaf` asks for `decode-native`. Not upstreamable: it is the choice this patch set exists to make.
+
+<!-- patch 6 -->
+Changed: 5 files, +10 -8 lines.
+
+```diff
+diff --git a/craft-libs/crates/audio/Cargo.toml b/craft-libs/crates/audio/Cargo.toml
+index aee0cc1d..fb01bb74 100644
+--- a/craft-libs/crates/audio/Cargo.toml
++++ b/craft-libs/crates/audio/Cargo.toml
+@@ -20,9 +20,11 @@ workspace = true
+ # µ-law and free-format MP3 through symphonia.
+ decode = ["decode-native", "symphonia"]
+ # `decode` without symphonia: only the formats with a native decoder (others are Unsupported).
+-decode-native = ["decode-native-base", "aac-decode"]
+-# `decode-native` without the AAC decoder: the container readers and the other native decoders, and
+-# the AAC header parsers (`aac-header`), so MP4, ADTS and LATM files still probe.
++# Margin: no `aac-decode` here, because craft-aaf asks for this feature and FilmCraft's build must not
++# get the software AAC decoder through it. Upstream's list is `["decode-native-base", "aac-decode"]`.
++decode-native = ["decode-native-base"]
++# The container readers and the native decoders other than AAC, and the AAC header parsers
++# (`aac-header`), so MP4, ADTS and LATM files still probe.
+ decode-native-base = ["aac-header", "alac-decode", "opus-decode", "ac3-decode", "mpa-decode", "mp3-decode", "craft-media/isobmff", "craft-media/matroska", "craft-media/ogg", "dep:log", "dep:craft-xml"]
+ # The symphonia fallback for the formats with no native decoder yet.
+ symphonia = ["symphonia-base", "decode-native", "symphonia/aac"]
+diff --git a/filmcraft/Cargo.toml b/filmcraft/Cargo.toml
+index c39a1004..ed52c0e0 100644
+--- a/filmcraft/Cargo.toml
++++ b/filmcraft/Cargo.toml
+@@ -84,9 +84,9 @@ craft-docpath = { version = "0.1.0", git = "https://github.com/storytold/craft-l
+ # are on one commit, so the types they share (CodecParams, ByteSource) are the same.
+ craft-media = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "a4db799563c9ccd7217e1731ec34c58f6ba57248", default-features = false }
+ craft-media-source = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "a4db799563c9ccd7217e1731ec34c58f6ba57248" }
+-craft-audio = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "a4db799563c9ccd7217e1731ec34c58f6ba57248", default-features = false, features = ["aac-decode", "aac-encode", "rayon", "ac3-decode", "mpa-decode", "mp3-decode", "decode-native", "symphonia", "opus-decode", "flac-encode", "mp3-encode"] }
++craft-audio = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "a4db799563c9ccd7217e1731ec34c58f6ba57248", default-features = false, features = ["aac-header", "ac3-decode", "mpa-decode", "mp3-decode", "decode-native-base", "symphonia-base", "opus-decode", "flac-encode", "mp3-encode"] }
+ # The video codecs (including H.264 encode, APV encode, ProRes, DNxHD / DNxHR and decoders), on the same commit as craft-media.
+-craft-video = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "a4db799563c9ccd7217e1731ec34c58f6ba57248", features = ["h264-decode", "h264-encode", "hevc-decode", "vp9-decode", "av1-decode", "vp8-decode", "mpeg2", "apv", "prores", "dnx", "threads"] }
++craft-video = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "a4db799563c9ccd7217e1731ec34c58f6ba57248", features = ["h264-parse", "hevc-parse", "vp9-decode", "av1-decode", "vp8-decode", "mpeg2", "apv", "prores", "dnx", "threads"] }
+ # Exact time, EDL / ALE and the interchange report; serde for the project file's time fields.
+ craft-timeline = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "a4db799563c9ccd7217e1731ec34c58f6ba57248" }
+ craft-time = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "a4db799563c9ccd7217e1731ec34c58f6ba57248" }
+diff --git a/filmcraft/crates/codecs/Cargo.toml b/filmcraft/crates/codecs/Cargo.toml
+index d2c320f4..99870585 100644
+--- a/filmcraft/crates/codecs/Cargo.toml
++++ b/filmcraft/crates/codecs/Cargo.toml
+@@ -12,7 +12,7 @@ workspace = true
+ [features]
+ # FilmCraft's own software decoders. All on by default, so the crate builds as it always did; a host
+ # that decodes H.264, HEVC and AAC through the operating system turns them off.
+-default = ["software-h264", "software-hevc", "software-aac"]
++default = []
+ software-h264 = ["craft-video/h264-decode"]
+ software-hevc = ["craft-video/hevc-decode"]
+ software-aac = ["craft-audio/aac-decode", "symphonia/aac"]
+diff --git a/filmcraft/crates/export/Cargo.toml b/filmcraft/crates/export/Cargo.toml
+index 07b66bc8..016b73d6 100644
+--- a/filmcraft/crates/export/Cargo.toml
++++ b/filmcraft/crates/export/Cargo.toml
+@@ -13,7 +13,7 @@ workspace = true
+ # FilmCraft's own H.264 and AAC encoders. On by default, so the crate builds as it always did; a host
+ # that encodes through the operating system turns them off. Off, hardware encoding is the default
+ # and a setting the system encoder declines is an error.
+-default = ["software-h264", "software-aac"]
++default = []
+ software-h264 = ["craft-video/h264-encode"]
+ software-aac = ["craft-audio/aac-encode"]
+ 
+diff --git a/filmcraft/crates/platform/Cargo.toml b/filmcraft/crates/platform/Cargo.toml
+index 171b815a..727aa4ad 100644
+--- a/filmcraft/crates/platform/Cargo.toml
++++ b/filmcraft/crates/platform/Cargo.toml
+@@ -25,7 +25,7 @@ undocumented_unsafe_blocks = "deny"
+ [features]
+ # Ask VideoToolbox for a hardware decoder and fail the stream when it has none, so that FilmCraft's
+ # own decoder takes over. Off, VideoToolbox may use its own software decoder instead.
+-default = ["vt-require-hardware"]
++default = []
+ vt-require-hardware = []
+ 
+ [dependencies]
+```
+<!-- end patch 6 -->
+
+## 7. filmcraft-ui-egui: embedded mode
+
+A field `FilmcraftApp::embedded`, off by default. A host that owns the file and the window turns it on. The app then draws no header, menu bar or Home screen, shows no About, Recovery or update dialog, keeps the panels that browse the disk or hold other things (Project, Media Browser, Libraries, Project Notes, Events, Script, Text to Speech and Progress) out of the layout, and refuses commands and control methods that open, save, close or switch projects, show the host's settings, help or updates, or close, resize or capture the window. With the header hidden, the Export screen gets a strip with "Back to editing", and the status bar gets an "Export…" button.
+
+The command gate is `embedded::blocked`, called from `menus::invoke_command`, which every menu item, key binding, panel button and control request ends in. It is two lists, `BLOCKED` and `ALLOWED`, and a command in neither is refused. The host's registry test walks `command_specs()` and `external_commands()` and fails on a command in neither list, so a command a later FilmCraft release adds is decided on purpose. `embedded::blocked_call` also refuses any call that names a file (`path`, `paths`, `file`, `files`, `folder`, `directory`), for agents and scripts. The patch changes nothing when `embedded` is off.
+
+<!-- patch 7 -->
+Changed: 3 files, +23 -1 lines.
+
+```diff
+diff --git a/filmcraft/crates/ui-egui/src/app.rs b/filmcraft/crates/ui-egui/src/app.rs
+index da3a68df..bee8be3c 100644
+--- a/filmcraft/crates/ui-egui/src/app.rs
++++ b/filmcraft/crates/ui-egui/src/app.rs
+@@ -31,6 +31,7 @@ impl FilmcraftApp {
+         Self {
+             session,
+             embedded: false,
++            embedded_jobs_seen: 0,
+             ui: UiState { language, ..UiState::default() },
+             tokens: Tokens::for_kind(ThemeKind::Dark),
+             frames,
+diff --git a/filmcraft/crates/ui-egui/src/embedded.rs b/filmcraft/crates/ui-egui/src/embedded.rs
+index 3fda8427..fdd3625d 100644
+--- a/filmcraft/crates/ui-egui/src/embedded.rs
++++ b/filmcraft/crates/ui-egui/src/embedded.rs
+@@ -211,7 +211,7 @@ const EXPORT_BAR: f32 = 30.0;
+ impl FilmcraftApp {
+     /// Runs before each pass of an embedded app: no header, menu bar or Home screen, no About,
+     /// Recovery or update dialog, and none of the hidden panels in the layout.
+-    pub(crate) fn embedded_prepare(&mut self) {
++    pub fn embedded_prepare(&mut self) {
+         self.ui.show_header = false;
+         self.ui.show_menu_bar = false;
+         if matches!(self.dialog, Some(crate::Dialog::About | crate::Dialog::Recovery)) {
+@@ -222,6 +222,7 @@ impl FilmcraftApp {
+         }
+         #[cfg(not(target_arch = "wasm32"))]
+         self.disable_updates();
++        self.report_failed_jobs();
+         for panel in PanelKind::ALL {
+             if hidden_panel(panel) && self.ui.dock.contains(&panel) {
+                 let _ = self.apply_dock(craft_behavior::dock::Action::close(panel));
+@@ -230,6 +231,24 @@ impl FilmcraftApp {
+     }
+ }
+ 
++impl FilmcraftApp {
++    /// Puts the reason an export or render job failed in the status line. The Progress panel that
++    /// shows it in the full app is hidden here, so without this a refused or failed export would
++    /// end silently. A cancelled job is the person's own doing and says nothing.
++    fn report_failed_jobs(&mut self) {
++        while let Some(job) = self.session.jobs.get(self.embedded_jobs_seen) {
++            let result = job.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
++            let Some(result) = result else { break };
++            if let Err(why) = result
++                && why != "cancelled"
++            {
++                self.ui.status = format!("{} failed: {why}", job.label);
++            }
++            self.embedded_jobs_seen += 1;
++        }
++    }
++}
++
+ /// A small button in a bar: its rect, and whether it was clicked.
+ fn bar_button(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect, id: &str, label: &str) -> bool {
+     let t = app.tokens;
+diff --git a/filmcraft/crates/ui-egui/src/lib.rs b/filmcraft/crates/ui-egui/src/lib.rs
+index d28a77e0..af0b48b4 100644
+--- a/filmcraft/crates/ui-egui/src/lib.rs
++++ b/filmcraft/crates/ui-egui/src/lib.rs
+@@ -214,6 +214,8 @@ pub struct FilmcraftApp {
+     pub session: Session,
+     /// Margin's patch: the app is one project in a host's tab. See [`embedded`].
+     pub embedded: bool,
++    /// How many of `session.jobs` embedded mode has looked at for a failure to report.
++    pub(crate) embedded_jobs_seen: usize,
+     pub ui: UiState,
+     pub tokens: Tokens,
+     pub frames: Arc<FrameServer>,
+```
+<!-- end patch 7 -->
+
+## 8. filmcraft-export: a cancelled export removes its file
+
+`export()` wrote the target as it went, so Cancel left a half-written MP4 where the person had chosen to save, outside Margin's own files. Now `export()` removes the target when the export ends cancelled and this export wrote it: the file did not exist before, or its modification time changed. A file the export never touched stays, and a failed export keeps what it wrote. Image sequences write numbered stills and are left alone. The MP4 writer moves its index to the front in place, so there is no temporary file. Upstreamable as it is.
+
+<!-- patch 8 -->
+Changed: 1 files, +17 -1 lines.
+
+```diff
+diff --git a/filmcraft/crates/export/src/run.rs b/filmcraft/crates/export/src/run.rs
+index 1387987d..0a36fcdc 100644
+--- a/filmcraft/crates/export/src/run.rs
++++ b/filmcraft/crates/export/src/run.rs
+@@ -112,10 +112,26 @@ fn background_pool(threads: usize) -> Option<rayon::ThreadPool> {
+ /// Run an export (blocking; call from a worker thread). With `settings.max_threads` set it runs on
+ /// a pool of that many threads, so its rendering and software encoding use at most that many cores.
+ pub fn export(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, sources: &dyn SourceProvider, progress: &Progress) -> Result<Report> {
+-    match capped_pool(settings.max_threads) {
++    // Margin's patch: a cancelled export leaves no file. The target is removed when this export
++    // wrote it: it did not exist before, or its modification time changed.
++    let before = target_stamp(settings);
++    let result = match capped_pool(settings.max_threads) {
+         Some(pool) => pool.install(|| export_here(project, seq, settings, sources, progress)),
+         None => export_here(project, seq, settings, sources, progress),
++    };
++    if matches!(result, Err(ExportError::Cancelled)) && settings.sink.is_none() && target_stamp(settings) != before {
++        let _ = std::fs::remove_file(&settings.path);
++    }
++    result
++}
++
++/// The modification time of the single file an export writes (`None`: it does not exist, or the
++/// export writes something else, such as an image sequence).
++fn target_stamp(settings: &ExportSettings) -> Option<std::time::SystemTime> {
++    if settings.is_image_sequence() {
++        return None;
+     }
++    std::fs::metadata(&settings.path).and_then(|m| m.modified()).ok()
+ }
+ 
+ /// [`export`] on the threads it is called from.
+```
+<!-- end patch 8 -->
+
+## 9. filmcraft-export: an export never writes over a file the project reads
+
+The Export screen starts with the clip's own folder and name, so choosing Export there wrote the new MP4 over the source video, which truncated it and left the project with offline media. `export()` now returns `unsupported: the export would write over <file>, a file this project uses; choose another name or folder` before it opens the target, when the target is a media file of the project. The two paths are compared as files (`canonicalize`), so a symbolic link or `..` does not get past it. Image sequences write numbered stills and exports to a sink write no file, so neither is compared. Upstreamable as it is.
+
+<!-- patch 9 -->
+Changed: 1 files, +25 -0 lines.
+
+```diff
+diff --git a/filmcraft/crates/export/src/run.rs b/filmcraft/crates/export/src/run.rs
+index 0a36fcdc..22a68e85 100644
+--- a/filmcraft/crates/export/src/run.rs
++++ b/filmcraft/crates/export/src/run.rs
+@@ -112,6 +112,14 @@ fn background_pool(threads: usize) -> Option<rayon::ThreadPool> {
+ /// Run an export (blocking; call from a worker thread). With `settings.max_threads` set it runs on
+ /// a pool of that many threads, so its rendering and software encoding use at most that many cores.
+ pub fn export(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, sources: &dyn SourceProvider, progress: &Progress) -> Result<Report> {
++    // Margin's patch: an export never writes over a file the project reads.
++    if settings.sink.is_none()
++        && let Some(input) = input_that_is_the_output(project, settings)
++    {
++        return Err(ExportError::Unsupported(format!(
++            "the export would write over {input}, a file this project uses; choose another name or folder"
++        )));
++    }
+     // Margin's patch: a cancelled export leaves no file. The target is removed when this export
+     // wrote it: it did not exist before, or its modification time changed.
+     let before = target_stamp(settings);
+@@ -125,6 +133,23 @@ pub fn export(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, so
+     result
+ }
+ 
++/// The media file of `project` that is the file the export would write, if there is one. Compares
++/// the files themselves (symbolic links and `..` resolved), so another spelling of the path does
++/// not get past it. An image sequence writes numbered stills, so it has no single output to compare.
++fn input_that_is_the_output(project: &Project, settings: &ExportSettings) -> Option<String> {
++    if settings.is_image_sequence() {
++        return None;
++    }
++    let target = std::fs::canonicalize(&settings.path).ok()?;
++    project.items.values().find_map(|item| match &item.kind {
++        filmcraft_project::ItemKind::Media(clip) => match &clip.media {
++            filmcraft_project::MediaRef::File { path } if std::fs::canonicalize(path).is_ok_and(|p| p == target) => Some(path.clone()),
++            _ => None,
++        },
++        _ => None,
++    })
++}
++
+ /// The modification time of the single file an export writes (`None`: it does not exist, or the
+ /// export writes something else, such as an image sequence).
+ fn target_stamp(settings: &ExportSettings) -> Option<std::time::SystemTime> {
+```
+<!-- end patch 9 -->
+
+## 10. filmcraft-ui-egui: no demo project button in embedded mode
+
+An empty timeline drew "Drop media here to create sequence." and an "Open Demo Project" button. The button calls `file.openDemoProject` on the session, which the command gate in `menus::invoke_command` does not see, so it would replace the one file's project with the demo. When `embedded` is set, `empty_state` now draws "This project has no sequence." and returns: a host tab takes no drops, and has no demo.
+
+<!-- patch 10 -->
+Changed: 1 files, +5 -0 lines.
+
+```diff
+diff --git a/filmcraft/crates/ui-egui/src/panels/timeline.rs b/filmcraft/crates/ui-egui/src/panels/timeline.rs
+index 13b90a6d..05cb0efb 100644
+--- a/filmcraft/crates/ui-egui/src/panels/timeline.rs
++++ b/filmcraft/crates/ui-egui/src/panels/timeline.rs
+@@ -833,6 +833,11 @@ fn mix_volume(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, r: Rect
+ /// Shown when no sequence is open: offers the demo project and accepts project or OS-file drops to create a sequence.
+ fn empty_state(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+     let t = app.tokens;
++    // Margin's patch: a host tab holds one file. It takes no drops and has no demo project.
++    if app.embedded {
++        ui.painter().text(rect.center(), Align2::CENTER_CENTER, tl!("This project has no sequence."), Tokens::ui(13.0), t.text_dim);
++        return;
++    }
+     ui.painter().text(rect.center() - vec2(0.0, 12.0), Align2::CENTER_CENTER, tl!("Drop media here to create sequence."), Tokens::ui(13.0), t.text_dim);
+     if app.session.project.items.values().any(|i| matches!(i.kind, filmcraft_project::ItemKind::Sequence(_))) {
+         let hint = tl!("Double-click a sequence in the Project panel to open it here.");
+```
+<!-- end patch 10 -->
+
+## 11. filmcraft-ui-egui: embedded mode reports a failed job in the status line
+
+An export that fails after it started (the encoder declines a setting, the disk is full, patch 9 refuses the path) ends in the job's result, which the full app shows in the Progress panel. That panel is hidden in embedded mode, so the person saw "Exporting ..." and then nothing. `embedded_prepare` now walks the jobs it has not looked at (`embedded_jobs_seen`, a new field of `FilmcraftApp`), and for each failed one sets the status line to `<job label> failed: <reason>`. A cancelled job says nothing. `embedded_prepare` is now `pub`, so the host's tests can run it: the vendored crate's own tests do not build here because their dev-dependencies are left out.
+
+<!-- patch 11 -->
+Changed: 3 files, +23 -1 lines.
+
+```diff
+diff --git a/filmcraft/crates/ui-egui/src/app.rs b/filmcraft/crates/ui-egui/src/app.rs
+index da3a68df..bee8be3c 100644
+--- a/filmcraft/crates/ui-egui/src/app.rs
++++ b/filmcraft/crates/ui-egui/src/app.rs
+@@ -31,6 +31,7 @@ impl FilmcraftApp {
+         Self {
+             session,
+             embedded: false,
++            embedded_jobs_seen: 0,
+             ui: UiState { language, ..UiState::default() },
+             tokens: Tokens::for_kind(ThemeKind::Dark),
+             frames,
+diff --git a/filmcraft/crates/ui-egui/src/embedded.rs b/filmcraft/crates/ui-egui/src/embedded.rs
+index 3fda8427..fdd3625d 100644
+--- a/filmcraft/crates/ui-egui/src/embedded.rs
++++ b/filmcraft/crates/ui-egui/src/embedded.rs
+@@ -211,7 +211,7 @@ const EXPORT_BAR: f32 = 30.0;
+ impl FilmcraftApp {
+     /// Runs before each pass of an embedded app: no header, menu bar or Home screen, no About,
+     /// Recovery or update dialog, and none of the hidden panels in the layout.
+-    pub(crate) fn embedded_prepare(&mut self) {
++    pub fn embedded_prepare(&mut self) {
+         self.ui.show_header = false;
+         self.ui.show_menu_bar = false;
+         if matches!(self.dialog, Some(crate::Dialog::About | crate::Dialog::Recovery)) {
+@@ -222,6 +222,7 @@ impl FilmcraftApp {
+         }
+         #[cfg(not(target_arch = "wasm32"))]
+         self.disable_updates();
++        self.report_failed_jobs();
+         for panel in PanelKind::ALL {
+             if hidden_panel(panel) && self.ui.dock.contains(&panel) {
+                 let _ = self.apply_dock(craft_behavior::dock::Action::close(panel));
+@@ -230,6 +231,24 @@ impl FilmcraftApp {
+     }
+ }
+ 
++impl FilmcraftApp {
++    /// Puts the reason an export or render job failed in the status line. The Progress panel that
++    /// shows it in the full app is hidden here, so without this a refused or failed export would
++    /// end silently. A cancelled job is the person's own doing and says nothing.
++    fn report_failed_jobs(&mut self) {
++        while let Some(job) = self.session.jobs.get(self.embedded_jobs_seen) {
++            let result = job.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
++            let Some(result) = result else { break };
++            if let Err(why) = result
++                && why != "cancelled"
++            {
++                self.ui.status = format!("{} failed: {why}", job.label);
++            }
++            self.embedded_jobs_seen += 1;
++        }
++    }
++}
++
+ /// A small button in a bar: its rect, and whether it was clicked.
+ fn bar_button(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect, id: &str, label: &str) -> bool {
+     let t = app.tokens;
+diff --git a/filmcraft/crates/ui-egui/src/lib.rs b/filmcraft/crates/ui-egui/src/lib.rs
+index d28a77e0..af0b48b4 100644
+--- a/filmcraft/crates/ui-egui/src/lib.rs
++++ b/filmcraft/crates/ui-egui/src/lib.rs
+@@ -214,6 +214,8 @@ pub struct FilmcraftApp {
+     pub session: Session,
+     /// Margin's patch: the app is one project in a host's tab. See [`embedded`].
+     pub embedded: bool,
++    /// How many of `session.jobs` embedded mode has looked at for a failure to report.
++    pub(crate) embedded_jobs_seen: usize,
+     pub ui: UiState,
+     pub tokens: Tokens,
+     pub frames: Arc<FrameServer>,
+```
+<!-- end patch 11 -->

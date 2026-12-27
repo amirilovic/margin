@@ -253,6 +253,8 @@ pub struct ExtensionBuffer {
     save_pending: AtomicBool,
     /// The tab's file, which is the document while its editor has not started.
     file: Option<std::path::PathBuf>,
+    /// The editor, to tell a file it opens by path from one it reads as bytes.
+    editor: Option<std::sync::Arc<super::manifest::FileEditor>>,
 }
 
 impl ExtensionBuffer {
@@ -264,7 +266,14 @@ impl ExtensionBuffer {
             ),
             save_pending: AtomicBool::new(false),
             file: None,
+            editor: None,
         }
+    }
+
+    /// Tells the buffer which editor it belongs to, so it knows a file opened by path.
+    pub fn with_editor(mut self, editor: std::sync::Arc<super::manifest::FileEditor>) -> Self {
+        self.editor = Some(editor);
+        self
     }
 
     /// Reads `file` when the editor has not started, so a turn on a tab that shows its Preview
@@ -272,6 +281,14 @@ impl ExtensionBuffer {
     pub fn with_file(mut self, file: std::path::PathBuf) -> Self {
         self.file = Some(file);
         self
+    }
+}
+
+impl ExtensionBuffer {
+    fn file_is_not_the_document(&self, path: &std::path::Path) -> bool {
+        self.editor
+            .as_ref()
+            .is_some_and(|editor| editor.opens_by_path(path))
     }
 }
 
@@ -290,8 +307,10 @@ impl TextBuffer for ExtensionBuffer {
     }
 
     fn bytes(&self) -> Result<Vec<u8>> {
+        // A file the editor opens by path is not the document: the editor starts and encodes it.
         if self.link.is_idle()
             && let Some(file) = &self.file
+            && !self.file_is_not_the_document(file)
         {
             return std::fs::read(file).map_err(|e| anyhow!("reading {}: {e}", file.display()));
         }
@@ -301,6 +320,10 @@ impl TextBuffer for ExtensionBuffer {
 
     fn can_hold(&self, _bytes: &[u8]) -> bool {
         true
+    }
+
+    fn file_holds_document(&self, path: &std::path::Path) -> bool {
+        !self.file_is_not_the_document(path)
     }
 
     fn set_bytes(&self, bytes: &[u8]) -> Result<()> {
@@ -379,6 +402,32 @@ mod tests {
         assert!(link.wait_running(Duration::from_secs(20)).is_none());
         assert!(started.elapsed() < Duration::from_secs(5));
         stop.join().unwrap();
+    }
+
+    #[test]
+    fn a_file_the_editor_opens_by_path_is_never_the_documents_bytes() {
+        use super::super::manifest::FileEditor;
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("clip.vid");
+        std::fs::write(&video, b"not a document").unwrap();
+        let editor = std::sync::Arc::new(FileEditor {
+            opens_path: true,
+            writes: vec!["proj".into()],
+            ..FileEditor::default()
+        });
+        let link = DocLink::default();
+        link.set_idle(true);
+        let by_path = ExtensionBuffer::new(link.clone(), "Films")
+            .with_editor(editor.clone())
+            .with_file(video.clone());
+        assert!(!by_path.file_holds_document(&video));
+        assert!(by_path.file_holds_document(&dir.path().join("clip.proj")));
+        // An idle editor is not asked to give the file's bytes as the document.
+        assert!(by_path.bytes().is_err());
+        // Another editor's idle tab reads its file, as before.
+        let other = ExtensionBuffer::new(link, "Pictures").with_file(video.clone());
+        assert!(other.file_holds_document(&video));
+        assert_eq!(other.bytes().unwrap(), b"not a document");
     }
 
     #[test]
