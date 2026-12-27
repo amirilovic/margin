@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Model, applyEditBytes, newFileText, parse } from "./model.js";
 import { decode, encode } from "./scan.js";
+import { readFileSync } from "node:fs";
 
 const base = (id, extra = {}) => ({
   id,
@@ -493,4 +494,47 @@ test("an agent edit held during a gesture shows when it ends, with the version k
   const parsed = JSON.parse(p.state.text).elements;
   assert.equal(parsed[0].x, 10);
   assert.equal(parsed[1].y, 66);
+});
+
+// The file the "+" menu creates (templates/drawing.excalidraw), as it is on disk.
+const TEMPLATE = readFileSync(new URL("../templates/drawing.excalidraw", import.meta.url), "utf8");
+
+test("the template is what a new file text is, so opening it is no edit (S4)", () => {
+  assert.equal(TEMPLATE, newFileText([], {}));
+  const p = page(TEMPLATE);
+  assert.equal(p.effects.length, 1);
+  assert.equal(p.effects[0].kind, "load");
+  assert.deepEqual(p.effects[0].elements, []);
+  assert.deepEqual(p.state.posts, []);
+  assert.deepEqual(p.act([]), []);
+  assert.deepEqual(p.state.posts, []);
+});
+
+test("the first element goes into the template's empty list as valid JSON in its style (S4)", () => {
+  const p = page(TEMPLATE);
+  const posts = p.act([base("r")]);
+  assert.equal(posts.length, 1);
+  p.accept(posts[0]);
+  const parsed = JSON.parse(p.state.text);
+  assert.equal(parsed.elements.length, 1);
+  assert.equal(parsed.elements[0].id, "r");
+  assert.deepEqual(parsed.appState, JSON.parse(TEMPLATE).appState);
+  assert.deepEqual(parsed.files, {});
+  assert.equal(parse(encode(p.state.text)).items.length, 1);
+  // The element is indented like the file's own lines.
+  assert.ok(p.state.text.includes('  "elements": [\n    {\n      "id": "r"'));
+  // A second element and a move are small edits against the new text.
+  const [more] = p.act([...p.scene.elements, base("s")]);
+  p.accept(more);
+  assert.equal(JSON.parse(p.state.text).elements.length, 2);
+  assert.equal(parse(encode(p.state.text)).items.length, 2);
+});
+
+test("an agent edit on the untouched template reaches the scene (S5)", () => {
+  const p = page(TEMPLATE);
+  const at = byteIndex(TEMPLATE, "[]");
+  const element = JSON.stringify(base("agent"));
+  p.other(at, at + 2, "[" + element + "]");
+  assert.deepEqual(p.state.posts, []);
+  assert.deepEqual(p.scene.elements.map((e) => e.id), ["agent"]);
 });

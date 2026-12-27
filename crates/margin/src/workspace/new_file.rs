@@ -874,6 +874,7 @@ mod tests {
     use super::*;
     use crate::extensions::{ExtensionHost, init_fixtures};
     use gpui::TestAppContext;
+    use std::path::Path;
 
     /// The four default extensions, then the surface ones in the order they load.
     const ALL: [&str; 9] = [
@@ -1045,6 +1046,209 @@ mod tests {
             .map(|k| k.label.to_string())
             .collect();
         assert_eq!(labels, ["Early", "Plain text", "Late A", "Late C"]);
+    }
+
+    /// Every extension of the catalog that has a create entry, in the order `load_all` sorts them
+    /// by id, behind the three default ones.
+    const WITH_CREATE: [&str; 9] = [
+        "markdown",
+        "html",
+        "code",
+        "deckcraft",
+        "drawio",
+        "excalidraw",
+        "figcraft",
+        "gridcraft",
+        "wordcraft",
+    ];
+
+    /// The template of the real extension `id`, from its own folder.
+    fn real_template(id: &str, file: &str) -> Vec<u8> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../extensions")
+            .join(id)
+            .join("templates")
+            .join(file);
+        std::fs::read(&path).unwrap()
+    }
+
+    #[gpui::test]
+    fn the_drawing_and_diagram_entries_come_last_below_the_separator(cx: &mut TestAppContext) {
+        cx.update(|cx| init_fixtures(&WITH_CREATE, cx));
+        let types = cx.update(|cx| new_file_types(cx));
+        let rows: Vec<(String, bool)> = entries(&types, "")
+            .iter()
+            .map(|(e, separated)| (row(e, &types), *separated))
+            .collect();
+        let tail: Vec<(&str, bool)> = rows
+            .iter()
+            .skip_while(|(name, _)| name != "Web page")
+            .skip(1)
+            .map(|(name, separated)| (name.as_str(), *separated))
+            .collect();
+        // The separator comes before Presentation, not before the new rows.
+        assert_eq!(
+            tail,
+            [
+                ("Presentation", true),
+                ("Board", false),
+                ("Design file", false),
+                ("Spreadsheet", false),
+                ("Document", false),
+                ("Excalidraw drawing", false),
+                ("Diagram", false),
+                ("Open file", true),
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn a_new_drawing_and_a_new_diagram_start_from_the_extensions_templates(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| init_fixtures(&WITH_CREATE, cx));
+        let types = cx.update(|cx| new_file_types(cx));
+        let by_label = |label: &str| types.iter().find(|k| k.label == label).unwrap();
+        let drawing = by_label("Excalidraw drawing");
+        assert_eq!(drawing.extension, "excalidraw");
+        assert!(drawing.group.is_none() && drawing.install.is_none());
+        assert_eq!(
+            drawing.initial_bytes().unwrap(),
+            real_template("excalidraw", "drawing.excalidraw")
+        );
+        let diagram = by_label("Diagram");
+        assert_eq!(diagram.extension, "drawio");
+        assert!(diagram.group.is_none() && diagram.install.is_none());
+        assert_eq!(
+            diagram.initial_bytes().unwrap(),
+            real_template("drawio", "diagram.drawio")
+        );
+        // Each type opens in its own editor.
+        let editors = cx.update(|cx| ExtensionHost::editors(cx));
+        for (extension, id) in [
+            ("excalidraw", "excalidraw.editor"),
+            ("drawio", "drawio.editor"),
+        ] {
+            let editor = editors.iter().find(|(_, e)| e.id == id).unwrap();
+            assert!(editor.1.create.iter().any(|c| c.extension == extension));
+        }
+    }
+
+    #[gpui::test]
+    fn the_diagram_extensions_are_under_more_until_installed(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog: crate::extensions::catalog::Catalog = serde_json::from_value(
+            serde_json::json!({"extensions": [
+                {"id": "excalidraw", "name": "Excalidraw", "version": "0.2.0",
+                 "selector": ["*.excalidraw"],
+                 "create": [{"label": "Excalidraw drawing", "extension": "excalidraw", "order": 1010}]},
+                {"id": "drawio", "name": ".drawio diagrams", "version": "0.2.0",
+                 "selector": ["*.drawio"],
+                 "create": [{"label": "Diagram", "extension": "drawio", "order": 1020}]}]}),
+        )
+        .unwrap();
+        cx.update(|cx| {
+            init_fixtures(&["markdown", "code"], cx);
+            ExtensionHost::set_catalog_for_tests(catalog, dir.path().to_path_buf(), cx);
+        });
+        let types = cx.update(|cx| new_file_types(cx));
+        let rows: Vec<String> = entries(&types, "")
+            .iter()
+            .map(|(e, _)| row(e, &types))
+            .collect();
+        // Not installed: no entry of their own in the main list, only the "More" submenu.
+        assert_eq!(
+            rows,
+            [
+                "Markdown",
+                "Plain text",
+                "Code file ›",
+                "More ›",
+                "Open file"
+            ]
+        );
+        let more: Vec<(&str, Option<&str>)> = types
+            .iter()
+            .filter(|k| k.group.as_deref() == Some(MORE_GROUP))
+            .map(|k| (k.label.as_ref(), k.install.as_deref()))
+            .collect();
+        assert_eq!(
+            more,
+            [
+                ("Excalidraw drawing", Some("excalidraw")),
+                ("Diagram", Some("drawio"))
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn an_installed_0_1_0_is_offered_the_update_and_the_entry_comes_with_it(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let installs = dir.path().join("installs");
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/extensions");
+        // 0.1.0 as it was published: the same manifest without a create entry.
+        let old = installs.join("excalidraw/0.1.0");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::copy(
+            fixtures.join("excalidraw/index.html"),
+            old.join("index.html"),
+        )
+        .unwrap();
+        let mut manifest: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(fixtures.join("excalidraw/margin-extension.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(manifest["version"], "0.2.0");
+        manifest["version"] = "0.1.0".into();
+        manifest["contributes"]["fileEditors"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("create");
+        std::fs::write(
+            old.join("margin-extension.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        let catalog: crate::extensions::catalog::Catalog = serde_json::from_value(
+            serde_json::json!({"extensions": [{"id": "excalidraw", "name": "Excalidraw",
+                "version": "0.2.0", "selector": ["*.excalidraw"],
+                "create": [{"label": "Excalidraw drawing", "extension": "excalidraw", "order": 1010}]}]}),
+        )
+        .unwrap();
+        cx.update(|cx| {
+            ExtensionHost::init_installed_for_tests(catalog.clone(), installs.clone(), cx)
+        });
+        let offered: Vec<(String, String)> = cx.update(|cx| {
+            ExtensionHost::updates(cx)
+                .into_iter()
+                .map(|(installed, entry)| (installed.version, entry.version))
+                .collect()
+        });
+        assert_eq!(offered, [("0.1.0".to_string(), "0.2.0".to_string())]);
+        let labels = |cx: &mut TestAppContext| -> Vec<String> {
+            cx.update(|cx| new_file_types(cx))
+                .iter()
+                .map(|k| k.label.to_string())
+                .collect()
+        };
+        assert!(!labels(cx).contains(&"Excalidraw drawing".to_string()));
+
+        // The update replaces the folder with 0.2.0 and the host loads it again.
+        std::fs::remove_dir_all(installs.join("excalidraw/0.1.0")).unwrap();
+        let new = installs.join("excalidraw/0.2.0");
+        std::fs::create_dir_all(new.join("templates")).unwrap();
+        for file in [
+            "index.html",
+            "margin-extension.json",
+            "templates/drawing.excalidraw",
+        ] {
+            std::fs::copy(fixtures.join("excalidraw").join(file), new.join(file)).unwrap();
+        }
+        cx.update(|cx| ExtensionHost::init_installed_for_tests(catalog, installs.clone(), cx));
+        assert!(cx.update(|cx| ExtensionHost::updates(cx)).is_empty());
+        assert!(labels(cx).contains(&"Excalidraw drawing".to_string()));
     }
 
     #[gpui::test]
