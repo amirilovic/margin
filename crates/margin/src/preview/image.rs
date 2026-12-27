@@ -188,15 +188,39 @@ fn decode(
     svg: gpui::SvgRenderer,
 ) -> Result<Arc<RenderImage>> {
     let (format, convert) = source_format(path).context("not an image type Margin shows")?;
-    let bytes = match held {
+    let (format, bytes) = match held {
         // Bytes the tab holds are the file's type as it is, with no orientation to apply.
-        Some(held) if !convert => held.as_ref().clone(),
-        _ if convert => super::av::image_upright_tiff(path)?,
-        _ => std::fs::read(path).with_context(|| format!("reading {}", path.display()))?,
+        Some(held) if !convert => (format, held.as_ref().clone()),
+        // Unsaved bytes of a type that needs the system's conversion go through it from memory,
+        // so an editor's change shows and the picture is upright.
+        Some(held) => held_converted(format, &held)?,
+        None if convert => (format, super::av::image_upright_tiff(path)?),
+        None => (
+            format,
+            std::fs::read(path).with_context(|| format!("reading {}", path.display()))?,
+        ),
     };
     gpui::Image::from_bytes(format, bytes)
         .to_image_data(svg)
         .context("the image can't be decoded")
+}
+
+/// Held bytes of a type that needs conversion, as the format and bytes GPUI draws. On Linux
+/// there is no conversion, and the held JPEG goes to GPUI's own decoder; HEIC stays an error.
+#[cfg(not(target_os = "linux"))]
+fn held_converted(format: ImageFormat, held: &[u8]) -> Result<(ImageFormat, Vec<u8>)> {
+    Ok((format, super::av::image_upright_tiff_from_bytes(held)?))
+}
+
+#[cfg(target_os = "linux")]
+fn held_converted(format: ImageFormat, held: &[u8]) -> Result<(ImageFormat, Vec<u8>)> {
+    // core-names: allow the media view's image formats
+    if held.starts_with(&[0xff, 0xd8, 0xff]) {
+        return Ok((ImageFormat::Jpeg, held.to_vec()));
+    }
+    // core-names: end
+    let _ = format;
+    Ok((format, super::av::image_upright_tiff_from_bytes(held)?))
 }
 
 /// The image's own size in pixels. GPUI rasterises an SVG at twice its size, so it stays sharp
@@ -524,6 +548,20 @@ mod tests {
         let mut z = Zoom::new(natural);
         z.set_stage(stage);
         z
+    }
+
+    /// Unsaved JPEG bytes decode to their own size, not to what the file on disk holds.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn held_jpeg_bytes_decode_to_the_held_size() {
+        // core-names: allow the media view's image formats
+        let held = include_bytes!("../../fixtures/preview/held-24x12.jpg");
+        // core-names: end
+        let (format, tiff) = held_converted(ImageFormat::Tiff, held).unwrap();
+        assert!(matches!(format, ImageFormat::Tiff));
+        let decoded = ::image::load_from_memory(&tiff).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (24, 12));
     }
 
     #[test]

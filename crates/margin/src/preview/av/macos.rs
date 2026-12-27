@@ -212,17 +212,38 @@ impl Drop for Player {
 /// it as an uncompressed TIFF GPUI can draw. For HEIC, which GPUI can't read, and JPEG, whose
 /// orientation GPUI ignores, so a portrait photo would show on its side.
 pub fn image_upright_tiff(path: &Path) -> Result<Vec<u8>> {
-    use objc2_core_foundation::{CFBoolean, CFDictionary, CFMutableData, CFString, CFURL};
+    use objc2_core_foundation::CFURL;
+    use objc2_image_io::CGImageSource;
+
+    let url = CFURL::from_file_path(path).context("bad path")?;
+    // SAFETY: ImageIO call with a valid URL and no options.
+    let source =
+        unsafe { CGImageSource::with_url(&url, None) }.context("ImageIO can't read the file")?;
+    upright_tiff_of(&source)
+}
+
+/// The same conversion for bytes in memory: an editor's unsaved picture, not the file on disk.
+pub fn image_upright_tiff_from_bytes(bytes: &[u8]) -> Result<Vec<u8>> {
+    use objc2_core_foundation::CFData;
+    use objc2_image_io::CGImageSource;
+
+    let data = CFData::from_bytes(bytes);
+    // SAFETY: ImageIO call with a valid CFData and no options; the source retains the data.
+    let source = unsafe { CGImageSource::with_data(&data, None) }
+        .context("ImageIO can't read the picture")?;
+    upright_tiff_of(&source)
+}
+
+fn upright_tiff_of(source: &objc2_image_io::CGImageSource) -> Result<Vec<u8>> {
+    use objc2_core_foundation::{CFBoolean, CFDictionary, CFMutableData, CFString};
     use objc2_image_io::{
-        CGImageDestination, CGImageSource, kCGImageSourceCreateThumbnailFromImageAlways,
+        CGImageDestination, kCGImageSourceCreateThumbnailFromImageAlways,
         kCGImageSourceCreateThumbnailWithTransform,
     };
 
-    let url = CFURL::from_file_path(path).context("bad path")?;
     // SAFETY: ImageIO calls with valid CF objects; the options dictionary maps CFString keys to
     // CFBoolean values as ImageIO expects, and `data` outlives the destination and the copy.
     unsafe {
-        let source = CGImageSource::with_url(&url, None).context("ImageIO can't read the file")?;
         let yes = objc2_core_foundation::kCFBooleanTrue.context("no kCFBooleanTrue")?;
         // Without a maximum size the "thumbnail" is the whole image.
         let options = CFDictionary::<CFString, CFBoolean>::from_slices(

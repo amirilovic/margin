@@ -448,6 +448,32 @@ pub fn image_upright_tiff(path: &Path) -> Result<Vec<u8>> {
                 WICDecodeMetadataCacheOnDemand,
             )
             .map_err(|e| anyhow!("Windows can't decode this picture: {e}"))?;
+        upright_tiff_of(&factory, &decoder)
+    }
+}
+
+/// The same conversion for bytes in memory: an editor's unsaved picture, not the file on disk.
+pub fn image_upright_tiff_from_bytes(bytes: &[u8]) -> Result<Vec<u8>> {
+    // SAFETY: Plain COM calls with valid arguments. `SHCreateMemStream` copies the bytes.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let input = SHCreateMemStream(Some(bytes)).context("no memory stream")?;
+        let decoder = factory
+            .CreateDecoderFromStream(&input, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+            .map_err(|e| anyhow!("Windows can't decode this picture: {e}"))?;
+        upright_tiff_of(&factory, &decoder)
+    }
+}
+
+/// # Safety
+/// COM is started on this thread and `decoder` was made by `factory`.
+unsafe fn upright_tiff_of(
+    factory: &IWICImagingFactory,
+    decoder: &windows::Win32::Graphics::Imaging::IWICBitmapDecoder,
+) -> Result<Vec<u8>> {
+    unsafe {
         let frame = decoder.GetFrame(0)?;
         let mut source: IWICBitmapSource = frame.cast()?;
         if let Some(options) = orientation(&frame).and_then(transform_for) {

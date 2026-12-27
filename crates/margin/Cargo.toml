@@ -143,6 +143,8 @@ gpui-component = { workspace = true, features = ["test-support"] }
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # The paste tests put a picture on the pasteboard the way arboard does.
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGImage", "CGColorSpace", "CGDataProvider"] }
+# The preview and chat tests write and read small pictures.
+image = { version = "0.25", default-features = false, features = ["png", "tiff"] }
 
 [lints]
 workspace = true

@@ -539,9 +539,9 @@ mod tests {
     use crate::extensions::{ExtensionHost, fixture_editors, init_fixtures};
     use gpui::TestAppContext;
 
-    /// The four default extensions and the five surface ones: every extension that declared a
+    /// The four default extensions and the surface ones: every extension that declared a
     /// type of the old `icons.rs` and `start.rs` tables.
-    const ALL: [&str; 10] = [
+    const ALL: [&str; 11] = [
         "markdown",
         "html",
         "code",
@@ -552,6 +552,7 @@ mod tests {
         "deckcraft",
         "pdfcraft",
         "vectorcraft",
+        "photocraft",
     ];
 
     /// `icons::badge_for` of main, as it was: file extensions with the letter and colour.

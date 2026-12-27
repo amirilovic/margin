@@ -1,0 +1,40 @@
+[package]
+name = "photocraft-margin"
+description = "PhotoCraft documents as a Margin extension editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "photocraft-margin"
+path = "src/main.rs"
+
+[[bin]]
+name = "tools-json"
+path = "src/tools_json.rs"
+
+[dependencies]
+margin-editor.workspace = true
+photocraft-ui-egui.workspace = true
+photocraft-engine.workspace = true
+photocraft-doc.workspace = true
+photocraft-io.workspace = true
+photocraft-automation.workspace = true
+craft = { workspace = true, features = ["platform-clipboard-system"] }
+egui.workspace = true
+eframe.workspace = true
+anyhow.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+base64 = "0.23"
+env_logger.workspace = true
+
+[dev-dependencies]
+# Decodes the PNG and JPEG files the editor writes, to check their size and pixels.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+[lints]
+workspace = true
