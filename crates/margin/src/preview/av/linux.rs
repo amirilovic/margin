@@ -454,6 +454,12 @@ pub fn image_upright_tiff(_path: &Path) -> Result<Vec<u8>> {
     Err(anyhow!("Margin cannot decode this picture format on Linux"))
 }
 
+/// Held bytes of a picture that needs a conversion Linux cannot do. JPEG never reaches this
+/// function: `held_converted` in `preview/image.rs` passes JPEG bytes to GPUI as they are.
+pub fn image_upright_tiff_from_bytes(_bytes: &[u8]) -> Result<Vec<u8>> {
+    Err(anyhow!("Margin cannot decode this picture format on Linux"))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {

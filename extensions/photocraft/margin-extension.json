@@ -1,0 +1,161 @@
+{
+  "id": "photocraft",
+  "name": "PhotoCraft",
+  "version": "0.24.6",
+  "marginApi": 1,
+  "contributes": {
+    "fileEditors": [
+      {
+        "id": "image",
+        "label": "PhotoCraft",
+        "selector": [
+          "*.psd",
+          "*.png",
+          "*.jpg",
+          "*.jpeg",
+          "*.webp",
+          "*.tif",
+          "*.tiff"
+        ],
+        "writes": [
+          "*.psd",
+          "*.png",
+          "*.jpg",
+          "*.jpeg",
+          "*.webp",
+          "*.tif",
+          "*.tiff"
+        ],
+        "default": false,
+        "preview": true,
+        "binary": true,
+        "tools": "tools.json",
+        "executable": {
+          "macos-arm64": "bin/photocraft-margin",
+          "windows-x64": "bin/photocraft-margin.exe",
+          "linux-x64": "bin/photocraft-margin"
+        }
+      }
+    ],
+    "fileTypes": [
+      {
+        "selector": [
+          "*.psd"
+        ],
+        "badge": {
+          "letter": "P",
+          "color": "#2d7fd3"
+        },
+        "category": {
+          "label": "Images",
+          "order": 90,
+          "inSentence": "images"
+        }
+      },
+      {
+        "selector": [
+          "*.png"
+        ],
+        "badge": {
+          "letter": "I",
+          "color": "#8a5cd0"
+        },
+        "category": {
+          "label": "Images",
+          "order": 90,
+          "inSentence": "images"
+        },
+        "media": "image",
+        "magic": [
+          [
+            {
+              "offset": 0,
+              "hex": "89504e470d0a1a0a"
+            }
+          ]
+        ]
+      },
+      {
+        "selector": [
+          "*.jpg",
+          "*.jpeg"
+        ],
+        "badge": {
+          "letter": "I",
+          "color": "#8a5cd0"
+        },
+        "category": {
+          "label": "Images",
+          "order": 90,
+          "inSentence": "images"
+        },
+        "media": "image",
+        "magic": [
+          [
+            {
+              "offset": 0,
+              "hex": "ffd8ff"
+            }
+          ]
+        ]
+      },
+      {
+        "selector": [
+          "*.webp"
+        ],
+        "badge": {
+          "letter": "I",
+          "color": "#8a5cd0"
+        },
+        "category": {
+          "label": "Images",
+          "order": 90,
+          "inSentence": "images"
+        },
+        "media": "image",
+        "magic": [
+          [
+            {
+              "offset": 0,
+              "hex": "52494646"
+            },
+            {
+              "offset": 8,
+              "hex": "57454250"
+            }
+          ]
+        ]
+      },
+      {
+        "selector": [
+          "*.tif",
+          "*.tiff"
+        ],
+        "badge": {
+          "letter": "I",
+          "color": "#8a5cd0"
+        },
+        "category": {
+          "label": "Images",
+          "order": 90,
+          "inSentence": "images"
+        },
+        "media": "image",
+        "magic": [
+          [
+            {
+              "offset": 0,
+              "hex": "49492a00"
+            }
+          ],
+          [
+            {
+              "offset": 0,
+              "hex": "4d4d002a"
+            }
+          ]
+        ]
+      }
+    ]
+  }
+}

@@ -474,7 +474,7 @@ A surface editor can declare `"preview": true`. For a file whose type has a `med
 - A change of the file on disk reloads the Preview, as it does for a media tab. Save, Close and Rename act as they do for a media tab while the editor has not started, and as for a surface tab once it has.
 - The mode is not remembered: a file with a Preview always opens in Preview, except one restored from unsaved changes, which opens in Edit.
 
-The extension does nothing for Preview. It needs `preview: true`, a `media` kind for each type the picture can stand for, and an editor whose `encode` answers with a file the media element can decode. The media element decodes an image from bytes only for the types that GPUI reads directly (for example PNG and SVG). A type that needs the system's image conversion, such as JPEG, shows the file on disk and not the unsaved bytes.
+The extension does nothing for Preview. It needs `preview: true`, a `media` kind for each type the picture can stand for, and an editor whose `encode` answers with a file the media element can decode. The media element decodes unsaved bytes of every image type it shows. GPUI reads PNG, WebP, TIFF and SVG directly. A type that needs the system's image conversion (JPEG, for its orientation tag) goes through it from memory: ImageIO on macOS and WIC on Windows, and on Linux GPUI's own JPEG decoder. HEIC has no unsaved-bytes decode on Linux. Video is not decoded from bytes: its preview plays the file on disk.
 
 ### Elements
 

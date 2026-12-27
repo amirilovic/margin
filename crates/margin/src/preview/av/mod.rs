@@ -26,7 +26,9 @@ mod transport;
 #[cfg(target_os = "linux")]
 use linux as system;
 
-pub use system::{Frame, Player, frame_element, frame_rgba, image_upright_tiff};
+pub use system::{
+    Frame, Player, frame_element, frame_rgba, image_upright_tiff, image_upright_tiff_from_bytes,
+};
 
 /// Where loading the file stands.
 #[derive(Clone, Debug, PartialEq)]

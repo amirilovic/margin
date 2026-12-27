@@ -1,0 +1,464 @@
+{
+  "tools": [
+    {
+      "agent": true,
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Document state as JSON: layer tree (top to bottom), history, selection, active layer.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "index": {
+            "default": null,
+            "description": "Document index from `session_list` (default: the active document).",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "name": "doc_inspect"
+    },
+    {
+      "agent": true,
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Render the flattened document and return it as a PNG image (default longest side 1024, maximum 2048).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "index": {
+            "default": null,
+            "description": "Headless mode only: document index (default: the active document).\nBridge previews capture the app window and reject `index`.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_side": {
+            "default": null,
+            "description": "Longest side of a headless preview (default 1024, maximum 2048).\nZero requests full size within that ceiling. Bridge mode returns the window screenshot.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "name": "render_preview"
+    },
+    {
+      "agent": true,
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Discover engine commands with {\"compact\": true} for rows with id, label and enabled. Pass {\"id\": \"command.id\"} for one exact command's full row, including its params doc and disabled reason. Returns a bare JSON array. Commands that open, save or export files are not listed.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "compact": {
+            "default": null,
+            "description": "Return only id, label and current enabled state for each matching command.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "enabled_only": {
+            "default": null,
+            "description": "Only commands that can run right now.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "filter": {
+            "default": null,
+            "description": "Only commands whose id, label or keywords contain this text (case-insensitive).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "default": null,
+            "description": "Only the command with this exact id. Omit `compact` to include its parameter docs and disabled reason.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "name": "command_list"
+    },
+    {
+      "agent": true,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Run an engine command by id with JSON params (see command_list). Returns the command's JSON result. This host never waits: a long command (filters, Content-Aware Fill, Photomerge) runs as a background job and the result is {job: id}; poll it with jobs_list, stop it with jobs_cancel. One edit is one undo step: run edit.undo to take it back.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Command id, e.g. `layer.new.layer`, `filter.blur.gaussianBlur`.",
+            "type": "string"
+          },
+          "params": {
+            "default": null,
+            "description": "Command parameters as a JSON object (see `command_list` with this id for the `params` doc)."
+          },
+          "wait": {
+            "default": null,
+            "description": "Wait for a long command (filters, Content-Aware Fill, Photomerge, …) to finish (default\ntrue). With false it runs as a background job and the result is `{\"job\": id}`: poll it\nwith `jobs_list`, stop it with `jobs_cancel`.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "name": "command_run"
+    },
+    {
+      "agent": true,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Run several engine commands in one call, in order. Returns {completed, failed, results:[{ok, result|error}]}; stops at the first error unless stop_on_error is false. Not an atomic transaction: earlier successful steps stay applied.",
+      "inputSchema": {
+        "$defs": {
+          "RunParams": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "description": "Command id, e.g. `layer.new.layer`, `filter.blur.gaussianBlur`.",
+                "type": "string"
+              },
+              "params": {
+                "default": null,
+                "description": "Command parameters as a JSON object (see `command_list` with this id for the `params` doc)."
+              },
+              "wait": {
+                "default": null,
+                "description": "Wait for a long command (filters, Content-Aware Fill, Photomerge, …) to finish (default\ntrue). With false it runs as a background job and the result is `{\"job\": id}`: poll it\nwith `jobs_list`, stop it with `jobs_cancel`.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "steps": {
+            "description": "Commands to run in order: `[{\"id\": \"layer.new.layer\", \"params\": {\"name\": \"Ink\"}}, …]`. A\nstep with `\"wait\": false` starts a long command as a background job (its result is\n`{\"job\": id}`, as in `command_run`); later steps that edit the same document fail until\nthe job ends.",
+            "items": {
+              "$ref": "#/$defs/RunParams"
+            },
+            "type": "array"
+          },
+          "stop_on_error": {
+            "default": null,
+            "description": "Stop at the first failing step (default true).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "steps"
+        ],
+        "type": "object"
+      },
+      "name": "command_batch"
+    },
+    {
+      "agent": true,
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "List background jobs: running ones with progress (0-1), message and elapsed time, then the last few that ended.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "jobs_list"
+    },
+    {
+      "agent": true,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Cancel a background job by id (or every running job when `job` is omitted). The document is left unchanged.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "job": {
+            "default": null,
+            "description": "The job id from `command_run` / `jobs_list` (omit to cancel every running job).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "name": "jobs_cancel"
+    },
+    {
+      "agent": false,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Not available in Margin: Margin owns the file and its window.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "doc_open"
+    },
+    {
+      "agent": false,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Not available in Margin: Margin owns the file and its window.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "doc_place"
+    },
+    {
+      "agent": false,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Not available in Margin: Margin owns the file and its window.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "doc_replace_smart_object"
+    },
+    {
+      "agent": false,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Not available in Margin: Margin owns the file and its window.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "doc_export_layers"
+    },
+    {
+      "agent": false,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Not available in Margin: Margin owns the file and its window.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "doc_export_data_sets"
+    },
+    {
+      "agent": false,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Not available in Margin: Margin owns the file and its window.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "doc_import_data_sets"
+    },
+    {
+      "agent": false,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Not available in Margin: Margin owns the file and its window.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "doc_new"
+    },
+    {
+      "agent": false,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Not available in Margin: Margin owns the file and its window.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "doc_save"
+    },
+    {
+      "agent": false,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Not available in Margin: Margin owns the file and its window.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "doc_export"
+    },
+    {
+      "agent": false,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Not available in Margin: Margin owns the file and its window.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "doc_select"
+    },
+    {
+      "agent": false,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Not available in Margin: Margin owns the file and its window.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "doc_close"
+    },
+    {
+      "agent": false,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Not available in Margin: Margin owns the file and its window.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "session_list"
+    },
+    {
+      "agent": false,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Not available in Margin: Margin owns the file and its window.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "agent_folders"
+    },
+    {
+      "agent": false,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Not available in Margin: Margin owns the file and its window.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "ui_inspect"
+    },
+    {
+      "agent": false,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Not available in Margin: Margin owns the file and its window.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "ui_screenshot"
+    },
+    {
+      "agent": false,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Not available in Margin: Margin owns the file and its window.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "ui_pointer"
+    },
+    {
+      "agent": false,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Not available in Margin: Margin owns the file and its window.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "ui_menu_invoke"
+    },
+    {
+      "agent": false,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Not available in Margin: Margin owns the file and its window.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "ui_set"
+    },
+    {
+      "agent": false,
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "description": "Not available in Margin: Margin owns the file and its window.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "control_call"
+    }
+  ]
+}

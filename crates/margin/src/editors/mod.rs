@@ -812,6 +812,56 @@ mod tests {
         assert_eq!(svg.preview, Some(MediaKind::Image));
     }
 
+    /// Without PhotoCraft, a PNG, JPEG, WebP or TIFF opens in the media preview and a `.psd`
+    /// has no editor. With only its fixture loaded, the four image types resolve to it with a
+    /// Preview and a `.psd` resolves to it with none. Next to the media preview the image types
+    /// open in PhotoCraft's tab, which starts in Preview.
+    #[test]
+    fn images_open_in_the_media_preview_unless_photocraft_is_installed() {
+        let registry = media_registry();
+        let heads: [(&str, &[u8]); 4] = [
+            ("a.png", b"\x89PNG\r\n\x1a\n"),
+            ("a.jpg", b"\xff\xd8\xff\xe0"),
+            ("a.webp", b"RIFF\0\0\0\0WEBP"),
+            ("a.tif", b"II*\0"),
+        ];
+        for (name, head) in heads {
+            assert_eq!(
+                preview_kind(&registry, name, Some(head)),
+                Some(MediaKind::Image),
+                "{name}"
+            );
+        }
+        assert!(registry.default_editor_id(Path::new("a.psd")).is_none());
+        let load = |names: &[&str]| {
+            let editors = crate::extensions::fixture_editors(names)
+                .into_iter()
+                .enumerate()
+                .map(|(i, e)| (i, Arc::new(e)))
+                .collect::<Vec<_>>();
+            EditorRegistry::empty().with_extensions(&editors)
+        };
+        let alone = load(&["photocraft"]);
+        for (name, head) in heads {
+            let resolved = alone.resolve(Path::new(name), Some(head));
+            assert_eq!(resolved.kind, EditorKind::Extension(0), "{name}");
+            assert_eq!(resolved.preview, Some(MediaKind::Image), "{name}");
+        }
+        let psd = alone.resolve(Path::new("a.psd"), Some(b"8BPS"));
+        assert_eq!(psd.kind, EditorKind::Extension(0));
+        assert_eq!(psd.preview, None);
+        let both = load(&["media", "photocraft"]);
+        for (name, head) in heads {
+            let resolved = both.resolve(Path::new(name), Some(head));
+            assert!(
+                matches!(resolved.kind, EditorKind::Extension(_)),
+                "{name}: {:?}",
+                resolved.kind
+            );
+            assert_eq!(resolved.preview, Some(MediaKind::Image), "{name}");
+        }
+    }
+
     fn preview_kind(
         registry: &EditorRegistry,
         name: &str,

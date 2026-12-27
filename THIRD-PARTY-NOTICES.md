@@ -63,7 +63,16 @@ These crates are copied into the tree with changes. Each folder keeps the upstre
   cursors, fonts (`assets/fonts/`, with their OFL licence texts) and app icon the crate
   includes from outside its own folder.
 
-The six crates above name the ArtCraft Team in their notices. The ArtCraft name and logos are
+### PhotoCraft UI (`photocraft-ui-egui`)
+
+- Upstream: https://github.com/storytold/photocraft, `crates/ui-egui`
+- Version: v0.24.6, revision `3d66f4ef4448acd3ff969884df052d4b8cacf2f7`
+- Licence: MIT OR Apache-2.0
+- Location: `extensions/photocraft/vendor/photocraft/`. Licence files: `LICENSE-MIT`,
+  `LICENSE-APACHE`, `NOTICE`, `ATTRIBUTION.md`, `licenses/`. The folder also holds the icons and
+  app icon the crate includes from outside its own folder.
+
+The seven crates above name the ArtCraft Team in their notices. The ArtCraft name and logos are
 trademarks of the ArtCraft Team and are not covered by the licence of the code.
 
 ### GPUI platform crates (`gpui_platform_apple`, `gpui_platform_macos`)
