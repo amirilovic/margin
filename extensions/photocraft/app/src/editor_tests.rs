@@ -509,6 +509,64 @@ fn write_fixtures() {
     .unwrap();
 }
 
+/// The blank image Margin's New file menu creates: 1920 by 1080, one white layer "Background".
+fn new_image_psd() -> Vec<u8> {
+    let mut session = Session::new();
+    session
+        .execute(
+            "file.new",
+            json!({"width": 1920, "height": 1080, "background": "white", "name": "Untitled"}),
+        )
+        .unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    photocraft_io::export(&doc, "Untitled.psd", &ExportOptions::default())
+        .unwrap()
+        .bytes
+}
+
+/// Writes `templates/image.psd` to the folder named by `MARGIN_WRITE_FIXTURES`. Run by hand.
+#[test]
+#[ignore = "writes the New file template"]
+fn write_new_image_template() {
+    let Some(dir) = std::env::var_os("MARGIN_WRITE_FIXTURES") else {
+        return;
+    };
+    std::fs::write(
+        std::path::Path::new(&dir).join("image.psd"),
+        new_image_psd(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn the_new_file_template_opens_as_a_blank_white_canvas() {
+    let template = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../templates/image.psd"
+    ))
+    .unwrap();
+    let mut editor = editor("Untitled.psd", &template);
+    assert!(!editor.is_dirty());
+    assert_eq!(layer_count(&editor), 1);
+    {
+        let app = editor.app.borrow();
+        let doc = &app.session.active().unwrap().doc;
+        assert_eq!(doc.layers[0].name, "Background");
+        assert_eq!((doc.size.width, doc.size.height), (1920, 1080));
+    }
+    let png = photocraft_io::export(
+        &editor.app.borrow().session.active().unwrap().doc.clone(),
+        "Untitled.png",
+        &ExportOptions::default(),
+    )
+    .unwrap()
+    .bytes;
+    let img = image::load_from_memory(&png).unwrap().to_rgba8();
+    assert_eq!(img.dimensions(), (1920, 1080));
+    assert!(img.pixels().all(|p| p.0 == [255, 255, 255, 255]));
+    assert_eq!(editor.save().unwrap(), template);
+}
+
 /// Times opening the file named by `MARGIN_MEASURE_FILE` and drawing its first two frames, five
 /// times in this process (the first is cold, the rest warm). Run by hand with `--release`.
 #[test]

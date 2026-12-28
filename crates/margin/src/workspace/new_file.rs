@@ -1050,7 +1050,7 @@ mod tests {
 
     /// Every extension of the catalog that has a create entry, in the order `load_all` sorts them
     /// by id, behind the three default ones.
-    const WITH_CREATE: [&str; 9] = [
+    const WITH_CREATE: [&str; 11] = [
         "markdown",
         "html",
         "code",
@@ -1058,7 +1058,9 @@ mod tests {
         "drawio",
         "excalidraw",
         "figcraft",
+        "filmcraft",
         "gridcraft",
+        "photocraft",
         "wordcraft",
     ];
 
@@ -1097,9 +1099,37 @@ mod tests {
                 ("Document", false),
                 ("Excalidraw drawing", false),
                 ("Diagram", false),
+                ("Image", false),
+                ("Video project", false),
                 ("Open file", true),
             ]
         );
+    }
+
+    #[gpui::test]
+    fn a_new_image_and_a_new_video_project_start_from_the_extensions_templates(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| init_fixtures(&WITH_CREATE, cx));
+        let types = cx.update(|cx| new_file_types(cx));
+        let editors = cx.update(|cx| ExtensionHost::editors(cx));
+        for (label, extension, order, id) in [
+            ("Image", "psd", 1030, "photocraft.image"),
+            ("Video project", "fcproj", 1040, "filmcraft.video"),
+        ] {
+            let kind = types.iter().find(|k| k.label == label).unwrap();
+            assert_eq!(kind.extension, extension);
+            assert!(kind.group.is_none() && kind.install.is_none());
+            assert_eq!(kind.initial_bytes().unwrap(), b"template");
+            let editor = editors.iter().find(|(_, e)| e.id == id).unwrap();
+            let entry = editor
+                .1
+                .create
+                .iter()
+                .find(|c| c.extension == extension)
+                .unwrap();
+            assert_eq!((entry.label.as_str(), entry.order), (label, order));
+        }
     }
 
     #[gpui::test]

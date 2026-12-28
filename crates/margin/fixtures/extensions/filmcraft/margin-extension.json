@@ -1,7 +1,7 @@
 {
   "id": "filmcraft",
   "name": "FilmCraft",
-  "version": "0.21.1",
+  "version": "0.21.3",
   "marginApi": 1,
   "contributes": {
     "fileEditors": [
@@ -16,6 +16,14 @@
         ],
         "writes": [
           "*.fcproj"
+        ],
+        "create": [
+          {
+            "label": "Video project",
+            "extension": "fcproj",
+            "template": "templates/project.fcproj",
+            "order": 1040
+          }
         ],
         "default": false,
         "preview": true,

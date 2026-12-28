@@ -5524,6 +5524,66 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_new_image_and_a_new_video_project_open_untitled_and_save_where_the_person_chooses(
+        cx: &mut TestAppContext,
+    ) {
+        init(cx);
+        let f = Fixture::new();
+        cx.update(|cx| crate::extensions::init_fixtures(&["photocraft", "filmcraft"], cx));
+        let (view, cx, _tx) = open(cx, &f.home, vec![]);
+        let cases = [
+            (
+                "Image",
+                "photocraft.image",
+                "Untitled.psd",
+                "picture",
+                "picture.psd",
+            ),
+            (
+                "Video project",
+                "filmcraft.video",
+                "Untitled.fcproj",
+                "cut",
+                "cut.fcproj",
+            ),
+        ];
+        for (label, editor_id, draft_name, typed, saved) in cases {
+            let kind = cx.update(|_, cx| {
+                new_file_types(cx)
+                    .into_iter()
+                    .find(|k| k.label == label)
+                    .unwrap()
+            });
+            view.update_in(cx, |this, window, cx| {
+                this.choose_new_file_type(kind, window, cx)
+            });
+            cx.run_until_parked();
+            assert_eq!(tab_names(&view, cx), [draft_name]);
+            assert_eq!(untitled(&view, cx), [true]);
+            let opened = view.read_with(cx, |this, _| this.tabs[0].editor_id.to_string());
+            assert_eq!(opened, editor_id);
+            let draft = view.read_with(cx, |this, _| this.tab_path(0)).unwrap();
+            let dir = view.read_with(cx, |this, _| this.tab_draft_dir(0)).unwrap();
+            assert_eq!(std::fs::read(&draft).unwrap(), b"template");
+            // The first save asks where, writes there and leaves no draft folder.
+            let chosen = f.dir.path().join(typed);
+            cx.simulate_keystrokes("secondary-s");
+            cx.simulate_new_path_selection(move |_| Some(chosen));
+            cx.run_until_parked();
+            let target = f.dir.path().join(saved);
+            assert_eq!(std::fs::read(&target).unwrap(), b"template");
+            assert!(!dir.exists());
+            assert_eq!(tab_names(&view, cx), [saved]);
+            assert_eq!(untitled(&view, cx), [false]);
+            assert_eq!(view.read_with(cx, |this, _| this.tab_path(0)), Some(target));
+            cx.simulate_keystrokes("secondary-w");
+            cx.run_until_parked();
+            assert!(tab_names(&view, cx).is_empty());
+        }
+        assert!(draft_dirs(&f.home).is_empty());
+    }
+
+    #[gpui::test]
     fn a_save_during_an_autosave_writes_the_bytes_of_its_own_request(cx: &mut TestAppContext) {
         init(cx);
         let f = Fixture::new();
