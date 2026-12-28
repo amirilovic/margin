@@ -1381,3 +1381,43 @@ fn a_trimmed_range_exports_as_h264_and_aac_of_the_length_asked_for() {
     assert!((seconds - 1.0).abs() < 1.5 / 30.0, "{seconds} s");
     assert_eq!(files_in(&dir), ["clip.mp4", "range.mp4"]);
 }
+
+/// The empty project Margin's New file menu creates: what FilmCraft's own new project saves as.
+fn new_project_bytes() -> Vec<u8> {
+    let mut editor = editor();
+    editor.project_path = "/nonexistent-margin-test/Untitled.fcproj".into();
+    editor.name = "Untitled.fcproj".into();
+    editor.services.set_project(&editor.project_path, None);
+    editor
+        .app
+        .session
+        .execute("file.newProject", json!({ "name": "Untitled" }))
+        .unwrap();
+    editor.project_bytes().unwrap()
+}
+
+/// Writes `templates/project.fcproj` to the folder named by `MARGIN_WRITE_FIXTURES`. Run by hand.
+#[test]
+#[ignore = "writes the New file template"]
+fn write_new_project_template() {
+    let Some(dir) = std::env::var_os("MARGIN_WRITE_FIXTURES") else {
+        return;
+    };
+    std::fs::write(Path::new(&dir).join("project.fcproj"), new_project_bytes()).unwrap();
+}
+
+#[test]
+fn the_new_file_template_opens_as_an_empty_project() {
+    let template = std::fs::read(manifest_dir().join("../templates/project.fcproj")).unwrap();
+    assert_eq!(template, new_project_bytes());
+    let dir = std::env::temp_dir().join(format!("filmcraft-template-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let draft = dir.join("Untitled.fcproj");
+    let mut editor = editor();
+    editor.open(&info(&draft), template).unwrap();
+    assert!(editor.broken.is_none());
+    assert!(editor.app.session.project.items.is_empty());
+    assert!(!editor.changed());
+    let _ = std::fs::remove_dir_all(&dir);
+}

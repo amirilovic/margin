@@ -6393,7 +6393,7 @@ dependencies = [
 
 [[package]]
 name = "photocraft-margin"
-version = "0.24.6"
+version = "0.24.7"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
