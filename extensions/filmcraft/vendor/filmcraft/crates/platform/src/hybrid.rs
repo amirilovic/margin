@@ -25,8 +25,14 @@ const EMITTED_MAX: usize = 4096;
 /// samples, but an invalid stream can still make one sample produce many decoded pictures.
 const REPLAY_OUTPUT_MAX: usize = 4096;
 
+/// A decoder to continue with when the hardware decoder fails and FilmCraft has no software decoder
+/// of its own for the stream (a host that left them out): it is given the stream's sample entry
+/// and description.
+pub type Fallback = fn(&SampleEntry, &StreamInfo) -> Result<Box<dyn VideoDecoder>>;
+
 /// A hardware decoder with a transparent software fallback.
 pub struct HybridDecoder {
+    fallback: Option<Fallback>,
     hw: Option<Box<dyn VideoDecoder>>,
     sw: Option<Box<dyn VideoDecoder>>,
     entry: SampleEntry,
@@ -49,6 +55,7 @@ impl HybridDecoder {
         let info = info.into();
         filmcraft_codecs::hw::note_hw_session();
         Self {
+            fallback: None,
             hw: Some(hw),
             sw: None,
             entry,
@@ -60,6 +67,13 @@ impl HybridDecoder {
             emitted: BTreeSet::new(),
             carry: BTreeMap::new(),
         }
+    }
+
+    /// A decoder to switch to when [`filmcraft_codecs::software_video_decoder`] has none for the
+    /// stream, as in a build without FilmCraft's own H.264 and HEVC decoders.
+    pub fn with_fallback(mut self, fallback: Fallback) -> Self {
+        self.fallback = Some(fallback);
+        self
     }
 
     /// Whether the hardware decoder is still in use (false after a fallback).
@@ -156,7 +170,12 @@ impl HybridDecoder {
             }
         }
         drop(hw);
-        let mut sw = filmcraft_codecs::software_video_decoder(&self.entry).map_err(|e| CodecError::Decode(format!("{err}; no software decoder: {e}")))?;
+        let mut sw = filmcraft_codecs::software_video_decoder(&self.entry)
+            .or_else(|e| match self.fallback {
+                Some(make) => make(&self.entry, &self.info).map_err(|f| CodecError::Decode(format!("{e}; {f}"))),
+                None => Err(e),
+            })
+            .map_err(|e| CodecError::Decode(format!("{err}; no software decoder: {e}")))?;
         sw.set_draft(self.draft);
         self.sw = Some(sw);
         let Some(log) = self.log.take() else {

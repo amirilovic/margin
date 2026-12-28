@@ -440,9 +440,13 @@ impl Mp4Source {
                 if st.decoder.is_none() {
                     st.decoder = Some(PacketDecoder::for_isobmff(c, ainfo.sample_rate)?);
                 }
+                // A decoder that runs `lag` packets behind returns packet `i`'s samples when it is
+                // fed packet `i + lag`, so that is the packet to feed.
+                let lag = st.decoder.as_ref().map_or(0, PacketDecoder::lag);
+                let fed = i + lag;
                 // Non-sequential access: reset and prime with the preceding packets (codec pre-roll:
                 // one packet, or `OPUS_PRE_ROLL` worth for Opus).
-                if st.last_decoded.is_none_or(|l| l + 1 != i) {
+                if st.last_decoded.is_none_or(|l| l + 1 != fed) {
                     let d = st.decoder.as_mut().ok_or_else(|| CodecError::Decode("no audio decoder".into()))?;
                     d.reset();
                     let from = if a.preroll > 0 {
@@ -450,14 +454,22 @@ impl Mp4Source {
                     } else {
                         i.saturating_sub(1)
                     };
-                    for j in from..i {
+                    for j in from..fed {
                         if let Ok(prev) = self.read(ti, j) {
                             let _ = d.decode(&prev, 0);
                         }
                     }
                 }
-                let result = st.decoder.as_mut().ok_or_else(|| CodecError::Decode("no audio decoder".into()))?.decode(&data, pk_start.max(0) as u64);
-                st.last_decoded = Some(i);
+                // (past the last packet there is nothing to feed: the last `lag` packets stay silent)
+                let result = if lag > 0 && fed >= track.samples.len() {
+                    Ok(Vec::new())
+                } else {
+                    let fed_start = a.starts.get(fed).copied().unwrap_or(pk_start);
+                    let fed_data = if lag == 0 { data } else { self.read(ti, fed)? };
+                    let r = st.decoder.as_mut().ok_or_else(|| CodecError::Decode("no audio decoder".into()))?.decode(&fed_data, fed_start.max(0) as u64);
+                    st.last_decoded = Some(fed);
+                    r
+                };
                 match result {
                     Ok(samples) => (samples, false),
                     Err(_) => (Vec::new(), true),

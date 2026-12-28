@@ -1059,8 +1059,12 @@ mod tests {
             !health.failed.load(Ordering::SeqCst),
             "a stream error alone must not silence playback"
         );
-        let output = CpalOut::new();
-        assert_eq!(output.played_frames(), None, "no stream, no clock");
+        // (not on Windows: see `FakeStream` for why a test must not use the real device list)
+        #[cfg(not(windows))]
+        {
+            let output = CpalOut::new();
+            assert_eq!(output.played_frames(), None, "no stream, no clock");
+        }
     }
 
     /// A stand-in for a device stream that reports when it is dropped. The scrub tests never touch

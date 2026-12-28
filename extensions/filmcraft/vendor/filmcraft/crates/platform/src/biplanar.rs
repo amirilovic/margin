@@ -21,6 +21,24 @@ pub struct Biplanar<'a> {
     pub rows: usize,
 }
 
+impl<'a> Biplanar<'a> {
+    /// A surface in one block of memory, as a decoder MFT writes it into a sample it was given:
+    /// `rows` luma rows of `stride` bytes, then `rows / 2` (rounded up) chroma rows of the same
+    /// pitch. Errors when the block is shorter than that.
+    #[cfg_attr(not(feature = "mf-software-decode"), allow(dead_code))]
+    pub fn contiguous(block: &'a [u8], stride: usize, rows: usize) -> Result<Self, String> {
+        let luma_len = stride.checked_mul(rows).ok_or("surface size overflows")?;
+        let chroma_len = stride.checked_mul(rows.div_ceil(2)).ok_or("surface size overflows")?;
+        let total = luma_len.checked_add(chroma_len).ok_or("surface size overflows")?;
+        if stride == 0 || rows == 0 {
+            return Err("the decoded surface has no size".into());
+        }
+        let used = block.get(..total).ok_or_else(|| format!("the decoded buffer holds {} bytes, a {stride}-byte pitch and {rows} rows need {total}", block.len()))?;
+        let (luma, chroma) = used.split_at(luma_len);
+        Ok(Self { luma, chroma, stride, chroma_stride: stride, rows })
+    }
+}
+
 /// Where the picture is in the surface and how its samples are stored.
 #[derive(Clone, Copy, Debug)]
 pub struct Geometry {
@@ -163,6 +181,43 @@ mod tests {
         let PixelData::Yuv16 { planes, .. } = &f.data else { panic!("16-bit") };
         assert_eq!(&planes[0][..], &(1..=16).collect::<Vec<u16>>()[..]);
         assert_eq!((&planes[1][..], &planes[2][..]), (&[500, 502, 510, 512][..], &[501, 503, 511, 513][..]));
+    }
+
+    #[test]
+    fn a_contiguous_block_splits_into_luma_and_chroma() {
+        // 4x4 NV12 with a pitch of 6: four luma rows, two chroma rows
+        let block: Vec<u8> = (0..36).collect();
+        let b = Biplanar::contiguous(&block, 6, 4).unwrap();
+        assert_eq!((b.stride, b.chroma_stride, b.rows), (6, 6, 4));
+        assert_eq!(b.luma, &block[..24]);
+        assert_eq!(b.chroma, &block[24..36]);
+        let f = to_frame(&b, &geometry((0, 0, 4, 4), 8)).unwrap();
+        let PixelData::Yuv8 { planes, .. } = &f.data else { panic!("8-bit") };
+        assert_eq!(&planes[0][..], &[0, 1, 2, 3, 6, 7, 8, 9, 12, 13, 14, 15, 18, 19, 20, 21]);
+        assert_eq!(&planes[1][..], &[24, 26, 30, 32]);
+        assert_eq!(&planes[2][..], &[25, 27, 31, 33]);
+        // an odd number of rows has a chroma row more than half
+        assert_eq!(Biplanar::contiguous(&[0u8; 15], 3, 3).unwrap().chroma.len(), 6);
+        // a block that is too short, or a surface with no size, is an error
+        assert!(Biplanar::contiguous(&block[..35], 6, 4).is_err());
+        assert!(Biplanar::contiguous(&block, 0, 4).is_err());
+        assert!(Biplanar::contiguous(&block, 6, 0).is_err());
+        assert!(Biplanar::contiguous(&block, usize::MAX, 4).is_err());
+    }
+
+    #[test]
+    fn a_contiguous_p010_block_reads_like_a_mapped_surface() {
+        // 2x2 P010: pitch 8 bytes (4 samples of 2 bytes), two luma rows, one chroma row
+        let mut block = vec![0u8; 8 * 3];
+        for (i, s) in block.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            *s = (((i as u16) + 1) << 6).to_le_bytes();
+        }
+        let b = Biplanar::contiguous(&block, 8, 2).unwrap();
+        let f = to_frame(&b, &geometry((0, 0, 2, 2), 10)).unwrap();
+        let PixelData::Yuv16 { planes, bits, .. } = &f.data else { panic!("16-bit") };
+        assert_eq!(*bits, 10);
+        assert_eq!(&planes[0][..], &[1, 2, 5, 6]);
+        assert_eq!((&planes[1][..], &planes[2][..]), (&[9][..], &[10][..]));
     }
 
     #[test]

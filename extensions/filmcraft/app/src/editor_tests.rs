@@ -4,10 +4,19 @@
 
 use std::path::{Path, PathBuf};
 
+use filmcraft_os_codecs::SystemCodecs;
 use margin_editor::{Editor, FileInfo, MarginFiles};
 use serde_json::{Value, json};
 
 use crate::editor::{FilmcraftEditor, project_path_for};
+
+/// The crate's folder. `cargo test` sets it for the test process, and a test binary built on one
+/// machine and run on another is given it by the caller, because the folder it was built in is not
+/// there.
+fn manifest_dir() -> PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR")
+        .map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from)
+}
 
 /// The clip, copied into a fresh folder so a test can look for what is written beside it.
 fn clip(name: &str) -> (PathBuf, PathBuf) {
@@ -15,12 +24,59 @@ fn clip(name: &str) -> (PathBuf, PathBuf) {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("clip.mp4");
-    std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/small.mp4"),
-        &path,
-    )
-    .unwrap();
+    std::fs::copy(manifest_dir().join("../fixtures/small.mp4"), &path).unwrap();
     (dir, path)
+}
+
+/// What the system's codecs can do on this machine.
+///
+/// The clip the tests open is H.264 with AAC sound. Where the machine has the codecs, the tests
+/// decode it. Where it lacks one (a Windows without Media Foundation or without the decoder), the
+/// editor must say so in the sentence the user reads, and the test checks that sentence instead.
+/// `FILMCRAFT_EXPECT_MF=1` turns a missing codec into a failure: the test machine is meant to have
+/// them. Nothing is skipped.
+/// The tests that export H.264 take this lock, because the encoder-order tests below put fake
+/// encoders in front of the real ones while they hold it.
+fn export_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn machine() -> SystemCodecs {
+    static REPORTED: std::sync::Once = std::sync::Once::new();
+    let codecs = filmcraft_os_codecs::system_codecs();
+    REPORTED.call_once(|| println!("Media Foundation on this machine: {}", codecs.describe()));
+    codecs
+}
+
+/// Opens the committed clip. `true` when it opened. `false` when this machine has no decoder for
+/// it and the editor said so in the right words, which the rest of the test then has nothing to
+/// run on.
+fn opens(editor: &mut FilmcraftEditor, path: &Path) -> bool {
+    let codecs = machine();
+    let Err(why) = editor.open(&info(path), Vec::new()) else {
+        return true;
+    };
+    let expected = crate::formats::missing("H.264", &codecs).map(|why| {
+        crate::formats::cannot_open(&crate::formats::Unsupported {
+            clip: "clip.mp4".into(),
+            stream: crate::formats::Stream::Video,
+            format: "H.264",
+            why,
+        })
+    });
+    let expected = expected.unwrap_or_default();
+    assert!(
+        !expected.is_empty(),
+        "clip.mp4 did not open although this machine has an H.264 decoder: {why}"
+    );
+    assert!(why.contains(&expected), "{why}");
+    assert!(
+        std::env::var_os("FILMCRAFT_EXPECT_MF").is_none(),
+        "FILMCRAFT_EXPECT_MF is set and this machine cannot decode the clip: {why}"
+    );
+    false
 }
 
 fn editor() -> FilmcraftEditor {
@@ -73,7 +129,9 @@ fn files_in(dir: &Path) -> Vec<String> {
 fn a_video_opens_by_path_and_is_clean() {
     let (dir, path) = clip("open");
     let mut editor = editor();
-    editor.open(&info(&path), Vec::new()).unwrap();
+    if !opens(&mut editor, &path) {
+        return;
+    }
     assert!(!editor.is_dirty());
     let (text, failed) = call(&mut editor, "sequence_inspect", json!({}));
     assert!(!failed, "{text}");
@@ -86,7 +144,9 @@ fn an_edit_is_saved_as_project_bytes_and_the_video_is_not_touched() {
     let (dir, path) = clip("save");
     let before = std::fs::read(&path).unwrap();
     let mut editor = editor();
-    editor.open(&info(&path), Vec::new()).unwrap();
+    if !opens(&mut editor, &path) {
+        return;
+    }
     let (text, failed) = run(&mut editor, "timeline.razor", json!({"seconds": 1.0}));
     assert!(!failed, "{text}");
     assert!(editor.is_dirty());
@@ -108,7 +168,9 @@ fn an_edit_is_saved_as_project_bytes_and_the_video_is_not_touched() {
 fn one_undo_makes_an_edited_tab_clean_again() {
     let (_dir, path) = clip("undo");
     let mut editor = editor();
-    editor.open(&info(&path), Vec::new()).unwrap();
+    if !opens(&mut editor, &path) {
+        return;
+    }
     let (text, failed) = run(&mut editor, "timeline.razor", json!({"seconds": 1.0}));
     assert!(!failed, "{text}");
     assert!(editor.is_dirty());
@@ -121,7 +183,9 @@ fn one_undo_makes_an_edited_tab_clean_again() {
 fn an_undo_after_a_save_is_a_change_to_save() {
     let (_dir, path) = clip("undo-saved");
     let mut editor = editor();
-    editor.open(&info(&path), Vec::new()).unwrap();
+    if !opens(&mut editor, &path) {
+        return;
+    }
     run(&mut editor, "timeline.razor", json!({"seconds": 1.0}));
     editor.save().unwrap();
     editor.save_answered(true);
@@ -134,7 +198,9 @@ fn an_undo_after_a_save_is_a_change_to_save() {
 fn a_refused_save_leaves_the_tab_dirty() {
     let (_dir, path) = clip("refused");
     let mut editor = editor();
-    editor.open(&info(&path), Vec::new()).unwrap();
+    if !opens(&mut editor, &path) {
+        return;
+    }
     run(&mut editor, "timeline.razor", json!({"seconds": 1.0}));
     editor.save().unwrap();
     editor.save_answered(false);
@@ -145,7 +211,9 @@ fn a_refused_save_leaves_the_tab_dirty() {
 fn the_saved_project_opens_from_its_bytes() {
     let (dir, path) = clip("reopen");
     let mut editor = editor();
-    editor.open(&info(&path), Vec::new()).unwrap();
+    if !opens(&mut editor, &path) {
+        return;
+    }
     run(&mut editor, "timeline.razor", json!({"seconds": 1.0}));
     let bytes = editor.save().unwrap();
     editor.save_answered(true);
@@ -171,7 +239,9 @@ fn the_saved_project_opens_from_its_bytes() {
 fn a_project_whose_source_moved_still_opens() {
     let (dir, path) = clip("missing");
     let mut editor = editor();
-    editor.open(&info(&path), Vec::new()).unwrap();
+    if !opens(&mut editor, &path) {
+        return;
+    }
     let bytes = editor.save().unwrap();
     editor.save_answered(true);
     let project = dir.join("clip.fcproj");
@@ -201,7 +271,9 @@ fn a_video_that_does_not_exist_does_not_open_and_is_not_saved() {
 fn the_agent_cannot_open_save_or_name_a_file() {
     let (dir, path) = clip("refusals");
     let mut editor = editor();
-    editor.open(&info(&path), Vec::new()).unwrap();
+    if !opens(&mut editor, &path) {
+        return;
+    }
     for (id, params) in [
         ("file.open", json!({"path": "/tmp/other.fcproj"})),
         ("file.saveAs", json!({"path": "/tmp/other.fcproj"})),
@@ -240,7 +312,9 @@ const KEYED_BLOCKED: [&str; 4] = ["file.open", "file.saveAs", "file.newProject",
 fn a_blocked_command_through_a_menu_is_refused_and_changes_nothing() {
     let (dir, path) = clip("menu-route");
     let mut editor = editor();
-    editor.open(&info(&path), Vec::new()).unwrap();
+    if !opens(&mut editor, &path) {
+        return;
+    }
     let ctx = editor.ctx.clone();
     for id in KEYED_BLOCKED {
         let refusal =
@@ -255,7 +329,9 @@ fn a_blocked_command_through_a_menu_is_refused_and_changes_nothing() {
 fn a_blocked_command_through_a_key_binding_is_refused_and_changes_nothing() {
     let (dir, path) = clip("key-route");
     let mut editor = editor();
-    editor.open(&info(&path), Vec::new()).unwrap();
+    if !opens(&mut editor, &path) {
+        return;
+    }
     // The first passes load the fonts, and a key pressed before that is not read.
     for _ in 0..3 {
         pass(&mut editor, egui::RawInput::default());
@@ -292,7 +368,9 @@ fn a_blocked_command_through_a_key_binding_is_refused_and_changes_nothing() {
 fn the_agent_lists_only_commands_it_may_run() {
     let (_dir, path) = clip("list");
     let mut editor = editor();
-    editor.open(&info(&path), Vec::new()).unwrap();
+    if !opens(&mut editor, &path) {
+        return;
+    }
     let (text, failed) = call(&mut editor, "command_list", json!({}));
     assert!(!failed, "{text}");
     let rows: Vec<Value> = serde_json::from_str(&text).unwrap();
@@ -408,10 +486,13 @@ fn wait_for_jobs(editor: &mut FilmcraftEditor, seconds: u64) {
 /// the video itself. The export refuses it and the video stays as it was.
 #[test]
 fn an_export_onto_the_clip_itself_is_refused_and_the_clip_stays() {
+    let _lock = export_lock();
     let (dir, path) = clip("export-onto-source");
     let before = std::fs::read(&path).unwrap();
     let mut editor = editor();
-    editor.open(&info(&path), Vec::new()).unwrap();
+    if !opens(&mut editor, &path) {
+        return;
+    }
     for target in [path.clone(), dir.join(".").join("clip.mp4")] {
         let why = editor
             .app
@@ -433,9 +514,12 @@ fn an_export_onto_the_clip_itself_is_refused_and_the_clip_stays() {
 /// The Progress panel is hidden in a tab, so a job that fails has to say why in the status line.
 #[test]
 fn a_failed_export_says_why_in_the_status_line_once() {
+    let _lock = export_lock();
     let (dir, path) = clip("export-status");
     let mut editor = editor();
-    editor.open(&info(&path), Vec::new()).unwrap();
+    if !opens(&mut editor, &path) {
+        return;
+    }
     // A job that fails after it started: the encoder declines the setting.
     editor
         .app
@@ -463,9 +547,12 @@ fn a_failed_export_says_why_in_the_status_line_once() {
 /// session's own command, with the chosen path. An agent cannot start it.
 #[test]
 fn an_export_writes_an_mp4_beside_the_clip_and_a_cancelled_one_leaves_nothing() {
+    let _lock = export_lock();
     let (dir, path) = clip("export");
     let mut editor = editor();
-    editor.open(&info(&path), Vec::new()).unwrap();
+    if !opens(&mut editor, &path) {
+        return;
+    }
     let (text, failed) = run(
         &mut editor,
         "file.exportMedia",
@@ -521,7 +608,9 @@ fn an_export_writes_an_mp4_beside_the_clip_and_a_cancelled_one_leaves_nothing() 
 fn a_missing_source_is_named_and_relinking_it_changes_what_the_next_save_stores() {
     let (dir, path) = clip("relink");
     let mut editor = editor();
-    editor.open(&info(&path), Vec::new()).unwrap();
+    if !opens(&mut editor, &path) {
+        return;
+    }
     let bytes = editor.save().unwrap();
     editor.save_answered(true);
     let project = dir.join("clip.fcproj");
@@ -539,7 +628,8 @@ fn a_missing_source_is_named_and_relinking_it_changes_what_the_next_save_stores(
         .unwrap();
     let list = missing["missing"].as_array().unwrap();
     assert_eq!(list.len(), 1, "{missing}");
-    let text = list[0].to_string();
+    // (the path as text, not as JSON: JSON writes a Windows path's backslashes twice)
+    let text = list[0]["path"].as_str().unwrap().to_string();
     assert!(text.contains("clip.mp4"), "{text}");
     assert!(text.contains(dir.to_str().unwrap()), "{text}");
     assert!(!second.is_dirty());
@@ -569,9 +659,7 @@ fn a_missing_source_is_named_and_relinking_it_changes_what_the_next_save_stores(
 /// A copy of a fixture from `fixtures/formats/` in a fresh folder, or `None` when the fixture is
 /// one `make_fixtures.sh` makes and the repo does not hold.
 fn format_clip(name: &str) -> Option<(PathBuf, PathBuf)> {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../fixtures/formats")
-        .join(name);
+    let src = manifest_dir().join("../fixtures/formats").join(name);
     if !src.exists() {
         return None;
     }
@@ -640,7 +728,9 @@ fn a_dnxhd_video_does_not_open_and_says_so() {
 fn e_ac_3_sound_opens_with_a_notice_that_stays() {
     let (dir, path) = format_clip("eac3.mp4").unwrap();
     let mut editor = editor();
-    editor.open(&info(&path), Vec::new()).unwrap();
+    if !opens(&mut editor, &path) {
+        return;
+    }
     assert!(editor.broken.is_none());
     assert!(!editor.is_dirty());
     draw(&mut editor, 3);
@@ -661,7 +751,9 @@ fn e_ac_3_sound_opens_with_a_notice_that_stays() {
 fn ac_3_sound_opens_without_a_notice() {
     let (_dir, path) = format_clip("ac3.mp4").unwrap();
     let mut editor = editor();
-    editor.open(&info(&path), Vec::new()).unwrap();
+    if !opens(&mut editor, &path) {
+        return;
+    }
     draw(&mut editor, 3);
     assert!(editor.notices.1.is_empty(), "{:?}", editor.notices.1);
     assert!(editor.broken.is_none());
@@ -671,7 +763,9 @@ fn ac_3_sound_opens_without_a_notice() {
 fn an_mpeg_2_video_opens_and_shows_its_first_frame() {
     let (_dir, path) = format_clip("mpeg2.mov").unwrap();
     let mut editor = editor();
-    editor.open(&info(&path), Vec::new()).unwrap();
+    if !opens(&mut editor, &path) {
+        return;
+    }
     draw(&mut editor, 3);
     assert!(editor.notices.1.is_empty(), "{:?}", editor.notices.1);
     let reply = editor
@@ -725,7 +819,9 @@ fn a_project_with_a_prores_clip_opens_names_it_and_saves_both_clips() {
     std::fs::copy(&prores, &prores_in_dir).unwrap();
     // The project, made as an older build of the extension could: the video, then the second clip.
     let mut maker = editor();
-    maker.open(&info(&path), Vec::new()).unwrap();
+    if !opens(&mut maker, &path) {
+        return;
+    }
     let imported = maker
         .app
         .session
@@ -817,7 +913,9 @@ fn default_export_files(editor: &FilmcraftEditor) -> Vec<String> {
 fn an_export_in_a_removed_format_is_refused_by_name_and_writes_nothing() {
     let (dir, path) = clip("export-refused");
     let mut editor = editor();
-    editor.open(&info(&path), Vec::new()).unwrap();
+    if !opens(&mut editor, &path) {
+        return;
+    }
     let before = default_export_files(&editor);
     for (format, label) in [
         ("prores", "Apple ProRes"),
@@ -858,11 +956,14 @@ fn an_export_in_a_removed_format_is_refused_by_name_and_writes_nothing() {
 
 #[test]
 fn an_h264_and_aac_export_still_works() {
+    let _lock = export_lock();
     let (dir, path) = clip("export-h264");
     let out = dir.join("out");
     std::fs::create_dir_all(&out).unwrap();
     let mut editor = editor();
-    editor.open(&info(&path), Vec::new()).unwrap();
+    if !opens(&mut editor, &path) {
+        return;
+    }
     let done = editor
         .app
         .session
@@ -901,7 +1002,9 @@ fn an_h264_and_aac_export_still_works() {
 fn commands_that_encode_prores_are_refused_and_write_nothing() {
     let (dir, path) = clip("prores-commands");
     let mut editor = editor();
-    editor.open(&info(&path), Vec::new()).unwrap();
+    if !opens(&mut editor, &path) {
+        return;
+    }
     let before = default_export_files(&editor);
     for id in [
         "media.createProxies",
@@ -928,7 +1031,9 @@ fn commands_that_encode_prores_are_refused_and_write_nothing() {
 fn a_project_that_ingests_to_prores_opens_with_ingest_off_and_says_so() {
     let (dir, path) = clip("ingest");
     let mut maker = editor();
-    maker.open(&info(&path), Vec::new()).unwrap();
+    if !opens(&mut maker, &path) {
+        return;
+    }
     maker
         .app
         .session
@@ -953,7 +1058,9 @@ fn a_project_that_ingests_to_prores_opens_with_ingest_off_and_says_so() {
 fn ingest_that_makes_h264_proxies_is_left_alone() {
     let (dir, path) = clip("ingest-h264");
     let mut maker = editor();
-    maker.open(&info(&path), Vec::new()).unwrap();
+    if !opens(&mut maker, &path) {
+        return;
+    }
     maker
         .app
         .session
@@ -971,4 +1078,306 @@ fn ingest_that_makes_h264_proxies_is_left_alone() {
     draw(&mut editor, 3);
     assert!(editor.app.session.project.settings.ingest.enabled);
     assert!(editor.notices.1.is_empty());
+}
+
+// What the editor says when the machine lacks a system codec. The probe is injected, so these run
+// on every machine and the sentences are pinned word for word.
+
+fn without(f: impl FnOnce(&mut SystemCodecs)) -> SystemCodecs {
+    let mut codecs = SystemCodecs::ALL;
+    f(&mut codecs);
+    codecs
+}
+
+/// Opens the H.264 clip on a machine that has `codecs`, and returns the editor and the error.
+fn open_with(name: &str, codecs: SystemCodecs) -> (FilmcraftEditor, PathBuf, String) {
+    let (dir, path) = clip(name);
+    let before = std::fs::read(&path).unwrap();
+    let mut editor = editor();
+    editor.codecs = codecs;
+    let why = editor.open(&info(&path), Vec::new()).unwrap_err();
+    assert!(why.starts_with("clip.mp4 did not open"), "{why}");
+    assert!(editor.broken.is_some());
+    // a video that did not open is never saved, and nothing is written beside it
+    let refused = editor.save().unwrap_err();
+    assert!(refused.contains("did not open"), "{refused}");
+    assert_eq!(files_in(&dir), ["clip.mp4"]);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    (editor, path, why)
+}
+
+#[test]
+fn no_media_foundation_names_the_feature_pack_for_a_video() {
+    let (_editor, _path, why) = open_with("no-mf", SystemCodecs::NONE);
+    assert!(
+        why.ends_with("Its video is H.264, and this copy of Windows has no Media Foundation to play it. Install the Media Feature Pack in Settings, then open the file again."),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_machine_without_an_h264_decoder_says_so() {
+    let (_editor, _path, why) = open_with("no-h264", without(|c| c.h264_decoder = false));
+    assert!(
+        why.ends_with("Its video is H.264, and Windows on this computer has no H.264 decoder."),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_machine_that_has_an_h264_decoder_opens_a_clip_without_hevc_or_aac() {
+    // the clip is H.264: a missing HEVC or AAC decoder must not stop it from opening
+    let (_dir, path) = clip("only-h264");
+    let mut editor = editor();
+    editor.codecs = without(|c| {
+        c.hevc_decoder = false;
+        c.h264_encoder = false;
+        c.aac_encoder = false;
+    });
+    if !machine().h264_decoder {
+        return;
+    }
+    editor.open(&info(&path), Vec::new()).unwrap();
+}
+
+#[test]
+fn sound_without_media_foundation_is_a_notice_and_the_clip_plays_without_sound() {
+    let found = crate::formats::Unsupported {
+        clip: "talk.mp4".into(),
+        stream: crate::formats::Stream::Sound,
+        format: "AAC",
+        why: crate::formats::Why::NoMediaFoundation,
+    };
+    assert_eq!(
+        crate::formats::notice(&found),
+        "The sound in talk.mp4 is AAC, and this copy of Windows has no Media Foundation to play it. Install the Media Feature Pack in Settings. The clip plays without sound."
+    );
+}
+
+#[test]
+fn sound_without_an_aac_decoder_says_which_decoder_is_missing() {
+    let found = crate::formats::Unsupported {
+        clip: "talk.mp4".into(),
+        stream: crate::formats::Stream::Sound,
+        format: "AAC",
+        why: crate::formats::Why::NoDecoder,
+    };
+    assert_eq!(
+        crate::formats::notice(&found),
+        "The sound in talk.mp4 is AAC, and this copy of Windows has no AAC decoder. Install the Media Feature Pack in Settings. The clip plays without sound."
+    );
+}
+
+#[test]
+fn hevc_without_the_extension_names_the_store_package() {
+    for (codecs, expected) in [
+        (
+            without(|c| c.hevc_decoder = false),
+            "Its video is HEVC. To play it, install HEVC Video Extensions from the Microsoft Store, then open the file again.",
+        ),
+        (
+            SystemCodecs::NONE,
+            "Its video is HEVC, and this copy of Windows has no Media Foundation to play it. Install the Media Feature Pack in Settings, then open the file again.",
+        ),
+    ] {
+        let why = crate::formats::missing("HEVC", &codecs).unwrap();
+        let found = crate::formats::Unsupported {
+            clip: "a.mp4".into(),
+            stream: crate::formats::Stream::Video,
+            format: "HEVC",
+            why,
+        };
+        assert_eq!(crate::formats::cannot_open(&found), expected);
+    }
+}
+
+#[test]
+fn a_machine_with_every_codec_adds_no_notice() {
+    for format in ["H.264", "HEVC", "AAC"] {
+        assert_eq!(crate::formats::missing(format, &SystemCodecs::ALL), None);
+    }
+}
+
+// Encoder order and fallback. The factories below stand in for NVENC and for the Media Foundation
+// encoder. Registered the way `register_hardware_decoders` registers the real ones (the system
+// codecs first, so the hardware encoder is asked first), they are armed only while a test holds
+// `export_lock`, so no other test sees them.
+
+mod order {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    use filmcraft_export::{
+        EncodedPacket, EncoderFrame, ExportError, ExportSettings, Format, VideoEncoder,
+        register_encoder,
+    };
+    use filmcraft_isobmff::{AvcConfig, SampleEntry};
+
+    /// 0 off, 1 the hardware encoder fails, 2 the hardware encoder takes the export.
+    static MODE: AtomicU8 = AtomicU8::new(0);
+    static ASKED: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+    fn asked(who: &'static str) {
+        ASKED.lock().unwrap_or_else(|e| e.into_inner()).push(who);
+    }
+
+    struct Fake(&'static str);
+
+    impl VideoEncoder for Fake {
+        fn sample_entry(&self) -> SampleEntry {
+            SampleEntry::avc(
+                AvcConfig::new(vec![vec![0x67, 0x42, 0xC0, 0x1E]], vec![vec![0x68]], 4),
+                64,
+                64,
+            )
+        }
+        fn timescale(&self) -> u32 {
+            30
+        }
+        fn encode(&mut self, _: &EncoderFrame) -> filmcraft_export::Result<Vec<EncodedPacket>> {
+            Err(ExportError::Encode(format!("{} encoder reached", self.0)))
+        }
+        fn flush(&mut self) -> filmcraft_export::Result<Vec<EncodedPacket>> {
+            Ok(Vec::new())
+        }
+    }
+
+    type Made = Option<filmcraft_export::Result<Box<dyn VideoEncoder>>>;
+
+    fn hardware(
+        format: Format,
+        _: u32,
+        _: u32,
+        _: filmcraft_time::FrameRate,
+        _: &ExportSettings,
+    ) -> Made {
+        let mode = MODE.load(Ordering::SeqCst);
+        if mode == 0 || format != Format::H264 {
+            return None;
+        }
+        asked("hardware");
+        Some(if mode == 1 {
+            Err(ExportError::Encode(
+                "the hardware encoder failed to start".into(),
+            ))
+        } else {
+            Ok(Box::new(Fake("hardware")))
+        })
+    }
+
+    fn system(
+        format: Format,
+        _: u32,
+        _: u32,
+        _: filmcraft_time::FrameRate,
+        _: &ExportSettings,
+    ) -> Made {
+        if MODE.load(Ordering::SeqCst) == 0 || format != Format::H264 {
+            return None;
+        }
+        asked("system");
+        Some(Ok(Box::new(Fake("system"))))
+    }
+
+    /// Exports the open clip as H.264 with `mode` armed, and returns the error and who was asked.
+    fn export_with(mode: u8) -> (String, Vec<&'static str>) {
+        let _lock = super::export_lock();
+        // the order `register_hardware_decoders` uses: system codecs first, then the hardware
+        register_encoder(system);
+        register_encoder(hardware);
+        let (dir, path) = super::clip(&format!("order-{mode}"));
+        let mut editor = super::editor();
+        if !super::opens(&mut editor, &path) {
+            return (String::new(), Vec::new());
+        }
+        ASKED.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        MODE.store(mode, Ordering::SeqCst);
+        let result = editor.app.session.execute(
+            "file.exportMedia",
+            serde_json::json!({"path": dir.join("out.mp4"), "format": "h264", "wait": true}),
+        );
+        MODE.store(0, Ordering::SeqCst);
+        let who = ASKED.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        (result.err().map(|e| e.to_string()).unwrap_or_default(), who)
+    }
+
+    #[test]
+    fn a_hardware_encoder_that_fails_to_start_hands_the_export_to_the_system_encoder() {
+        let (why, who) = export_with(1);
+        if who.is_empty() {
+            return; // the clip did not open on this machine; the sentence was checked
+        }
+        assert_eq!(who, ["hardware", "system"]);
+        assert!(why.contains("system encoder reached"), "{why}");
+    }
+
+    #[test]
+    fn a_hardware_encoder_that_works_is_asked_first_and_the_system_encoder_never() {
+        let (why, who) = export_with(2);
+        if who.is_empty() {
+            return;
+        }
+        assert_eq!(who, ["hardware"]);
+        assert!(why.contains("hardware encoder reached"), "{why}");
+    }
+}
+
+/// A trimmed range goes through the editor's export path and comes out as H.264 video and AAC
+/// sound of the length asked for. Where the machine has no H.264 or AAC encoder the export is
+/// refused and writes nothing (`FILMCRAFT_EXPECT_MF=1` makes that a failure). When
+/// `FILMCRAFT_EXPORT_DIR` is set the file is kept there, for a look with ffprobe and ffmpeg.
+#[test]
+fn a_trimmed_range_exports_as_h264_and_aac_of_the_length_asked_for() {
+    let _lock = export_lock();
+    let (dir, path) = clip("export-range");
+    let mut editor = editor();
+    if !opens(&mut editor, &path) {
+        return;
+    }
+    let out = dir.join("range.mp4");
+    let params = json!({
+        "path": out, "format": "h264", "wait": true,
+        "range": "custom", "startSeconds": 0.5, "endSeconds": 1.5,
+    });
+    let codecs = machine();
+    if !(codecs.h264_encoder && codecs.aac_encoder) {
+        let why = editor
+            .app
+            .session
+            .execute("file.exportMedia", params)
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(why.contains("H.264"), "{why}");
+        assert!(
+            std::env::var_os("FILMCRAFT_EXPECT_MF").is_none(),
+            "FILMCRAFT_EXPECT_MF is set and this machine has no H.264 or AAC encoder: {why}"
+        );
+        assert!(!out.exists());
+        assert_eq!(files_in(&dir), ["clip.mp4"]);
+        return;
+    }
+    editor
+        .app
+        .session
+        .execute("file.exportMedia", params)
+        .unwrap();
+    let bytes = std::fs::read(&out).unwrap();
+    if let Some(keep) = std::env::var_os("FILMCRAFT_EXPORT_DIR") {
+        std::fs::create_dir_all(&keep).unwrap();
+        std::fs::write(Path::new(&keep).join("range.mp4"), &bytes).unwrap();
+    }
+    let source = filmcraft_codecs::open_bytes("range.mp4", std::sync::Arc::from(bytes)).unwrap();
+    let info = source.info();
+    let video = info.video.as_ref().unwrap();
+    assert!(video.codec.starts_with("H.264"), "{}", video.codec);
+    let audio = info.audio_streams.first().unwrap();
+    assert!(
+        audio.codec.to_lowercase().contains("aac"),
+        "{}",
+        audio.codec
+    );
+    let seconds = info.duration.seconds();
+    assert!((seconds - 1.0).abs() < 1.5 / 30.0, "{seconds} s");
+    assert_eq!(files_in(&dir), ["clip.mp4", "range.mp4"]);
 }

@@ -33,7 +33,7 @@
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod annexb;
 #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
-mod biplanar;
+pub mod biplanar;
 pub mod cursor;
 #[cfg(target_os = "macos")]
 pub mod hardware_encode;
@@ -180,7 +180,8 @@ pub fn hardware_decoder_for(entry: &filmcraft_isobmff::SampleEntry) -> bool {
     }
     #[cfg(target_os = "windows")]
     {
-        media_foundation::stream_info(entry).is_some_and(|info| media_foundation::MfDecoder::new(info).is_ok())
+        // Microsoft's software decoder (`mf-software-decode`) is not a hardware decoder
+        media_foundation::stream_info(entry).is_some_and(|info| media_foundation::MfDecoder::new(info).is_ok_and(|d| d.is_hardware()))
     }
     #[cfg(target_os = "linux")]
     {
@@ -227,13 +228,31 @@ pub fn media_foundation_factory(entry: &filmcraft_isobmff::SampleEntry) -> Optio
     }
     let info = media_foundation::stream_info(entry)?;
     match media_foundation::MfDecoder::new(info.clone()) {
-        Ok(mf) => Some(Ok(Box::new(HybridDecoder::new(Box::new(mf), entry.clone(), info)))),
+        Ok(mf) => {
+            if !mf.is_hardware() {
+                // what `perf.stats` reports as the decoder backend: the system's software decoder
+                filmcraft_codecs::hw::set_hw_backend("Media Foundation (software)");
+            }
+            let hybrid = HybridDecoder::new(Box::new(mf), entry.clone(), info);
+            // a DXVA decoder that fails mid-stream continues on Microsoft's software decoder where
+            // FilmCraft has no decoder of its own for the stream
+            #[cfg(feature = "mf-software-decode")]
+            let hybrid = hybrid.with_fallback(media_foundation_software);
+            Some(Ok(Box::new(hybrid)))
+        }
         Err(why) => {
             log::info!("hardware decoding declined for {} video: {why}", entry.codec.name());
             filmcraft_codecs::hw::note_hw_declined();
             None
         }
     }
+}
+
+/// The decoder a failed DXVA decoder continues with ([`HybridDecoder::with_fallback`]): Microsoft's
+/// software decoder MFT for the same stream.
+#[cfg(all(target_os = "windows", feature = "mf-software-decode"))]
+fn media_foundation_software(_entry: &filmcraft_isobmff::SampleEntry, info: &filmcraft_codecs::hw::StreamInfo) -> filmcraft_codecs::Result<Box<dyn filmcraft_codecs::VideoDecoder>> {
+    media_foundation::MfDecoder::software(info.clone()).map(|d| Box::new(d) as Box<dyn filmcraft_codecs::VideoDecoder>).map_err(filmcraft_codecs::CodecError::Decode)
 }
 
 /// The VA-API factory: a [`HybridDecoder`] around [`vaapi::VaDecoder`] for H.264 and HEVC
