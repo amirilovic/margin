@@ -2129,6 +2129,204 @@ mod markdown {
         assert!(width > 700. && width <= 1024., "{width}");
     }
 
+    /// A markdown file with one PNG of `w` × `h` pixels beside it, in a pane of 1,000 × 800.
+    fn picture_view<'a>(
+        w: u32,
+        h: u32,
+        dir: &tempfile::TempDir,
+        cx: &'a mut TestAppContext,
+    ) -> (gpui::Entity<BlocksView>, &'a mut VisualTestContext) {
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, w, h);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer
+            .write_image_data(&vec![120u8; (w * h * 4) as usize])
+            .unwrap();
+        writer.finish().unwrap();
+        std::fs::write(dir.path().join("pic.png"), out).unwrap();
+        let (md, cx) = open("Above.\n\n![a picture](pic.png)\n\nBelow.\n", cx);
+        cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(800.)));
+        md.update_in(cx, |md, _, _| {
+            md.set_base_dir(Some(dir.path().to_path_buf()))
+        });
+        for _ in 0..200 {
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+            redraw(cx);
+            if cx.debug_bounds("picture").is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        (md, cx)
+    }
+
+    fn click_picture(cx: &mut VisualTestContext) {
+        let b = cx.debug_bounds("picture").expect("the picture is drawn");
+        cx.simulate_click(b.center(), Default::default());
+        cx.run_until_parked();
+    }
+
+    fn open_dialog(
+        md: &gpui::Entity<BlocksView>,
+        cx: &mut VisualTestContext,
+    ) -> Option<gpui::Entity<margin::editors::blocks::diagram_dialog::DiagramDialog>> {
+        md.read_with(cx, |md, _| md.diagram_dialog().cloned())
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_large_picture_opens_it_fitted_at_its_pixel_size(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (md, cx) = picture_view(2400, 1200, &dir, cx);
+        // The page draws it smaller than its pixels.
+        let shown = cx.debug_bounds("picture").expect("drawn");
+        assert!(shown.size.width.as_f32() < 2400.);
+        click_picture(cx);
+        let dialog = open_dialog(&md, cx).expect("the dialog opened");
+        let image = dialog.read_with(cx, |d, cx| d.image(cx));
+        let size = image.size(0);
+        assert_eq!((size.width.0, size.height.0), (2400, 1200));
+        cx.update(|window, _| window.refresh());
+        redraw(cx);
+        let viewport = cx.update(|window, _| window.viewport_size());
+        let canvas = (
+            (viewport.width.as_f32() * 0.9).round() - 2.,
+            (viewport.height.as_f32() * 0.9).round() - 44. - 2.,
+        );
+        let want = margin::editors::blocks::diagram_dialog::View::fit((2400., 1200.), canvas);
+        let view = dialog.read_with(cx, |d, cx| d.view(cx)).expect("a view");
+        assert_eq!(view, want);
+    }
+
+    #[gpui::test]
+    fn the_picture_dialog_zooms_and_pans_like_a_diagram(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (md, cx) = picture_view(2400, 1200, &dir, cx);
+        click_picture(cx);
+        let dialog = open_dialog(&md, cx).expect("the dialog opened");
+        redraw(cx);
+        let view =
+            |cx: &mut VisualTestContext| dialog.read_with(cx, |d, cx| d.view(cx)).expect("a view");
+        let fit = view(cx);
+        // Zooming at a point keeps the picture's point under it in place.
+        let at = (300., 200.);
+        let under = ((at.0 - fit.x) / fit.zoom, (at.1 - fit.y) / fit.zoom);
+        dialog.update(cx, |d, cx| d.zoom_at(2., at, cx));
+        let zoomed = view(cx);
+        assert!(zoomed.zoom > fit.zoom);
+        let after = (
+            (at.0 - zoomed.x) / zoomed.zoom,
+            (at.1 - zoomed.y) / zoomed.zoom,
+        );
+        assert!((after.0 - under.0).abs() < 0.5 && (after.1 - under.1).abs() < 0.5);
+        dialog.update(cx, |d, cx| d.pan(-30., -20., cx));
+        let panned = view(cx);
+        assert_eq!(panned.zoom, zoomed.zoom);
+        assert!(panned.x < zoomed.x && panned.y < zoomed.y);
+        dialog.update(cx, |d, cx| d.set_zoom(1., cx));
+        assert_eq!(dialog.read_with(cx, |d, cx| d.zoom(cx)), Some(1.));
+    }
+
+    #[gpui::test]
+    fn escape_closes_the_picture_and_leaves_the_text_the_caret_and_the_scroll(
+        cx: &mut TestAppContext,
+    ) {
+        if !is_markdown() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (md, cx) = picture_view(800, 600, &dir, cx);
+        let text = source(&md, cx);
+        let scroll = md.read_with(cx, |md, _| md.scroll_top());
+        click_picture(cx);
+        assert!(open_dialog(&md, cx).is_some());
+        // The press on the picture selects its block, as it did before the dialog. Opening
+        // and closing the dialog moves nothing after that.
+        let caret = md.read_with(cx, |md, _| md.caret_offset());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(open_dialog(&md, cx).is_none());
+        assert_eq!(state_text(&md, cx), text);
+        assert_eq!(md.read_with(cx, |md, _| md.caret_offset()), caret);
+        assert_eq!(md.read_with(cx, |md, _| md.scroll_top()), scroll);
+    }
+
+    #[gpui::test]
+    fn a_missing_picture_opens_no_dialog(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (md, cx) = open("Above.\n\n![gone](missing.png)\n", cx);
+        md.update_in(cx, |md, _, _| {
+            md.set_base_dir(Some(dir.path().to_path_buf()))
+        });
+        redraw(cx);
+        let b = cx
+            .debug_bounds("picture-alt")
+            .expect("the alt box is drawn");
+        cx.simulate_click(b.center(), Default::default());
+        cx.run_until_parked();
+        assert!(open_dialog(&md, cx).is_none());
+    }
+
+    #[gpui::test]
+    fn a_small_picture_is_centred_and_zooms_in_with_the_key(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (md, cx) = picture_view(200, 150, &dir, cx);
+        click_picture(cx);
+        let dialog = open_dialog(&md, cx).expect("the dialog opened");
+        redraw(cx);
+        let open = dialog.read_with(cx, |d, cx| d.view(cx)).expect("a view");
+        assert!(open.x > 0. && open.y > 0., "{open:?}");
+        cx.simulate_keystrokes("cmd-=");
+        cx.run_until_parked();
+        let zoomed = dialog.read_with(cx, |d, cx| d.view(cx)).expect("a view");
+        assert!(zoomed.zoom > open.zoom, "{zoomed:?} {open:?}");
+    }
+
+    #[gpui::test]
+    fn a_drag_selection_across_a_picture_opens_no_dialog(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (md, cx) = picture_view(800, 600, &dir, cx);
+        let b = cx.debug_bounds("picture").expect("drawn");
+        let above = gpui::point(b.center().x, b.top() - gpui::px(30.));
+        let below = gpui::point(b.center().x, b.bottom() + gpui::px(30.));
+        cx.simulate_mouse_down(above, gpui::MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(b.center(), gpui::MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(below, gpui::MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(below, gpui::MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        assert!(open_dialog(&md, cx).is_none());
+        // A drag that starts on the picture and ends on it is not a click either.
+        let from = gpui::point(b.left() + gpui::px(10.), b.center().y);
+        let to = gpui::point(b.right() - gpui::px(10.), b.center().y);
+        cx.simulate_mouse_down(from, gpui::MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(to, gpui::MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(to, gpui::MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        assert!(open_dialog(&md, cx).is_none());
+        // A Shift-click is a selection.
+        let shift = gpui::Modifiers::shift();
+        cx.simulate_click(b.center(), shift);
+        cx.run_until_parked();
+        assert!(open_dialog(&md, cx).is_none());
+    }
+
     fn readme_table() -> String {
         include_str!("../../../README.md")
             .lines()
