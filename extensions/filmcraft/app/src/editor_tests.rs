@@ -1521,3 +1521,215 @@ fn the_new_file_template_opens_as_an_empty_project() {
     assert!(!editor.changed());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Every text shape of a frame with where it sits, in screen points.
+fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Rect)> {
+    fn walk(shape: &egui::epaint::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::epaint::Shape::Vec(inner) => inner.iter().for_each(|s| walk(s, out)),
+            egui::epaint::Shape::Text(text) => out.push((
+                text.galley.text().to_string(),
+                text.galley.rect.translate(text.pos.to_vec2()),
+            )),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    shapes.iter().for_each(|s| walk(&s.shape, &mut out));
+    out
+}
+
+/// Draws the editor at `screen` points wide until it settles, and returns the last frame's text.
+fn frame_texts(editor: &mut FilmcraftEditor, screen: f32) -> Vec<(String, egui::Rect)> {
+    let mut shapes = Vec::new();
+    for _ in 0..4 {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(screen, 900.0),
+            )),
+            ..Default::default()
+        };
+        let ctx = editor.ctx.clone();
+        editor.before_input(&ctx, &mut raw);
+        let mut out = ctx.run_ui(raw, |ui| editor.ui(ui));
+        out.textures_delta.clear();
+        shapes = out.shapes;
+    }
+    texts(&shapes)
+}
+
+/// The registered rect of an element of the last frame.
+fn rect_of(editor: &FilmcraftEditor, id: &str) -> Option<egui::Rect> {
+    editor.app.auto.find(id).map(|e| {
+        egui::Rect::from_min_size(
+            egui::pos2(e.rect[0], e.rect[1]),
+            egui::vec2(e.rect[2], e.rect[3]),
+        )
+    })
+}
+
+/// Opens the clip, selects its video or its sound, and animates `animate` (`effect`, `param`) with
+/// a keyframe away from the playhead, so the arrows show beside the diamonds.
+fn selected(name: &str, audio: bool, animate: &[(&str, &str)]) -> Option<FilmcraftEditor> {
+    let (_dir, path) = clip(name);
+    let mut editor = editor();
+    if !opens(&mut editor, &path) {
+        return None;
+    }
+    let session = &mut editor.app.session;
+    let sequence = session.active_sequence().unwrap();
+    let id = if audio {
+        sequence.audio_tracks[0].items[0].id
+    } else {
+        sequence.video_tracks[0].items[0].id
+    };
+    session
+        .execute("timeline.select", json!({"clips": [id.0]}))
+        .unwrap();
+    for (effect, param) in animate {
+        session
+            .execute(
+                "effects.addKeyframe",
+                json!({"clip": id.0, "effect": effect, "param": param}),
+            )
+            .unwrap();
+    }
+    // the keyframes are at the start; the playhead moves off them
+    session
+        .execute(
+            "playhead.set",
+            json!({"time": filmcraft_time::TICKS_PER_SECOND / 4}),
+        )
+        .unwrap();
+    Some(editor)
+}
+
+/// The value texts of the Properties panel in a frame: the numbers with their unit, and Pan's.
+fn values(editor: &FilmcraftEditor, all: &[(String, egui::Rect)]) -> Vec<(String, egui::Rect)> {
+    let panel_left = rect_of(editor, "properties.speed").unwrap().min.x;
+    let panel_right = editor
+        .app
+        .auto
+        .query("properties.")
+        .iter()
+        .filter(|e| e.id.ends_with(".addKeyframe"))
+        .map(|e| e.rect[0] + e.rect[2])
+        .fold(0.0, f32::max)
+        + 20.0;
+    all.iter()
+        .filter(|(text, rect)| {
+            let number = text.trim_end_matches(" X").trim_end_matches(" Y");
+            let number = number.trim_end_matches(" %").trim_end_matches(" °");
+            let number = number.trim_end_matches(" dB");
+            rect.min.x >= panel_left
+                && rect.max.x <= panel_right
+                && !number.is_empty()
+                && number
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || c == '.' || c == '-')
+        })
+        .cloned()
+        .collect()
+}
+
+/// Asserts that no value of the Properties panel meets a keyframe diamond or arrow.
+fn assert_clear(editor: &FilmcraftEditor, values: &[(String, egui::Rect)], at: f32) {
+    let navigators: Vec<_> = editor
+        .app
+        .auto
+        .query("properties.")
+        .into_iter()
+        .filter(|e| {
+            e.id.ends_with(".addKeyframe")
+                || e.id.ends_with(".prevKeyframe")
+                || e.id.ends_with(".nextKeyframe")
+        })
+        .collect();
+    assert!(!navigators.is_empty(), "no navigators at {at}");
+    for (text, value) in values {
+        for nav in &navigators {
+            let rect = egui::Rect::from_min_size(
+                egui::pos2(nav.rect[0], nav.rect[1]),
+                egui::vec2(nav.rect[2], nav.rect[3]),
+            );
+            assert!(
+                !value.intersects(rect),
+                "{text:?} at {value:?} is under {} at {rect:?} (screen {at})",
+                nav.id
+            );
+        }
+    }
+}
+
+#[test]
+fn properties_values_stay_clear_of_the_keyframe_diamonds_in_a_narrow_panel() {
+    let animate = [
+        ("motion", "position"),
+        ("motion", "anchor"),
+        ("motion", "scale"),
+        ("motion", "rotation"),
+        ("opacity", "opacity"),
+    ];
+    let Some(mut editor) = selected("props-narrow", false, &animate) else {
+        return;
+    };
+    // the Properties column is 28% of the screen: 504 points at the first size, 252 at the last,
+    // below the 290 points a narrow dock has in the screenshots of #134
+    for screen in [1800.0, 1400.0, 1100.0, 1000.0, 900.0] {
+        let all = frame_texts(&mut editor, screen);
+        let found = values(&editor, &all);
+        assert!(
+            found.iter().any(|(t, _)| t.ends_with(" X"))
+                && found.iter().any(|(t, _)| t.ends_with(" Y"))
+                && found.iter().any(|(t, _)| t.ends_with(" %"))
+                && found.iter().any(|(t, _)| t.ends_with(" °")),
+            "the values are missing at {screen}: {found:?}"
+        );
+        assert_clear(&editor, &found, screen);
+    }
+}
+
+#[test]
+fn properties_values_of_a_wide_panel_start_150_points_into_the_row_and_share_a_line() {
+    let Some(mut editor) = selected("props-wide", false, &[("motion", "position")]) else {
+        return;
+    };
+    let all = frame_texts(&mut editor, 1800.0);
+    let found = values(&editor, &all);
+    let label = all
+        .iter()
+        .find(|(t, _)| t == "Position")
+        .map(|(_, r)| *r)
+        .unwrap();
+    let row_left = label.min.x - 18.0;
+    let x = found.iter().find(|(t, _)| t.ends_with(" X")).unwrap().1;
+    let y = found.iter().find(|(t, _)| t.ends_with(" Y")).unwrap().1;
+    // the number is painted 2 points inside its 4 point padding
+    assert!(
+        (x.min.x - (row_left + 150.0 + 2.0)).abs() < 0.6,
+        "{x:?} {row_left}"
+    );
+    assert!((x.center().y - y.center().y).abs() < 0.6, "{x:?} {y:?}");
+    assert_clear(&editor, &found, 1800.0);
+}
+
+#[test]
+fn properties_level_and_pan_of_a_narrow_panel_are_readable_and_clear_of_the_diamond() {
+    let Some(mut editor) = selected("props-audio", true, &[("volume", "level")]) else {
+        return;
+    };
+    for screen in [1800.0, 1100.0, 1000.0, 900.0] {
+        let all = frame_texts(&mut editor, screen);
+        let found = values(&editor, &all);
+        assert!(
+            found.iter().any(|(t, _)| t.ends_with(" dB")),
+            "Level is missing at {screen}: {found:?}"
+        );
+        assert!(
+            found.len() >= 2,
+            "Level and Pan are both drawn at {screen}: {found:?}"
+        );
+        assert_clear(&editor, &found, screen);
+    }
+}
