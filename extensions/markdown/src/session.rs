@@ -339,6 +339,12 @@ impl Session {
             .partition_point(|b| b.range.end < range.start)
             .min(n - 1);
         a = a.saturating_sub(1);
+        // A run of blank lines parses differently on its own: its first line only separates and
+        // each further one is an empty block. The window starts at the block before the run, so
+        // the parse sees the run from its first line.
+        while a > 0 && blocks[a].kind == Kind::Empty {
+            a -= 1;
+        }
         let mut b = blocks
             .partition_point(|b| b.range.start <= range.end)
             .min(n);
@@ -361,9 +367,13 @@ impl Session {
         next.push_str(&self.doc.src[..range.start]);
         next.push_str(text);
         next.push_str(&self.doc.src[range.end..]);
-        let ws = next[..old_start.min(next.len())]
-            .rfind('\n')
-            .map_or(0, |i| i + 1);
+        let ws = if a == 0 {
+            0
+        } else {
+            next[..old_start.min(next.len())]
+                .rfind('\n')
+                .map_or(0, |i| i + 1)
+        };
         let we = {
             let e = ((old_end as isize + delta).max(0) as usize).min(next.len());
             let e = floor_boundary(&next, e);
@@ -1041,6 +1051,22 @@ mod tests {
     }
 
     #[test]
+    fn enter_before_spaces_puts_the_caret_where_the_rest_starts() {
+        let (text, _) = run("Hello‸ world", Action::Enter, none);
+        assert_eq!(text, "Hello\n\n ‸world");
+        // An indent of four columns makes the rest code: the caret stays in front of it.
+        let (text, _) = run("Hello‸     world", Action::Enter, none);
+        assert_eq!(text, "Hello\n\n‸     world");
+    }
+
+    #[test]
+    fn enter_before_trailing_spaces_keeps_the_caret_in_front_of_them() {
+        let (text, _) = run("Hello‸ \nnext", Action::Enter, none);
+        assert!(text.contains('‸'), "{text:?}");
+        assert!(!text.contains(" ‸"), "{text:?}");
+    }
+
+    #[test]
     fn backspace_the_core_already_did_is_not_repeated() {
         let (text, reply) = run("abc‸", Action::Backspace, |_, at| {
             Some(Applied {
@@ -1194,6 +1220,33 @@ mod tests {
             assert_eq!(
                 format!("{:?}", session.doc().blocks),
                 format!("{:?}", expect.blocks),
+                "after {range:?} {with:?}"
+            );
+        }
+    }
+
+    /// Return ten times in an empty document, then type, then take it all back: each blank line
+    /// after the first is an empty block, as a parse of the whole text gives.
+    #[test]
+    fn splices_of_blank_lines_keep_the_blocks_equal_to_a_parse() {
+        let mut session = Session::new("");
+        session.parse();
+        let mut now = String::new();
+        let mut steps: Vec<(Range<usize>, &str)> = (0..10).map(|n| (n..n, "\n")).collect();
+        steps.push((10..10, "x"));
+        steps.push((10..11, ""));
+        steps.extend((0..10).rev().map(|n| (n..n + 1, "")));
+        for (range, with) in steps {
+            now.replace_range(range.clone(), with);
+            session.edit(range.clone(), with);
+            assert_eq!(session.text(), now);
+            // An empty text has the placeholder block, which a parse never returns.
+            if now.is_empty() {
+                continue;
+            }
+            assert_eq!(
+                format!("{:?}", session.doc().blocks),
+                format!("{:?}", parse(&now).blocks),
                 "after {range:?} {with:?}"
             );
         }

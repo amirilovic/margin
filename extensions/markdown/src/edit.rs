@@ -424,10 +424,25 @@ pub fn enter(doc: &Doc, caret: Caret, selection: Range<usize>) -> Action {
             }
             // Split: the rest becomes a paragraph after a blank line.
             let text = format!("{nl}{}{nl}{cont}", cont.trim_end());
+            // The spaces that followed the split stay in the text, in front of the rest. The
+            // caret goes past them, to where the rest's field starts, unless they are an
+            // indent of four columns or more, which makes the rest indented code.
+            let rest = doc.src.get(selection.end..).unwrap_or("");
+            let blanks = rest
+                .bytes()
+                .take_while(|b| matches!(b, b' ' | b'\t'))
+                .count();
+            let width: usize = rest[..blanks]
+                .bytes()
+                .map(|b| if b == b'\t' { 4 } else { 1 })
+                .sum();
+            // Spaces with nothing after them on the line are no field, so the caret stays put.
+            let ends_line = matches!(rest.as_bytes().get(blanks), None | Some(b'\n' | b'\r'));
+            let skip = if width >= 4 || ends_line { 0 } else { blanks };
             Action::Edit(Edit::one(
                 selection.clone(),
                 text.clone(),
-                selection.start + text.len(),
+                selection.start + text.len() + skip,
             ))
         }
     }
@@ -1266,7 +1281,7 @@ mod tests {
     fn return_splits_and_adds() {
         assert_eq!(
             run("Hello| world\n", |d, c| enter(d, c, 0..0)),
-            "Hello\n\n| world\n"
+            "Hello\n\n |world\n"
         );
         assert_eq!(
             run("# Head|\n\nNext\n", |d, c| enter(d, c, 0..0)),
@@ -1280,7 +1295,7 @@ mod tests {
         );
         assert_eq!(
             run("> quote| here\n", |d, c| enter(d, c, 0..0)),
-            "> quote\n>\n> | here\n"
+            "> quote\n>\n>  |here\n"
         );
     }
 
