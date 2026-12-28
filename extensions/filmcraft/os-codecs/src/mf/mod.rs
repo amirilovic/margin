@@ -460,7 +460,7 @@ pub(crate) fn probe() -> SystemCodecs {
     let video = |subtype: GUID| Some((MFMediaType_Video, subtype));
     let audio = |subtype: GUID| Some((MFMediaType_Audio, subtype));
     SystemCodecs {
-        media_foundation: true,
+        loaded: true,
         h264_decoder: api.count(
             MFT_CATEGORY_VIDEO_DECODER,
             true,
@@ -491,6 +491,7 @@ pub(crate) fn probe() -> SystemCodecs {
             None,
             audio(MFAudioFormat_AAC),
         ) > 0,
+        ..SystemCodecs::ALL
     }
 }
 

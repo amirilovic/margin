@@ -2684,6 +2684,7 @@ dependencies = [
  "filmcraft-media",
  "filmcraft-platform",
  "filmcraft-time",
+ "libloading",
  "log",
  "windows 0.62.2",
 ]

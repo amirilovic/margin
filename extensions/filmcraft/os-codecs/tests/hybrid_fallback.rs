@@ -6,6 +6,7 @@
 //! fake that fails on a chosen sample. The pictures are real `VideoFrame`s made by the same
 //! NV12 reader the Windows decoders use.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use filmcraft_codecs::hw::{NalStreamInfo, StreamInfo};
@@ -83,6 +84,8 @@ impl VideoDecoder for Hardware {
 }
 
 static SOFTWARE_MADE: AtomicUsize = AtomicUsize::new(0);
+/// The tests that read the counter run one at a time: another test's fallback would change it.
+static COUNTER: Mutex<()> = Mutex::new(());
 
 /// Stands in for Microsoft's software decoder.
 struct Software;
@@ -115,6 +118,7 @@ fn pts_of(frames: &[DecodedFrame]) -> Vec<i64> {
 
 #[test]
 fn a_failed_hardware_decoder_continues_in_software_without_an_error() {
+    let _one_at_a_time = COUNTER.lock().unwrap_or_else(|e| e.into_inner());
     let (entry, info) = entry_and_info();
     let before = SOFTWARE_MADE.load(Ordering::SeqCst);
     let mut decoder = HybridDecoder::new(
@@ -139,6 +143,7 @@ fn a_failed_hardware_decoder_continues_in_software_without_an_error() {
 
 #[test]
 fn a_hardware_decoder_that_never_fails_never_starts_the_software_one() {
+    let _one_at_a_time = COUNTER.lock().unwrap_or_else(|e| e.into_inner());
     let (entry, info) = entry_and_info();
     let before = SOFTWARE_MADE.load(Ordering::SeqCst);
     let mut decoder = HybridDecoder::new(

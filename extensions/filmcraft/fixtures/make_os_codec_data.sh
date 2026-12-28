@@ -8,6 +8,10 @@
 #   onset.mp4            0.5 s of silence, then a 1 kHz sine of amplitude 0.5, AAC-LC at 128 kbps (afconvert)
 #   onset.expected       the first sample at or above 0.2 in magnitude, as ffmpeg decodes onset.mp4
 #   surround-5.1.mp4     six sine tones, one per channel in WAV order (ffmpeg)
+#   h264-bframes.mp4     H.264 High with B-frames and 3 reference frames, 60 frames at 30 fps (libx264)
+#   hevc-main.mp4        HEVC Main, 60 frames, B-frames (libx265)
+#   hevc-main10.mp4      HEVC Main 10, 60 frames, B-frames (libx265)
+#                        all three are 160x90 test patterns with noise, a few tens of kilobytes
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 out="$here/os-codecs/tests/data"
@@ -48,4 +52,18 @@ ffmpeg -v error -y \
   -filter_complex "[0][1][2][3][4][5]join=inputs=6:channel_layout=5.1:map=0.0-FL|1.0-FR|2.0-FC|3.0-LFE|4.0-BL|5.0-BR[a]" \
   -map "[a]" -map 6:v -c:a aac -b:a 384k -c:v libx264 -pix_fmt yuv420p -shortest -movflags +faststart -map_metadata -1 \
   "$out/surround-5.1.mp4"
+
+
+# video for the GStreamer decoder tests: reordering, 8-bit and 10-bit
+pattern() { echo "testsrc2=size=160x90:rate=30:duration=2,noise=alls=12:allf=t+u,format=yuv420p"; }
+ffmpeg -v error -y -f lavfi -i "$(pattern)" -c:v libx264 -profile:v high -pix_fmt yuv420p -g 20 -bf 3 -refs 3 -crf 26 -movflags +faststart -map_metadata -1 -fflags +bitexact -flags:v +bitexact "$out/h264-bframes.mp4"
+ffmpeg -v error -y -f lavfi -i "$(pattern)" -c:v libx265 -profile:v main -pix_fmt yuv420p -tag:v hvc1 -crf 28 -x265-params "log-level=error:keyint=20:bframes=3" -movflags +faststart -map_metadata -1 -fflags +bitexact "$out/hevc-main.mp4"
+ffmpeg -v error -y -f lavfi -i "$(pattern),format=yuv420p10le" -c:v libx265 -profile:v main10 -pix_fmt yuv420p10le -tag:v hvc1 -crf 28 -x265-params "log-level=error:keyint=20:bframes=3" -movflags +faststart -map_metadata -1 -fflags +bitexact "$out/hevc-main10.mp4"
+# what ffmpeg decodes: one checksum per picture (`.crc`, `-f framecrc`, pts and Adler-32 in presentation
+# order), and the raw planes of pictures 0, 30 and 59 (`.ref`) for the decoders that are not bit exact
+for name in h264-bframes hevc-main hevc-main10; do
+  ffmpeg -v error -i "$out/$name.mp4" -an -f framecrc - | grep -v '^#' | awk -F', *' '{print $3, $6}' > "$out/$name.crc"
+  fmt=yuv420p; [ "$name" = hevc-main10 ] && fmt=yuv420p10le
+  ffmpeg -v error -y -i "$out/$name.mp4" -vf "select='eq(n,0)+eq(n,30)+eq(n,59)'" -fps_mode passthrough -f rawvideo -pix_fmt $fmt "$out/$name.ref"
+done
 ls -l "$out"

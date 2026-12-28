@@ -255,6 +255,30 @@ fn media_foundation_software(_entry: &filmcraft_isobmff::SampleEntry, info: &fil
     media_foundation::MfDecoder::software(info.clone()).map(|d| Box::new(d) as Box<dyn filmcraft_codecs::VideoDecoder>).map_err(filmcraft_codecs::CodecError::Decode)
 }
 
+/// The decoder a Linux hardware decoder (VA-API, NVDEC) continues with when it fails mid-stream and
+/// FilmCraft has no software decoder of its own for the stream: [`HybridDecoder::with_fallback`].
+/// Unset, nothing changes: the failure is reported as before.
+#[cfg(target_os = "linux")]
+static SOFTWARE_FALLBACK: std::sync::RwLock<Option<hybrid::Fallback>> = std::sync::RwLock::new(None);
+
+/// Sets the decoder VA-API and NVDEC decoders continue with when they fail mid-stream (a host that
+/// builds without FilmCraft's own H.264 and HEVC decoders passes its system decoder here). A second
+/// call replaces the first.
+#[cfg(target_os = "linux")]
+pub fn register_software_fallback(fallback: hybrid::Fallback) {
+    *SOFTWARE_FALLBACK.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(fallback);
+}
+
+/// A hardware decoder wrapped in a [`HybridDecoder`] that has the registered software fallback.
+#[cfg(target_os = "linux")]
+fn hybrid_with_fallback(hw: Box<dyn filmcraft_codecs::VideoDecoder>, entry: &filmcraft_isobmff::SampleEntry, info: filmcraft_codecs::hw::NalStreamInfo) -> HybridDecoder {
+    let hybrid = HybridDecoder::new(hw, entry.clone(), info);
+    match *SOFTWARE_FALLBACK.read().unwrap_or_else(std::sync::PoisonError::into_inner) {
+        Some(fallback) => hybrid.with_fallback(fallback),
+        None => hybrid,
+    }
+}
+
 /// The VA-API factory: a [`HybridDecoder`] around [`vaapi::VaDecoder`] for H.264 and HEVC
 /// streams this system's VA-API driver decodes, `None` otherwise (other codecs keep the software
 /// decoders).
@@ -265,7 +289,7 @@ pub fn vaapi_factory(entry: &filmcraft_isobmff::SampleEntry) -> Option<filmcraft
     }
     let info = filmcraft_codecs::hw::NalStreamInfo::from_entry(entry)?.ok()?;
     match vaapi::VaDecoder::new(info.clone()) {
-        Ok(va) => Some(Ok(Box::new(HybridDecoder::new(Box::new(va), entry.clone(), info)))),
+        Ok(va) => Some(Ok(Box::new(hybrid_with_fallback(Box::new(va), entry, info)))),
         Err(why) => {
             log::info!("hardware decoding declined for {} video: {why}", entry.codec.name());
             filmcraft_codecs::hw::note_hw_declined();
@@ -283,7 +307,7 @@ pub fn nvdec_factory(entry: &filmcraft_isobmff::SampleEntry) -> Option<filmcraft
     }
     let info = filmcraft_codecs::hw::NalStreamInfo::from_entry(entry)?.ok()?;
     match nvdec::NvDecoder::new(info.clone()) {
-        Ok(nv) => Some(Ok(Box::new(HybridDecoder::new(Box::new(nv), entry.clone(), info)))),
+        Ok(nv) => Some(Ok(Box::new(hybrid_with_fallback(Box::new(nv), entry, info)))),
         Err(why) => {
             log::info!("NVDEC declined {} video: {why}", entry.codec.name());
             // with VA-API behind this factory, that one counts the decline (or takes the stream)

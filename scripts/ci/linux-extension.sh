@@ -17,4 +17,8 @@ export CARGO_INCREMENTAL=0
   cargo test --locked
 )
 PROFILE=debug scripts/package-extensions.sh "$NAME"
+# The extension's own checks on the binary the package step built, as extension.sh runs them.
+if [ -x "extensions/$NAME/check.sh" ]; then
+  (cd "extensions/$NAME" && PROFILE=debug ./check.sh)
+fi
 scripts/ci/linux-extension-binary-check.sh "extensions/$NAME"/target/debug/*-margin

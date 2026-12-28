@@ -40,11 +40,13 @@ pub use crate::services::ProjectServices;
 static HARDWARE: std::sync::Once = std::sync::Once::new();
 
 /// Hands video decoding to the operating system (VideoToolbox on macOS, Media Foundation on
-/// Windows) and AAC to AudioToolbox or Media Foundation, once per process. FilmCraft's own H.264,
+/// Windows, VA-API, NVDEC and GStreamer on Linux) and AAC to AudioToolbox, Media Foundation or
+/// GStreamer, once per process. FilmCraft's own H.264,
 /// HEVC and AAC codecs are not in this build.
 ///
 /// The system codecs register first: the last encoder registered is asked first, so on Windows
-/// NVENC (registered by `filmcraft_platform`) stays ahead of the Media Foundation H.264 encoder.
+/// NVENC (registered by `filmcraft_platform`) stays ahead of the Media Foundation H.264 encoder, and
+/// on Linux VA-API, NVDEC and NVENC stay ahead of GStreamer.
 fn register_hardware_decoders() {
     HARDWARE.call_once(|| {
         let system = filmcraft_os_codecs::register();
@@ -484,7 +486,10 @@ impl Editor for FilmcraftEditor {
             lines.extend(self.unsupported().iter().map(formats::notice));
             self.notices = (revision, lines);
         }
-        if self.notices.1.is_empty() {
+        // Linux: the export screen lists H.264 only when both encoders exist, so say why not
+        let mut shown = self.notices.1.clone();
+        shown.extend(formats::export_notice(&self.codecs));
+        if shown.is_empty() {
             self.app.ui(ui, &mut self.frame);
             return;
         }
@@ -495,7 +500,7 @@ impl Editor for FilmcraftEditor {
             .inner_margin(egui::Margin::symmetric(10, 6))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                for line in &self.notices.1 {
+                for line in &shown {
                     ui.add(
                         egui::Label::new(egui::RichText::new(line.as_str()).color(tokens.text))
                             .wrap(),

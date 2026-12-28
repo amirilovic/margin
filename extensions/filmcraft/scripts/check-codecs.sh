@@ -14,6 +14,13 @@
 # the symbols are not stripped from the .pdb in a debug build; a release build keeps them there
 # too) and wants the Media Foundation codecs in it, not the Apple imports. A Windows executable imports
 # no Media Foundation DLL: the codecs are loaded at run time (see scripts/ci/windows-binary-check.sh).
+#
+# For the Linux build run it on Linux, or set CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu. `features`
+# reads that target's graph. `symbols` wants the GStreamer codec types of filmcraft-os-codecs in the
+# binary and checks the shared libraries it needs (readelf, or llvm-readelf on a Mac): none of GStreamer,
+# libav, x264, x265, fdk-aac, faad, OpenH264, libde265, VA-API, CUDA or NVDEC, because GStreamer and
+# the hardware decoders are loaded at run time. FORBIDDEN_NEEDED replaces that list, for a positive
+# control: FORBIDDEN_NEEDED='libc[.]so' makes `symbols` fail on any Linux binary.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 HERE=$(pwd)
@@ -116,7 +123,28 @@ done
 # are the strings of that .pdb, and the binary's own name is only used to find it.
 windows_target() { case "${CARGO_BUILD_TARGET:-}" in *windows*) return 0 ;; *) return 1 ;; esac; }
 
+linux_target() {
+  case "${CARGO_BUILD_TARGET:-}" in
+    *linux*) return 0 ;;
+    '') [ "$(uname -s)" = Linux ] ;;
+    *) return 1 ;;
+  esac
+}
+
+# The tools that read an ELF file: the system's on Linux, LLVM's on a Mac (`brew install llvm`).
+tool() { # name
+  if command -v "$1" >/dev/null 2>&1 && ! { [ "$(uname -s)" = Darwin ] && [ "$1" = nm ]; }; then echo "$1"; return; fi
+  for t in "llvm-$1" "/opt/homebrew/opt/llvm/bin/llvm-$1" "/usr/local/opt/llvm/bin/llvm-$1"; do
+    if command -v "$t" >/dev/null 2>&1; then echo "$t"; return; fi
+  done
+  echo "$1"
+}
+
 count_symbols() { # binary pattern
+  if linux_target; then
+    "$(tool nm)" "$1" 2>/dev/null | grep -cE "$2"
+    return
+  fi
   if windows_target; then
     local pdb=${1%.exe}.pdb
     pdb=$(dirname "$pdb")/$(basename "$pdb" | tr '-' '_')
@@ -156,6 +184,23 @@ check_symbols() {
       n=$(count_symbols "$bin" "$sym")
       if [ "$n" -gt 0 ]; then echo "  has $sym ($n)"; else fail "the binary has no symbols for $sym"; fi
     done
+    [ "$FAIL" = 0 ] && echo "symbols: ok"
+    return
+  fi
+  if linux_target; then
+    # The GStreamer code is in the binary: the video decoder, the AAC decoder and encoder and the
+    # H.264 encoder of filmcraft-os-codecs, and the dlopen loader.
+    for sym in 'filmcraft_os_codecs.*3gst.*GstVideoDecoder' 'filmcraft_os_codecs.*3gst.*GstAacDecoder' 'filmcraft_os_codecs.*3gst.*GstAacEncoder' 'filmcraft_os_codecs.*3gst.*GstAvcEncoder' 'libloading'; do
+      n=$(count_symbols "$bin" "$sym")
+      if [ "$n" -gt 0 ]; then echo "  has $sym ($n)"; else fail "the binary has no symbols for $sym"; fi
+    done
+    local needed forbidden=${FORBIDDEN_NEEDED:-'libgst|libgobject|libglib|libav(codec|format|util|filter|device)|libsw(resample|scale)|libx26[45]|libfdk-aac|libfaad|libopenh264|libde265|libva[.-]|libcuda|libnvcuvid|libnvidia'}
+    needed=$("$(tool readelf)" -d "$bin" 2>/dev/null | grep -E '\(NEEDED\)' | sed -E 's/.*\[(.*)\].*/\1/')
+    [ -n "$needed" ] || fail "no NEEDED list in $bin (is it an ELF file, and is readelf or llvm-readelf installed?)"
+    echo "  needs: $(echo $needed)"
+    if bad=$(grep -E "$forbidden" <<<"$needed"); then
+      fail "the binary needs libraries that must be loaded at run time: $(echo $bad)"
+    fi
     [ "$FAIL" = 0 ] && echo "symbols: ok"
     return
   fi
