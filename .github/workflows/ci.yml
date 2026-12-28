@@ -44,6 +44,7 @@ jobs:
           scripts/ci/core-names-test.sh
           scripts/ci/linux-binary-check-test.sh
           scripts/ci/release-test.sh
+          scripts/ci/package-windows-test.sh
       - name: Decide what the change affects
         id: affected
         env:
@@ -229,6 +230,10 @@ jobs:
       - name: Check the product exe imports and subsystem
         if: ${{ !cancelled() }}
         run: scripts/ci/windows-core.sh check-product
+      # The release zip format (#136): pack, unpack as the updater does, run the unpacked app.
+      - name: Pack and unpack the release zip
+        if: ${{ !cancelled() }}
+        run: scripts/ci/windows-core.sh zip
       - name: Build the capture margin.exe and the fake agent
         if: ${{ !cancelled() }}
         run: scripts/ci/windows-core.sh build

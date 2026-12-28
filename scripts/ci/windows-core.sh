@@ -4,6 +4,9 @@
 #
 #   scripts/ci/windows-core.sh product        the product margin.exe: release, no capture feature
 #   scripts/ci/windows-core.sh check-product  its imports and subsystem (windows-binary-check.sh)
+#   scripts/ci/windows-core.sh zip            pack the product exe with package-windows.sh and an
+#                                             empty catalog, then unpack it as the updater does
+#                                             and run the unpacked margin.exe --version
 #   scripts/ci/windows-core.sh build          the capture margin.exe (release) and the fake agent, in dist/capture
 #   scripts/ci/windows-core.sh check          clippy, then every test (a failure does not stop the rest)
 #   scripts/ci/windows-core.sh warm           clippy, then compile every test without running one (windows-cache.yml)
@@ -27,6 +30,29 @@ case ${1:-} in
     ;;
   check-product)
     scripts/ci/windows-binary-check.sh --gui target/release/margin.exe
+    ;;
+  zip)
+    # The release zip from the product exe. The catalog is empty here: the release job packs the
+    # real one, and this step only proves the format. package-windows.sh fails on its own when
+    # the file is not a zip or lacks the program or the catalog.
+    work=${RUNNER_TEMP:-$ROOT/dist}/windows-zip
+    rm -rf -- "${work:?}"
+    mkdir -p "$work/catalog" "$work/dist" "$work/unpacked"
+    printf '{"extensions":[]}\n' >"$work/catalog/index.json"
+    PROFILE=release CATALOG_DIR="$work/catalog" DIST="$work/dist" scripts/package-windows.sh
+    zip=$(ls "$work"/dist/Margin-*-windows-x64.zip)
+    ls -l "$zip"
+    # The updater (crates/margin/src/update/windows.rs) unpacks with System32 tar.exe -xf.
+    tar_exe=$(cygpath -u "$SYSTEMROOT")/System32/tar.exe
+    "$tar_exe" -xf "$(cygpath -w "$zip")" -C "$(cygpath -w "$work/unpacked")"
+    version=$("$work/unpacked/Margin/margin.exe" --version | tr -d '\r')
+    want=$(cargo metadata --no-deps --format-version 1 |
+      jq -r '.packages[] | select(.name == "margin") | .version' | tr -d '\r')
+    echo "windows-core: the unpacked app says: $version"
+    [ "${version##* }" = "$want" ] || {
+      echo "windows-core: the unpacked margin.exe says $version, expected $want" >&2
+      exit 1
+    }
     ;;
   build)
     # With capture: the build the Windows VM checks run (it adds the screenshot hook). The agent

@@ -14,6 +14,9 @@
 #   PROFILE            debug or release (default: release).
 #   CATALOG_DIR        the packed catalog (default: dist/catalog).
 #   DIST               output folder (default: dist).
+#   ZIP_TAR            the bsdtar that writes the zip (default: tar.exe in Windows' System32, or
+#                      `tar` elsewhere). Git Bash's own `tar` is GNU tar, which cannot write a zip:
+#                      given -a and a .zip name it writes a plain tar file and reports no error.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -54,7 +57,30 @@ while IFS=$'\t' read -r id version archive; do
   echo "package-windows: default extension $id $version"
 done < <(jq -r '.extensions[] | select(.bundled == true) | [.id, .version, (.platforms.any // .platforms["windows-x64"] // empty).url] | @tsv' "$CATALOG_DIR/index.json")
 
-ZIP=$DIST/Margin-$VERSION-windows-x64.zip
+# A native Windows program gets Windows paths; elsewhere the path stays as it is.
+native_path() {
+  if command -v cygpath >/dev/null; then cygpath -w "$1"; else printf '%s' "$1"; fi
+}
+if [ -n "${ZIP_TAR:-}" ]; then
+  :
+elif [ -n "${SYSTEMROOT:-}" ] && command -v cygpath >/dev/null; then
+  ZIP_TAR=$(cygpath -u "$SYSTEMROOT")/System32/tar.exe
+else
+  ZIP_TAR=tar
+fi
+command -v "$ZIP_TAR" >/dev/null || die "$ZIP_TAR is missing; it writes the zip"
+
+# An absolute path, because the pack step runs inside the stage folder.
+ZIP=$(cd "$DIST" && pwd)/Margin-$VERSION-windows-x64.zip
 rm -f -- "$ZIP"
-(cd "$STAGE" && tar -a -cf "$ZIP" Margin catalog)
+(cd "$STAGE" && "$ZIP_TAR" -c --format=zip -f "$(native_path "$ZIP")" Margin catalog)
+
+# The file must be a zip that Windows Explorer and the updater open: the zip signature first, and
+# the program and the catalog inside.
+magic=$(head -c 4 "$ZIP" | od -An -tx1 | tr -d ' \n')
+[ "$magic" = 504b0304 ] || die "$ZIP is not a zip file (it starts with $magic); $ZIP_TAR wrote another format"
+listing=$("$ZIP_TAR" -tf "$(native_path "$ZIP")" | tr -d '\r') || die "$ZIP_TAR cannot read $ZIP back"
+for entry in Margin/margin.exe catalog/index.json; do
+  grep -qx -- "$entry" <<<"$listing" || die "$ZIP has no $entry"
+done
 echo "package-windows: $ZIP"
