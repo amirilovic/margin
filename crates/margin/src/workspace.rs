@@ -24,7 +24,6 @@ use crate::editors::{
     EditorKind, EditorRegistry, EditorSpec, TextEditor, TextEditorEvent, ViewMode,
 };
 use crate::extensions::agent::Wake;
-use crate::extensions::manifest::ExtensionType;
 use crate::extensions::view::Status;
 use crate::extensions::{ExtensionHost, ExtensionView, ExtensionViewEvent};
 use crate::file_identity;
@@ -277,16 +276,15 @@ fn surface_switch_buttons() -> &'static [(&'static str, ViewMode)] {
 }
 
 /// The mode a tab opens in. A file the person left as source opens as source, one left in
-/// Preview opens in Preview (a tab without a preview ignores that), and a new untitled page
-/// starts in source. Any other file opens rendered, which is Edit for a page with a preview.
+/// Preview opens in Preview (a tab without a preview ignores that). Any other file, new or
+/// not, opens rendered, which is Edit for a page with a preview.
 fn opening_mode(
     path: Option<&Path>,
     source_view: &[PathBuf],
     preview_view: &[PathBuf],
-    new_page: bool,
 ) -> ViewMode {
     let listed = |list: &[PathBuf]| path.is_some_and(|p| list.iter().any(|s| s == p));
-    if listed(source_view) || new_page {
+    if listed(source_view) {
         ViewMode::Source
     } else if listed(preview_view) {
         ViewMode::Preview
@@ -995,18 +993,9 @@ impl MarginWindow {
             EditorKind::Text(kind) => {
                 // The editor that renders the text, picked by the registry from the manifests.
                 let rendered = spec.view.and_then(|index| ExtensionHost::editor(index, cx));
-                // A page never sends a `mode` message, so a new untitled tab with a page view
-                // would open Rendered on an empty file: it starts in Source. A file the person
-                // last left as source opens so.
-                let opening = opening_mode(
-                    path.as_deref(),
-                    &self.source_view,
-                    &self.preview_view,
-                    path.is_none()
-                        && rendered
-                            .as_ref()
-                            .is_some_and(|e| e.kind == ExtensionType::Web),
-                );
+                // A file the person last left as source opens so. Any other tab, new or not,
+                // opens in its visual view.
+                let opening = opening_mode(path.as_deref(), &self.source_view, &self.preview_view);
                 let dir = path
                     .as_ref()
                     .and_then(|p| p.parent())
@@ -3887,13 +3876,20 @@ mod tests {
         use ViewMode::*;
         let (a, b) = (PathBuf::from("/x/a.html"), PathBuf::from("/x/b.html"));
         let (source, preview) = (vec![a.clone()], vec![b.clone()]);
-        assert_eq!(opening_mode(Some(&a), &source, &preview, false), Source);
-        assert_eq!(opening_mode(Some(&b), &source, &preview, false), Preview);
+        assert_eq!(opening_mode(Some(&a), &source, &preview), Source);
+        assert_eq!(opening_mode(Some(&b), &source, &preview), Preview);
         // Opened for the first time: Edit.
         let c = PathBuf::from("/x/c.html");
-        assert_eq!(opening_mode(Some(&c), &source, &preview, false), Rendered);
-        // A new untitled page is written, so it starts as source.
-        assert_eq!(opening_mode(None, &source, &preview, true), Source);
+        assert_eq!(opening_mode(Some(&c), &source, &preview), Rendered);
+        // A new untitled tab opens in its visual view too, with or without a preview.
+        assert_eq!(opening_mode(None, &source, &preview), Rendered);
+        // A saved drawing the person switched to Source opens in Source.
+        let drawing = PathBuf::from("/x/d.excalidraw");
+        assert_eq!(
+            opening_mode(Some(&drawing), std::slice::from_ref(&drawing), &[]),
+            Source
+        );
+        assert_eq!(opening_mode(Some(&drawing), &[], &[]), Rendered);
     }
 
     #[test]
@@ -5259,7 +5255,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_new_html_file_gets_the_web_editor_starts_in_source_and_keeps_both_on_the_first_save(
+    fn a_new_html_file_gets_the_web_editor_and_keeps_both_on_the_first_save(
         cx: &mut TestAppContext,
     ) {
         init(cx);
@@ -5491,7 +5487,7 @@ mod tests {
         });
         let (view, cx, _tx) = open(cx, &f.home, vec![]);
         let cases = [
-            ("Excalidraw drawing", "excalidraw.editor"),
+            ("Excalidraw", "excalidraw.editor"),
             ("Diagram", "drawio.editor"),
         ];
         for (ix, (label, editor_id)) in cases.into_iter().enumerate() {
@@ -5521,6 +5517,82 @@ mod tests {
             assert_eq!(text.as_bytes(), template.as_slice());
             assert!(editor.read_with(cx, |e, _| e.page().is_some()));
         }
+    }
+
+    /// Opens a new Excalidraw drawing and returns its editor.
+    fn new_drawing(view: &Entity<MarginWindow>, cx: &mut VisualTestContext) -> Entity<TextEditor> {
+        let kind = cx.update(|_, cx| {
+            new_file_types(cx)
+                .into_iter()
+                .find(|k| k.label == "Excalidraw")
+                .unwrap()
+        });
+        view.update_in(cx, |this, window, cx| {
+            this.choose_new_file_type(kind, window, cx)
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |this, _| this.active_text_editor())
+            .unwrap()
+    }
+
+    #[gpui::test]
+    fn a_new_drawing_opens_in_its_drawing_editor_and_ignores_a_page_that_asks_for_source(
+        cx: &mut TestAppContext,
+    ) {
+        init(cx);
+        let f = Fixture::new();
+        cx.update(|cx| crate::extensions::init_fixtures(&["excalidraw"], cx));
+        // The test platform has no web view; this says one is there.
+        crate::editors::WEB_VIEW_FOR_TEST.with(|f| f.set(true));
+        let (view, cx, _tx) = open(cx, &f.home, vec![]);
+        let editor = new_drawing(&view, cx);
+        editor.read_with(cx, |e, _| {
+            assert_eq!(e.view_mode(), Some(ViewMode::Rendered));
+        });
+        // An older page that asks for Source does not move the tab.
+        let page = editor.read_with(cx, |e, _| e.page().cloned()).unwrap();
+        page.update_in(cx, |p, window, cx| {
+            p.receive(r#"{"t":"mode","mode":"source"}"#, window, cx)
+        });
+        editor.read_with(cx, |e, _| {
+            assert_eq!(e.view_mode(), Some(ViewMode::Rendered));
+        });
+        crate::editors::WEB_VIEW_FOR_TEST.with(|f| f.set(false));
+    }
+
+    #[gpui::test]
+    fn a_new_drawing_opens_in_source_when_the_system_has_no_web_view(cx: &mut TestAppContext) {
+        init(cx);
+        let f = Fixture::new();
+        cx.update(|cx| crate::extensions::init_fixtures(&["excalidraw"], cx));
+        crate::editors::WEB_VIEW_FOR_TEST.with(|f| f.set(false));
+        let (view, cx, _tx) = open(cx, &f.home, vec![]);
+        let editor = new_drawing(&view, cx);
+        editor.read_with(cx, |e, _| {
+            assert!(e.page().is_some());
+            assert_eq!(e.mode_for_test(), ViewMode::Source);
+        });
+    }
+
+    #[gpui::test]
+    fn an_empty_markdown_file_opens_with_the_focus_and_a_caret(cx: &mut TestAppContext) {
+        init_with_text_editors(cx);
+        let f = Fixture::new();
+        let path = f.file("empty.md", b"");
+        let (view, cx, _tx) = open(cx, &f.home, vec![path]);
+        cx.run_until_parked();
+        let editor = view
+            .read_with(cx, |this, _| this.active_text_editor())
+            .unwrap();
+        let blocks = editor
+            .read_with(cx, |e, _| e.blocks_view().cloned())
+            .unwrap();
+        let focused = cx.update(|window, cx| blocks.read(cx).focus_handle(cx).is_focused(window));
+        assert!(focused, "the blocks view has the focus");
+        assert_eq!(blocks.read_with(cx, |b, _| b.caret_offset()), 0);
+        cx.simulate_input("a");
+        cx.run_until_parked();
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "a");
     }
 
     #[gpui::test]

@@ -1634,4 +1634,56 @@ mod tests {
             );
         }
     }
+
+    /// An empty document has a block to draw the caret in, and the caret is at 0.
+    #[gpui::test]
+    fn an_empty_document_has_a_caret_on_its_first_line(cx: &mut TestAppContext) {
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let (md, cx) = open("", cx);
+        md.update_in(cx, |md, window, cx| {
+            window.focus(&md.focus, cx);
+        });
+        cx.run_until_parked();
+        md.read_with(cx, |md, _| {
+            assert!(!md.doc().blocks.is_empty(), "no block for the caret");
+            let caret = md.caret().unwrap();
+            assert_eq!((caret.spot.block, caret.spot.field, caret.at), (0, 0, 0));
+        });
+    }
+
+    /// Typing into an empty document inserts text, and deleting it all leaves the caret.
+    #[gpui::test]
+    fn typing_then_deleting_everything_keeps_the_caret(cx: &mut TestAppContext) {
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let (md, cx) = open("", cx);
+        type_text(&md, "a", cx);
+        quiet(&md, cx);
+        assert_eq!(state_text(&md, cx), "a");
+        md.update_in(cx, |md, _, cx| md.select_all(cx));
+        md.update_in(cx, |md, window, cx| md.backspace(window, cx));
+        quiet(&md, cx);
+        assert_eq!(state_text(&md, cx), "");
+        md.read_with(cx, |md, _| {
+            assert!(!md.doc().blocks.is_empty(), "no block for the caret");
+            let caret = md.caret().unwrap();
+            assert_eq!(caret.at, 0);
+            assert_eq!(md.caret_offset(), 0);
+        });
+    }
+
+    /// A click in the page area below the first line puts the caret on the first line.
+    #[gpui::test]
+    fn a_click_below_the_first_line_focuses_the_empty_page(cx: &mut TestAppContext) {
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let (md, cx) = open("", cx);
+        cx.simulate_click(gpui::point(px(200.), px(400.)), gpui::Modifiers::none());
+        md.update_in(cx, |md, window, _| assert!(md.focus.is_focused(window)));
+        md.read_with(cx, |md, _| {
+            assert_eq!(md.caret_offset(), 0);
+            assert!(md.caret().is_some());
+        });
+        type_text(&md, "a", cx);
+        quiet(&md, cx);
+        assert_eq!(state_text(&md, cx), "a");
+    }
 }

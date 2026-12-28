@@ -21,6 +21,8 @@ use crate::theme::{self, Tokens};
 enum Shown {
     /// The first drawing is on its way.
     Waiting,
+    /// The text is blank, so the canvas is empty and there is nothing to draw.
+    Blank,
     /// A drawing, on the canvas.
     Drawn(Key),
     /// The module's message for the source, and the source under it.
@@ -122,6 +124,12 @@ impl FigureView {
         }
         self.wanted = Some(key.clone());
         self.wait = None;
+        if key.source.trim().is_empty() {
+            self.raster = None;
+            self.shown = Shown::Blank;
+            cx.notify();
+            return;
+        }
         match self.cache.get(&key) {
             Some(Slot::Done(outcome)) => {
                 let outcome = outcome.clone();
@@ -271,6 +279,7 @@ impl Render for FigureView {
                 None => div().size_full().into_any_element(),
             },
             Shown::Message(message) => self.render_message(message, &t, cx).into_any_element(),
+            Shown::Blank => div().size_full().into_any_element(),
             Shown::Waiting => div()
                 .size_full()
                 .flex()

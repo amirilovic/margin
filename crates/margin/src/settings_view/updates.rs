@@ -115,12 +115,32 @@ impl SettingsDialog {
                     .when_some(self.updates.answer.clone(), |this, answer| {
                         this.child(div().text_size(px(12.)).text_color(t.text_2).child(answer))
                     })
-                    .when(!enabled, |this| {
+                    .when(shows_off_hint(enabled, &self.updates), |this| {
                         this.child(hint("Updates are off for this build.", t))
                     }),
                 false,
                 t,
             ))
             .into_any_element()
+    }
+}
+
+/// The fixed "off for this build" hint shows until a check answers. The answer for such a
+/// build says the same sentence, so showing both would repeat it.
+fn shows_off_hint(enabled: bool, updates: &UpdatesState) -> bool {
+    !enabled && updates.answer.is_none()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_off_sentence_shows_once() {
+        let mut state = UpdatesState::default();
+        assert!(shows_off_hint(false, &state));
+        assert!(!shows_off_hint(true, &state));
+        state.answer = Some("Updates are off for this build.".to_string());
+        assert!(!shows_off_hint(false, &state));
     }
 }

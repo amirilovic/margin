@@ -562,6 +562,8 @@ impl Doc {
         removed: usize,
         blocks: Vec<Block>,
     ) {
+        self.drop_placeholder();
+        let first = first.min(self.blocks.len());
         let shift = text.len() as isize - range.len() as isize;
         self.src.replace_range(range, text);
         let end = (first + removed).min(self.blocks.len());
@@ -580,14 +582,43 @@ impl Doc {
             Some(ix) if ix > 0 && self.src.as_bytes()[ix - 1] == b'\r' => "\r\n",
             _ => "\n",
         };
+        self.fill_placeholder();
+    }
+
+    /// An empty document has no block from a parser, but the caret needs a line to stand on. This
+    /// gives it one, an empty paragraph. It is dropped when the text is no longer empty, and the
+    /// parser never returns it, so the document and the parser count the same blocks.
+    fn fill_placeholder(&mut self) {
+        if self.src.is_empty() && self.blocks.is_empty() {
+            self.blocks.push(Block {
+                kind: Kind::Empty,
+                range: 0..0,
+                quote: 0,
+                indent: 1,
+                fields: vec![Field::empty(0)],
+                gap_before: false,
+            });
+        }
+    }
+
+    fn drop_placeholder(&mut self) {
+        if self.src.is_empty()
+            && self.blocks.len() == 1
+            && self.blocks[0].kind == Kind::Empty
+            && self.blocks[0].range == (0..0)
+        {
+            self.blocks.clear();
+        }
     }
 
     /// Replaces blocks `first..first + removed` with `blocks`, which a parser made of the text as
     /// it is. The text is not touched.
     pub fn replace_blocks(&mut self, first: usize, removed: usize, blocks: Vec<Block>) {
+        self.drop_placeholder();
         let first = first.min(self.blocks.len());
         let end = (first + removed).min(self.blocks.len());
         self.blocks.splice(first..end, blocks);
+        self.fill_placeholder();
     }
 
     /// Makes the document describe the source after `range` became `text`, without parsing.
@@ -606,6 +637,7 @@ impl Doc {
         {
             return false;
         }
+        self.drop_placeholder();
         let owner = self
             .blocks
             .iter()
@@ -630,6 +662,7 @@ impl Doc {
             Some(ix) if ix > 0 && self.src.as_bytes()[ix - 1] == b'\r' => "\r\n",
             _ => "\n",
         };
+        self.fill_placeholder();
         misfit.is_empty()
     }
 
@@ -750,12 +783,14 @@ impl Doc {
         };
         let mut line_starts = vec![0];
         line_starts.extend(src.match_indices('\n').map(|(ix, _)| ix + 1));
-        Self {
+        let mut doc = Self {
             src: src.to_string(),
             blocks,
             line_starts,
             nl,
-        }
+        };
+        doc.fill_placeholder();
+        doc
     }
 }
 
