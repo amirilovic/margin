@@ -31,10 +31,6 @@ pub enum TextKind {
     /// line numbers, no soft wrap, indent guides. In an entry of the registry the empty id
     /// stands for "the language of the file", worked out when a path is resolved.
     Code(&'static str),
-    /// Source in the language with this id, laid out as prose: a centred column, soft wrap, no
-    /// line numbers. The editor's manifest asks for it with `textStyle: "prose"`. In an entry of
-    /// the registry the empty id is worked out as for `Code`.
-    Prose(&'static str),
     /// Plain text.
     Plain,
 }
@@ -240,7 +236,7 @@ impl EditorRegistry {
     /// text editor; a blocks editor, a figure editor and a web editor also render it. Any other editor whose runtime the core does
     /// not have yet is skipped with a log line, and its types fall through.
     pub fn with_extensions(mut self, editors: &[(usize, Arc<FileEditor>)]) -> Self {
-        use crate::extensions::manifest::{ExtensionType, TextStyle};
+        use crate::extensions::manifest::ExtensionType;
         for (index, editor) in editors {
             for language in &editor.languages {
                 if !self.languages.iter().any(|l| l.id == language.id) {
@@ -251,10 +247,7 @@ impl EditorRegistry {
                     });
                 }
             }
-            let text_kind = match editor.text_style {
-                TextStyle::Prose => TextKind::Prose(""),
-                TextStyle::Code => TextKind::Code(""),
-            };
+            let text_kind = TextKind::Code("");
             let text_entry = |view: Option<usize>| Entry {
                 id: editor.id.clone().into(),
                 extensions: editor.extensions.clone(),
@@ -348,9 +341,6 @@ impl EditorRegistry {
                 Some(language) => EditorKind::Text(TextKind::Code(language)),
                 None => EditorKind::Text(TextKind::Plain),
             },
-            EditorKind::Text(TextKind::Prose("")) => {
-                EditorKind::Text(TextKind::Prose(self.language_of(path).unwrap_or("text")))
-            }
             EditorKind::Preview(fallback) => {
                 let extension = path
                     .extension()
@@ -549,7 +539,7 @@ mod tests {
             registry
                 .resolve_preferred(Path::new("a.md"), Some(b"# Hi"), Some("markdown.editor"))
                 .map(|s| s.kind),
-            Some(EditorKind::Text(TextKind::Prose("markdown")))
+            Some(EditorKind::Text(TextKind::Code("markdown")))
         );
         assert_eq!(
             registry
@@ -563,11 +553,11 @@ mod tests {
     fn markdown_and_code_by_extension() {
         assert_eq!(
             kind("a.md", None),
-            EditorKind::Text(TextKind::Prose("markdown"))
+            EditorKind::Text(TextKind::Code("markdown"))
         );
         assert_eq!(
             kind("A.MARKDOWN", None),
-            EditorKind::Text(TextKind::Prose("markdown"))
+            EditorKind::Text(TextKind::Code("markdown"))
         );
         assert_eq!(
             kind("index.html", None),
@@ -643,7 +633,7 @@ mod tests {
         );
         assert_eq!(
             registry.resolve(Path::new("a.md"), None).kind,
-            EditorKind::Text(TextKind::Prose("markdown"))
+            EditorKind::Text(TextKind::Code("markdown"))
         );
     }
 
@@ -735,7 +725,7 @@ mod tests {
             registry
                 .resolve_preferred(Path::new("a.md"), Some(b"# Hi"), Some("markdown"))
                 .map(|s| s.kind),
-            Some(EditorKind::Text(TextKind::Prose("markdown")))
+            Some(EditorKind::Text(TextKind::Code("markdown")))
         );
         assert_eq!(
             registry
@@ -1099,7 +1089,6 @@ mod tests {
                     Some(_) => "blocks".to_string(),
                     None => match kind {
                         TextKind::Code(language) => format!("code {language}"),
-                        TextKind::Prose(_) => "source".to_string(),
                         TextKind::Plain => "plain".to_string(),
                     },
                 }

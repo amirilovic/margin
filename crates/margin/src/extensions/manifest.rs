@@ -58,14 +58,14 @@ impl ExtensionType {
 }
 
 /// How the core's text editor lays out the source of a text format (`textStyle` in the
-/// manifest): prose in a centred column, or code with line numbers.
+/// manifest). Code is the only style. Extensions made for an older Margin may still say
+/// `"prose"`, which loads and shows as code too.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TextStyle {
-    /// Soft wrap, no line numbers, no indent guides, the reading text size.
-    Prose,
     /// Line numbers, no soft wrap, indent guides, the code text size.
     #[default]
+    #[serde(alias = "prose")]
     Code,
 }
 
@@ -354,7 +354,8 @@ struct ManifestEditor {
     executable: std::collections::HashMap<String, String>,
     #[serde(default)]
     text: bool,
-    /// `"prose"` or `"code"` (the default): how the source of a text editor's files shows.
+    /// `"code"`, the default, shows the source of a text editor's files as code. An older
+    /// `"prose"` means the same.
     #[serde(default)]
     text_style: TextStyle,
     /// The page can show as a browser does, without the editor's own marks on it.
@@ -1208,6 +1209,18 @@ mod tests {
             assert_eq!(spec.module, ext.join("e.wasm"));
             assert_eq!(spec.world, "margin:ext/exporter@0.1.0");
             assert_eq!(spec.memory_mb, Some(64));
+        }
+    }
+
+    #[test]
+    fn an_older_prose_text_style_loads_and_shows_as_code() {
+        for style in ["prose", "code"] {
+            let (_dir, ext) = exporter_extension(
+                "component",
+                &format!(r#""text":true,"textStyle":"{style}","#),
+            );
+            let editors = load_extension(&ext).unwrap();
+            assert_eq!(editors[0].text_style, TextStyle::Code, "{style}");
         }
     }
 

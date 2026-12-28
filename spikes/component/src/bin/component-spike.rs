@@ -244,7 +244,7 @@ fn build(args: &Args, window: &mut Window, cx: &mut App) -> Result<(AnyView, Set
             );
             let editor = cx.new(|cx| {
                 TextEditor::with_extensions(
-                    TextKind::Prose("markdown"),
+                    TextKind::Code("markdown"),
                     text.clone(),
                     Some(extension),
                     window,
