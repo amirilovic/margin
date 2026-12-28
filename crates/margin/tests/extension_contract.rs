@@ -1473,6 +1473,149 @@ mod markdown {
         assert_eq!(caret_cell(&md, cx), (1, 1));
     }
 
+    fn drawn(
+        md: &gpui::Entity<BlocksView>,
+        ix: usize,
+        field: usize,
+        cx: &mut VisualTestContext,
+    ) -> gpui::Bounds<gpui::Pixels> {
+        md.read_with(cx, |md, _| md.painted_bounds(ix, field))
+            .expect("the cell was drawn")
+    }
+
+    #[gpui::test]
+    fn long_cell_text_wraps_inside_its_cell(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        let long = "WebKitGTK 4.1 (2.44 or newer) for the renderer, with GStreamer plugins for the video and audio decoders";
+        let src =
+            format!("| Distribution | Notes |\n|---|---|\n| {long} | short |\n| next | row |\n");
+        let (md, cx) = open(&src, cx);
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        let ix = table_ix(&md, cx);
+        let long_cell = drawn(&md, ix, 2, cx);
+        let neighbour = drawn(&md, ix, 3, cx);
+        let below = drawn(&md, ix, 4, cx);
+        let line = drawn(&md, ix, 0, cx).size.height;
+        assert!(
+            long_cell.right() <= neighbour.left(),
+            "the text runs into the next cell: {long_cell:?} {neighbour:?}"
+        );
+        assert!(
+            long_cell.size.height > line,
+            "the text did not wrap: {long_cell:?}"
+        );
+        assert!(
+            below.top() >= long_cell.bottom(),
+            "the next row starts inside the wrapped cell: {below:?} {long_cell:?}"
+        );
+    }
+
+    fn redraw(cx: &mut VisualTestContext) {
+        // The width of a resize reaches the table one frame later.
+        for _ in 0..3 {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn a_short_table_has_one_line_per_cell_and_fits_the_page(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        let src = "| Command | **Use** |\n|:--|--:|\n| `ls` | list |\n| `cd` | go |\n";
+        let (md, cx) = open(src, cx);
+        redraw(cx);
+        let ix = table_ix(&md, cx);
+        let room = md
+            .read_with(cx, |md, _| md.table_room_for_tests(ix))
+            .unwrap();
+        let line = drawn(&md, ix, 0, cx).size.height;
+        let left = drawn(&md, ix, 0, cx).left();
+        for field in 0..6 {
+            let b = drawn(&md, ix, field, cx);
+            assert_eq!(b.size.height, line, "field {field} wrapped: {b:?}");
+            assert!(
+                (b.right() - left).as_f32() <= room,
+                "field {field} is past the room: {b:?}"
+            );
+        }
+        // Left and right alignment: the second column's text ends at its cell's edge.
+        let a = drawn(&md, ix, 1, cx);
+        let b = drawn(&md, ix, 3, cx);
+        assert_eq!(a.right(), b.right());
+    }
+
+    #[gpui::test]
+    fn a_table_wider_than_the_page_shrinks_to_it(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        let path = "/usr/share/apparmor/extra-profiles/bwrap-userns-restrict-and-more";
+        let src = format!(
+            "| Name | Where | Notes |\n|---|---|---|\n| one | {path} | a few words that go on for a while |\n| two | b | c |\n"
+        );
+        let (md, cx) = open(&src, cx);
+        cx.simulate_resize(gpui::size(gpui::px(420.), gpui::px(600.)));
+        redraw(cx);
+        let ix = table_ix(&md, cx);
+        let room = md
+            .read_with(cx, |md, _| md.table_room_for_tests(ix))
+            .unwrap();
+        assert!(room < 420., "{room}");
+        let line = drawn(&md, ix, 0, cx).size.height;
+        let left = drawn(&md, ix, 0, cx).left() - gpui::px(12.);
+        let long = drawn(&md, ix, 4, cx);
+        assert!(long.size.height > line, "the path did not wrap: {long:?}");
+        for field in 0..9 {
+            let b = drawn(&md, ix, field, cx);
+            assert!(
+                (b.right() - left).as_f32() <= room,
+                "field {field} is past the table: {b:?}"
+            );
+        }
+        assert!(drawn(&md, ix, 6, cx).top() >= long.bottom());
+    }
+
+    #[gpui::test]
+    fn the_caret_goes_to_the_line_clicked_in_a_wrapped_cell(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        let long = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon";
+        let src = format!("| A | B |\n|---|---|\n| {long} | x |\n");
+        let (md, cx) = open(&src, cx);
+        cx.simulate_resize(gpui::size(gpui::px(420.), gpui::px(600.)));
+        redraw(cx);
+        let ix = table_ix(&md, cx);
+        let cell = drawn(&md, ix, 2, cx);
+        let line = drawn(&md, ix, 0, cx).size.height;
+        assert!(cell.size.height > line);
+        let at = |x, y| gpui::point(x, y);
+        // The end of the first line, then the start of the second.
+        let first = at(cell.right() - gpui::px(1.), cell.top() + line / 2.);
+        cx.simulate_click(first, Default::default());
+        let end_of_first = md.read_with(cx, |md, _| md.caret_offset());
+        let second = at(cell.left() + gpui::px(40.), cell.top() + line + line / 2.);
+        cx.simulate_click(second, Default::default());
+        let on_second = md.read_with(cx, |md, _| md.caret_offset());
+        assert!(on_second > end_of_first, "{on_second} {end_of_first}");
+        // Down from the first line goes to the second line of the same cell.
+        cx.simulate_click(
+            at(cell.left() + gpui::px(1.), cell.top() + line / 2.),
+            Default::default(),
+        );
+        let start = md.read_with(cx, |md, _| md.caret_offset());
+        keys(&md, "down", cx);
+        assert_eq!(caret_cell(&md, cx), (1, 0));
+        assert!(md.read_with(cx, |md, _| md.caret_offset()) > start);
+    }
+
     #[gpui::test]
     fn the_slash_menu_makes_a_todo_and_an_image(cx: &mut TestAppContext) {
         if !is_markdown() {

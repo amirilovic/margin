@@ -1518,7 +1518,7 @@ impl BlocksView {
                 }
             }
             Kind::Table { aligns, rows } => {
-                self.render_table(ix, &block, aligns, rows, focused, &t, cx)
+                self.render_table(ix, &block, aligns, rows, focused, &t, window, cx)
             }
             Kind::Rule => div()
                 .w_full()
@@ -1845,10 +1845,8 @@ impl BlocksView {
         let image: AnyElement = match (path, loaded) {
             (Some(path), Some(Some(data))) => {
                 let size = data.size(0);
-                let inset = 20. + 24. * block.indent as f32 + 17. * block.quote as f32 + 34.;
-                // The list's own bounds are borrowed while it lays out its items.
                 let room = if self.list_width > px(0.) {
-                    (self.list_width.min(PROSE_WIDTH).as_f32() - inset).max(40.)
+                    self.column_room(block)
                 } else {
                     IMAGE_MAX_WIDTH
                 };
@@ -2507,6 +2505,19 @@ impl BlocksView {
         .detach();
     }
 
+    /// The width a block's pictures and tables can use: the page's text column less the
+    /// block's inset. The list's own bounds are borrowed while it lays out its items, so the
+    /// width is the one of the last layout, and the column's own width before the first.
+    pub(super) fn column_room(&self, block: &Block) -> f32 {
+        let column = if self.list_width > px(0.) {
+            self.list_width.min(PROSE_WIDTH)
+        } else {
+            PROSE_WIDTH
+        };
+        let inset = 20. + 24. * block.indent as f32 + 17. * block.quote as f32 + 34.;
+        (column.as_f32() - inset).max(40.)
+    }
+
     fn render_diagram(
         &mut self,
         ix: usize,
@@ -2547,15 +2558,7 @@ impl BlocksView {
         };
 
         // Scaled down to the column, never up.
-        // The list's own bounds are borrowed while it lays out its items.
-        let viewport = self.list_width;
-        let column = if viewport > px(0.) {
-            viewport.min(PROSE_WIDTH)
-        } else {
-            PROSE_WIDTH
-        };
-        let inset = 20. + 24. * block.indent as f32 + 17. * block.quote as f32 + 34.;
-        let room = (column.as_f32() - inset).max(40.);
+        let room = self.column_room(block);
         let selection = self.selection();
         let selected = !open
             && !selection.is_empty()

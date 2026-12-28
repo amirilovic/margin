@@ -4,8 +4,8 @@
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, StatefulInteractiveElement, Styled, Window, actions, deferred,
-    div, font, prelude::FluentBuilder, px,
+    MouseDownEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, TextRun,
+    Window, actions, deferred, div, font, prelude::FluentBuilder, px,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 
@@ -45,6 +45,53 @@ pub(super) fn bind_keys(cx: &mut App) {
         crate::keys::binding(cx, "secondary-shift-backspace", DeleteRow, c),
         crate::keys::binding(cx, "alt-secondary-shift-backspace", DeleteColumn, c),
     ]);
+}
+
+/// The narrowest a column gets, in pixels.
+const MIN_COLUMN: f32 = 60.;
+/// A cell's horizontal padding (12 each side).
+const CELL_PADDING: f32 = 24.;
+
+/// The index into the cell runs of the cell at `row`, `col`: cells are stored row by row.
+fn field_ix_runs(rows: &[usize], row: usize, col: usize) -> usize {
+    rows.iter().take(row).sum::<usize>() + col
+}
+
+/// The column widths for `natural` (each column's width with its text on one line) in `room`
+/// pixels. They are as they are when they fit. Otherwise the columns at or under an equal
+/// share of what is left keep their width, and the others split the rest equally, none
+/// below [`MIN_COLUMN`].
+fn fit_columns(natural: &[f32], room: f32) -> Vec<f32> {
+    if natural.iter().sum::<f32>() <= room {
+        return natural.to_vec();
+    }
+    let mut widths: Vec<Option<f32>> = vec![None; natural.len()];
+    let mut left = room;
+    loop {
+        let open = widths.iter().filter(|w| w.is_none()).count();
+        if open == 0 {
+            break;
+        }
+        let share = (left / open as f32).max(MIN_COLUMN);
+        let mut settled = false;
+        for (slot, &n) in widths.iter_mut().zip(natural) {
+            if slot.is_none() && n <= share {
+                *slot = Some(n);
+                left -= n;
+                settled = true;
+            }
+        }
+        if !settled {
+            for slot in widths.iter_mut().filter(|w| w.is_none()) {
+                *slot = Some(share);
+            }
+            break;
+        }
+    }
+    widths
+        .into_iter()
+        .map(|w| w.unwrap_or(MIN_COLUMN).max(MIN_COLUMN))
+        .collect()
 }
 
 /// The table commands, by what they do at the caret's cell.
@@ -91,6 +138,13 @@ pub(super) fn on_actions<E: InteractiveElement>(el: E, cx: &mut Context<BlocksVi
 }
 
 impl BlocksView {
+    /// The width the columns of the table in block `ix` share. For tests.
+    #[doc(hidden)]
+    pub fn table_room_for_tests(&self, ix: usize) -> Option<f32> {
+        let block = self.doc.blocks.get(ix)?;
+        Some((self.column_room(block) - 1.).max(MIN_COLUMN))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_table(
         &self,
@@ -100,31 +154,42 @@ impl BlocksView {
         rows: &[usize],
         focused: bool,
         t: &Tokens,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let cols = aligns
             .len()
             .max(rows.iter().copied().max().unwrap_or(1))
             .max(1);
-        // Column widths from the longest cell text.
-        let char_w = t.prose_size.as_f32() * 0.55;
-        let mut widths = vec![60f32; cols];
-        let mut field_ix = 0;
-        for &count in rows {
-            for col in 0..count {
-                if let Some(f) = block.fields.get(field_ix + col) {
-                    let w = (f.text.chars().count() as f32 * char_w + 24.).clamp(60., 320.);
-                    if let Some(slot) = widths.get_mut(col) {
-                        *slot = slot.max(w);
-                    }
-                }
-            }
-            field_ix += count;
-        }
-        let explicit: Vec<Option<Align>> = (0..cols).map(|col| aligns.get(col).copied()).collect();
         let base = font(t.ui_font.clone());
         let mut bold = base.clone();
         bold.weight = FontWeight::SEMIBOLD;
+        // The runs of every cell, built once for measuring and drawing. A cell is drawn at
+        // 14/15 of the prose size, so it is measured at that size too.
+        let size = t.prose_size * (14. / 15.);
+        let mut cell_runs: Vec<Vec<TextRun>> = Vec::with_capacity(block.fields.len());
+        let mut natural = vec![MIN_COLUMN; cols];
+        let mut field_ix = 0;
+        for (row_ix, &count) in rows.iter().enumerate() {
+            for col in 0..count {
+                let Some(f) = block.fields.get(field_ix + col) else {
+                    continue;
+                };
+                let runs = Self::runs(f, if row_ix == 0 { &bold } else { &base }, t.text, t);
+                // The shaper takes one line, and the field draws its text as it is.
+                let text = SharedString::from(f.text.replace('\n', " "));
+                let shaped = window.text_system().shape_line(text, size, &runs, None);
+                let codes = f.spans.iter().filter(|s| s.style.code).count() as f32;
+                let w = (shaped.width.as_f32() + CELL_PADDING + 1. + 6. * codes).ceil();
+                if let Some(slot) = natural.get_mut(col) {
+                    *slot = slot.max(w);
+                }
+                cell_runs.push(runs);
+            }
+            field_ix += count;
+        }
+        let widths = fit_columns(&natural, (self.column_room(block) - 1.).max(MIN_COLUMN));
+        let explicit: Vec<Option<Align>> = (0..cols).map(|col| aligns.get(col).copied()).collect();
         let mut grid = div()
             .flex()
             .flex_col()
@@ -136,7 +201,7 @@ impl BlocksView {
             let offer = table::offer(&block.kind, row_ix);
             let mut row = div().flex().flex_row();
             for col in 0..cols {
-                let width = widths.get(col).copied().unwrap_or(60.);
+                let width = widths.get(col).copied().unwrap_or(MIN_COLUMN);
                 let mut cell = div()
                     .w(px(width))
                     .px(px(12.))
@@ -151,17 +216,28 @@ impl BlocksView {
                     continue;
                 };
                 let spot = Spot { block: ix, field };
-                let runs = Self::runs(f, if row_ix == 0 { &bold } else { &base }, t.text, t);
+                let runs = cell_runs
+                    .get(field_ix_runs(rows, row_ix, col))
+                    .cloned()
+                    .unwrap_or_default();
                 let align = aligns.get(col).copied().unwrap_or(Align::Left);
                 cell = cell
                     .flex()
                     .when(align == Align::Right, |this| this.justify_end())
                     .when(align == Align::Center, |this| this.justify_center())
-                    .child(self.field_element(spot, f, runs, focused, t));
+                    // `min_w_0` lets the text shrink to the cell and wrap there; its own minimum
+                    // is the width of the unwrapped line.
+                    .child(
+                        div()
+                            .min_w_0()
+                            .child(self.field_element(spot, f, runs, focused, t)),
+                    );
                 let current = explicit.get(col).copied().flatten();
                 let focus = self.focus.clone();
                 let menu = div()
                     .id(("md-cell", field))
+                    // The bordered cell stretches to the row's height.
+                    .flex()
                     .child(cell)
                     // A right click puts the caret in the cell, which the menu acts on.
                     .on_mouse_down(
@@ -460,5 +536,34 @@ impl BlocksView {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn columns_that_fit_keep_their_width() {
+        assert_eq!(fit_columns(&[80., 120.], 300.), vec![80., 120.]);
+    }
+
+    #[test]
+    fn wide_columns_share_what_the_narrow_ones_leave() {
+        let w = fit_columns(&[80., 500., 500.], 400.);
+        assert_eq!(w, vec![80., 160., 160.]);
+        assert!(w.iter().sum::<f32>() <= 400.);
+    }
+
+    #[test]
+    fn a_narrow_column_at_an_equal_share_keeps_its_width() {
+        let w = fit_columns(&[100., 100., 600.], 300.);
+        assert_eq!(w, vec![100., 100., 100.]);
+    }
+
+    #[test]
+    fn columns_never_go_below_the_minimum() {
+        let w = fit_columns(&[300., 300., 300.], 90.);
+        assert!(w.iter().all(|&w| w >= MIN_COLUMN));
     }
 }
