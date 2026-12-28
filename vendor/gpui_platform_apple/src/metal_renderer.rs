@@ -1357,8 +1357,10 @@ impl MetalRenderer {
                 mem::size_of_val(&texture_size),
                 SurfaceInputIndex::TextureSize as usize,
             );
-            command_encoder
-                .setFragmentTexture_atIndex(Some(&metal_texture), SurfaceInputIndex::YTexture as usize);
+            command_encoder.setFragmentTexture_atIndex(
+                Some(&metal_texture),
+                SurfaceInputIndex::YTexture as usize,
+            );
         }
         surface_textures.push(texture);
         // SAFETY: This draws one instance within the uploaded scene's surface range.
@@ -1838,6 +1840,9 @@ mod tests {
     use gpui::Point;
     use objc2_core_foundation::{CFDictionary, CFType};
     use objc2_core_video::{
+        CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow,
+    };
+    use objc2_core_video::{
         CVPixelBufferCreate, CVPixelBufferGetBaseAddressOfPlane,
         CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
         CVPixelBufferUnlockBaseAddress, kCVPixelBufferIOSurfacePropertiesKey,
@@ -1878,6 +1883,185 @@ mod tests {
         for (width, height) in [(0, 0), (0, 64), (64, 0)] {
             renderer.update_drawable_size(size(DevicePixels(width), DevicePixels(height)));
             assert!(renderer.render_to_image(&Scene::default()).is_err());
+        }
+        Ok(())
+    }
+
+    /// Creates an IOSurface-backed 32BGRA buffer and fills it from `pixel(x, y) -> [r, g, b, a]`.
+    fn bgra_surface(
+        width: usize,
+        height: usize,
+        pixel: impl Fn(usize, usize) -> [u8; 4],
+    ) -> CFRetained<CVPixelBuffer> {
+        let surface_properties_key = unsafe { kCVPixelBufferIOSurfacePropertiesKey };
+        let attributes = CFDictionary::from_slices(
+            &[surface_properties_key],
+            &[&*CFDictionary::<CFType, CFType>::empty()],
+        );
+        let mut image_buffer = ptr::null_mut();
+        assert_eq!(
+            unsafe {
+                CVPixelBufferCreate(
+                    None,
+                    width,
+                    height,
+                    kCVPixelFormatType_32BGRA,
+                    Some(attributes.as_opaque()),
+                    ptr::NonNull::from(&mut image_buffer),
+                )
+            },
+            kCVReturnSuccess
+        );
+        let image_buffer = ptr::NonNull::new(image_buffer).unwrap();
+        let image_buffer = unsafe { CFRetained::from_raw(image_buffer) };
+        unsafe {
+            assert_eq!(
+                CVPixelBufferLockBaseAddress(&image_buffer, CVPixelBufferLockFlags::empty()),
+                kCVReturnSuccess
+            );
+            let base = CVPixelBufferGetBaseAddress(&image_buffer).cast::<u8>();
+            let stride = CVPixelBufferGetBytesPerRow(&image_buffer);
+            for y in 0..height {
+                let row = slice::from_raw_parts_mut(base.add(y * stride), width * 4);
+                for x in 0..width {
+                    let [r, g, b, a] = pixel(x, y);
+                    row[x * 4..x * 4 + 4].copy_from_slice(&[b, g, r, a]);
+                }
+            }
+            assert_eq!(
+                CVPixelBufferUnlockBaseAddress(&image_buffer, CVPixelBufferLockFlags::empty()),
+                kCVReturnSuccess
+            );
+        }
+        image_buffer
+    }
+
+    fn surface_scene(image_buffer: &CFRetained<CVPixelBuffer>, out: (i32, i32)) -> Scene {
+        let bounds = Bounds {
+            origin: Point::default(),
+            size: size(ScaledPixels(out.0 as f32), ScaledPixels(out.1 as f32)),
+        };
+        let mut scene = Scene::default();
+        scene.insert_primitive(PaintSurface {
+            order: 0,
+            bounds,
+            content_mask: ContentMask { bounds },
+            image_buffer: image_buffer.clone(),
+        });
+        scene.finish();
+        scene
+    }
+
+    /// Draws the surface into `out` device pixels. When MARGIN_SURFACE_TEST_DUMP names a
+    /// directory, also saves the image there as `<name>.png`.
+    fn draw_surface(
+        image_buffer: &CFRetained<CVPixelBuffer>,
+        out: (i32, i32),
+        name: &str,
+    ) -> RgbaImage {
+        let scene = surface_scene(image_buffer, out);
+        let mut renderer =
+            MetalRenderer::new_headless(Arc::new(Mutex::new(InstanceBufferPool::default())))
+                .unwrap();
+        let image = renderer
+            .render_scene_to_image(&scene, size(DevicePixels(out.0), DevicePixels(out.1)))
+            .unwrap();
+        if let Some(dir) = std::env::var_os("MARGIN_SURFACE_TEST_DUMP") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            image.save(dir.join(format!("{name}.png"))).unwrap();
+        }
+        image
+    }
+
+    fn checker(x: usize, y: usize) -> [u8; 4] {
+        let v = if (x + y) % 2 == 0 { 0 } else { 255 };
+        [v, v, v, 255]
+    }
+
+    #[test]
+    fn downscaled_bgra_surface_averages_fine_detail() {
+        let buffer = bgra_surface(48, 48, checker);
+        let image = draw_surface(&buffer, (16, 16), "s1-downscaled-checkerboard");
+        for (x, y, image::Rgba([r, g, b, a])) in image.enumerate_pixels() {
+            for c in [r, g, b] {
+                assert!(c.abs_diff(128) <= 48, "pixel ({x}, {y}) is {r} {g} {b}");
+            }
+            assert_eq!(*a, 255);
+        }
+    }
+
+    #[test]
+    fn downscaled_bgra_surface_at_a_fractional_scale() {
+        let buffer = bgra_surface(100, 100, |x, _| {
+            let v = if x % 2 == 0 { 0 } else { 255 };
+            [v, v, v, 255]
+        });
+        let image = draw_surface(&buffer, (30, 30), "s2-fractional-stripes");
+        for (x, y, image::Rgba([r, g, b, _])) in image.enumerate_pixels() {
+            for c in [r, g, b] {
+                assert!(c.abs_diff(128) <= 48, "pixel ({x}, {y}) is {r} {g} {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn upscaled_bgra_surface_is_interpolated() {
+        let buffer = bgra_surface(8, 8, |x, _| {
+            let v = if x < 4 { 0 } else { 255 };
+            [v, v, v, 255]
+        });
+        let image = draw_surface(&buffer, (32, 32), "s3-upscaled-edge");
+        let row: Vec<u8> = (0..32).map(|x| image.get_pixel(x, 16).0[0]).collect();
+        assert!(row.iter().any(|r| *r > 32 && *r < 223), "row is {row:?}");
+        assert!(row[0] <= 8, "left edge is {}", row[0]);
+        assert!(row[31] >= 247, "right edge is {}", row[31]);
+    }
+
+    #[test]
+    fn native_size_bgra_surface_is_copied_exactly() {
+        let pixel =
+            |x: usize, y: usize| [(16 * x) as u8, (16 * y) as u8, (16 * (x ^ y)) as u8, 255];
+        let buffer = bgra_surface(16, 16, pixel);
+        let image = draw_surface(&buffer, (16, 16), "s4-native-size");
+        for (x, y, p) in image.enumerate_pixels() {
+            assert_eq!(p.0, pixel(x as usize, y as usize), "pixel ({x}, {y})");
+        }
+    }
+
+    #[cfg(feature = "bench-support")]
+    #[test]
+    fn scaled_bgra_surface_stays_within_the_gpu_budget() -> Result<()> {
+        use gpui::PlatformHeadlessRenderer as _;
+
+        let buffer = bgra_surface(3840, 2160, |x, y| {
+            [(x % 256) as u8, (y % 256) as u8, ((x ^ y) % 256) as u8, 255]
+        });
+        let mut renderer = MetalHeadlessRenderer::new()?;
+        for out in [(1280, 720), (640, 360)] {
+            let scene = surface_scene(&buffer, out);
+            let out_size = size(DevicePixels(out.0), DevicePixels(out.1));
+            for _ in 0..3 {
+                renderer.render_scene(&scene, out_size)?;
+            }
+            renderer.render_scene_to_image(&scene, out_size)?;
+            renderer.take_gpu_stats()?;
+            for _ in 0..10 {
+                renderer.render_scene(&scene, out_size)?;
+            }
+            renderer.render_scene_to_image(&scene, out_size)?;
+            let mut times = renderer.take_gpu_stats()?.frame_times;
+            assert_eq!(times.len(), 10);
+            times.sort();
+            let median = times[times.len() / 2];
+            eprintln!(
+                "bgra surface 3840x2160 into {}x{}: median {median:?}",
+                out.0, out.1
+            );
+            assert!(
+                median < std::time::Duration::from_millis(8),
+                "median {median:?}"
+            );
         }
         Ok(())
     }

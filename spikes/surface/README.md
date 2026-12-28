@@ -33,7 +33,7 @@ The host owns the surfaces. The child wraps each one with `newTextureWithDescrip
 GPUI 0.3.0's Metal renderer draws only NV12 (`420YpCbCr8BiPlanarFullRange`) pixel buffers and fails the frame for any other format. `vendor/gpui_platform_apple` is the crates.io 0.3.0 source with a port of zed PR #61291, applied through `[patch.crates-io]` in the root `Cargo.toml`:
 
 - `src/metal_renderer.rs`: a `surfaces_bgra` pipeline. `draw_surfaces` sends `kCVPixelFormatType_32BGRA` buffers to a new `draw_bgra_surface`, which binds one `BGRA8Unorm` texture from the CoreVideo texture cache. Unknown formats are logged and skipped instead of failing the frame.
-- `src/shaders.metal`: a `surface_fragment_bgra` fragment shader that samples the texture with nearest filtering.
+- `src/shaders.metal`: a `surface_fragment_bgra` fragment shader that samples the texture with nearest filtering at native size, linearly when enlarged, and with a box filter of about one tap per texel when reduced (#146).
 
 The root `[workspace]` also has `exclude = ["vendor"]`, so the vendored crate is not a workspace member.
 

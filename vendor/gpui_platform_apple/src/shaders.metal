@@ -970,13 +970,49 @@ fragment float4 surface_fragment(SurfaceFragmentInput input [[stage_in]],
 
 // Margin patch (zed PR #61291): single-plane BGRA surfaces, such as an IOSurface an
 // offscreen renderer drew into. BGRA8Unorm sampling already yields RGBA-ordered floats.
-// Nearest, not linear: the surface is shown at its native device-pixel size, so
-// filtering could only blur it.
+// The filter depends on how many texels land on one output pixel (the footprint):
+//   - Native size (footprint 1 on both axes): nearest, so extension editor surfaces keep
+//     exactly their own pixels.
+//   - Enlarged (footprint at most 1): one linear sample, so a magnified video is smooth.
+//   - Reduced: a box filter of about one linear tap per texel on each axis, so fine
+//     detail averages instead of dropping rows and columns.
+// Before #146 this was always nearest, which made a scaled video look jagged.
 fragment float4 surface_fragment_bgra(SurfaceFragmentInput input [[stage_in]],
                                       texture2d<float> bgra_texture
                                       [[texture(SurfaceInputIndex_YTexture)]]) {
-  constexpr sampler texture_sampler(mag_filter::nearest, min_filter::nearest);
-  return bgra_texture.sample(texture_sampler, input.texture_position);
+  constexpr sampler nearest_sampler(mag_filter::nearest, min_filter::nearest);
+  constexpr sampler linear_sampler(mag_filter::linear, min_filter::linear,
+                                   address::clamp_to_edge);
+  float2 uv = input.texture_position;
+  float2 size = float2(bgra_texture.get_width(), bgra_texture.get_height());
+  // Texels per output pixel on each axis.
+  float2 footprint = fwidth(uv) * size;
+
+  if (all(abs(footprint - 1.0) < 1.0 / 256.0)) {
+    return bgra_texture.sample(nearest_sampler, uv);
+  }
+  if (all(footprint <= 1.0)) {
+    return bgra_texture.sample(linear_sampler, uv);
+  }
+
+  // The small bias keeps float error at an integer factor (3.0000002) from adding a tap.
+  float2 taps = clamp(ceil(footprint - 1.0 / 256.0), 1.0, 16.0);
+  float2 step_uv = footprint / size;
+  float4 sum = float4(0.0);
+  for (uint j = 0; j < 16; j++) {
+    if (float(j) >= taps.y) {
+      break;
+    }
+    float offset_y = ((float(j) + 0.5) / taps.y - 0.5) * step_uv.y;
+    for (uint i = 0; i < 16; i++) {
+      if (float(i) >= taps.x) {
+        break;
+      }
+      float offset_x = ((float(i) + 0.5) / taps.x - 0.5) * step_uv.x;
+      sum += bgra_texture.sample(linear_sampler, uv + float2(offset_x, offset_y));
+    }
+  }
+  return sum / (taps.x * taps.y);
 }
 
 struct NativeViewVertexOutput {
