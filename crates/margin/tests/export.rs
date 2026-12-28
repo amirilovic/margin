@@ -367,7 +367,18 @@ fn an_editor_without_the_capability_is_sent_no_export_message() {
         .export("doc-1", "text", Duration::from_secs(1))
         .unwrap_err();
     assert_eq!(error, ExportError::NotDeclared);
-    // Give the writer thread time to deliver what was queued, then read what arrived.
+    // The script's `cat` writes what arrives as it arrives. Under a loaded test run the shell
+    // can start late, so wait for the hello rather than a fixed time; everything queued before
+    // the refused export is written in order, so once the hello is there, give the writer a
+    // moment longer and read what arrived.
+    let deadline = std::time::Instant::now() + Duration::from_secs(7);
+    while !std::fs::read_to_string(&received)
+        .unwrap_or_default()
+        .contains("\"hello\"")
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(50));
+    }
     std::thread::sleep(Duration::from_millis(500));
     process.kill();
     let wire = std::fs::read_to_string(&received).unwrap_or_default();
