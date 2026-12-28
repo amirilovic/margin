@@ -1250,7 +1250,7 @@ dependencies = [
 
 [[package]]
 name = "component-spike"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "futures",
@@ -4855,7 +4855,7 @@ checksum = "fc04a4c58212d57930a24bf47d3fa87485264a3a054e9c10e042eb373573ad3c"
 
 [[package]]
 name = "margin"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -4915,7 +4915,7 @@ dependencies = [
 
 [[package]]
 name = "margin-agent"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
@@ -4933,7 +4933,7 @@ dependencies = [
 
 [[package]]
 name = "margin-agent-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
@@ -4956,7 +4956,7 @@ dependencies = [
 
 [[package]]
 name = "margin-control"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "libc",
@@ -4984,7 +4984,7 @@ dependencies = [
 
 [[package]]
 name = "margin-test-editor"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -4995,7 +4995,7 @@ dependencies = [
 
 [[package]]
 name = "margin-webview"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5009,7 +5009,7 @@ dependencies = [
 
 [[package]]
 name = "margin-webview-protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -7944,7 +7944,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "surface"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "egui",
@@ -9458,7 +9458,7 @@ dependencies = [
 
 [[package]]
 name = "webview-spike"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
