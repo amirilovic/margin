@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::AppContext as _;
 use gpui::{
@@ -1882,10 +1883,19 @@ impl BlocksView {
                     room,
                     IMAGE_MAX_HEIGHT,
                 );
-                img(path)
+                let title = picture_title(src, alt);
+                div()
+                    .id(("md-picture", ix))
+                    .debug_selector(|| "picture".into())
                     .w(px(w))
                     .h(px(h))
-                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        if plain_click(event) {
+                            this.expand_image(ix, data.clone(), &title, window, cx);
+                        }
+                    }))
+                    .child(img(path).w(px(w)).h(px(h)).rounded(px(6.)))
                     .into_any_element()
             }
             _ => div()
@@ -2236,6 +2246,32 @@ impl BlocksView {
             .map(diagram_title)
             .unwrap_or("Diagram");
         let dialog = cx.new(|cx| DiagramDialog::new(ix, drawing, title, cx));
+        self.show_dialog(dialog, window, cx);
+    }
+
+    /// Expand a picture: opens the decoded `image` of block `ix` at its original pixel size in
+    /// the same dialog, titled `title`. The dialog shares the page's pixels, so nothing is
+    /// decoded again, and the caret and the text stay as they were.
+    pub fn expand_image(
+        &mut self,
+        ix: usize,
+        image: Arc<gpui::RenderImage>,
+        title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dialog =
+            cx.new(|cx| DiagramDialog::new(ix, diagram::Diagram::picture(image), title, cx));
+        self.show_dialog(dialog, window, cx);
+    }
+
+    /// Shows `dialog`, focused, and puts the focus back on the page when it closes.
+    fn show_dialog(
+        &mut self,
+        dialog: Entity<DiagramDialog>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let subscription = cx.subscribe_in(
             &dialog,
             window,
@@ -2362,6 +2398,12 @@ impl BlocksView {
     /// The bounds block `ix` had when last laid out, in the list's own space. For tests.
     pub fn block_bounds(&self, ix: usize) -> Option<gpui::Bounds<Pixels>> {
         self.list.bounds_for_item(ix)
+    }
+
+    /// The block at the top of the list and how far it is scrolled. For tests.
+    pub fn scroll_top(&self) -> (usize, Pixels) {
+        let top = self.list.logical_scroll_top();
+        (top.item_ix, top.offset_in_item)
     }
 
     /// Scrolls so block `ix` starts `offset` above the top of the view. For tests.
@@ -2796,6 +2838,30 @@ fn page_column(pane: f32) -> (f32, f32) {
     let margin = ((pane - 320.) / 2.).clamp(12., PAGE_MARGIN);
     let text = (pane - 2. * margin).clamp(0., PAGE_WIDTH.as_f32());
     (margin, text)
+}
+
+/// The dialog's title for a picture: its alt text, or the file's name when there is none.
+fn picture_title(src: &str, alt: &str) -> String {
+    if alt.is_empty() {
+        src.rsplit('/').next().unwrap_or(src).to_string()
+    } else {
+        alt.to_string()
+    }
+}
+
+/// Whether `event` is a plain left click: one press, no Shift, Ctrl, Alt or ⌘, released within a
+/// few pixels of where it started. A drag or a Shift-click is a selection, not an opening.
+fn plain_click(event: &ClickEvent) -> bool {
+    let ClickEvent::Mouse(click) = event else {
+        return false;
+    };
+    let moved = click.up.position - click.down.position;
+    click.down.click_count == 1
+        && event.standard_click()
+        && !click.down.modifiers.modified()
+        && !click.up.modifiers.modified()
+        && moved.x.as_f32().abs() <= 4.
+        && moved.y.as_f32().abs() <= 4.
 }
 
 /// The tallest a picture shows, in logical pixels.

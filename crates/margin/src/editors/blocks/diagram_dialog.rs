@@ -73,6 +73,18 @@ impl DiagramDialog {
         self.canvas.update(cx, |canvas, cx| canvas.pan(dx, dy, cx));
     }
 
+    /// The view as drawn: zoom and the corner's place in the canvas. For tests.
+    pub fn view(&self, cx: &App) -> Option<View> {
+        self.canvas.read(cx).view()
+    }
+
+    /// Zooms by `factor` keeping the point under `at` (canvas pixels) in place, as a pinch
+    /// does. For captures and tests.
+    pub fn zoom_at(&mut self, factor: f32, at: (f32, f32), cx: &mut Context<Self>) {
+        self.canvas
+            .update(cx, |canvas, cx| canvas.zoom_at(factor, at, cx));
+    }
+
     pub fn fit(&mut self, cx: &mut Context<Self>) {
         self.canvas.update(cx, |canvas, cx| canvas.fit(cx));
     }

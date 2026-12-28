@@ -226,6 +226,19 @@ pub fn image_bytes(image: &RenderImage) -> usize {
 }
 
 impl Diagram {
+    /// A picture from a file: its decoded pixels at their original size, with no SVG, so the
+    /// dialog never sharpens it ([`Diagram::crop`] is `None`).
+    pub fn picture(image: Arc<RenderImage>) -> Diagram {
+        let size = image.size(0);
+        Diagram {
+            width: size.width.0 as f32,
+            height: size.height.0 as f32,
+            image,
+            markup: Arc::from(""),
+            view_box: [0.; 4],
+        }
+    }
+
     /// The SVG for the part of the diagram in `rect`, given in the diagram's own logical
     /// pixels, drawn `size` logical pixels big. Text stays text, so it is sharp at any zoom.
     pub fn crop(&self, rect: [f32; 4], size: (f32, f32)) -> Option<String> {
@@ -969,6 +982,14 @@ mod tests {
             crop,
             r#"<svg xmlns="http://www.w3.org/2000/svg" id="m" width="400" height="200" viewBox="42 17 100 50"><rect x="0" y="0" width="10" height="10"/></svg>"#
         );
+    }
+
+    #[test]
+    fn a_picture_has_its_pixel_size_and_nothing_to_sharpen() {
+        let frame = image::Frame::new(image::RgbaImage::new(40, 30));
+        let picture = Diagram::picture(Arc::new(RenderImage::new(vec![frame])));
+        assert_eq!((picture.width, picture.height), (40., 30.));
+        assert!(picture.crop([0., 0., 10., 10.], (20., 20.)).is_none());
     }
 
     #[test]
