@@ -34,6 +34,11 @@ const Y_CURVE: Color32 = Color32::from_rgb(0x60, 0xc0, 0x80);
 const PROPS_NAV_X: f32 = 26.0;
 /// Properties panel: where a row's value fields end, left of the navigator.
 const PROPS_VALUE_R: f32 = PROPS_NAV_X + NAV_STEP + 12.0;
+/// Properties panel: the width a value field takes while it is typed into (`hot_number`'s editor).
+const PROPS_EDIT_W: f32 = 56.0;
+/// Properties panel: a row's height, and the extra height of a second line of values.
+const PROPS_ROW_H: f32 = 32.0;
+const PROPS_LINE_H: f32 = 24.0;
 
 /// Timeline time at which the clip shows media time `m` (where a keyframe sits in the sequence).
 fn timeline_time_of(it: &TrackItem, m: Tick) -> Tick {
@@ -586,6 +591,42 @@ fn keyframe_nav(
     }
     app.auto.add(&format!("{auto}.addKeyframe"), r, tip);
     resp.clicked()
+}
+
+/// Where a Properties row's values start, and whether a second line is needed. The values start
+/// 150 points into the row. When they would run on under the keyframe navigator, they start further
+/// left, never left of the label. A row of two values (X and Y) that still does not fit then puts
+/// the second below the first. `values` are the texts `hot_number` paints, which are at least as
+/// wide as the editor it turns into when clicked.
+fn props_value_column(ui: &egui::Ui, row: Rect, label: &str, values: &[String]) -> (f32, bool) {
+    let font = Tokens::ui(12.0);
+    let widths: Vec<f32> = values
+        .iter()
+        .map(|v| (ui.painter().layout_no_wrap(v.clone(), font.clone(), Color32::WHITE).size().x + 4.0).max(PROPS_EDIT_W))
+        .collect();
+    let right = row.max.x - PROPS_VALUE_R;
+    let gap = 10.0 * widths.len().saturating_sub(1) as f32;
+    let one_line = widths.iter().sum::<f32>() + gap;
+    if row.min.x + 150.0 + one_line <= right {
+        return (row.min.x + 150.0, false);
+    }
+    let label_w = ui.painter().layout_no_wrap(label.to_owned(), font, Color32::WHITE).size().x;
+    let least = row.min.x + 18.0 + label_w + 8.0;
+    if widths.len() > 1 && right - one_line < least {
+        let widest = widths.iter().cloned().fold(0.0, f32::max);
+        return ((right - widest).min(row.min.x + 150.0).max(least), true);
+    }
+    ((right - one_line).max(least).min(row.min.x + 150.0), false)
+}
+
+/// The child `Ui` for the values of a Properties row, `line` lines below the row's first.
+fn props_value_ui(ui: &mut egui::Ui, row: Rect, left: f32, line: usize) -> egui::Ui {
+    let top = row.min.y + 4.0 + line as f32 * PROPS_LINE_H;
+    ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(Rect::from_min_max(pos2(left, top), pos2(row.max.x - PROPS_VALUE_R, top + PROPS_ROW_H - 8.0)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    )
 }
 
 /// A Properties row's keyframe navigator for `effect`.`param`, with Premiere's tooltips. The
@@ -1162,11 +1203,14 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let lc = app.session.prefs.labels.rgb(it.label);
     bui.painter().rect_filled(sw, 2.0, Color32::from_rgb(lc[0], lc[1], lc[2]));
     bui.painter().text(pos2(hr.min.x + 22.0, hr.center().y), Align2::LEFT_CENTER, &it.name, Tokens::semibold(12.5), t.text);
-    let row = |ui: &mut egui::Ui, label: &str| -> Rect {
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
-        ui.painter().text(pos2(r.min.x + 18.0, r.center().y), Align2::LEFT_CENTER, label, Tokens::ui(12.0), t.text_dim);
+    // `lines` is how many lines of values the row has; the label and the navigator sit on the first
+    let row_lines = |ui: &mut egui::Ui, label: &str, lines: usize| -> Rect {
+        let h = PROPS_ROW_H + (lines - 1) as f32 * PROPS_LINE_H;
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+        ui.painter().text(pos2(r.min.x + 18.0, r.min.y + PROPS_ROW_H / 2.0), Align2::LEFT_CENTER, label, Tokens::ui(12.0), t.text_dim);
         r
     };
+    let row = |ui: &mut egui::Ui, label: &str| -> Rect { row_lines(ui, label, 1) };
     let section = |ui: &mut egui::Ui, app: &mut FilmcraftApp, name: &str, reset: Option<(usize, u64)>, actions: &mut Vec<(String, Value)>| -> bool {
         ui.add_space(4.0);
         let key = format!("props:{name}");
@@ -1211,13 +1255,17 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     (tl!("Scale"), "scale", " %", 0.5, (0.0, 10000.0)),
                     (tl!("Rotation"), "rotation", " °", 0.5, (-36000.0, 36000.0)),
                 ] {
-                    let r = row(bui, label);
-                    let mut vui = bui.new_child(
-                        egui::UiBuilder::new()
-                            .max_rect(Rect::from_min_max(pos2(r.min.x + 150.0, r.min.y + 4.0), pos2(r.max.x - PROPS_VALUE_R, r.max.y - 4.0)))
-                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                    );
-                    match val("motion", p) {
+                    let current = val("motion", p);
+                    let texts = match &current {
+                        Some(ParamValue::Vec2(v)) => vec![format!("{:.0} X", v.x), format!("{:.0} Y", v.y)],
+                        Some(ParamValue::Float(v)) => vec![format!("{:.*}{unit}", if p == "scale" { 0 } else { 1 }, v)],
+                        _ => Vec::new(),
+                    };
+                    let probe = Rect::from_min_size(bui.cursor().min, vec2(bui.available_width(), PROPS_ROW_H));
+                    let (left, stacked) = props_value_column(bui, probe, label, &texts);
+                    let r = row_lines(bui, label, if stacked { 2 } else { 1 });
+                    let mut vui = props_value_ui(bui, r, left, 0);
+                    match current {
                         Some(ParamValue::Vec2(v)) => {
                             let (_, nx) = crate::widgets::hot_number(
                                 &mut vui,
@@ -1226,9 +1274,12 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                                 v.x,
                                 HotNumberOptions::new(speed, range, 0, " X", &t),
                             );
-                            vui.add_space(10.0);
+                            let mut yui = props_value_ui(bui, r, left, 1);
+                            if !stacked {
+                                vui.add_space(10.0);
+                            }
                             let (_, ny) = crate::widgets::hot_number(
-                                &mut vui,
+                                if stacked { &mut yui } else { &mut vui },
                                 &format!("{label} Y"),
                                 egui::Id::unique(("pp", p, "y", clip.0)),
                                 v.y,
@@ -1255,15 +1306,17 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                         }
                         _ => {}
                     }
-                    properties_nav(app, bui, r, clip, &it, mt, "motion", p, &mut actions);
+                    properties_nav(app, bui, Rect::from_min_size(r.min, vec2(r.width(), PROPS_ROW_H)), clip, &it, mt, "motion", p, &mut actions);
                 }
+                let opacity = val("opacity", "opacity");
+                let texts: Vec<String> = match &opacity {
+                    Some(ParamValue::Float(v)) => vec![format!("{v:.0} %")],
+                    _ => Vec::new(),
+                };
                 let r = row(bui, tl!("Opacity"));
-                let mut vui = bui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(Rect::from_min_max(pos2(r.min.x + 150.0, r.min.y + 4.0), pos2(r.max.x - PROPS_VALUE_R, r.max.y - 4.0)))
-                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                );
-                if let Some(ParamValue::Float(v)) = val("opacity", "opacity") {
+                let (left, _) = props_value_column(bui, r, tl!("Opacity"), &texts);
+                let mut vui = props_value_ui(bui, r, left, 0);
+                if let Some(ParamValue::Float(v)) = opacity {
                     let (_, nv) = crate::widgets::hot_number(
                         &mut vui,
                         tl!("Opacity"),
@@ -1281,12 +1334,9 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             if section(bui, app, "Crop", crop.map(|i| (i, clip.0)), &mut actions) {
                 for (label, p) in [(tl!("Left"), "left"), (tl!("Top"), "top"), (tl!("Right"), "right"), (tl!("Bottom"), "bottom")] {
                     let r = row(bui, label);
-                    let mut vui = bui.new_child(
-                        egui::UiBuilder::new()
-                            .max_rect(Rect::from_min_max(pos2(r.min.x + 150.0, r.min.y + 4.0), pos2(r.max.x - PROPS_VALUE_R, r.max.y - 4.0)))
-                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                    );
                     let v = val("crop", p).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let (left, _) = props_value_column(bui, r, label, &[format!("{v:.1} %")]);
+                    let mut vui = props_value_ui(bui, r, left, 0);
                     let (_, nv) = crate::widgets::hot_number(
                         &mut vui,
                         label,
@@ -1311,12 +1361,9 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             let mt = it.effect_time_at(ph.clamp(it.start, (it.end() - Tick(1)).max(it.start)));
             let val = |eid: &str, p: &str| it.effect(eid).and_then(|e| e.param(p)).map(|p| p.value_at(mt));
             let r = row(bui, tl!("Level"));
-            let mut vui = bui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(Rect::from_min_max(pos2(r.min.x + 150.0, r.min.y + 4.0), pos2(r.max.x - PROPS_VALUE_R, r.max.y - 4.0)))
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            );
             let v = val("volume", "level").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let (left, _) = props_value_column(bui, r, tl!("Level"), &[format!("{v:.1} dB")]);
+            let mut vui = props_value_ui(bui, r, left, 0);
             let (_, nv) = crate::widgets::hot_number(
                 &mut vui,
                 tl!("Level"),
@@ -1329,12 +1376,9 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             }
             properties_nav(app, bui, r, clip, it, mt, "volume", "level", &mut actions);
             let r = row(bui, tl!("Pan"));
-            let mut vui = bui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(Rect::from_min_max(pos2(r.min.x + 150.0, r.min.y + 4.0), pos2(r.max.x - PROPS_VALUE_R, r.max.y - 4.0)))
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            );
             let v = val("panner", "balance").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let (left, _) = props_value_column(bui, r, tl!("Pan"), &[format!("{v:.0}")]);
+            let mut vui = props_value_ui(bui, r, left, 0);
             let (_, nv) = crate::widgets::hot_number(
                 &mut vui,
                 tl!("Pan"),
