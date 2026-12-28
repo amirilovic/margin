@@ -1140,6 +1140,19 @@ mod markdown {
         gpui::Entity<BlocksView>,
         &'a mut VisualTestContext,
     ) {
+        open_host_with(text, false, cx)
+    }
+
+    /// `prose` builds the editor state as the text tab builds it for Markdown.
+    fn open_host_with<'a>(
+        text: &str,
+        prose: bool,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        gpui::Entity<Host>,
+        gpui::Entity<BlocksView>,
+        &'a mut VisualTestContext,
+    ) {
         // The worker is a thread, so the test waits on it in real time.
         cx.executor().allow_parking();
         cx.update(|cx| {
@@ -1149,7 +1162,23 @@ mod markdown {
         });
         let (text, env) = (text.to_string(), env());
         let (host, cx) = cx.add_window_view(move |window, cx| {
-            let state = cx.new(|cx| EditorState::new(window, cx).default_value(text));
+            let state = cx.new(|cx| {
+                let state = EditorState::new(window, cx);
+                if !prose {
+                    return state.default_value(text);
+                }
+                state
+                    .tab_size(input::TabSize {
+                        tab_size: 4,
+                        hard_tabs: false,
+                    })
+                    .default_value(text)
+                    .language("markdown")
+                    .line_number(false)
+                    .soft_wrap(true)
+                    .indent_guides(false)
+                    .folding(false)
+            });
             let md = cx.new(|cx| {
                 let mut md = BlocksView::new(state.clone(), None, window, cx);
                 md.set_guest(env, window, cx);
@@ -1288,6 +1317,426 @@ mod markdown {
         select(&md, 6, cx);
         keys(&md, "enter", cx);
         assert_eq!(state_text(&md, cx), "> said\n\n");
+    }
+
+    type Shape = Vec<(Kind, std::ops::Range<usize>)>;
+
+    /// What "shown at once" means after one key and the guest settling: the list has one item
+    /// per block, the caret is in a block (the wanted one, when given) and that block has been
+    /// laid out. Returns the text and the blocks, to compare with a fresh open by `fresh`.
+    fn shown_at_once(
+        md: &gpui::Entity<BlocksView>,
+        caret_in_block: Option<usize>,
+        cx: &mut VisualTestContext,
+    ) -> (String, Shape) {
+        cx.run_until_parked();
+        let text = source(md, cx);
+        let shown: Shape = md.read_with(cx, |md, _| {
+            md.doc()
+                .blocks
+                .iter()
+                .map(|b| (b.kind.clone(), b.range.clone()))
+                .collect()
+        });
+        let (caret, len) = md.read_with(cx, |md, _| (md.caret_block(), md.list_len()));
+        assert_eq!(
+            len,
+            shown.len(),
+            "the list has the wrong item count: {text:?}"
+        );
+        let caret = caret.unwrap_or_else(|| panic!("no caret in {text:?}"));
+        if let Some(want) = caret_in_block {
+            assert_eq!(caret, want, "the caret is in the wrong block: {text:?}");
+        }
+        let head = md.read_with(cx, |md, _| md.caret_offset());
+        let range = &shown[caret].1;
+        assert!(
+            range.start <= head && head <= range.end,
+            "the caret offset {head} is outside its block {range:?}: {text:?}"
+        );
+        assert!(
+            md.read_with(cx, |md, _| md.block_bounds(caret)).is_some(),
+            "the caret's block has no bounds: {text:?}"
+        );
+        assert!(
+            md.read_with(cx, |md, _| md.painted_bounds(caret, 0))
+                .is_some(),
+            "the caret's block was never painted: {text:?}"
+        );
+        (text, shown)
+    }
+
+    /// The blocks a fresh open of `text` gives.
+    fn fresh(text: &str, cx: &mut TestAppContext) -> Shape {
+        let (md, cx) = open(text, cx);
+        md.read_with(cx, |md, _| {
+            md.doc()
+                .blocks
+                .iter()
+                .map(|b| (b.kind.clone(), b.range.clone()))
+                .collect()
+        })
+    }
+
+    /// Opens `text`, puts the caret at `at`, presses Return and returns what was shown.
+    fn after_return(
+        text: &str,
+        at: usize,
+        caret_in_block: Option<usize>,
+        cx: &mut TestAppContext,
+    ) -> (String, Shape) {
+        let (md, cx) = open(text, cx);
+        select(&md, at, cx);
+        keys(&md, "enter", cx);
+        shown_at_once(&md, caret_in_block, cx)
+    }
+
+    fn assert_fresh(shown: (String, Shape), cx: &mut TestAppContext) {
+        let (text, shown) = shown;
+        assert_eq!(
+            shown,
+            fresh(&text, cx),
+            "the blocks differ from a fresh open of {text:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn return_shows_the_new_line_and_the_caret_at_once(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        // S1, S2 and S7.
+        let mut seen = Vec::new();
+        {
+            let (md, vcx) = open("Hello", cx);
+            select(&md, 5, vcx);
+            keys(&md, "enter", vcx);
+            assert_eq!(state_text(&md, vcx), "Hello\n");
+            seen.push(shown_at_once(&md, Some(1), vcx));
+            keys(&md, "enter", vcx);
+            seen.push(shown_at_once(&md, Some(1), vcx));
+            undo(&md, vcx);
+            seen.push(shown_at_once(&md, Some(1), vcx));
+            // Undo of the first Return: "Hello" with the caret at its end.
+            undo(&md, vcx);
+            assert_eq!(state_text(&md, vcx), "Hello");
+            seen.push(shown_at_once(&md, Some(0), vcx));
+            keys(&md, "enter", vcx);
+            keys(&md, "backspace", vcx);
+            assert_eq!(state_text(&md, vcx), "Hello");
+            seen.push(shown_at_once(&md, Some(0), vcx));
+        }
+        for shown in seen {
+            assert_fresh(shown, cx);
+        }
+    }
+
+    #[gpui::test]
+    fn return_in_an_empty_document_shows_a_line_and_the_caret(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        let shown = {
+            let (md, vcx) = open("", cx);
+            select(&md, 0, vcx);
+            keys(&md, "enter", vcx);
+            assert_eq!(state_text(&md, vcx), "\n");
+            shown_at_once(&md, None, vcx)
+        };
+        assert_fresh(shown, cx);
+    }
+
+    #[gpui::test]
+    fn return_in_a_paragraph_a_heading_and_a_list_shows_the_line_at_once(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        // S4.
+        // The bytes Return writes stay; the caret is where the "world" field starts, past the
+        // space, not before it where no field is.
+        let shown = {
+            let (md, vcx) = open("Hello world", cx);
+            select(&md, 5, vcx);
+            keys(&md, "enter", vcx);
+            let shown = shown_at_once(&md, Some(1), vcx);
+            assert_eq!(shown.0, "Hello\n\n world");
+            assert_eq!(md.read_with(vcx, |md, _| md.caret_offset()), 8);
+            shown
+        };
+        assert_fresh(shown, cx);
+        // S5.
+        let shown = after_return("# Title", 7, Some(1), cx);
+        assert_fresh(shown, cx);
+        // S6.
+        let shown = after_return("- one", 5, Some(1), cx);
+        assert_fresh(shown, cx);
+    }
+
+    /// S9: a new, empty document, typed into and then Return, as a person does it.
+    fn typed_then_return(prose: bool, ahead: bool, cx: &mut TestAppContext) {
+        let shown = {
+            let (_, md, vcx) = open_host_with("", prose, cx);
+            select(&md, 0, vcx);
+            if ahead {
+                // Keys come faster than the guest answers.
+                vcx.simulate_keystrokes("H e l l o enter");
+                settle(&md, vcx);
+            } else {
+                type_text(&md, "Hello", vcx);
+                keys(&md, "enter", vcx);
+            }
+            assert!(state_text(&md, vcx).starts_with("Hello\n"));
+            shown_at_once(&md, Some(1), vcx)
+        };
+        assert_fresh(shown, cx);
+    }
+
+    #[gpui::test]
+    fn r2_typing_ahead_then_return_shows_the_line(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        typed_then_return(false, true, cx);
+    }
+
+    #[gpui::test]
+    fn r2_typing_then_return_shows_the_line(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        typed_then_return(false, false, cx);
+    }
+
+    #[gpui::test]
+    fn r3_in_a_prose_editor_typing_ahead_then_return_shows_the_line(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        typed_then_return(true, true, cx);
+    }
+
+    #[gpui::test]
+    fn r3_in_a_prose_editor_typing_then_return_shows_the_line(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        typed_then_return(true, false, cx);
+    }
+
+    /// Aleksandar's steps: a new, empty document, Return ten times, then type. Each Return
+    /// shows an empty line and moves the caret down at once, and the text lands on line 11.
+    fn ten_returns_then_text(ahead: bool, cx: &mut TestAppContext) {
+        let mut seen = Vec::new();
+        {
+            let (_, md, vcx) = open_host_with("", true, cx);
+            select(&md, 0, vcx);
+            for n in 1..=10 {
+                if ahead && n > 1 {
+                    // Several keys before the guest answers: settle only every few.
+                    vcx.simulate_keystrokes("enter");
+                    if n % 4 != 0 {
+                        continue;
+                    }
+                    settle(&md, vcx);
+                } else {
+                    keys(&md, "enter", vcx);
+                }
+                let (text, shape) = shown_at_once(&md, None, vcx);
+                assert_eq!(text, "\n".repeat(n), "after {n} returns");
+                assert_eq!(md.read_with(vcx, |md, _| md.caret_offset()), n);
+                seen.push((text, shape));
+            }
+            settle(&md, vcx);
+            let shown = shown_at_once(&md, None, vcx);
+            assert_eq!(shown.0, "\n".repeat(10));
+            seen.push(shown);
+            // Typing now puts the text on line 11.
+            keys(&md, "x", vcx);
+            let shown = shown_at_once(&md, None, vcx);
+            assert_eq!(shown.0, format!("{}x", "\n".repeat(10)));
+            seen.push(shown);
+            // Backspace takes the text away, then each empty line, one line up each.
+            keys(&md, "backspace", vcx);
+            for n in (0..10).rev() {
+                let shown = shown_at_once(&md, None, vcx);
+                assert_eq!(shown.0, "\n".repeat(n + 1));
+                keys(&md, "backspace", vcx);
+                assert_eq!(source(&md, vcx), "\n".repeat(n), "backspace {n}");
+            }
+        }
+        for shown in seen {
+            assert_fresh(shown, cx);
+        }
+    }
+
+    #[gpui::test]
+    fn ten_returns_in_an_empty_document_then_typing_one_by_one(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        ten_returns_then_text(false, cx);
+    }
+
+    #[gpui::test]
+    fn ten_returns_in_an_empty_document_then_typing_ahead_of_the_guest(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        ten_returns_then_text(true, cx);
+    }
+
+    /// The top of the caret's block as last painted, and how many blocks are drawn.
+    fn caret_top(md: &gpui::Entity<BlocksView>, cx: &mut VisualTestContext) -> (f32, usize, usize) {
+        md.read_with(cx, |md, _| {
+            let block = md.caret_block().expect("a caret");
+            let top = md
+                .painted_bounds(block, 0)
+                .expect("the caret's block is painted")
+                .origin
+                .y
+                .as_f32();
+            (top, md.list_len(), md.doc().blocks.len())
+        })
+    }
+
+    /// Text on the first line, ten Returns after it, then more text on the last line. After each
+    /// Return the caret is one line lower at once, and while the second text is typed the line
+    /// does not move and the number of drawn blocks does not change, after every key and every
+    /// frame until the guest has answered.
+    fn text_returns_text(first: &str, ahead: bool, cx: &mut TestAppContext) {
+        let (_, md, vcx) = open_host_with("", true, cx);
+        select(&md, 0, vcx);
+        for ch in first.chars() {
+            if ahead {
+                vcx.simulate_keystrokes(&ch.to_string());
+            } else {
+                keys(&md, &ch.to_string(), vcx);
+            }
+        }
+        settle(&md, vcx);
+        let mut tops = vec![caret_top(&md, vcx).0];
+        for n in 1..=10 {
+            if ahead {
+                vcx.simulate_keystrokes("enter");
+            } else {
+                keys(&md, "enter", vcx);
+            }
+            vcx.run_until_parked();
+            let (top, list, blocks) = caret_top(&md, vcx);
+            if !ahead {
+                assert_eq!(list, blocks, "after {n} returns: list and blocks differ");
+            }
+            tops.push(top);
+        }
+        settle(&md, vcx);
+        let (top, list, blocks) = caret_top(&md, vcx);
+        assert_eq!(list, blocks);
+        assert_eq!(
+            md.read_with(vcx, |md, _| md.doc().src.matches('\n').count()),
+            10
+        );
+        let steps: Vec<f32> = tops.windows(2).map(|w| w[1] - w[0]).collect();
+        // Settled, every Return moved the caret down. With keys ahead of the guest the check
+        // is on the end only, as the guest answers later.
+        if !ahead {
+            assert!(
+                steps.iter().all(|s| *s > 0.),
+                "the caret did not move down after every Return: {tops:?}"
+            );
+            // The first Return starts the empty line below the text, the second adds the gap
+            // of the blank line, and each one after that adds an empty line of the same height.
+            assert!(
+                steps[2..].windows(2).all(|w| (w[0] - w[1]).abs() < 0.5),
+                "the lines are not one empty line apart: {tops:?}"
+            );
+        }
+        if !ahead {
+            assert_eq!(
+                tops[10], top,
+                "the settled caret is not where Return left it"
+            );
+        }
+        assert!(
+            top > tops[0] + 9. * 27.,
+            "the settled caret is too high: {top}"
+        );
+        // The second text: its line stays put, and so does the number of blocks.
+        let (line, list, blocks) = (top, list, blocks);
+        for ch in first.chars() {
+            vcx.simulate_keystrokes(&ch.to_string());
+            for _ in 0..40 {
+                vcx.run_until_parked();
+                let (top, l, b) = caret_top(&md, vcx);
+                let n_lines = md.read_with(vcx, |md, _| md.doc().src.matches('\n').count());
+                assert_eq!(n_lines, 10);
+                assert_eq!(
+                    (top, l, b),
+                    (line, list, blocks),
+                    "the line moved while typing {ch:?}: {:?}",
+                    source(&md, vcx)
+                );
+                if md.read_with(vcx, |md, _| md.is_idle()) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        settle(&md, vcx);
+        assert_eq!(caret_top(&md, vcx), (line, list, blocks));
+    }
+
+    #[gpui::test]
+    fn text_then_ten_returns_then_text_one_key_at_a_time(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        text_returns_text("fdfd", false, cx);
+    }
+
+    #[gpui::test]
+    fn text_then_ten_returns_then_text_ahead_of_the_guest(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        text_returns_text("fdfd", true, cx);
+    }
+
+    /// Ten Returns after text, then Backspace on the empty lines: each one takes the caret up,
+    /// and undo brings the lines back with the caret below them.
+    #[gpui::test]
+    fn backspace_on_empty_lines_goes_up_and_undo_brings_them_back(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        let (_, md, vcx) = open_host_with("", true, cx);
+        select(&md, 0, vcx);
+        type_text(&md, "fdfd", vcx);
+        for _ in 0..10 {
+            keys(&md, "enter", vcx);
+        }
+        let mut tops = vec![caret_top(&md, vcx).0];
+        // Backspace on the first empty line below the text goes up into the text, which is a
+        // different step, so the loop stops before it.
+        for n in (1..10).rev() {
+            keys(&md, "backspace", vcx);
+            assert_eq!(source(&md, vcx), format!("fdfd{}", "\n".repeat(n)));
+            tops.push(caret_top(&md, vcx).0);
+        }
+        // Each Backspace takes the caret up and none moves it down.
+        assert!(
+            tops.windows(2).all(|w| w[1] < w[0]),
+            "backspace did not take the caret up each time: {tops:?}"
+        );
+        let low = tops[0];
+        undo(&md, vcx);
+        assert!(source(&md, vcx).starts_with("fdfd"));
+        let after = shown_at_once(&md, None, vcx);
+        assert!(after.0.len() > 4, "undo did not bring a line back");
+        assert!(
+            caret_top(&md, vcx).0 > tops[9],
+            "undo left the caret on the text"
+        );
+        assert!(caret_top(&md, vcx).0 <= low);
     }
 
     #[gpui::test]

@@ -338,6 +338,18 @@ impl BlocksView {
         super::table::cell_of(rows, caret.spot.field)
     }
 
+    /// The block the caret is in, if there is a caret. For tests.
+    #[doc(hidden)]
+    pub fn caret_block(&self) -> Option<usize> {
+        self.caret().map(|c| c.spot.block)
+    }
+
+    /// How many items the list holds. For tests.
+    #[doc(hidden)]
+    pub fn list_len(&self) -> usize {
+        self.list.item_count()
+    }
+
     /// Where field `field` of block `block` was drawn last. For tests.
     #[doc(hidden)]
     pub fn painted_bounds(&self, block: usize, field: usize) -> Option<Bounds<Pixels>> {
@@ -1579,10 +1591,22 @@ impl BlocksView {
             Kind::Heading(_) => (px(8.), px(0.)),
             _ => (px(3.), px(3.)),
         };
-        let gap = if block.gap_before && ix > 0 && block.kind != Kind::Empty {
-            px(12.)
-        } else {
-            px(0.)
+        // The blank line that separates blocks is drawn as a gap of 12 px. An empty block after a
+        // blank line takes that gap itself, so the caret on it is lower than on the empty line
+        // before, and a paragraph that replaces the empty block does not move when text is typed.
+        let previous = ix.checked_sub(1).and_then(|p| self.doc.blocks.get(p));
+        let gap = match previous {
+            Some(prev) if block.kind == Kind::Empty => {
+                if prev.kind != Kind::Empty
+                    && self.doc.line_of(block.range.start) > self.doc.line_of(prev.range.end) + 1
+                {
+                    px(12.)
+                } else {
+                    px(0.)
+                }
+            }
+            Some(prev) if block.gap_before && prev.kind != Kind::Empty => px(12.),
+            _ => px(0.),
         };
         let hovered = self.hovered == Some(ix);
         let label: SharedString = block

@@ -497,7 +497,18 @@ impl BlocksView {
                 (wit::Action::Delete, Some(applied))
             }
             Intent::DeleteWord => return self.command(wit::Action::DeleteWord, before, window, cx),
-            Intent::Enter => return self.command(wit::Action::Enter, before, window, cx),
+            Intent::Enter => {
+                if self.caret().is_none() || self.doc.src.is_empty() {
+                    // The guest has no block to split without a caret, as for typed text. An
+                    // empty document (its one block is the placeholder) is the usual case.
+                    // Either way Return inserts a line end at the selection.
+                    self.end_typing(cx);
+                    let nl = self.doc.nl;
+                    self.default_edit(selection, nl, true, window, cx);
+                    return;
+                }
+                return self.command(wit::Action::Enter, before, window, cx);
+            }
             Intent::Tab(outdent) => {
                 return self.command(wit::Action::Tab(outdent), before, window, cx);
             }
@@ -1649,6 +1660,18 @@ mod tests {
             let caret = md.caret().unwrap();
             assert_eq!((caret.spot.block, caret.spot.field, caret.at), (0, 0, 0));
         });
+    }
+
+    /// Return in an empty document inserts the line end itself, because the guest has no block
+    /// to split there.
+    #[gpui::test]
+    fn return_in_an_empty_document_inserts_a_line_end(cx: &mut TestAppContext) {
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let (md, cx) = open("", cx);
+        md.update_in(cx, |md, window, cx| md.submit(Intent::Enter, window, cx));
+        quiet(&md, cx);
+        assert_eq!(state_text(&md, cx), "\n");
+        md.read_with(cx, |md, _| assert_eq!(md.caret_offset(), 1));
     }
 
     /// Typing into an empty document inserts text, and deleting it all leaves the caret.
