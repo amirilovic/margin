@@ -460,9 +460,12 @@ impl Mp4Source {
                         }
                     }
                 }
-                // (past the last packet there is nothing to feed: the last `lag` packets stay silent)
+                // Past the last packet there is nothing to feed, so the decoder gives up the samples
+                // it still holds.
                 let result = if lag > 0 && fed >= track.samples.len() {
-                    Ok(Vec::new())
+                    let r = st.decoder.as_mut().ok_or_else(|| CodecError::Decode("no audio decoder".into()))?.flush();
+                    st.last_decoded = Some(fed);
+                    r
                 } else {
                     let fed_start = a.starts.get(fed).copied().unwrap_or(pk_start);
                     let fed_data = if lag == 0 { data } else { self.read(ti, fed)? };

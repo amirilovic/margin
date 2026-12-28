@@ -2615,7 +2615,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-margin"
-version = "0.21.3"
+version = "0.21.4"
 dependencies = [
  "anyhow",
  "base64",
@@ -2673,7 +2673,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-os-codecs"
-version = "0.21.3"
+version = "0.21.4"
 dependencies = [
  "env_logger",
  "filmcraft-codecs",
