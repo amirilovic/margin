@@ -1,4 +1,4 @@
-//! The core's text editor: gpui-component's code editor, set up for prose, code or plain text.
+//! The core's text editor: gpui-component's code editor, set up for code or plain text.
 //! A text format whose editor renders it has a rendered mode next to the source: blocks, from a
 //! component extension ([`BlocksView`]), or a page, from a web extension ([`WebExtView`]).
 
@@ -114,12 +114,6 @@ impl TextEditor {
                 })
                 .default_value(initial);
             match kind {
-                TextKind::Prose(language) => state
-                    .language(language)
-                    .line_number(false)
-                    .soft_wrap(true)
-                    .indent_guides(false)
-                    .folding(false),
                 TextKind::Code(language) => state
                     .language(language)
                     .line_number(true)
@@ -663,15 +657,11 @@ impl Render for TextEditor {
             .bordered(false)
             .appearance(false)
             .h_full();
-        // The reading text sizes, scaled by the Text size setting.
-        let (size, line_height) = match self.kind {
-            TextKind::Prose(_) => (t.prose_size, t.prose_line_height),
-            _ => (t.code_size, t.code_line_height),
-        };
+        let (size, line_height) = (t.code_size, t.code_line_height);
         let stopped = self.page.as_ref().is_some_and(|h| h.read(cx).is_stopped());
         let view = match self.kind {
-            // Prose in a centred column at a readable width.
-            TextKind::Prose(_) | TextKind::Plain => div()
+            // Plain text in a centred column at a readable width.
+            TextKind::Plain => div()
                 .size_full()
                 .bg(t.bg_editor)
                 .flex()

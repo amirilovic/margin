@@ -4131,7 +4131,7 @@ mod tests {
             assert_eq!(
                 kinds,
                 [
-                    EditorKind::Text(TextKind::Prose("markdown")),
+                    EditorKind::Text(TextKind::Code("markdown")),
                     EditorKind::Text(TextKind::Code("rust")),
                     EditorKind::Text(TextKind::Plain),
                     EditorKind::Unsupported,

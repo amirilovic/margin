@@ -208,7 +208,7 @@ A manifest entry (see "Manifest" for the field):
 
 `binary` keeps Band's meaning: the file is binary, not text.
 
-`textStyle` (Margin's addition, optional, `"prose"` or `"code"`, `"code"` when missing) belongs to editors of text formats, which a component or web extension declares with `"text": true`. It says how the core's text editor shows the source of the editor's files: prose in a centred column with soft wrap, or code with line numbers and indent guides. An editor of a component or web extension that has a rendered view (blocks or a page) also gets Show Source in the View menu, which reads "Show <label> Source" with the editor's `label`. `designs/EXTENSIONS.md`, "Text formats", has the rules. An older Margin ignores the field.
+`textStyle` (Margin's addition, optional, `"code"`, also when missing; `"prose"` from an older extension is accepted and means `"code"`) belongs to editors of text formats, which a component or web extension declares with `"text": true`. It says how the core's text editor shows the source of the editor's files: code with line numbers and indent guides. An editor of a component or web extension that has a rendered view (blocks or a page) also gets Show Source in the View menu, which reads "Show <label> Source" with the editor's `label`. `designs/EXTENSIONS.md`, "Text formats", has the rules. An older Margin ignores the field.
 
 A `contributes.languages` entry may list `aliases`, other names a fenced code block can use for the language, such as `["shell", "console"]` for `bash`. Aliases are lowercase. A fence's name matches a language id first, then an alias, then a file extension of the language. An older Margin ignores the field.
 

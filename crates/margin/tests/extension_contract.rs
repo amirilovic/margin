@@ -2184,6 +2184,55 @@ mod markdown {
             keep.push((store, opened));
         }
     }
+
+    /// A Markdown file's source is the core's code view, and switching to it and back keeps the
+    /// text, the dirty mark, the undo history and the caret.
+    #[gpui::test]
+    fn switching_to_the_code_view_and_back_keeps_the_text_the_undo_and_the_caret(
+        cx: &mut TestAppContext,
+    ) {
+        use margin::editors::{TextEditor, TextKind, ViewMode};
+        if !is_markdown() {
+            return;
+        }
+        isolate();
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::apply(theme::Appearance::Light, cx);
+            margin::editors::blocks::bind_keys(cx);
+        });
+        let editor = std::sync::Arc::new(
+            editors()
+                .unwrap()
+                .into_iter()
+                .find(|e| e.id == "markdown.editor")
+                .expect("the manifest has the Markdown editor"),
+        );
+        let text = "# Title\n\nSome text.\n".to_string();
+        let (tab, cx) = cx.add_window_view(move |window, cx| {
+            TextEditor::with_extensions(TextKind::Code(""), text, Some(editor), window, cx)
+        });
+        let md = tab
+            .read_with(cx, |t, _| t.blocks_view().cloned())
+            .expect("a blocks view");
+        md.update_in(cx, |md, window, cx| md.set_guest(env(), window, cx));
+        settle(&md, cx);
+        select(&md, 12, cx);
+        type_text(&md, "more ", cx);
+        let before = state_text(&md, cx);
+        let caret = md.read_with(cx, |md, _| md.caret_offset());
+        assert!(tab.read_with(cx, |t, _| t.is_dirty()));
+        for mode in [ViewMode::Source, ViewMode::Rendered] {
+            tab.update_in(cx, |t, window, cx| t.set_view_mode(mode, window, cx));
+            settle(&md, cx);
+            assert_eq!(tab.read_with(cx, |t, cx| t.text(cx)), before);
+            assert!(tab.read_with(cx, |t, _| t.is_dirty()));
+        }
+        assert_eq!(md.read_with(cx, |md, _| md.caret_offset()), caret);
+        undo(&md, cx);
+        assert_ne!(state_text(&md, cx), before);
+    }
 }
 
 /// The Markdown extension's Mermaid editor: `.mmd` and `.mermaid` files open in the core's text
