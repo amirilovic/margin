@@ -36,6 +36,7 @@ PATCHES = [
     ("filmcraft-codecs: HostAacDecoder::lag", "22"),
     ("Vendor: mf-software-decode is on by default", "23"),
     ("filmcraft-platform: register_software_fallback", "24"),
+    ("filmcraft-codecs: HostAacDecoder::flush", "26"),
 ]
 
 def git(*a):

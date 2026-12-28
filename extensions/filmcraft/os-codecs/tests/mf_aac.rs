@@ -327,3 +327,122 @@ fn the_encoder_takes_one_two_or_six_channels_only() {
         assert!(why.contains("channels"), "{channels}: {why}");
     }
 }
+
+/// The audio track's `AudioSpecificConfig`, sample rate and access units.
+fn aac_units(name: &str) -> (Vec<u8>, u32, Vec<Vec<u8>>) {
+    let bytes = data(name);
+    let file = filmcraft_isobmff::open(bytes.clone()).unwrap();
+    let at = file
+        .tracks
+        .iter()
+        .position(|t| t.kind == filmcraft_isobmff::TrackKind::Audio)
+        .unwrap();
+    let asc = match &file.tracks[at].entries[0].codec {
+        filmcraft_isobmff::CodecConfig::Aac(a) => (a.asc.clone(), a.sample_rate),
+        other => panic!("{name}: not AAC ({})", other.name()),
+    };
+    let units = (0..file.tracks[at].samples.len())
+        .map(|i| file.read_sample(&bytes, at, i).unwrap())
+        .collect();
+    (asc.0, asc.1, units)
+}
+
+#[test]
+fn flush_gives_the_last_unit_so_every_unit_has_its_samples() {
+    if !have_aac() {
+        return;
+    }
+    // (file, samples per unit: 1024, or 2048 once SBR doubles the rate)
+    for (name, per_unit) in [
+        ("onset.mp4", 1024usize),
+        ("he-aac.mp4", 2048),
+        ("surround-5.1.mp4", 1024),
+        ("tail.mp4", 1024),
+    ] {
+        let (asc, _, units) = aac_units(name);
+        let mut dec = MfAacDecoder::new(&asc, 48_000).unwrap();
+        let mut out = decode_all(&mut dec, &units);
+        let held = dec.flush_unit().unwrap();
+        for (o, h) in out.iter_mut().zip(held) {
+            o.extend(h);
+        }
+        assert_eq!(
+            out[0].len(),
+            units.len() * per_unit,
+            "{name}: {} units",
+            units.len()
+        );
+        if name == "tail.mp4" {
+            // the last unit is the samples ffmpeg decodes from it
+            let raw = data("tail.last.f32");
+            let want: Vec<f32> = raw
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b))
+                .collect();
+            assert_eq!(want.len(), 1024);
+            let got = &out[0][out[0].len() - 1024..];
+            let worst = got
+                .iter()
+                .zip(&want)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert!(
+                worst < 1e-4,
+                "the last unit differs from ffmpeg's by {worst}"
+            );
+        }
+    }
+}
+
+#[test]
+fn flush_with_no_unit_given_returns_no_samples() {
+    if !have_aac() {
+        return;
+    }
+    let (asc, _, _) = aac_units("tail.mp4");
+    let mut dec = MfAacDecoder::new(&asc, 48_000).unwrap();
+    let held = dec.flush_unit().unwrap();
+    assert!(held.iter().all(Vec::is_empty));
+}
+
+/// Where the sound of `buf` ends: the index of the last sample above 1e-3 in magnitude, plus one.
+fn sound_end(buf: &[f32]) -> usize {
+    buf.iter()
+        .rposition(|v| v.abs() > 1e-3)
+        .map_or(0, |i| i + 1)
+}
+
+#[test]
+fn the_sound_of_a_file_runs_to_its_last_sample() {
+    if !have_aac() {
+        return;
+    }
+    let expected: usize = String::from_utf8(data("tail.expected"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // read from the start, the way playback and export do
+    let whole = open(data("tail.mp4"))
+        .audio(0, expected + 4096, 48_000)
+        .unwrap();
+    let ends = sound_end(&whole.channels[0]);
+    println!("read from the start: sound ends at {ends}, ffmpeg's decode at {expected}");
+    assert!(
+        ends.abs_diff(expected) <= 1,
+        "read from the start the sound ends at {ends}, ffmpeg's decode at {expected}"
+    );
+    // read by its last window after a seek
+    let from = expected - 4096;
+    let window = open(data("tail.mp4"))
+        .audio(from as i64, 8192, 48_000)
+        .unwrap();
+    let ends = from + sound_end(&window.channels[0]);
+    println!("read after a seek: sound ends at {ends}, ffmpeg's decode at {expected}");
+    assert!(
+        ends.abs_diff(expected) <= 1,
+        "after a seek the sound ends at {ends}, ffmpeg's decode at {expected}"
+    );
+}

@@ -95,6 +95,12 @@ pub trait HostAacDecoder: Send {
     fn lag(&self) -> usize {
         0
     }
+    /// The samples the decoder still holds after the last unit. A reader calls it once for each of
+    /// the last `lag` packets, in place of a unit to feed that no longer exists. The default returns
+    /// no samples, which is right for a decoder with a `lag` of `0`.
+    fn flush(&mut self) -> Result<Vec<Vec<f32>>> {
+        Ok(Vec::new())
+    }
 }
 
 /// Builds a [`HostAacDecoder`] for an `AudioSpecificConfig` whose stream plays at `output_rate`
@@ -425,6 +431,18 @@ impl PacketDecoder {
         match &self.inner {
             Inner::HostAac { dec, .. } => dec.lag(),
             _ => 0,
+        }
+    }
+    /// The samples a lagging decoder still holds after the last packet (see
+    /// [`HostAacDecoder::flush`]); none for all others.
+    pub fn flush(&mut self) -> Result<Vec<Vec<f32>>> {
+        match &mut self.inner {
+            Inner::HostAac { dec, .. } => {
+                let out = dec.flush().map_err(|e| CodecError::Decode(e.to_string()))?;
+                self.channels = out.len().max(self.channels);
+                Ok(out)
+            }
+            _ => Ok(Vec::new()),
         }
     }
     pub fn reset(&mut self) {

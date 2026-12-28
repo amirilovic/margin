@@ -6,7 +6,7 @@ Each vendor root (`vendor/filmcraft/Cargo.toml`, `vendor/craft-libs/Cargo.toml`)
 
 Why the patches exist: FilmCraft's own H.264, HEVC and AAC decoders and encoders are not in Margin's build. Those formats go through the operating system's codecs: VideoToolbox for video and AudioToolbox for AAC on macOS, Media Foundation on Windows. FilmCraft's H.264 and HEVC parsers, and the AAC header parsers, stay because the container code and the hardware decoders use them. ProRes, DNxHD and DNxHR (decode and encode), E-AC-3 decode and the MPEG-2 encoder are also left out. The other codecs are FilmCraft's own: VP8, VP9, AV1, APV, Motion JPEG, MPEG-1 and MPEG-2 decode, MP1, MP2, MP3, AC-3, Opus, FLAC, ALAC, Vorbis and PCM.
 
-Patches 1 to 5 are written so they could go upstream as they are: each adds Cargo features and leaves the default build unchanged. Patch 6 is Margin's choice of what to turn off. Patch 7 is the one patch to FilmCraft's own interface: a host switch. Patch 8 makes a cancelled export remove its file. Patch 9 refuses an export that would write over one of the project's own media files. Patch 10 removes the demo project button from an empty timeline in embedded mode. Patch 11 reports a failed job in the status line in embedded mode. Patches 12 to 17 are written so they could go upstream as they are: they add Cargo features or a check, and leave the default build unchanged, except patch 17, which adds to the host's blocked list. Patch 18 is Margin's choice of what to turn off, as patch 6 is for the H.264, HEVC and AAC codecs. Patches 19 to 22 are written so they could go upstream as they are: each adds a method, a feature or a hook and leaves the default build unchanged. Patch 23 is Margin's choice, as patches 6 and 18 are, and it stays last.
+Patches 1 to 5 are written so they could go upstream as they are: each adds Cargo features and leaves the default build unchanged. Patch 6 is Margin's choice of what to turn off. Patch 7 is the one patch to FilmCraft's own interface: a host switch. Patch 8 makes a cancelled export remove its file. Patch 9 refuses an export that would write over one of the project's own media files. Patch 10 removes the demo project button from an empty timeline in embedded mode. Patch 11 reports a failed job in the status line in embedded mode. Patches 12 to 17 are written so they could go upstream as they are: they add Cargo features or a check, and leave the default build unchanged, except patch 17, which adds to the host's blocked list. Patch 18 is Margin's choice of what to turn off, as patch 6 is for the H.264, HEVC and AAC codecs. Patches 19 to 22 are written so they could go upstream as they are: each adds a method, a feature or a hook and leaves the default build unchanged. Patch 26 is written the same way: it adds a trait method with a default that returns no samples. Patch 23 is Margin's choice, as patches 6 and 18 are, and it stays last among the choices.
 
 ## 1. craft-video: h264-parse and hevc-parse
 
@@ -4038,3 +4038,69 @@ index 3d596841..deaa1a68 100644
              // with VA-API behind this factory, that one counts the decline (or takes the stream)
 ```
 <!-- end patch 24 -->
+
+## 26. filmcraft-codecs: HostAacDecoder::flush
+
+A decoder with a `lag` keeps the samples of the last unit until another unit arrives, and a file has none after its last unit, so patch 22 left the last `lag` packets without samples: 1024 samples, about 21 ms at 48 kHz, in the sound a player and an export read. `HostAacDecoder::flush` (default: no samples) returns what the decoder still holds after the last unit. `PacketDecoder::flush` passes it on, and `Mp4Source::audio_packet` calls it for each of the last `lag` packets, in place of the unit it can no longer feed. After a seek to the last packet the reader primes with the two packets before it and then flushes. A decoder with a `lag` of `0` is never flushed, so the default build reads as before.
+
+<!-- patch 26 -->
+Changed: 2 files, +23 -2 lines.
+
+```diff
+diff --git a/filmcraft/crates/codecs/src/audio.rs b/filmcraft/crates/codecs/src/audio.rs
+index ab52433d..0cfc4681 100644
+--- a/filmcraft/crates/codecs/src/audio.rs
++++ b/filmcraft/crates/codecs/src/audio.rs
+@@ -95,6 +95,12 @@ pub trait HostAacDecoder: Send {
+     fn lag(&self) -> usize {
+         0
+     }
++    /// The samples the decoder still holds after the last unit. A reader calls it once for each of
++    /// the last `lag` packets, in place of a unit to feed that no longer exists. The default returns
++    /// no samples, which is right for a decoder with a `lag` of `0`.
++    fn flush(&mut self) -> Result<Vec<Vec<f32>>> {
++        Ok(Vec::new())
++    }
+ }
+ 
+ /// Builds a [`HostAacDecoder`] for an `AudioSpecificConfig` whose stream plays at `output_rate`
+@@ -427,6 +433,18 @@ impl PacketDecoder {
+             _ => 0,
+         }
+     }
++    /// The samples a lagging decoder still holds after the last packet (see
++    /// [`HostAacDecoder::flush`]); none for all others.
++    pub fn flush(&mut self) -> Result<Vec<Vec<f32>>> {
++        match &mut self.inner {
++            Inner::HostAac { dec, .. } => {
++                let out = dec.flush().map_err(|e| CodecError::Decode(e.to_string()))?;
++                self.channels = out.len().max(self.channels);
++                Ok(out)
++            }
++            _ => Ok(Vec::new()),
++        }
++    }
+     pub fn reset(&mut self) {
+         match &mut self.inner {
+             // craft-audio's reset clears the overlap, noise and SBR signal state but keeps the
+diff --git a/filmcraft/crates/codecs/src/mp4.rs b/filmcraft/crates/codecs/src/mp4.rs
+index 77e8a24e..8e7235e7 100644
+--- a/filmcraft/crates/codecs/src/mp4.rs
++++ b/filmcraft/crates/codecs/src/mp4.rs
+@@ -460,9 +460,12 @@ impl Mp4Source {
+                         }
+                     }
+                 }
+-                // (past the last packet there is nothing to feed: the last `lag` packets stay silent)
++                // Past the last packet there is nothing to feed, so the decoder gives up the samples
++                // it still holds.
+                 let result = if lag > 0 && fed >= track.samples.len() {
+-                    Ok(Vec::new())
++                    let r = st.decoder.as_mut().ok_or_else(|| CodecError::Decode("no audio decoder".into()))?.flush();
++                    st.last_decoded = Some(fed);
++                    r
+                 } else {
+                     let fed_start = a.starts.get(fed).copied().unwrap_or(pk_start);
+                     let fed_data = if lag == 0 { data } else { self.read(ti, fed)? };
+```
+<!-- end patch 26 -->

@@ -1433,6 +1433,55 @@ fn a_trimmed_range_exports_as_h264_and_aac_of_the_length_asked_for() {
     assert_eq!(files_in(&dir), ["clip.mp4", "range.mp4"]);
 }
 
+/// A range that runs to the end of the clip keeps the end of the sound. On Windows the decoder
+/// holds back the last unit, so the exported sound used to end 21 ms before the picture. The
+/// sound's length is read where ffprobe is installed; `FILMCRAFT_EXPORT_DIR` keeps the file.
+#[test]
+fn a_range_to_the_end_exports_sound_as_long_as_the_picture() {
+    let _lock = export_lock();
+    let (dir, path) = clip("export-to-end");
+    let mut editor = editor();
+    if !opens(&mut editor, &path) {
+        return;
+    }
+    let codecs = machine();
+    if !(codecs.h264_encoder && codecs.aac_encoder) {
+        return;
+    }
+    let out = dir.join("to-end.mp4");
+    editor
+        .app
+        .session
+        .execute(
+            "file.exportMedia",
+            json!({
+                "path": out, "format": "h264", "wait": true,
+                "range": "custom", "startSeconds": 1.0, "endSeconds": 2.0,
+            }),
+        )
+        .unwrap();
+    if let Some(keep) = std::env::var_os("FILMCRAFT_EXPORT_DIR") {
+        std::fs::create_dir_all(&keep).unwrap();
+        std::fs::copy(&out, Path::new(&keep).join("to-end.mp4")).unwrap();
+    }
+    assert_decodes(&out.to_string_lossy());
+    let length = |kind: &str| -> Option<f64> {
+        let probe = std::process::Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", kind])
+            .args(["-show_entries", "stream=duration", "-of", "csv=p=0"])
+            .arg(&out)
+            .output()
+            .ok()?;
+        String::from_utf8_lossy(&probe.stdout).trim().parse().ok()
+    };
+    if let (Some(video), Some(audio)) = (length("v:0"), length("a:0")) {
+        assert!(
+            audio >= video - 1e-6,
+            "the sound is {audio} s, the picture {video} s"
+        );
+    }
+}
+
 /// The empty project Margin's New file menu creates: what FilmCraft's own new project saves as.
 fn new_project_bytes() -> Vec<u8> {
     let mut editor = editor();

@@ -85,6 +85,8 @@ pub struct MfAacDecoder {
     core_rate: u32,
     /// Time of the next input unit.
     time: i64,
+    /// The last unit `decode_unit` was given, offered again by `flush`.
+    last_unit: Option<Vec<u8>>,
 }
 
 // SAFETY: the transform is a free-threaded COM object, and a decoder is used from one thread at a
@@ -129,6 +131,7 @@ impl MfAacDecoder {
             pcm,
             core_rate: input.core_rate,
             time: 0,
+            last_unit: None,
         })
     }
 
@@ -225,6 +228,7 @@ impl MfAacDecoder {
         let step = unit_time(self.core_rate);
         let sample = self.api.input_sample(unit, self.time, step)?;
         self.time += step;
+        self.last_unit = Some(unit.to_vec());
         let mut out = vec![Vec::new(); self.channels];
         for attempt in 0..2 {
             if offer(&self.transform, &sample)? {
@@ -252,6 +256,18 @@ impl MfAacDecoder {
                 .ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
         }
         self.time = 0;
+        self.last_unit = None;
+    }
+
+    /// The samples the decoder holds after the last unit. It gives a unit's samples only when the
+    /// next one arrives, so this offers the last unit again, as that next unit. The output for
+    /// unit `n` depends only on units up to `n`, so the repeat releases the held samples. The
+    /// repeat's own samples are not asked for. With no unit given there is nothing held.
+    pub fn flush_unit(&mut self) -> Result<Vec<Vec<f32>>, String> {
+        match self.last_unit.clone() {
+            Some(unit) => self.decode_unit(&unit),
+            None => Ok(vec![Vec::new(); self.channels]),
+        }
     }
 }
 
@@ -274,6 +290,11 @@ impl HostAacDecoder for MfAacDecoder {
 
     fn lag(&self) -> usize {
         1
+    }
+
+    fn flush(&mut self) -> filmcraft_codecs::Result<Vec<Vec<f32>>> {
+        self.flush_unit()
+            .map_err(|e| CodecError::Decode(format!("Media Foundation AAC: {e}")))
     }
 }
 
