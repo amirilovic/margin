@@ -28,8 +28,10 @@ pub const TITLEBAR_HEIGHT: Pixels = px(38.);
 pub const CHAT_WIDTH: f32 = 400.;
 pub const CHAT_MIN: f32 = 320.;
 pub const CHAT_MAX: f32 = 560.;
-/// Readable line width for prose, in points.
+/// Width of the plain text column, in points. A rendered block page uses `PAGE_WIDTH`.
 pub const PROSE_WIDTH: Pixels = px(720.);
+/// Widest text column of a rendered block page, in points.
+pub const PAGE_WIDTH: Pixels = px(1024.);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Appearance {
