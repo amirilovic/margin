@@ -1941,9 +1941,13 @@ mod markdown {
         let src =
             format!("| Distribution | Notes |\n|---|---|\n| {long} | short |\n| next | row |\n");
         let (md, cx) = open(&src, cx);
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
+        // The page is 1,024 wide now, so the pane is narrowed for the text to need a wrap.
+        cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(600.)));
+        for _ in 0..3 {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+        }
         let ix = table_ix(&md, cx);
         let long_cell = drawn(&md, ix, 2, cx);
         let neighbour = drawn(&md, ix, 3, cx);
@@ -2063,6 +2067,100 @@ mod markdown {
         keys(&md, "down", cx);
         assert_eq!(caret_cell(&md, cx), (1, 0));
         assert!(md.read_with(cx, |md, _| md.caret_offset()) > start);
+    }
+
+    const LONG_PARAGRAPH: &str = "A long paragraph of plain words that keeps going so that it fills the whole line and wraps over several lines in a wide pane, which shows how wide the page's text column is and where it starts and ends in the pane. A long paragraph of plain words that keeps going so that it fills the whole line and wraps over several lines in a wide pane, which shows how wide the page's text column is and where it starts and ends in the pane.\n";
+
+    fn paragraph_bounds(pane: f32, cx: &mut TestAppContext) -> gpui::Bounds<gpui::Pixels> {
+        let src = format!("{LONG_PARAGRAPH}\n{LONG_PARAGRAPH}");
+        let (md, cx) = open(&src, cx);
+        cx.simulate_resize(gpui::size(gpui::px(pane), gpui::px(800.)));
+        redraw(cx);
+        drawn(&md, 0, 0, cx)
+    }
+
+    #[gpui::test]
+    fn the_text_column_is_at_most_1024_wide_and_centred(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        let b = paragraph_bounds(1400., cx);
+        assert!(b.size.width.as_f32() <= 1024.5, "{b:?}");
+        assert!(b.size.width.as_f32() > 700., "{b:?}");
+        let left = b.left().as_f32();
+        let right = 1400. - b.right().as_f32();
+        assert!((left - right).abs() <= 1., "{b:?}");
+    }
+
+    #[gpui::test]
+    fn in_a_narrower_pane_the_text_keeps_a_56_px_margin(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        let b = paragraph_bounds(800., cx);
+        assert!((b.left().as_f32() - 56.).abs() <= 1., "{b:?}");
+        assert!((800. - b.right().as_f32() - 56.).abs() <= 1., "{b:?}");
+    }
+
+    #[gpui::test]
+    fn a_very_narrow_pane_shrinks_the_margin_before_the_text(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        let b = paragraph_bounds(360., cx);
+        assert!(b.left().as_f32() < 56. && b.left().as_f32() >= 12., "{b:?}");
+        assert!(b.size.width.as_f32() >= 319., "{b:?}");
+    }
+
+    #[gpui::test]
+    fn a_wide_table_uses_the_whole_page_column(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        let cell = "word ".repeat(30);
+        let src = format!("| A | B | C |\n|---|---|---|\n| {cell} | {cell} | {cell} |\n");
+        let (md, cx) = open(&src, cx);
+        cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(800.)));
+        redraw(cx);
+        let ix = table_ix(&md, cx);
+        let left = drawn(&md, ix, 0, cx).left();
+        let right = drawn(&md, ix, 5, cx).right();
+        let width = (right - left).as_f32();
+        assert!(width > 700. && width <= 1024., "{width}");
+    }
+
+    fn readme_table() -> String {
+        include_str!("../../../README.md")
+            .lines()
+            .filter(|l| l.starts_with('|'))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n"
+    }
+
+    #[gpui::test]
+    fn the_readmes_short_commands_stay_on_one_line_in_a_wide_window(cx: &mut TestAppContext) {
+        if !is_markdown() {
+            return;
+        }
+        let (md, cx) = open(&readme_table(), cx);
+        cx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(800.)));
+        redraw(cx);
+        let ix = table_ix(&md, cx);
+        let line = drawn(&md, ix, 0, cx).size.height;
+        // Row 1 is Ubuntu: its first cell, the webkit command, is the short one.
+        for field in [3, 4, 6, 7, 9, 10, 12, 13] {
+            let b = drawn(&md, ix, field, cx);
+            assert!(b.size.height <= line * 1.5, "field {field} wrapped: {b:?}");
+        }
+        let room = md
+            .read_with(cx, |md, _| md.table_room_for_tests(ix))
+            .unwrap();
+        let left = drawn(&md, ix, 0, cx).left() - gpui::px(12.);
+        for field in 0..15 {
+            let b = drawn(&md, ix, field, cx);
+            assert!((b.right() - left).as_f32() <= room, "field {field}: {b:?}");
+        }
     }
 
     #[gpui::test]

@@ -30,7 +30,7 @@ use super::diagram_dialog::{DiagramDialog, DiagramDialogEvent};
 use super::doc::{Block, Doc, Field, Kind, Spot, Style, WrapKind};
 use super::edit::{self, Caret, Edit};
 use super::field_text::{FieldColors, FieldText, Painted};
-use crate::theme::{self, PROSE_WIDTH, Tokens};
+use crate::theme::{self, PAGE_WIDTH, Tokens};
 
 mod link;
 mod table_ui;
@@ -1618,11 +1618,13 @@ impl BlocksView {
         let accent = t.accent;
         let handles =
             (hovered && block.kind != Kind::Empty).then(|| self.render_handles(ix, label, &t, cx));
+        let page_margin = page_column(self.list_width.as_f32()).0;
         div()
             .id(("md-block", ix))
             .w_full()
             .flex()
             .justify_center()
+            .px(px((page_margin - 10.).max(0.)))
             .pt(gap)
             .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
                 if this.hovered != Some(ix) && !this.on_table_bar {
@@ -1642,7 +1644,7 @@ impl BlocksView {
                 div()
                     .relative()
                     .w_full()
-                    .max_w(PROSE_WIDTH)
+                    .max_w(PAGE_WIDTH + px(20.))
                     .px(px(10.))
                     .child(
                         div()
@@ -1872,12 +1874,12 @@ impl BlocksView {
                 let room = if self.list_width > px(0.) {
                     self.column_room(block)
                 } else {
-                    IMAGE_MAX_WIDTH
+                    PAGE_WIDTH.as_f32()
                 };
                 let (w, h) = fit_image(
                     size.width.0 as f32,
                     size.height.0 as f32,
-                    room.min(IMAGE_MAX_WIDTH),
+                    room,
                     IMAGE_MAX_HEIGHT,
                 );
                 img(path)
@@ -2534,12 +2536,11 @@ impl BlocksView {
     /// width is the one of the last layout, and the column's own width before the first.
     pub(super) fn column_room(&self, block: &Block) -> f32 {
         let column = if self.list_width > px(0.) {
-            self.list_width.min(PROSE_WIDTH)
+            page_column(self.list_width.as_f32()).1
         } else {
-            PROSE_WIDTH
+            PAGE_WIDTH.as_f32()
         };
-        let inset = 20. + 24. * block.indent as f32 + 17. * block.quote as f32 + 34.;
-        (column.as_f32() - inset).max(40.)
+        block_room(column, block.indent, block.quote)
     }
 
     fn render_diagram(
@@ -2775,8 +2776,29 @@ fn displayed_size(width: f32, height: f32, room: f32) -> (f32, f32) {
     (w, height * w / width)
 }
 
-/// The widest and tallest a picture shows, in logical pixels.
-const IMAGE_MAX_WIDTH: f32 = 680.;
+/// The width a block's pictures and tables can use inside a text column `column` wide: the
+/// column less the block's list indent, quote bars and the 34 px a picture's frame takes.
+fn block_room(column: f32, indent: usize, quote: usize) -> f32 {
+    (column - (24. * indent as f32 + 17. * quote as f32 + 34.)).max(40.)
+}
+
+/// The distance from the pane's edge to the text, in logical pixels. It leaves room for the
+/// block handles on the left and the table's add-column bar on the right.
+const PAGE_MARGIN: f32 = 56.;
+
+/// The side margin and the text width of the page in a pane `pane` pixels wide. The margin
+/// is `PAGE_MARGIN`, shrinking down to 12 once the text would be under 320 px wide. The text
+/// is at most `PAGE_WIDTH`.
+fn page_column(pane: f32) -> (f32, f32) {
+    if pane <= 0. {
+        return (PAGE_MARGIN, PAGE_WIDTH.as_f32());
+    }
+    let margin = ((pane - 320.) / 2.).clamp(12., PAGE_MARGIN);
+    let text = (pane - 2. * margin).clamp(0., PAGE_WIDTH.as_f32());
+    (margin, text)
+}
+
+/// The tallest a picture shows, in logical pixels.
 const IMAGE_MAX_HEIGHT: f32 = 480.;
 
 /// The size a `width` × `height` picture shows at within `max_w` × `max_h`: scaled down to fit
@@ -2958,7 +2980,13 @@ impl Render for BlocksView {
         let bar = self.render_bar(&t);
         self.painted.borrow_mut().clear();
         let first_frame = self.created.take();
-        self.list_width = self.list.viewport_bounds().size.width;
+        let width = self.list.viewport_bounds().size.width;
+        if width != self.list_width {
+            // The rows used the width of the last layout. Draw once more with the new one, or a
+            // resize that ends here leaves the column at the old width until the next event.
+            self.list_width = width;
+            cx.notify();
+        }
         if let Some(ix) = self.expand_pending
             && matches!(
                 self.diagram_result(ix, cx),
@@ -3321,6 +3349,32 @@ fn bytes_to_utf16(text: &str, range: Range<usize>) -> Range<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_and_diagrams_get_the_page_column_less_their_inset() {
+        assert_eq!(block_room(1024., 0, 0), 990.);
+        assert_eq!(block_room(1024., 1, 1), 949.);
+        assert_eq!(block_room(320., 0, 0), 286.);
+        assert_eq!(block_room(30., 0, 0), 40.);
+    }
+
+    #[test]
+    fn the_page_column_keeps_its_margin_and_shrinks_it_only_in_narrow_panes() {
+        let cases = [
+            (1400., 56., 1024.),
+            (1136., 56., 1024.),
+            (800., 56., 688.),
+            (432., 56., 320.),
+            (400., 40., 320.),
+            (360., 20., 320.),
+            (200., 12., 176.),
+        ];
+        for (pane, margin, text) in cases {
+            let (m, w) = page_column(pane);
+            assert_eq!((m, w), (margin, text), "pane {pane}");
+            assert!(w >= 320f32.min(pane - 24.), "pane {pane}");
+        }
+    }
 
     #[test]
     fn a_picture_fits_its_box_with_its_proportions_and_never_grows() {
