@@ -171,7 +171,7 @@ Every text editor registers the same way, from its manifest, so a new text forma
 - A web editor with `text: true` (HTML) opens them in the core's text editor with its page next to the source.
 - Any other editor whose runtime the core does not have is skipped with a log line that names it, and its types fall through to the next editor or to plain text.
 - An editor with a rendered view and a source view adds Show Source to the View menu (⌥⌘U) and the Rendered and Source buttons. The menu item reads "Show <editor label> Source", for example "Show Markdown Source" or "Show HTML Source", and "Show Source" while the active tab has no rendered view. Margin remembers a file shown as source in `session.json` (`source_view`; sessions from before it was general call it `markdown_source`, which Margin still reads).
-- A new untitled tab resolves its editor with a stand-in name `Untitled.<extension>`. When that editor has a page view, the tab starts in Source, because the page never asks for it on an empty file. Other tabs start rendered.
+- A new untitled tab resolves its editor with a stand-in name `Untitled.<extension>`. The tab opens in the editor's visual view like any other file. It opens in Source only when the person left that file in Source or the view cannot start.
 
 ### Language contributions
 

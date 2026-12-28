@@ -74,8 +74,6 @@ pub struct TextEditor {
     page: Option<Entity<WebExtView>>,
     /// Whether the rendered page can show: the platform has a system web view.
     page_available: bool,
-    /// The person chose Source or Rendered, so the page's own preference no longer applies.
-    mode_chosen: bool,
     /// Set while ⌘Z from the page is on its way to the source's history.
     undoing: std::rc::Rc<std::cell::Cell<bool>>,
     mode: ViewMode,
@@ -108,7 +106,6 @@ impl TextEditor {
             None => (None, None, None),
         };
         let initial = text.clone();
-        let initial_is_blank = text.trim().is_empty();
         let state = cx.new(|cx| {
             let state = EditorState::new(window, cx)
                 .tab_size(TabSize {
@@ -195,27 +192,18 @@ impl TextEditor {
                         cx.emit(TextEditorEvent::SelectionChanged);
                         cx.notify();
                     }
-                    // An empty page (a new page's skeleton) opens in Source to be written.
-                    WebExtEvent::PreferSource => {
-                        if !this.mode_chosen {
-                            this.set_page_mode(ViewMode::Source, window, cx);
-                            this.mode_chosen = false;
-                        }
-                    }
                     // The page stopped: the tab goes on as the text, which is safe.
                     WebExtEvent::Stopped => {
                         this.set_page_mode(ViewMode::Source, window, cx);
-                        this.mode_chosen = false;
                     }
                 },
             ));
         }
-        // A diagram with no text opens in Source to be written, as an empty page does.
-        let empty_figure = figure.is_some() && initial_is_blank;
-        // An existing page opens rendered; the page asks for Source when it is empty. Without a
-        // system web view there is only Source.
+        // A page opens rendered, empty or not. Without a system web view there is only Source.
         let page_drawn = page.as_ref().is_some_and(|h| h.read(cx).available());
-        let mode = if (page.is_some() && !page_drawn) || empty_figure {
+        #[cfg(test)]
+        let page_drawn = page_drawn || (page.is_some() && WEB_VIEW_FOR_TEST.with(|f| f.get()));
+        let mode = if page.is_some() && !page_drawn {
             ViewMode::Source
         } else {
             ViewMode::Rendered
@@ -236,7 +224,6 @@ impl TextEditor {
             figure,
             page,
             page_available,
-            mode_chosen: false,
             undoing: Default::default(),
             mode,
             last_page_mode: ViewMode::Rendered,
@@ -335,6 +322,12 @@ impl TextEditor {
         self.blocks.as_ref()
     }
 
+    /// The mode the editor is in, whether or not its page can show. For tests.
+    #[cfg(test)]
+    pub fn mode_for_test(&self) -> ViewMode {
+        self.mode
+    }
+
     /// Shows the page although the test platform has no web view, so the chip follows its selection.
     #[cfg(test)]
     pub fn show_page_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -345,7 +338,6 @@ impl TextEditor {
     /// Shows the file rendered or as source. The caret stays in the same block.
     pub fn set_view_mode(&mut self, mode: ViewMode, window: &mut Window, cx: &mut Context<Self>) {
         if self.page.is_some() {
-            self.mode_chosen = true;
             self.set_page_mode(mode, window, cx);
             return;
         }
@@ -789,6 +781,13 @@ impl TextDocument for Entity<TextEditor> {
         });
         Ok(())
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Makes a tab opened on this thread treat its page as drawable, because the test platform
+    /// has no web view.
+    pub static WEB_VIEW_FOR_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]

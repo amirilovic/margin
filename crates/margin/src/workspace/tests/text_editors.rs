@@ -321,6 +321,24 @@ fn a_figure_editor_opens_drawn_and_switches_to_source_and_back(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn an_empty_figure_file_opens_in_its_visual_view(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    let (view, cx, _) = open_glyph(cx, &f, "empty.glyph", b"");
+    let editor = active_editor(&view, cx);
+    editor.read_with(cx, |e, _| {
+        assert!(e.figure_view().is_some());
+        assert_eq!(e.view_mode(), Some(ViewMode::Rendered));
+    });
+    // Blank text shows an empty canvas, not the module's "diagram is empty" card.
+    cx.run_until_parked();
+    let figure = figure_of(&view, cx);
+    figure.read_with(cx, |f, _| {
+        assert!(f.message().is_none());
+        assert_eq!(f.render_count(), 0);
+    });
+}
+
+#[gpui::test]
 fn a_figure_that_is_not_a_module_of_the_extension_opens_as_plain_text(cx: &mut TestAppContext) {
     let f = Fixture::new();
     let (view, cx, _) = open_glyph(cx, &f, "a.brokenglyph", b"flowchart LR\n");
@@ -502,16 +520,6 @@ fn opening_and_saving_without_an_edit_keeps_every_byte(cx: &mut TestAppContext) 
     dispatch(Save, cx);
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
     assert!(!active_editor(&view, cx).read_with(cx, |e, _| e.is_dirty()));
-}
-
-#[gpui::test]
-fn an_empty_figure_file_starts_in_source(cx: &mut TestAppContext) {
-    let f = Fixture::new();
-    let (view, cx, _) = open_glyph(cx, &f, "empty.glyph", b"");
-    assert_eq!(
-        active_editor(&view, cx).read_with(cx, |e, _| e.view_mode()),
-        Some(ViewMode::Source)
-    );
 }
 
 #[gpui::test]

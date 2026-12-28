@@ -20,6 +20,8 @@ use crate::file_types::FileTypeDecl;
 
 pub use figure_view::FigureView;
 pub use media::{MagicTest, MediaKind, magic_matches};
+#[cfg(test)]
+pub use text::WEB_VIEW_FOR_TEST;
 pub use text::{TextEditor, TextEditorEvent, ViewMode};
 
 /// The text a code editor should highlight, as a gpui-component language name.

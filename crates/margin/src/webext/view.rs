@@ -94,8 +94,6 @@ pub enum WebExtEvent {
     OpenPath(PathBuf),
     /// The selected element changed.
     SelectionChanged,
-    /// The page says the document is better edited as text.
-    PreferSource,
     /// The page stopped (its process ended, or it did not answer). The text is safe.
     Stopped,
 }
@@ -597,11 +595,8 @@ impl WebExtView {
 
     fn on_message(&mut self, message: PageMessage, window: &mut Window, cx: &mut Context<Self>) {
         match message {
-            PageMessage::Mode { mode } => {
-                if mode == "source" {
-                    cx.emit(WebExtEvent::PreferSource);
-                }
-            }
+            // Older pages ask for a mode. The tab keeps the mode the person chose.
+            PageMessage::Mode { .. } => {}
             PageMessage::Ready => {
                 self.ready = true;
                 self._ready_timeout = None;
