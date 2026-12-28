@@ -36,3 +36,7 @@ png = "0.18"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+filmcraft-isobmff = { git = "https://github.com/storytold/filmcraft.git", rev = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df", package = "filmcraft-isobmff" }
+filmcraft-time = { git = "https://github.com/storytold/filmcraft.git", rev = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df", package = "filmcraft-time" }

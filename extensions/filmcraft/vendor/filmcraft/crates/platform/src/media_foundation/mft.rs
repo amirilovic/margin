@@ -27,10 +27,15 @@ use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_
 use windows::core::{GUID, HRESULT, Interface, PCSTR, w};
 
 use super::gpu::{Gpu, SurfaceFormat, ensure_com};
+#[cfg(feature = "mf-software-decode")]
+use crate::biplanar::Biplanar;
+#[cfg(feature = "mf-software-decode")]
+use windows::Win32::Media::MediaFoundation::{IMF2DBuffer, MF_MT_DEFAULT_STRIDE};
 
 type StartupFn = unsafe extern "system" fn(u32, u32) -> HRESULT;
 type CreateFn = unsafe extern "system" fn(*mut *mut c_void) -> HRESULT;
 type CreateBufferFn = unsafe extern "system" fn(u32, *mut *mut c_void) -> HRESULT;
+type CreateAlignedBufferFn = unsafe extern "system" fn(u32, u32, *mut *mut c_void) -> HRESULT;
 type CreateManagerFn = unsafe extern "system" fn(*mut u32, *mut *mut c_void) -> HRESULT;
 type EnumFn = unsafe extern "system" fn(GUID, u32, *const MFT_REGISTER_TYPE_INFO, *const MFT_REGISTER_TYPE_INFO, *mut *mut *mut c_void, *mut u32) -> HRESULT;
 
@@ -39,6 +44,8 @@ pub struct MfApi {
     create_media_type: CreateFn,
     create_sample: CreateFn,
     create_memory_buffer: CreateBufferFn,
+    #[cfg_attr(not(feature = "mf-software-decode"), allow(dead_code))]
+    create_aligned_buffer: CreateAlignedBufferFn,
     create_manager: CreateManagerFn,
     enum_transforms: EnumFn,
 }
@@ -72,7 +79,7 @@ fn load() -> Result<MfApi, String> {
         unsafe { LoadLibraryExW(w!("mfplat.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }.map_err(|_| "Media Foundation is not installed".to_string())?;
     // SAFETY: each symbol is looked up with the signature Microsoft documents for it
     // (MFStartup, MFCreateMediaType, MFCreateSample, MFCreateMemoryBuffer,
-    // MFCreateDXGIDeviceManager, MFTEnumEx).
+    // MFCreateAlignedMemoryBuffer, MFCreateDXGIDeviceManager, MFTEnumEx).
     let (startup, api) = unsafe {
         (
             symbol::<StartupFn>(module, PCSTR(c"MFStartup".as_ptr().cast()))?,
@@ -80,6 +87,7 @@ fn load() -> Result<MfApi, String> {
                 create_media_type: symbol(module, PCSTR(c"MFCreateMediaType".as_ptr().cast()))?,
                 create_sample: symbol(module, PCSTR(c"MFCreateSample".as_ptr().cast()))?,
                 create_memory_buffer: symbol(module, PCSTR(c"MFCreateMemoryBuffer".as_ptr().cast()))?,
+                create_aligned_buffer: symbol(module, PCSTR(c"MFCreateAlignedMemoryBuffer".as_ptr().cast()))?,
                 create_manager: symbol(module, PCSTR(c"MFCreateDXGIDeviceManager".as_ptr().cast()))?,
                 enum_transforms: symbol(module, PCSTR(c"MFTEnumEx".as_ptr().cast()))?,
             },
@@ -150,10 +158,29 @@ impl MfApi {
         Ok(sample)
     }
 
+    /// An empty output sample with room for `size` bytes, aligned as the decoder asked.
+    #[cfg(feature = "mf-software-decode")]
+    fn empty_sample(&self, size: u32, alignment: u32) -> Result<IMFSample, String> {
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: the out-pointer refers to a live local. The alignment argument is the alignment
+        // minus one (`MF_16_BYTE_ALIGNMENT` is 15), and 0 means none.
+        let hr = unsafe { (self.create_aligned_buffer)(size, alignment.saturating_sub(1), &mut raw) };
+        let buffer: IMFMediaBuffer = made(hr, raw, "MFCreateAlignedMemoryBuffer")?;
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: the out-pointer refers to a live local.
+        let hr = unsafe { (self.create_sample)(&mut raw) };
+        let sample: IMFSample = made(hr, raw, "MFCreateSample")?;
+        // SAFETY: plain COM calls on live interfaces.
+        unsafe { sample.AddBuffer(&buffer) }.map_err(|e| format!("cannot add the output buffer: {e}"))?;
+        Ok(sample)
+    }
+
     /// The decoder MFTs taking input of `subtype`, hardware ones first, as activation objects.
-    fn decoders(&self, subtype: GUID) -> Result<Vec<IMFActivate>, String> {
+    /// With `software_only`, only the synchronous software ones (the decoders that need no GPU).
+    fn decoders(&self, subtype: GUID, software_only: bool) -> Result<Vec<IMFActivate>, String> {
         let input = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: subtype };
-        let flags = MFT_ENUM_FLAG(MFT_ENUM_FLAG_SYNCMFT.0 | MFT_ENUM_FLAG_ASYNCMFT.0 | MFT_ENUM_FLAG_HARDWARE.0 | MFT_ENUM_FLAG_SORTANDFILTER.0);
+        let kinds = if software_only { MFT_ENUM_FLAG_SYNCMFT.0 } else { MFT_ENUM_FLAG_SYNCMFT.0 | MFT_ENUM_FLAG_ASYNCMFT.0 | MFT_ENUM_FLAG_HARDWARE.0 };
+        let flags = MFT_ENUM_FLAG(kinds | MFT_ENUM_FLAG_SORTANDFILTER.0);
         let (mut list, mut count) = (std::ptr::null_mut::<*mut c_void>(), 0u32);
         // SAFETY: the type info and the out-pointers refer to live locals.
         let hr = unsafe { (self.enum_transforms)(MFT_CATEGORY_VIDEO_DECODER, flags.0 as u32, &input, std::ptr::null(), &mut list, &mut count) };
@@ -210,11 +237,16 @@ pub struct Spec {
     pub attrs: Vec<(GUID, Attr)>,
 }
 
-/// A Direct3D-aware decoder MFT, configured for one stream.
+/// A decoder MFT configured for one stream: a Direct3D-aware one (DXVA), or with the
+/// `mf-software-decode` feature a software one.
 pub struct Mft {
     transform: IMFTransform,
     format: SurfaceFormat,
     name: String,
+    /// Software decoding: the decoder does not provide its output samples, [`Mft::poll`] gives it
+    /// one to fill in system memory.
+    #[cfg_attr(not(feature = "mf-software-decode"), allow(dead_code))]
+    allocate: bool,
 }
 
 // SAFETY: the decoder MFTs are free-threaded COM objects (they are used from the frame workers'
@@ -227,7 +259,7 @@ impl Mft {
     /// synchronous decoder MFT takes the stream.
     pub fn new(api: &MfApi, gpu: &Gpu, spec: &Spec) -> Result<Mft, String> {
         ensure_com()?;
-        let candidates = api.decoders(spec.subtype)?;
+        let candidates = api.decoders(spec.subtype, false)?;
         if candidates.is_empty() {
             return Err(format!("no {} decoder MFT{}", spec.label, spec.missing));
         }
@@ -242,7 +274,7 @@ impl Mft {
     }
 
     fn configure(api: &MfApi, gpu: &Gpu, activate: &IMFActivate, spec: &Spec) -> Result<Mft, String> {
-        let (size, format) = (spec.size, spec.format);
+        let format = spec.format;
         let name = friendly_name(activate).unwrap_or_else(|| "a decoder MFT".into());
         // SAFETY: plain COM calls on live interfaces.
         let transform: IMFTransform = unsafe { activate.ActivateObject() }.map_err(|e| format!("{name}: cannot be created: {e}"))?;
@@ -260,7 +292,136 @@ impl Mft {
                 .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, gpu.manager_param())
                 .map_err(|e| format!("{name}: refused the Direct3D device manager: {e}"))?;
         }
-        let mft = Mft { transform, format, name };
+        let mft = Mft { transform, format, name, allocate: false };
+        mft.set_input(api, spec)?;
+        mft.select_output()?;
+        // SAFETY: plain COM calls on live interfaces.
+        unsafe {
+            let info = mft.transform.GetOutputStreamInfo(0).map_err(|e| format!("{}: no output stream info: {e}", mft.name))?;
+            if info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 == 0 {
+                return Err(format!("{}: does not provide Direct3D output samples", mft.name));
+            }
+            mft.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0).map_err(|e| e.to_string())?;
+            mft.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).map_err(|e| e.to_string())?;
+        }
+        Ok(mft)
+    }
+
+    /// Create a synchronous software decoder for `spec`: no Direct3D device manager, so the
+    /// decoder works in system memory and fills samples this module gives it (DXVA is not used).
+    /// Errors when no such decoder takes the stream.
+    #[cfg(feature = "mf-software-decode")]
+    pub fn new_software(api: &MfApi, spec: &Spec) -> Result<Mft, String> {
+        ensure_com()?;
+        let candidates = api.decoders(spec.subtype, true)?;
+        if candidates.is_empty() {
+            return Err(format!("no software {} decoder MFT{}", spec.label, spec.missing));
+        }
+        let mut reasons = Vec::new();
+        for a in candidates {
+            match Self::configure_software(api, &a, spec) {
+                Ok(m) => return Ok(m),
+                Err(e) => reasons.push(e),
+            }
+        }
+        Err(reasons.join("; "))
+    }
+
+    #[cfg(feature = "mf-software-decode")]
+    fn configure_software(api: &MfApi, activate: &IMFActivate, spec: &Spec) -> Result<Mft, String> {
+        let name = friendly_name(activate).unwrap_or_else(|| "a decoder MFT".into());
+        // SAFETY: plain COM calls on live interfaces.
+        let transform: IMFTransform = unsafe { activate.ActivateObject() }.map_err(|e| format!("{name}: cannot be created: {e}"))?;
+        // SAFETY: plain COM calls on live interfaces.
+        unsafe {
+            let attrs = transform.GetAttributes().map_err(|e| format!("{name}: no attributes: {e}"))?;
+            if attrs.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0) != 0 {
+                return Err(format!("{name}: asynchronous decoder MFTs are not supported"));
+            }
+        }
+        let mut mft = Mft { transform, format: spec.format, name, allocate: false };
+        mft.set_input(api, spec)?;
+        mft.select_output()?;
+        // SAFETY: plain COM calls on live interfaces.
+        unsafe {
+            let info = mft.transform.GetOutputStreamInfo(0).map_err(|e| format!("{}: no output stream info: {e}", mft.name))?;
+            mft.allocate = info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 == 0;
+            mft.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0).map_err(|e| e.to_string())?;
+            mft.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).map_err(|e| e.to_string())?;
+        }
+        Ok(mft)
+    }
+
+    /// The row pitch and row count of a software decoder's output pictures, from its output type:
+    /// the stride it declares (or the frame width in bytes) and the frame height.
+    #[cfg(feature = "mf-software-decode")]
+    fn output_layout(&self) -> Result<(usize, usize), String> {
+        // SAFETY: plain COM calls on live interfaces.
+        let (packed, stride) = unsafe {
+            let t = self.transform.GetOutputCurrentType(0).map_err(|e| format!("{}: no output type: {e}", self.name))?;
+            (t.GetUINT64(&MF_MT_FRAME_SIZE).map_err(|e| format!("{}: the output type has no frame size: {e}", self.name))?, t.GetUINT32(&MF_MT_DEFAULT_STRIDE).ok())
+        };
+        let (width, rows) = ((packed >> 32) as usize, (packed & 0xFFFF_FFFF) as usize);
+        // the stride attribute holds a signed value; a bottom-up picture does not occur in NV12 / P010
+        let stride = match stride.map(|s| s as i32) {
+            Some(s) if s > 0 => s as usize,
+            Some(s) if s < 0 => return Err(format!("{}: bottom-up output is not supported", self.name)),
+            _ => width * if self.format == SurfaceFormat::P010 { 2 } else { 1 },
+        };
+        Ok((stride, rows))
+    }
+
+    /// The picture of a system-memory output sample, as a mapped biplanar surface for `f`. The
+    /// sample's buffer is read through `IMF2DBuffer` when it has one (the pitch comes from the
+    /// buffer), else as one block with the stride of the output type.
+    #[cfg(feature = "mf-software-decode")]
+    pub fn read_software<R>(&self, sample: &IMFSample, f: impl FnOnce(&Biplanar) -> Result<R, String>) -> Result<R, String> {
+        use windows::core::Interface as _;
+        let (type_stride, rows) = self.output_layout()?;
+        // SAFETY: plain COM call on a live interface.
+        let buffer = unsafe { sample.ConvertToContiguousBuffer() }.map_err(|e| format!("{}: the output sample has no buffer: {e}", self.name))?;
+        if let Ok(flat) = buffer.cast::<IMF2DBuffer>() {
+            let (mut first, mut pitch) = (std::ptr::null_mut::<u8>(), 0i32);
+            // SAFETY: both out-pointers refer to live locals.
+            unsafe { flat.Lock2D(&mut first, &mut pitch) }.map_err(|e| format!("{}: cannot lock the output buffer: {e}", self.name))?;
+            let result = (|| {
+                let pitch = usize::try_from(pitch).ok().filter(|p| *p > 0).ok_or_else(|| format!("{}: the output buffer has a pitch of {pitch}", self.name))?;
+                // SAFETY: plain COM call on a live interface.
+                let len = unsafe { flat.GetContiguousLength() }.map_err(|e| format!("{}: no buffer length: {e}", self.name))? as usize;
+                if first.is_null() {
+                    return Err(format!("{}: the output buffer is not mapped", self.name));
+                }
+                let len = len.min(pitch.saturating_mul(rows).saturating_mul(2));
+                // SAFETY: `Lock2D` mapped the buffer's contiguous memory at `first`, `len` bytes
+                // of it (`GetContiguousLength`), valid until `Unlock2D`, which runs after `f`.
+                let block = unsafe { std::slice::from_raw_parts(first as *const u8, len) };
+                f(&Biplanar::contiguous(block, pitch, rows)?)
+            })();
+            // SAFETY: the buffer was locked above and nothing borrowed from it outlives `result`.
+            let _ = unsafe { flat.Unlock2D() };
+            return result;
+        }
+        let (mut first, mut max, mut current) = (std::ptr::null_mut::<u8>(), 0u32, 0u32);
+        // SAFETY: the out-pointers refer to live locals.
+        unsafe { buffer.Lock(&mut first, Some(&mut max), Some(&mut current)) }.map_err(|e| format!("{}: cannot lock the output buffer: {e}", self.name))?;
+        let result = (|| {
+            if first.is_null() {
+                return Err(format!("{}: the output buffer is not mapped", self.name));
+            }
+            let len = if current > 0 { current } else { max } as usize;
+            // SAFETY: `Lock` mapped `max >= current` bytes at `first`, valid until `Unlock`, which
+            // runs after `f`.
+            let block = unsafe { std::slice::from_raw_parts(first as *const u8, len) };
+            f(&Biplanar::contiguous(block, type_stride, rows)?)
+        })();
+        // SAFETY: the buffer was locked above and nothing borrowed from it outlives `result`.
+        let _ = unsafe { buffer.Unlock() };
+        result
+    }
+
+    /// Give the decoder the stream's input type.
+    fn set_input(&self, api: &MfApi, spec: &Spec) -> Result<(), String> {
+        let size = spec.size;
         let input = api.media_type()?;
         // SAFETY: plain COM calls on live interfaces.
         unsafe {
@@ -275,19 +436,9 @@ impl Mft {
                 }
                 .map_err(|e| e.to_string())?;
             }
-            mft.transform.SetInputType(0, &input, 0).map_err(|e| format!("{}: does not take this stream: {e}", mft.name))?;
+            self.transform.SetInputType(0, &input, 0).map_err(|e| format!("{}: does not take this stream: {e}", self.name))?;
         }
-        mft.select_output()?;
-        // SAFETY: plain COM calls on live interfaces.
-        unsafe {
-            let info = mft.transform.GetOutputStreamInfo(0).map_err(|e| format!("{}: no output stream info: {e}", mft.name))?;
-            if info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 == 0 {
-                return Err(format!("{}: does not provide Direct3D output samples", mft.name));
-            }
-            mft.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0).map_err(|e| e.to_string())?;
-            mft.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).map_err(|e| e.to_string())?;
-        }
-        Ok(mft)
+        Ok(())
     }
 
     /// Pick the decoder's NV12 / P010 output type.
@@ -352,11 +503,20 @@ impl Mft {
     }
 
     /// Ask the decoder for its next picture.
-    pub fn poll(&self) -> Result<Poll, String> {
-        let mut out = [MFT_OUTPUT_DATA_BUFFER { dwStreamID: 0, pSample: ManuallyDrop::new(None), dwStatus: 0, pEvents: ManuallyDrop::new(None) }];
+    pub fn poll(&self, api: &MfApi) -> Result<Poll, String> {
+        // a Direct3D decoder provides its sample; a software one is given an empty one to fill
+        #[cfg(feature = "mf-software-decode")]
+        let given = if self.allocate { Some(self.empty_output(api)?) } else { None };
+        #[cfg(not(feature = "mf-software-decode"))]
+        let given: Option<IMFSample> = {
+            let _ = api;
+            None
+        };
+        let mut out = [MFT_OUTPUT_DATA_BUFFER { dwStreamID: 0, pSample: ManuallyDrop::new(given), dwStatus: 0, pEvents: ManuallyDrop::new(None) }];
         let mut status = 0u32;
-        // SAFETY: one output buffer descriptor with no sample (the decoder provides its own, as
-        // checked at creation) and a live status out-pointer.
+        // SAFETY: one output buffer descriptor, with no sample (the decoder provides its own, as
+        // checked at creation) or an empty one of the size the decoder asked for, and a live
+        // status out-pointer.
         let r = unsafe { self.transform.ProcessOutput(0, &mut out, &mut status) };
         // SAFETY: the descriptor's fields were initialised above and are only taken once; the
         // decoder may have filled them in even on failure, and dropping them releases the
@@ -378,6 +538,14 @@ impl Mft {
         }
     }
 
+    /// An empty sample of the size and alignment the decoder asks for its next picture.
+    #[cfg(feature = "mf-software-decode")]
+    fn empty_output(&self, api: &MfApi) -> Result<IMFSample, String> {
+        // SAFETY: plain COM call on a live interface.
+        let info = unsafe { self.transform.GetOutputStreamInfo(0) }.map_err(|e| format!("{}: no output stream info: {e}", self.name))?;
+        api.empty_sample(info.cbSize, info.cbAlignment)
+    }
+
     /// Start draining: [`Mft::poll`] returns the pictures held back, then `NeedInput`.
     pub fn drain(&self) -> Result<(), String> {
         // SAFETY: plain COM call on a live interface.
@@ -397,7 +565,7 @@ impl Mft {
 /// One line per decoder MFT taking `subtype` (name, synchronous or not, Direct3D-aware or not):
 /// diagnostics.
 pub fn describe(api: &MfApi, subtype: GUID) -> Vec<String> {
-    let Ok(list) = api.decoders(subtype) else { return vec!["enumeration failed".into()] };
+    let Ok(list) = api.decoders(subtype, false) else { return vec!["enumeration failed".into()] };
     list.iter()
         .map(|a| {
             let name = friendly_name(a).unwrap_or_else(|| "?".into());

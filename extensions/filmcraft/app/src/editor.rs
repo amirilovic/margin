@@ -23,6 +23,7 @@ use std::time::Instant;
 
 use eframe::App as _;
 use filmcraft_engine::{FsServices, Services, Session};
+use filmcraft_os_codecs::SystemCodecs;
 use filmcraft_project::Project;
 use filmcraft_ui_egui::FilmcraftApp;
 use filmcraft_ui_egui::theme::{ThemeKind, Tokens};
@@ -38,14 +39,18 @@ pub use crate::services::ProjectServices;
 
 static HARDWARE: std::sync::Once = std::sync::Once::new();
 
-/// Hands video decoding to the operating system (VideoToolbox) and AAC to AudioToolbox, once per
-/// process. FilmCraft's own H.264, HEVC and AAC codecs are not in this build.
+/// Hands video decoding to the operating system (VideoToolbox on macOS, Media Foundation on
+/// Windows) and AAC to AudioToolbox or Media Foundation, once per process. FilmCraft's own H.264,
+/// HEVC and AAC codecs are not in this build.
+///
+/// The system codecs register first: the last encoder registered is asked first, so on Windows
+/// NVENC (registered by `filmcraft_platform`) stays ahead of the Media Foundation H.264 encoder.
 fn register_hardware_decoders() {
     HARDWARE.call_once(|| {
+        let system = filmcraft_os_codecs::register();
+        log::info!("system codecs: {system}");
         let hardware = filmcraft_platform::register();
         log::info!("hardware decoding: {hardware:?}");
-        let aac = filmcraft_os_codecs::register();
-        log::info!("system AAC decoder and encoder: {aac}");
     });
 }
 
@@ -77,6 +82,8 @@ pub struct FilmcraftEditor {
     changed_at: std::cell::Cell<Option<(u64, bool)>>,
     /// The file could not be opened, so what is on screen is not the file: saving would replace it.
     broken: Option<String>,
+    /// What the system's codecs can do on this machine. Tests set it.
+    codecs: SystemCodecs,
     /// The notice lines for clips with a stream the build cannot decode, and the revision they
     /// were read at. The bar shows until the tab closes.
     notices: (u64, Vec<String>),
@@ -101,15 +108,20 @@ impl FilmcraftEditor {
         let dialogs = Dialogs::new(files);
         let services = ProjectServices::new(Arc::new(FsServices));
         let mut app = new_app(&services, &dialogs, "dark");
-        app.audio = Some(Box::new(crate::audio::CpalOut::new()));
-        let rate = app
-            .session
-            .active_sequence()
-            .map(|sequence| sequence.settings.sample_rate);
-        app.scrub_out = Some(Box::new(crate::audio::CpalScrubOut::new(
-            &app.session.prefs.audio_hardware,
-            rate,
-        )));
+        // Windows tests leave out the real audio output: cpal keeps its WASAPI device enumerator in
+        // the COM apartment of the thread that first used it, and libtest ends that thread with
+        // its test, so the next test to use it read freed memory (STATUS_ACCESS_VIOLATION).
+        if !cfg!(all(test, windows)) {
+            app.audio = Some(Box::new(crate::audio::CpalOut::new()));
+            let rate = app
+                .session
+                .active_sequence()
+                .map(|sequence| sequence.settings.sample_rate);
+            app.scrub_out = Some(Box::new(crate::audio::CpalScrubOut::new(
+                &app.session.prefs.audio_hardware,
+                rate,
+            )));
+        }
         Self {
             app,
             ctx: ctx.clone(),
@@ -123,6 +135,7 @@ impl FilmcraftEditor {
             clean: None,
             changed_at: std::cell::Cell::new(None),
             broken: None,
+            codecs: filmcraft_os_codecs::system_codecs(),
             notices: (u64::MAX, Vec::new()),
             ingest_note: None,
             failed: false,
@@ -267,7 +280,7 @@ impl FilmcraftEditor {
 
     /// The clips of the open project with a stream this build cannot decode.
     fn unsupported(&self) -> Vec<Unsupported> {
-        formats::unsupported_in(&self.app.session.project)
+        formats::unsupported_in(&self.app.session.project, &self.codecs)
     }
 
     /// Whether the project differs from the file's. FilmCraft's own flag counts every undo as a

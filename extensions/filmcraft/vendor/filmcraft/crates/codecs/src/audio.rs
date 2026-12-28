@@ -89,6 +89,12 @@ pub trait HostAacDecoder: Send {
     fn decode(&mut self, access_unit: &[u8]) -> Result<Vec<Vec<f32>>>;
     /// Forget the signal state, after a seek. The stream's configuration stays.
     fn reset(&mut self);
+    /// How many access units the decoder runs behind: the samples of unit `n` come out of the call
+    /// that decodes unit `n + lag`. Most decoders return a unit's samples at once and keep the
+    /// default of `0`. A reader that wants unit `n`'s samples feeds the units up to `n + lag`.
+    fn lag(&self) -> usize {
+        0
+    }
 }
 
 /// Builds a [`HostAacDecoder`] for an `AudioSpecificConfig` whose stream plays at `output_rate`
@@ -413,6 +419,13 @@ impl PacketDecoder {
         let out = dec.decode(&pkt)?.map_err(|e| CodecError::Decode(e.to_string()))?;
         self.channels = out.len();
         Ok(out)
+    }
+    /// How many packets this decoder runs behind (see [`HostAacDecoder::lag`]); `0` for all others.
+    pub fn lag(&self) -> usize {
+        match &self.inner {
+            Inner::HostAac { dec, .. } => dec.lag(),
+            _ => 0,
+        }
     }
     pub fn reset(&mut self) {
         match &mut self.inner {

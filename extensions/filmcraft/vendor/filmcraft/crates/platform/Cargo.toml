@@ -25,8 +25,13 @@ undocumented_unsafe_blocks = "deny"
 [features]
 # Ask VideoToolbox for a hardware decoder and fail the stream when it has none, so that FilmCraft's
 # own decoder takes over. Off, VideoToolbox may use its own software decoder instead.
-default = []
+default = ["mf-software-decode"]
 vt-require-hardware = []
+# Windows: when no Direct3D-aware decoder MFT takes a stream (no GPU video decoder, a virtual
+# machine, Windows Server), decode it with Microsoft's synchronous software decoder MFT, in system
+# memory, and read NV12 / P010 into the same planar frames. The DXVA path stays first and is
+# unchanged. Off, a stream the GPU does not take is declined, as before.
+mf-software-decode = []
 
 [dependencies]
 filmcraft-bitstream = { workspace = true }

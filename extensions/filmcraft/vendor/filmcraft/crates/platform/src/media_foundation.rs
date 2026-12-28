@@ -116,7 +116,9 @@ pub struct MfDecoder {
     format: SurfaceFormat,
     geometry: Geometry,
     api: &'static MfApi,
-    gpu: Arc<Gpu>,
+    /// The Direct3D device the decoder works on. `None` for the software decoder
+    /// (`mf-software-decode`), which decodes in system memory.
+    gpu: Option<Arc<Gpu>>,
     /// `None` only after a failed reset: made again on the next sample.
     mft: Option<Mft>,
     readback: Readback,
@@ -137,17 +139,33 @@ pub struct MfDecoder {
     /// Test hook: fail every decode once this many samples were fed.
     fail_after: Option<u64>,
     fed: u64,
-    name: &'static str,
+    name: String,
     timings: Timings,
 }
 
 impl MfDecoder {
     /// A decoder for the stream, or why Media Foundation does not take it (unsupported format, no
     /// DXVA decoder for it on the GPU, no Direct3D-aware decoder MFT).
+    ///
+    /// With the `mf-software-decode` feature, a stream the GPU's DXVA decoder does not take (or a
+    /// machine with no Direct3D 11 video device) goes to Microsoft's software decoder instead, and
+    /// the log and [`MfDecoder::name`] say so.
     pub fn new(stream: impl Into<Stream>) -> std::result::Result<Self, String> {
         let stream = stream.into();
         let plan = stream.plan()?;
         let api = mft::api()?;
+        let hardware = Self::on_gpu(api, &stream, &plan);
+        #[cfg(feature = "mf-software-decode")]
+        let hardware = hardware.or_else(|why| {
+            let software = Self::in_software(api, &stream, &plan).map_err(|soft| format!("{why}; software decoding: {soft}"))?;
+            log::info!("software decoding: {} (DXVA is not available: {why})", software.mft_name());
+            Ok(software)
+        });
+        hardware
+    }
+
+    /// The decoder on the GPU's DXVA decoder, or why it cannot be had.
+    fn on_gpu(api: &'static MfApi, stream: &Stream, plan: &stream::Plan) -> std::result::Result<Self, String> {
         let gpu = Gpu::shared(api)?;
         gpu.supports(plan.profile, plan.format, plan.size)?;
         let format = plan.format;
@@ -155,13 +173,13 @@ impl MfDecoder {
         log::info!("hardware decoding: {} on {}", mft.name(), gpu.name());
         let geometry = stream.first_geometry(format);
         Ok(Self {
-            name: stream.name(),
+            name: stream.name().to_string(),
             info: stream.info(),
             geometry,
-            stream,
+            stream: stream.clone(),
             format,
             api,
-            gpu,
+            gpu: Some(gpu),
             mft: Some(mft),
             readback: Readback::default(),
             in_flight: Vec::new(),
@@ -174,6 +192,49 @@ impl MfDecoder {
             fed: 0,
             timings: Timings::default(),
         })
+    }
+
+    /// The decoder on Microsoft's software decoder MFT only, whatever the GPU offers: what a DXVA
+    /// decoder that failed is replaced with.
+    #[cfg(feature = "mf-software-decode")]
+    pub fn software(stream: impl Into<Stream>) -> std::result::Result<Self, String> {
+        let stream = stream.into();
+        let plan = stream.plan()?;
+        let api = mft::api()?;
+        Self::in_software(api, &stream, &plan)
+    }
+
+    /// The decoder on Microsoft's software decoder MFT: no Direct3D device, pictures in system memory.
+    #[cfg(feature = "mf-software-decode")]
+    fn in_software(api: &'static MfApi, stream: &Stream, plan: &stream::Plan) -> std::result::Result<Self, String> {
+        let format = plan.format;
+        let mft = Mft::new_software(api, &stream.spec(format))?;
+        Ok(Self {
+            name: format!("{} (software)", stream.name()),
+            info: stream.info(),
+            geometry: stream.first_geometry(format),
+            stream: stream.clone(),
+            format,
+            api,
+            gpu: None,
+            mft: Some(mft),
+            readback: Readback::default(),
+            in_flight: Vec::new(),
+            need_headers: true,
+            skip_rasl: false,
+            first: true,
+            size_checked: false,
+            drained: false,
+            fail_after: None,
+            fed: 0,
+            timings: Timings::default(),
+        })
+    }
+
+    /// Whether the decoder runs on the GPU's video decoder (DXVA). False for Microsoft's software
+    /// decoder (`mf-software-decode`), which is the system's decoder but not hardware.
+    pub fn is_hardware(&self) -> bool {
+        self.gpu.is_some()
     }
 
     /// Test hook: from the `n`-th sample on, every decode fails as a lost device would.
@@ -218,7 +279,7 @@ impl MfDecoder {
     fn collect(&mut self, out: &mut Vec<DecodedFrame>) -> std::result::Result<(), String> {
         for _ in 0..MAX_OUTPUTS_PER_CALL {
             let Some(mft) = self.mft.as_ref() else { return Ok(()) };
-            match mft.poll()? {
+            match mft.poll(self.api)? {
                 Poll::NeedInput => return Ok(()),
                 Poll::FormatChanged => self.size_checked = false,
                 Poll::Frame(sample, t) => {
@@ -227,12 +288,19 @@ impl MfDecoder {
                     }
                     let geometry = self.geometry;
                     let (t0, mut convert) = (Instant::now(), Duration::ZERO);
-                    let frame = self.readback.read(&self.gpu, &sample, self.format, |b| {
+                    let mut to_planar = |b: &biplanar::Biplanar| {
                         let c0 = Instant::now();
                         let f = biplanar::to_frame(b, &geometry);
                         convert = c0.elapsed();
                         f
-                    })?;
+                    };
+                    let frame = match &self.gpu {
+                        Some(gpu) => self.readback.read(gpu, &sample, self.format, &mut to_planar)?,
+                        #[cfg(feature = "mf-software-decode")]
+                        None => self.mft.as_ref().ok_or("no decoder")?.read_software(&sample, &mut to_planar)?,
+                        #[cfg(not(feature = "mf-software-decode"))]
+                        None => return Err("no Direct3D device".into()),
+                    };
                     self.timings.frames += 1;
                     self.timings.convert += convert;
                     self.timings.readback += t0.elapsed().saturating_sub(convert);
@@ -304,14 +372,24 @@ impl VideoDecoder for MfDecoder {
         }
         let annex_b = self.stream.input(sample, self.need_headers).map_err(CodecError::Decode)?;
         if self.mft.is_none() {
-            let mft = Mft::new(self.api, &self.gpu, &self.stream.spec(self.format)).map_err(CodecError::Decode)?;
+            let spec = self.stream.spec(self.format);
+            let made = match &self.gpu {
+                Some(gpu) => Mft::new(self.api, gpu, &spec),
+                #[cfg(feature = "mf-software-decode")]
+                None => Mft::new_software(self.api, &spec),
+                #[cfg(not(feature = "mf-software-decode"))]
+                None => Err("no Direct3D device".into()),
+            };
+            let mft = made.map_err(CodecError::Decode)?;
             self.mft = Some(mft);
             self.size_checked = false;
             self.need_headers = true;
         }
         let (t0, spent) = (Instant::now(), self.timings.readback + self.timings.convert);
         let r = self.feed(&annex_b, pts).map_err(|e| {
-            self.gpu.note_failure();
+            if let Some(gpu) = &self.gpu {
+                gpu.note_failure();
+            }
             CodecError::Decode(e)
         });
         let copying = (self.timings.readback + self.timings.convert).saturating_sub(spent);
@@ -349,7 +427,7 @@ impl VideoDecoder for MfDecoder {
     }
 
     fn name(&self) -> &str {
-        self.name
+        &self.name
     }
 
     fn is_random_access(&self, sample: &[u8]) -> Option<bool> {

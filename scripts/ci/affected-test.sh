@@ -240,12 +240,12 @@ win_case "S9 core change runs the Windows core job" '{"core":true,"extensions":[
 win_case "S9 a surface extension runs its Windows job" '{"core":false,"extensions":["figcraft"]}' extensions/figcraft/app/src/main.rs
 win_case "S9 a component extension has no Windows job" '{"core":true,"extensions":[]}' extensions/code/margin-extension.json
 win_case "S9 a web extension has no Windows job" '{"core":false,"extensions":[]}' extensions/html/page.js
-win_case "S9 the editor library runs every surface extension" '{"core":false,"extensions":["deckcraft","figcraft","gridcraft","pdfcraft","photocraft","vectorcraft","wordcraft"]}' editors/margin-editor/src/lib.rs
+win_case "S9 the editor library runs every surface extension" '{"core":false,"extensions":["deckcraft","figcraft","filmcraft","gridcraft","pdfcraft","photocraft","vectorcraft","wordcraft"]}' editors/margin-editor/src/lib.rs
 win_case "S9 docs change runs nothing" '{"core":false,"extensions":[]}' designs/PLAN.md
-# S12: FilmCraft has a macos-arm64 executable only, so it has an extension job on the Mac and none
-# for Windows or Linux.
-win_case "S12 filmcraft has no Windows job" '{"core":false,"extensions":[]}' extensions/filmcraft/app/src/main.rs
-win_case "S12 filmcraft and figcraft together run only figcraft on Windows" '{"core":false,"extensions":["figcraft"]}' extensions/filmcraft/app/src/main.rs extensions/figcraft/app/src/main.rs
+# S12: FilmCraft has macos-arm64 and windows-x64 executables, so it has an extension job on the Mac and on
+# Windows, and none on Linux.
+win_case "S12 filmcraft has a Windows job" '{"core":false,"extensions":["filmcraft"]}' extensions/filmcraft/app/src/main.rs
+win_case "S12 filmcraft and figcraft together run both on Windows" '{"core":false,"extensions":["figcraft","filmcraft"]}' extensions/filmcraft/app/src/main.rs extensions/figcraft/app/src/main.rs
 lin_case() { # name expected path...
   local name=$1 expected=$2
   shift 2
@@ -258,10 +258,10 @@ paths_case "S12 filmcraft only" '{"core":false,"editor":false,"extensions":["fil
 paths_case "S12 filmcraft vendored crate" '{"core":false,"editor":false,"extensions":["filmcraft"]}' extensions/filmcraft/vendor/filmcraft/crates/export/src/run.rs
 # linux-core runs when core is true, so it uses the same rule as the Windows core job.
 win_case "linux-core runs for the vendored Linux platform layer" '{"core":true,"extensions":[]}' vendor/gpui_platform_linux/src/linux/zoom.rs
-win_case "linux-core runs for the Linux core script change" '{"core":true,"extensions":["deckcraft","figcraft","gridcraft","pdfcraft","photocraft","vectorcraft","wordcraft"]}' scripts/ci/linux-core.sh
+win_case "linux-core runs for the Linux core script change" '{"core":true,"extensions":["deckcraft","figcraft","filmcraft","gridcraft","pdfcraft","photocraft","vectorcraft","wordcraft"]}' scripts/ci/linux-core.sh
 win_case "linux-appimage runs for the AppImage script" '{"core":true,"extensions":[]}' scripts/package-linux.sh
-win_case "a Linux dev environment change runs everything" '{"core":true,"extensions":["deckcraft","figcraft","gridcraft","pdfcraft","photocraft","vectorcraft","wordcraft"]}' scripts/linux/dev.sh
-win_case "S9 the workflow runs everything" '{"core":true,"extensions":["deckcraft","figcraft","gridcraft","pdfcraft","photocraft","vectorcraft","wordcraft"]}' .github/workflows/ci.yml
+win_case "a Linux dev environment change runs everything" '{"core":true,"extensions":["deckcraft","figcraft","filmcraft","gridcraft","pdfcraft","photocraft","vectorcraft","wordcraft"]}' scripts/linux/dev.sh
+win_case "S9 the workflow runs everything" '{"core":true,"extensions":["deckcraft","figcraft","filmcraft","gridcraft","pdfcraft","photocraft","vectorcraft","wordcraft"]}' .github/workflows/ci.yml
 
 # Verdict.
 verdict() { echo "$1" | "$VERDICT" > /dev/null 2>&1 && echo 0 || echo 1; }

@@ -1,7 +1,8 @@
 {
   "id": "filmcraft",
   "name": "FilmCraft",
-  "version": "0.21.1",
+  "version": "0.21.2",
+  "description": "Edit video: cut, trim, arrange and export H.264 MP4. Plays H.264, HEVC and AAC through the system's own codecs. The Windows build was not checked on real hardware: hardware video decoding, hardware H.264 export and sound sync are untested there. On Windows the last 21 milliseconds of a file's sound are left out.",
   "marginApi": 1,
   "contributes": {
     "fileEditors": [
@@ -23,7 +24,8 @@
         "opensPath": true,
         "tools": "tools.json",
         "executable": {
-          "macos-arm64": "bin/filmcraft-margin"
+          "macos-arm64": "bin/filmcraft-margin",
+          "windows-x64": "bin/filmcraft-margin.exe"
         }
       }
     ],

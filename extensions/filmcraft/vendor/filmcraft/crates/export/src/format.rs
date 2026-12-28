@@ -226,12 +226,14 @@ impl Format {
     /// and `dnx` features, and MXF is offered only where it can carry one of them. Every other
     /// format is compiled in (H.265 and AV1 still need a hardware encoder, see [`available`]).
     pub fn compiled(self) -> bool {
-        match self {
+        let built = match self {
             Format::ProRes => cfg!(feature = "prores"),
             Format::DnxHr => cfg!(feature = "dnx"),
             Format::MxfOp1a | Format::MxfOpAtom => cfg!(feature = "prores") || cfg!(feature = "dnx"),
             _ => true,
-        }
+        };
+        // a host that encodes through the operating system can say the system has no encoder for it
+        built && super::registry::gates_allow(self)
     }
     pub const ALL: [Format; 22] = [
         Format::H264,

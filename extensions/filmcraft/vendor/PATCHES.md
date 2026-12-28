@@ -4,9 +4,9 @@
 
 Each vendor root (`vendor/filmcraft/Cargo.toml`, `vendor/craft-libs/Cargo.toml`) is the upstream workspace root cut to the vendored crates, with the other members as git dependencies at the same rev, so the crates inherit upstream's versions and lints. Left out of the vendored crates: `tests/`, `examples/`, `benches/` and the dev-dependencies, because nothing here runs them. The first vendoring commit holds the sources unchanged. Each patch below is one commit that touches only `vendor/` (patch 6 also updates `Cargo.lock`, which lives outside it), and `vendor/gen-patches.sh` regenerates the diff blocks from those commits.
 
-Why the patches exist: FilmCraft's own H.264, HEVC and AAC decoders and encoders are not in Margin's build. Those formats go through the operating system's codecs: VideoToolbox for video and AudioToolbox for AAC. FilmCraft's H.264 and HEVC parsers, and the AAC header parsers, stay because the container code and the hardware decoders use them. ProRes, DNxHD and DNxHR (decode and encode), E-AC-3 decode and the MPEG-2 encoder are also left out. The other codecs are FilmCraft's own: VP8, VP9, AV1, APV, Motion JPEG, MPEG-1 and MPEG-2 decode, MP1, MP2, MP3, AC-3, Opus, FLAC, ALAC, Vorbis and PCM.
+Why the patches exist: FilmCraft's own H.264, HEVC and AAC decoders and encoders are not in Margin's build. Those formats go through the operating system's codecs: VideoToolbox for video and AudioToolbox for AAC on macOS, Media Foundation on Windows. FilmCraft's H.264 and HEVC parsers, and the AAC header parsers, stay because the container code and the hardware decoders use them. ProRes, DNxHD and DNxHR (decode and encode), E-AC-3 decode and the MPEG-2 encoder are also left out. The other codecs are FilmCraft's own: VP8, VP9, AV1, APV, Motion JPEG, MPEG-1 and MPEG-2 decode, MP1, MP2, MP3, AC-3, Opus, FLAC, ALAC, Vorbis and PCM.
 
-Patches 1 to 5 are written so they could go upstream as they are: each adds Cargo features and leaves the default build unchanged. Patch 6 is Margin's choice of what to turn off. Patch 7 is the one patch to FilmCraft's own interface: a host switch. Patch 8 makes a cancelled export remove its file. Patch 9 refuses an export that would write over one of the project's own media files. Patch 10 removes the demo project button from an empty timeline in embedded mode. Patch 11 reports a failed job in the status line in embedded mode. Patches 12 to 17 are written so they could go upstream as they are: they add Cargo features or a check, and leave the default build unchanged, except patch 17, which adds to the host's blocked list. Patch 18 is Margin's choice of what to turn off, as patch 6 is for the H.264, HEVC and AAC codecs.
+Patches 1 to 5 are written so they could go upstream as they are: each adds Cargo features and leaves the default build unchanged. Patch 6 is Margin's choice of what to turn off. Patch 7 is the one patch to FilmCraft's own interface: a host switch. Patch 8 makes a cancelled export remove its file. Patch 9 refuses an export that would write over one of the project's own media files. Patch 10 removes the demo project button from an empty timeline in embedded mode. Patch 11 reports a failed job in the status line in embedded mode. Patches 12 to 17 are written so they could go upstream as they are: they add Cargo features or a check, and leave the default build unchanged, except patch 17, which adds to the host's blocked list. Patch 18 is Margin's choice of what to turn off, as patch 6 is for the H.264, HEVC and AAC codecs. Patches 19 to 22 are written so they could go upstream as they are: each adds a method, a feature or a hook and leaves the default build unchanged. Patch 23 is Margin's choice, as patches 6 and 18 are, and it stays last.
 
 ## 1. craft-video: h264-parse and hevc-parse
 
@@ -3054,3 +3054,923 @@ index 6d91bde1..d5eb0fde 100644
  prores = ["craft-video/prores-encode"]
 ```
 <!-- end patch 18 -->
+
+## 19. filmcraft-platform: HybridDecoder::with_fallback
+
+`HybridDecoder` turns into FilmCraft's software decoder when its hardware decoder fails mid-stream. Margin's build has no software H.264 or HEVC decoder, so on Windows that step failed with "no software decoder" and playback ended. `with_fallback` takes a function that builds a decoder for the stream when `software_video_decoder` has none, and the hybrid replays the samples since the last restart point through it, as it does for FilmCraft's own decoder. Without a fallback the behaviour is as before.
+
+<!-- patch 19 -->
+Changed: 1 files, +20 -1 lines.
+
+```diff
+diff --git a/filmcraft/crates/platform/src/hybrid.rs b/filmcraft/crates/platform/src/hybrid.rs
+index 8323938b..dd82dcfe 100644
+--- a/filmcraft/crates/platform/src/hybrid.rs
++++ b/filmcraft/crates/platform/src/hybrid.rs
+@@ -25,8 +25,14 @@ const EMITTED_MAX: usize = 4096;
+ /// samples, but an invalid stream can still make one sample produce many decoded pictures.
+ const REPLAY_OUTPUT_MAX: usize = 4096;
+ 
++/// A decoder to continue with when the hardware decoder fails and FilmCraft has no software decoder
++/// of its own for the stream (a host that left them out): it is given the stream's sample entry
++/// and description.
++pub type Fallback = fn(&SampleEntry, &StreamInfo) -> Result<Box<dyn VideoDecoder>>;
++
+ /// A hardware decoder with a transparent software fallback.
+ pub struct HybridDecoder {
++    fallback: Option<Fallback>,
+     hw: Option<Box<dyn VideoDecoder>>,
+     sw: Option<Box<dyn VideoDecoder>>,
+     entry: SampleEntry,
+@@ -49,6 +55,7 @@ impl HybridDecoder {
+         let info = info.into();
+         filmcraft_codecs::hw::note_hw_session();
+         Self {
++            fallback: None,
+             hw: Some(hw),
+             sw: None,
+             entry,
+@@ -62,6 +69,13 @@ impl HybridDecoder {
+         }
+     }
+ 
++    /// A decoder to switch to when [`filmcraft_codecs::software_video_decoder`] has none for the
++    /// stream, as in a build without FilmCraft's own H.264 and HEVC decoders.
++    pub fn with_fallback(mut self, fallback: Fallback) -> Self {
++        self.fallback = Some(fallback);
++        self
++    }
++
+     /// Whether the hardware decoder is still in use (false after a fallback).
+     pub fn is_hardware(&self) -> bool {
+         self.hw.is_some()
+@@ -156,7 +170,12 @@ impl HybridDecoder {
+             }
+         }
+         drop(hw);
+-        let mut sw = filmcraft_codecs::software_video_decoder(&self.entry).map_err(|e| CodecError::Decode(format!("{err}; no software decoder: {e}")))?;
++        let mut sw = filmcraft_codecs::software_video_decoder(&self.entry)
++            .or_else(|e| match self.fallback {
++                Some(make) => make(&self.entry, &self.info).map_err(|f| CodecError::Decode(format!("{e}; {f}"))),
++                None => Err(e),
++            })
++            .map_err(|e| CodecError::Decode(format!("{err}; no software decoder: {e}")))?;
+         sw.set_draft(self.draft);
+         self.sw = Some(sw);
+         let Some(log) = self.log.take() else {
+```
+<!-- end patch 19 -->
+
+## 20. filmcraft-platform: mf-software-decode
+
+New feature `mf-software-decode`. The Media Foundation decoder on Windows needs DXVA, and without it (a virtual machine, a driver that fails, a remote desktop session) it failed to open. With the feature it opens Microsoft's software H.264 and HEVC decoder transforms instead. The software decoder gets no Direct3D manager, so the decoder allocates its output samples (`MFCreateAlignedMemoryBuffer`) and reads NV12 or P010 with the pitch the output type reports, through the same `biplanar` reader the hardware path uses. `biplanar` is now public, with `Biplanar::contiguous` for a surface held in one block, so Margin's tests reach it. A hardware decoder that fails mid-stream continues in the software one through patch 19. The log and the `perf.stats` backend name the real state ("Media Foundation (software)"), and the hardware counters count only DXVA sessions. The default stays `[]`, so the default build is unchanged; patch 22 turns it on for Margin.
+
+<!-- patch 20 -->
+Changed: 5 files, +363 -38 lines.
+
+```diff
+diff --git a/filmcraft/crates/platform/Cargo.toml b/filmcraft/crates/platform/Cargo.toml
+index 727aa4ad..05fa840f 100644
+--- a/filmcraft/crates/platform/Cargo.toml
++++ b/filmcraft/crates/platform/Cargo.toml
+@@ -27,6 +27,11 @@ undocumented_unsafe_blocks = "deny"
+ # own decoder takes over. Off, VideoToolbox may use its own software decoder instead.
+ default = []
+ vt-require-hardware = []
++# Windows: when no Direct3D-aware decoder MFT takes a stream (no GPU video decoder, a virtual
++# machine, Windows Server), decode it with Microsoft's synchronous software decoder MFT, in system
++# memory, and read NV12 / P010 into the same planar frames. The DXVA path stays first and is
++# unchanged. Off, a stream the GPU does not take is declined, as before.
++mf-software-decode = []
+ 
+ [dependencies]
+ filmcraft-bitstream = { workspace = true }
+diff --git a/filmcraft/crates/platform/src/biplanar.rs b/filmcraft/crates/platform/src/biplanar.rs
+index de61998e..25a2fbcd 100644
+--- a/filmcraft/crates/platform/src/biplanar.rs
++++ b/filmcraft/crates/platform/src/biplanar.rs
+@@ -21,6 +21,24 @@ pub struct Biplanar<'a> {
+     pub rows: usize,
+ }
+ 
++impl<'a> Biplanar<'a> {
++    /// A surface in one block of memory, as a decoder MFT writes it into a sample it was given:
++    /// `rows` luma rows of `stride` bytes, then `rows / 2` (rounded up) chroma rows of the same
++    /// pitch. Errors when the block is shorter than that.
++    #[cfg_attr(not(feature = "mf-software-decode"), allow(dead_code))]
++    pub fn contiguous(block: &'a [u8], stride: usize, rows: usize) -> Result<Self, String> {
++        let luma_len = stride.checked_mul(rows).ok_or("surface size overflows")?;
++        let chroma_len = stride.checked_mul(rows.div_ceil(2)).ok_or("surface size overflows")?;
++        let total = luma_len.checked_add(chroma_len).ok_or("surface size overflows")?;
++        if stride == 0 || rows == 0 {
++            return Err("the decoded surface has no size".into());
++        }
++        let used = block.get(..total).ok_or_else(|| format!("the decoded buffer holds {} bytes, a {stride}-byte pitch and {rows} rows need {total}", block.len()))?;
++        let (luma, chroma) = used.split_at(luma_len);
++        Ok(Self { luma, chroma, stride, chroma_stride: stride, rows })
++    }
++}
++
+ /// Where the picture is in the surface and how its samples are stored.
+ #[derive(Clone, Copy, Debug)]
+ pub struct Geometry {
+@@ -165,6 +183,43 @@ mod tests {
+         assert_eq!((&planes[1][..], &planes[2][..]), (&[500, 502, 510, 512][..], &[501, 503, 511, 513][..]));
+     }
+ 
++    #[test]
++    fn a_contiguous_block_splits_into_luma_and_chroma() {
++        // 4x4 NV12 with a pitch of 6: four luma rows, two chroma rows
++        let block: Vec<u8> = (0..36).collect();
++        let b = Biplanar::contiguous(&block, 6, 4).unwrap();
++        assert_eq!((b.stride, b.chroma_stride, b.rows), (6, 6, 4));
++        assert_eq!(b.luma, &block[..24]);
++        assert_eq!(b.chroma, &block[24..36]);
++        let f = to_frame(&b, &geometry((0, 0, 4, 4), 8)).unwrap();
++        let PixelData::Yuv8 { planes, .. } = &f.data else { panic!("8-bit") };
++        assert_eq!(&planes[0][..], &[0, 1, 2, 3, 6, 7, 8, 9, 12, 13, 14, 15, 18, 19, 20, 21]);
++        assert_eq!(&planes[1][..], &[24, 26, 30, 32]);
++        assert_eq!(&planes[2][..], &[25, 27, 31, 33]);
++        // an odd number of rows has a chroma row more than half
++        assert_eq!(Biplanar::contiguous(&[0u8; 15], 3, 3).unwrap().chroma.len(), 6);
++        // a block that is too short, or a surface with no size, is an error
++        assert!(Biplanar::contiguous(&block[..35], 6, 4).is_err());
++        assert!(Biplanar::contiguous(&block, 0, 4).is_err());
++        assert!(Biplanar::contiguous(&block, 6, 0).is_err());
++        assert!(Biplanar::contiguous(&block, usize::MAX, 4).is_err());
++    }
++
++    #[test]
++    fn a_contiguous_p010_block_reads_like_a_mapped_surface() {
++        // 2x2 P010: pitch 8 bytes (4 samples of 2 bytes), two luma rows, one chroma row
++        let mut block = vec![0u8; 8 * 3];
++        for (i, s) in block.as_chunks_mut::<2>().0.iter_mut().enumerate() {
++            *s = (((i as u16) + 1) << 6).to_le_bytes();
++        }
++        let b = Biplanar::contiguous(&block, 8, 2).unwrap();
++        let f = to_frame(&b, &geometry((0, 0, 2, 2), 10)).unwrap();
++        let PixelData::Yuv16 { planes, bits, .. } = &f.data else { panic!("16-bit") };
++        assert_eq!(*bits, 10);
++        assert_eq!(&planes[0][..], &[1, 2, 5, 6]);
++        assert_eq!((&planes[1][..], &planes[2][..]), (&[9][..], &[10][..]));
++    }
++
+     #[test]
+     fn surfaces_smaller_than_the_picture_are_errors() {
+         let luma = vec![0u8; 64];
+diff --git a/filmcraft/crates/platform/src/lib.rs b/filmcraft/crates/platform/src/lib.rs
+index 3386ce69..3d596841 100644
+--- a/filmcraft/crates/platform/src/lib.rs
++++ b/filmcraft/crates/platform/src/lib.rs
+@@ -33,7 +33,7 @@
+ #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+ mod annexb;
+ #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
+-mod biplanar;
++pub mod biplanar;
+ pub mod cursor;
+ #[cfg(target_os = "macos")]
+ pub mod hardware_encode;
+@@ -180,7 +180,8 @@ pub fn hardware_decoder_for(entry: &filmcraft_isobmff::SampleEntry) -> bool {
+     }
+     #[cfg(target_os = "windows")]
+     {
+-        media_foundation::stream_info(entry).is_some_and(|info| media_foundation::MfDecoder::new(info).is_ok())
++        // Microsoft's software decoder (`mf-software-decode`) is not a hardware decoder
++        media_foundation::stream_info(entry).is_some_and(|info| media_foundation::MfDecoder::new(info).is_ok_and(|d| d.is_hardware()))
+     }
+     #[cfg(target_os = "linux")]
+     {
+@@ -227,7 +228,18 @@ pub fn media_foundation_factory(entry: &filmcraft_isobmff::SampleEntry) -> Optio
+     }
+     let info = media_foundation::stream_info(entry)?;
+     match media_foundation::MfDecoder::new(info.clone()) {
+-        Ok(mf) => Some(Ok(Box::new(HybridDecoder::new(Box::new(mf), entry.clone(), info)))),
++        Ok(mf) => {
++            if !mf.is_hardware() {
++                // what `perf.stats` reports as the decoder backend: the system's software decoder
++                filmcraft_codecs::hw::set_hw_backend("Media Foundation (software)");
++            }
++            let hybrid = HybridDecoder::new(Box::new(mf), entry.clone(), info);
++            // a DXVA decoder that fails mid-stream continues on Microsoft's software decoder where
++            // FilmCraft has no decoder of its own for the stream
++            #[cfg(feature = "mf-software-decode")]
++            let hybrid = hybrid.with_fallback(media_foundation_software);
++            Some(Ok(Box::new(hybrid)))
++        }
+         Err(why) => {
+             log::info!("hardware decoding declined for {} video: {why}", entry.codec.name());
+             filmcraft_codecs::hw::note_hw_declined();
+@@ -236,6 +248,13 @@ pub fn media_foundation_factory(entry: &filmcraft_isobmff::SampleEntry) -> Optio
+     }
+ }
+ 
++/// The decoder a failed DXVA decoder continues with ([`HybridDecoder::with_fallback`]): Microsoft's
++/// software decoder MFT for the same stream.
++#[cfg(all(target_os = "windows", feature = "mf-software-decode"))]
++fn media_foundation_software(_entry: &filmcraft_isobmff::SampleEntry, info: &filmcraft_codecs::hw::StreamInfo) -> filmcraft_codecs::Result<Box<dyn filmcraft_codecs::VideoDecoder>> {
++    media_foundation::MfDecoder::software(info.clone()).map(|d| Box::new(d) as Box<dyn filmcraft_codecs::VideoDecoder>).map_err(filmcraft_codecs::CodecError::Decode)
++}
++
+ /// The VA-API factory: a [`HybridDecoder`] around [`vaapi::VaDecoder`] for H.264 and HEVC
+ /// streams this system's VA-API driver decodes, `None` otherwise (other codecs keep the software
+ /// decoders).
+diff --git a/filmcraft/crates/platform/src/media_foundation.rs b/filmcraft/crates/platform/src/media_foundation.rs
+index 9a816418..5259c757 100644
+--- a/filmcraft/crates/platform/src/media_foundation.rs
++++ b/filmcraft/crates/platform/src/media_foundation.rs
+@@ -116,7 +116,9 @@ pub struct MfDecoder {
+     format: SurfaceFormat,
+     geometry: Geometry,
+     api: &'static MfApi,
+-    gpu: Arc<Gpu>,
++    /// The Direct3D device the decoder works on. `None` for the software decoder
++    /// (`mf-software-decode`), which decodes in system memory.
++    gpu: Option<Arc<Gpu>>,
+     /// `None` only after a failed reset: made again on the next sample.
+     mft: Option<Mft>,
+     readback: Readback,
+@@ -137,17 +139,33 @@ pub struct MfDecoder {
+     /// Test hook: fail every decode once this many samples were fed.
+     fail_after: Option<u64>,
+     fed: u64,
+-    name: &'static str,
++    name: String,
+     timings: Timings,
+ }
+ 
+ impl MfDecoder {
+     /// A decoder for the stream, or why Media Foundation does not take it (unsupported format, no
+     /// DXVA decoder for it on the GPU, no Direct3D-aware decoder MFT).
++    ///
++    /// With the `mf-software-decode` feature, a stream the GPU's DXVA decoder does not take (or a
++    /// machine with no Direct3D 11 video device) goes to Microsoft's software decoder instead, and
++    /// the log and [`MfDecoder::name`] say so.
+     pub fn new(stream: impl Into<Stream>) -> std::result::Result<Self, String> {
+         let stream = stream.into();
+         let plan = stream.plan()?;
+         let api = mft::api()?;
++        let hardware = Self::on_gpu(api, &stream, &plan);
++        #[cfg(feature = "mf-software-decode")]
++        let hardware = hardware.or_else(|why| {
++            let software = Self::in_software(api, &stream, &plan).map_err(|soft| format!("{why}; software decoding: {soft}"))?;
++            log::info!("software decoding: {} (DXVA is not available: {why})", software.mft_name());
++            Ok(software)
++        });
++        hardware
++    }
++
++    /// The decoder on the GPU's DXVA decoder, or why it cannot be had.
++    fn on_gpu(api: &'static MfApi, stream: &Stream, plan: &stream::Plan) -> std::result::Result<Self, String> {
+         let gpu = Gpu::shared(api)?;
+         gpu.supports(plan.profile, plan.format, plan.size)?;
+         let format = plan.format;
+@@ -155,13 +173,50 @@ impl MfDecoder {
+         log::info!("hardware decoding: {} on {}", mft.name(), gpu.name());
+         let geometry = stream.first_geometry(format);
+         Ok(Self {
+-            name: stream.name(),
++            name: stream.name().to_string(),
+             info: stream.info(),
+             geometry,
+-            stream,
++            stream: stream.clone(),
++            format,
++            api,
++            gpu: Some(gpu),
++            mft: Some(mft),
++            readback: Readback::default(),
++            in_flight: Vec::new(),
++            need_headers: true,
++            skip_rasl: false,
++            first: true,
++            size_checked: false,
++            drained: false,
++            fail_after: None,
++            fed: 0,
++            timings: Timings::default(),
++        })
++    }
++
++    /// The decoder on Microsoft's software decoder MFT only, whatever the GPU offers: what a DXVA
++    /// decoder that failed is replaced with.
++    #[cfg(feature = "mf-software-decode")]
++    pub fn software(stream: impl Into<Stream>) -> std::result::Result<Self, String> {
++        let stream = stream.into();
++        let plan = stream.plan()?;
++        let api = mft::api()?;
++        Self::in_software(api, &stream, &plan)
++    }
++
++    /// The decoder on Microsoft's software decoder MFT: no Direct3D device, pictures in system memory.
++    #[cfg(feature = "mf-software-decode")]
++    fn in_software(api: &'static MfApi, stream: &Stream, plan: &stream::Plan) -> std::result::Result<Self, String> {
++        let format = plan.format;
++        let mft = Mft::new_software(api, &stream.spec(format))?;
++        Ok(Self {
++            name: format!("{} (software)", stream.name()),
++            info: stream.info(),
++            geometry: stream.first_geometry(format),
++            stream: stream.clone(),
+             format,
+             api,
+-            gpu,
++            gpu: None,
+             mft: Some(mft),
+             readback: Readback::default(),
+             in_flight: Vec::new(),
+@@ -176,6 +231,12 @@ impl MfDecoder {
+         })
+     }
+ 
++    /// Whether the decoder runs on the GPU's video decoder (DXVA). False for Microsoft's software
++    /// decoder (`mf-software-decode`), which is the system's decoder but not hardware.
++    pub fn is_hardware(&self) -> bool {
++        self.gpu.is_some()
++    }
++
+     /// Test hook: from the `n`-th sample on, every decode fails as a lost device would.
+     pub fn fail_after(&mut self, n: u64) {
+         self.fail_after = Some(n);
+@@ -218,7 +279,7 @@ impl MfDecoder {
+     fn collect(&mut self, out: &mut Vec<DecodedFrame>) -> std::result::Result<(), String> {
+         for _ in 0..MAX_OUTPUTS_PER_CALL {
+             let Some(mft) = self.mft.as_ref() else { return Ok(()) };
+-            match mft.poll()? {
++            match mft.poll(self.api)? {
+                 Poll::NeedInput => return Ok(()),
+                 Poll::FormatChanged => self.size_checked = false,
+                 Poll::Frame(sample, t) => {
+@@ -227,12 +288,19 @@ impl MfDecoder {
+                     }
+                     let geometry = self.geometry;
+                     let (t0, mut convert) = (Instant::now(), Duration::ZERO);
+-                    let frame = self.readback.read(&self.gpu, &sample, self.format, |b| {
++                    let mut to_planar = |b: &biplanar::Biplanar| {
+                         let c0 = Instant::now();
+                         let f = biplanar::to_frame(b, &geometry);
+                         convert = c0.elapsed();
+                         f
+-                    })?;
++                    };
++                    let frame = match &self.gpu {
++                        Some(gpu) => self.readback.read(gpu, &sample, self.format, &mut to_planar)?,
++                        #[cfg(feature = "mf-software-decode")]
++                        None => self.mft.as_ref().ok_or("no decoder")?.read_software(&sample, &mut to_planar)?,
++                        #[cfg(not(feature = "mf-software-decode"))]
++                        None => return Err("no Direct3D device".into()),
++                    };
+                     self.timings.frames += 1;
+                     self.timings.convert += convert;
+                     self.timings.readback += t0.elapsed().saturating_sub(convert);
+@@ -304,14 +372,24 @@ impl VideoDecoder for MfDecoder {
+         }
+         let annex_b = self.stream.input(sample, self.need_headers).map_err(CodecError::Decode)?;
+         if self.mft.is_none() {
+-            let mft = Mft::new(self.api, &self.gpu, &self.stream.spec(self.format)).map_err(CodecError::Decode)?;
++            let spec = self.stream.spec(self.format);
++            let made = match &self.gpu {
++                Some(gpu) => Mft::new(self.api, gpu, &spec),
++                #[cfg(feature = "mf-software-decode")]
++                None => Mft::new_software(self.api, &spec),
++                #[cfg(not(feature = "mf-software-decode"))]
++                None => Err("no Direct3D device".into()),
++            };
++            let mft = made.map_err(CodecError::Decode)?;
+             self.mft = Some(mft);
+             self.size_checked = false;
+             self.need_headers = true;
+         }
+         let (t0, spent) = (Instant::now(), self.timings.readback + self.timings.convert);
+         let r = self.feed(&annex_b, pts).map_err(|e| {
+-            self.gpu.note_failure();
++            if let Some(gpu) = &self.gpu {
++                gpu.note_failure();
++            }
+             CodecError::Decode(e)
+         });
+         let copying = (self.timings.readback + self.timings.convert).saturating_sub(spent);
+@@ -349,7 +427,7 @@ impl VideoDecoder for MfDecoder {
+     }
+ 
+     fn name(&self) -> &str {
+-        self.name
++        &self.name
+     }
+ 
+     fn is_random_access(&self, sample: &[u8]) -> Option<bool> {
+diff --git a/filmcraft/crates/platform/src/media_foundation/mft.rs b/filmcraft/crates/platform/src/media_foundation/mft.rs
+index 5049b695..f53e2e74 100644
+--- a/filmcraft/crates/platform/src/media_foundation/mft.rs
++++ b/filmcraft/crates/platform/src/media_foundation/mft.rs
+@@ -27,10 +27,15 @@ use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_
+ use windows::core::{GUID, HRESULT, Interface, PCSTR, w};
+ 
+ use super::gpu::{Gpu, SurfaceFormat, ensure_com};
++#[cfg(feature = "mf-software-decode")]
++use crate::biplanar::Biplanar;
++#[cfg(feature = "mf-software-decode")]
++use windows::Win32::Media::MediaFoundation::{IMF2DBuffer, MF_MT_DEFAULT_STRIDE};
+ 
+ type StartupFn = unsafe extern "system" fn(u32, u32) -> HRESULT;
+ type CreateFn = unsafe extern "system" fn(*mut *mut c_void) -> HRESULT;
+ type CreateBufferFn = unsafe extern "system" fn(u32, *mut *mut c_void) -> HRESULT;
++type CreateAlignedBufferFn = unsafe extern "system" fn(u32, u32, *mut *mut c_void) -> HRESULT;
+ type CreateManagerFn = unsafe extern "system" fn(*mut u32, *mut *mut c_void) -> HRESULT;
+ type EnumFn = unsafe extern "system" fn(GUID, u32, *const MFT_REGISTER_TYPE_INFO, *const MFT_REGISTER_TYPE_INFO, *mut *mut *mut c_void, *mut u32) -> HRESULT;
+ 
+@@ -39,6 +44,8 @@ pub struct MfApi {
+     create_media_type: CreateFn,
+     create_sample: CreateFn,
+     create_memory_buffer: CreateBufferFn,
++    #[cfg_attr(not(feature = "mf-software-decode"), allow(dead_code))]
++    create_aligned_buffer: CreateAlignedBufferFn,
+     create_manager: CreateManagerFn,
+     enum_transforms: EnumFn,
+ }
+@@ -72,7 +79,7 @@ fn load() -> Result<MfApi, String> {
+         unsafe { LoadLibraryExW(w!("mfplat.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }.map_err(|_| "Media Foundation is not installed".to_string())?;
+     // SAFETY: each symbol is looked up with the signature Microsoft documents for it
+     // (MFStartup, MFCreateMediaType, MFCreateSample, MFCreateMemoryBuffer,
+-    // MFCreateDXGIDeviceManager, MFTEnumEx).
++    // MFCreateAlignedMemoryBuffer, MFCreateDXGIDeviceManager, MFTEnumEx).
+     let (startup, api) = unsafe {
+         (
+             symbol::<StartupFn>(module, PCSTR(c"MFStartup".as_ptr().cast()))?,
+@@ -80,6 +87,7 @@ fn load() -> Result<MfApi, String> {
+                 create_media_type: symbol(module, PCSTR(c"MFCreateMediaType".as_ptr().cast()))?,
+                 create_sample: symbol(module, PCSTR(c"MFCreateSample".as_ptr().cast()))?,
+                 create_memory_buffer: symbol(module, PCSTR(c"MFCreateMemoryBuffer".as_ptr().cast()))?,
++                create_aligned_buffer: symbol(module, PCSTR(c"MFCreateAlignedMemoryBuffer".as_ptr().cast()))?,
+                 create_manager: symbol(module, PCSTR(c"MFCreateDXGIDeviceManager".as_ptr().cast()))?,
+                 enum_transforms: symbol(module, PCSTR(c"MFTEnumEx".as_ptr().cast()))?,
+             },
+@@ -150,10 +158,29 @@ impl MfApi {
+         Ok(sample)
+     }
+ 
++    /// An empty output sample with room for `size` bytes, aligned as the decoder asked.
++    #[cfg(feature = "mf-software-decode")]
++    fn empty_sample(&self, size: u32, alignment: u32) -> Result<IMFSample, String> {
++        let mut raw = std::ptr::null_mut();
++        // SAFETY: the out-pointer refers to a live local. The alignment argument is the alignment
++        // minus one (`MF_16_BYTE_ALIGNMENT` is 15), and 0 means none.
++        let hr = unsafe { (self.create_aligned_buffer)(size, alignment.saturating_sub(1), &mut raw) };
++        let buffer: IMFMediaBuffer = made(hr, raw, "MFCreateAlignedMemoryBuffer")?;
++        let mut raw = std::ptr::null_mut();
++        // SAFETY: the out-pointer refers to a live local.
++        let hr = unsafe { (self.create_sample)(&mut raw) };
++        let sample: IMFSample = made(hr, raw, "MFCreateSample")?;
++        // SAFETY: plain COM calls on live interfaces.
++        unsafe { sample.AddBuffer(&buffer) }.map_err(|e| format!("cannot add the output buffer: {e}"))?;
++        Ok(sample)
++    }
++
+     /// The decoder MFTs taking input of `subtype`, hardware ones first, as activation objects.
+-    fn decoders(&self, subtype: GUID) -> Result<Vec<IMFActivate>, String> {
++    /// With `software_only`, only the synchronous software ones (the decoders that need no GPU).
++    fn decoders(&self, subtype: GUID, software_only: bool) -> Result<Vec<IMFActivate>, String> {
+         let input = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: subtype };
+-        let flags = MFT_ENUM_FLAG(MFT_ENUM_FLAG_SYNCMFT.0 | MFT_ENUM_FLAG_ASYNCMFT.0 | MFT_ENUM_FLAG_HARDWARE.0 | MFT_ENUM_FLAG_SORTANDFILTER.0);
++        let kinds = if software_only { MFT_ENUM_FLAG_SYNCMFT.0 } else { MFT_ENUM_FLAG_SYNCMFT.0 | MFT_ENUM_FLAG_ASYNCMFT.0 | MFT_ENUM_FLAG_HARDWARE.0 };
++        let flags = MFT_ENUM_FLAG(kinds | MFT_ENUM_FLAG_SORTANDFILTER.0);
+         let (mut list, mut count) = (std::ptr::null_mut::<*mut c_void>(), 0u32);
+         // SAFETY: the type info and the out-pointers refer to live locals.
+         let hr = unsafe { (self.enum_transforms)(MFT_CATEGORY_VIDEO_DECODER, flags.0 as u32, &input, std::ptr::null(), &mut list, &mut count) };
+@@ -210,11 +237,16 @@ pub struct Spec {
+     pub attrs: Vec<(GUID, Attr)>,
+ }
+ 
+-/// A Direct3D-aware decoder MFT, configured for one stream.
++/// A decoder MFT configured for one stream: a Direct3D-aware one (DXVA), or with the
++/// `mf-software-decode` feature a software one.
+ pub struct Mft {
+     transform: IMFTransform,
+     format: SurfaceFormat,
+     name: String,
++    /// Software decoding: the decoder does not provide its output samples, [`Mft::poll`] gives it
++    /// one to fill in system memory.
++    #[cfg_attr(not(feature = "mf-software-decode"), allow(dead_code))]
++    allocate: bool,
+ }
+ 
+ // SAFETY: the decoder MFTs are free-threaded COM objects (they are used from the frame workers'
+@@ -227,7 +259,7 @@ impl Mft {
+     /// synchronous decoder MFT takes the stream.
+     pub fn new(api: &MfApi, gpu: &Gpu, spec: &Spec) -> Result<Mft, String> {
+         ensure_com()?;
+-        let candidates = api.decoders(spec.subtype)?;
++        let candidates = api.decoders(spec.subtype, false)?;
+         if candidates.is_empty() {
+             return Err(format!("no {} decoder MFT{}", spec.label, spec.missing));
+         }
+@@ -242,7 +274,7 @@ impl Mft {
+     }
+ 
+     fn configure(api: &MfApi, gpu: &Gpu, activate: &IMFActivate, spec: &Spec) -> Result<Mft, String> {
+-        let (size, format) = (spec.size, spec.format);
++        let format = spec.format;
+         let name = friendly_name(activate).unwrap_or_else(|| "a decoder MFT".into());
+         // SAFETY: plain COM calls on live interfaces.
+         let transform: IMFTransform = unsafe { activate.ActivateObject() }.map_err(|e| format!("{name}: cannot be created: {e}"))?;
+@@ -260,7 +292,136 @@ impl Mft {
+                 .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, gpu.manager_param())
+                 .map_err(|e| format!("{name}: refused the Direct3D device manager: {e}"))?;
+         }
+-        let mft = Mft { transform, format, name };
++        let mft = Mft { transform, format, name, allocate: false };
++        mft.set_input(api, spec)?;
++        mft.select_output()?;
++        // SAFETY: plain COM calls on live interfaces.
++        unsafe {
++            let info = mft.transform.GetOutputStreamInfo(0).map_err(|e| format!("{}: no output stream info: {e}", mft.name))?;
++            if info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 == 0 {
++                return Err(format!("{}: does not provide Direct3D output samples", mft.name));
++            }
++            mft.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0).map_err(|e| e.to_string())?;
++            mft.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).map_err(|e| e.to_string())?;
++        }
++        Ok(mft)
++    }
++
++    /// Create a synchronous software decoder for `spec`: no Direct3D device manager, so the
++    /// decoder works in system memory and fills samples this module gives it (DXVA is not used).
++    /// Errors when no such decoder takes the stream.
++    #[cfg(feature = "mf-software-decode")]
++    pub fn new_software(api: &MfApi, spec: &Spec) -> Result<Mft, String> {
++        ensure_com()?;
++        let candidates = api.decoders(spec.subtype, true)?;
++        if candidates.is_empty() {
++            return Err(format!("no software {} decoder MFT{}", spec.label, spec.missing));
++        }
++        let mut reasons = Vec::new();
++        for a in candidates {
++            match Self::configure_software(api, &a, spec) {
++                Ok(m) => return Ok(m),
++                Err(e) => reasons.push(e),
++            }
++        }
++        Err(reasons.join("; "))
++    }
++
++    #[cfg(feature = "mf-software-decode")]
++    fn configure_software(api: &MfApi, activate: &IMFActivate, spec: &Spec) -> Result<Mft, String> {
++        let name = friendly_name(activate).unwrap_or_else(|| "a decoder MFT".into());
++        // SAFETY: plain COM calls on live interfaces.
++        let transform: IMFTransform = unsafe { activate.ActivateObject() }.map_err(|e| format!("{name}: cannot be created: {e}"))?;
++        // SAFETY: plain COM calls on live interfaces.
++        unsafe {
++            let attrs = transform.GetAttributes().map_err(|e| format!("{name}: no attributes: {e}"))?;
++            if attrs.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0) != 0 {
++                return Err(format!("{name}: asynchronous decoder MFTs are not supported"));
++            }
++        }
++        let mut mft = Mft { transform, format: spec.format, name, allocate: false };
++        mft.set_input(api, spec)?;
++        mft.select_output()?;
++        // SAFETY: plain COM calls on live interfaces.
++        unsafe {
++            let info = mft.transform.GetOutputStreamInfo(0).map_err(|e| format!("{}: no output stream info: {e}", mft.name))?;
++            mft.allocate = info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 == 0;
++            mft.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0).map_err(|e| e.to_string())?;
++            mft.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).map_err(|e| e.to_string())?;
++        }
++        Ok(mft)
++    }
++
++    /// The row pitch and row count of a software decoder's output pictures, from its output type:
++    /// the stride it declares (or the frame width in bytes) and the frame height.
++    #[cfg(feature = "mf-software-decode")]
++    fn output_layout(&self) -> Result<(usize, usize), String> {
++        // SAFETY: plain COM calls on live interfaces.
++        let (packed, stride) = unsafe {
++            let t = self.transform.GetOutputCurrentType(0).map_err(|e| format!("{}: no output type: {e}", self.name))?;
++            (t.GetUINT64(&MF_MT_FRAME_SIZE).map_err(|e| format!("{}: the output type has no frame size: {e}", self.name))?, t.GetUINT32(&MF_MT_DEFAULT_STRIDE).ok())
++        };
++        let (width, rows) = ((packed >> 32) as usize, (packed & 0xFFFF_FFFF) as usize);
++        // the stride attribute holds a signed value; a bottom-up picture does not occur in NV12 / P010
++        let stride = match stride.map(|s| s as i32) {
++            Some(s) if s > 0 => s as usize,
++            Some(s) if s < 0 => return Err(format!("{}: bottom-up output is not supported", self.name)),
++            _ => width * if self.format == SurfaceFormat::P010 { 2 } else { 1 },
++        };
++        Ok((stride, rows))
++    }
++
++    /// The picture of a system-memory output sample, as a mapped biplanar surface for `f`. The
++    /// sample's buffer is read through `IMF2DBuffer` when it has one (the pitch comes from the
++    /// buffer), else as one block with the stride of the output type.
++    #[cfg(feature = "mf-software-decode")]
++    pub fn read_software<R>(&self, sample: &IMFSample, f: impl FnOnce(&Biplanar) -> Result<R, String>) -> Result<R, String> {
++        use windows::core::Interface as _;
++        let (type_stride, rows) = self.output_layout()?;
++        // SAFETY: plain COM call on a live interface.
++        let buffer = unsafe { sample.ConvertToContiguousBuffer() }.map_err(|e| format!("{}: the output sample has no buffer: {e}", self.name))?;
++        if let Ok(flat) = buffer.cast::<IMF2DBuffer>() {
++            let (mut first, mut pitch) = (std::ptr::null_mut::<u8>(), 0i32);
++            // SAFETY: both out-pointers refer to live locals.
++            unsafe { flat.Lock2D(&mut first, &mut pitch) }.map_err(|e| format!("{}: cannot lock the output buffer: {e}", self.name))?;
++            let result = (|| {
++                let pitch = usize::try_from(pitch).ok().filter(|p| *p > 0).ok_or_else(|| format!("{}: the output buffer has a pitch of {pitch}", self.name))?;
++                // SAFETY: plain COM call on a live interface.
++                let len = unsafe { flat.GetContiguousLength() }.map_err(|e| format!("{}: no buffer length: {e}", self.name))? as usize;
++                if first.is_null() {
++                    return Err(format!("{}: the output buffer is not mapped", self.name));
++                }
++                let len = len.min(pitch.saturating_mul(rows).saturating_mul(2));
++                // SAFETY: `Lock2D` mapped the buffer's contiguous memory at `first`, `len` bytes
++                // of it (`GetContiguousLength`), valid until `Unlock2D`, which runs after `f`.
++                let block = unsafe { std::slice::from_raw_parts(first as *const u8, len) };
++                f(&Biplanar::contiguous(block, pitch, rows)?)
++            })();
++            // SAFETY: the buffer was locked above and nothing borrowed from it outlives `result`.
++            let _ = unsafe { flat.Unlock2D() };
++            return result;
++        }
++        let (mut first, mut max, mut current) = (std::ptr::null_mut::<u8>(), 0u32, 0u32);
++        // SAFETY: the out-pointers refer to live locals.
++        unsafe { buffer.Lock(&mut first, Some(&mut max), Some(&mut current)) }.map_err(|e| format!("{}: cannot lock the output buffer: {e}", self.name))?;
++        let result = (|| {
++            if first.is_null() {
++                return Err(format!("{}: the output buffer is not mapped", self.name));
++            }
++            let len = if current > 0 { current } else { max } as usize;
++            // SAFETY: `Lock` mapped `max >= current` bytes at `first`, valid until `Unlock`, which
++            // runs after `f`.
++            let block = unsafe { std::slice::from_raw_parts(first as *const u8, len) };
++            f(&Biplanar::contiguous(block, type_stride, rows)?)
++        })();
++        // SAFETY: the buffer was locked above and nothing borrowed from it outlives `result`.
++        let _ = unsafe { buffer.Unlock() };
++        result
++    }
++
++    /// Give the decoder the stream's input type.
++    fn set_input(&self, api: &MfApi, spec: &Spec) -> Result<(), String> {
++        let size = spec.size;
+         let input = api.media_type()?;
+         // SAFETY: plain COM calls on live interfaces.
+         unsafe {
+@@ -275,19 +436,9 @@ impl Mft {
+                 }
+                 .map_err(|e| e.to_string())?;
+             }
+-            mft.transform.SetInputType(0, &input, 0).map_err(|e| format!("{}: does not take this stream: {e}", mft.name))?;
+-        }
+-        mft.select_output()?;
+-        // SAFETY: plain COM calls on live interfaces.
+-        unsafe {
+-            let info = mft.transform.GetOutputStreamInfo(0).map_err(|e| format!("{}: no output stream info: {e}", mft.name))?;
+-            if info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 == 0 {
+-                return Err(format!("{}: does not provide Direct3D output samples", mft.name));
+-            }
+-            mft.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0).map_err(|e| e.to_string())?;
+-            mft.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).map_err(|e| e.to_string())?;
++            self.transform.SetInputType(0, &input, 0).map_err(|e| format!("{}: does not take this stream: {e}", self.name))?;
+         }
+-        Ok(mft)
++        Ok(())
+     }
+ 
+     /// Pick the decoder's NV12 / P010 output type.
+@@ -352,11 +503,20 @@ impl Mft {
+     }
+ 
+     /// Ask the decoder for its next picture.
+-    pub fn poll(&self) -> Result<Poll, String> {
+-        let mut out = [MFT_OUTPUT_DATA_BUFFER { dwStreamID: 0, pSample: ManuallyDrop::new(None), dwStatus: 0, pEvents: ManuallyDrop::new(None) }];
++    pub fn poll(&self, api: &MfApi) -> Result<Poll, String> {
++        // a Direct3D decoder provides its sample; a software one is given an empty one to fill
++        #[cfg(feature = "mf-software-decode")]
++        let given = if self.allocate { Some(self.empty_output(api)?) } else { None };
++        #[cfg(not(feature = "mf-software-decode"))]
++        let given: Option<IMFSample> = {
++            let _ = api;
++            None
++        };
++        let mut out = [MFT_OUTPUT_DATA_BUFFER { dwStreamID: 0, pSample: ManuallyDrop::new(given), dwStatus: 0, pEvents: ManuallyDrop::new(None) }];
+         let mut status = 0u32;
+-        // SAFETY: one output buffer descriptor with no sample (the decoder provides its own, as
+-        // checked at creation) and a live status out-pointer.
++        // SAFETY: one output buffer descriptor, with no sample (the decoder provides its own, as
++        // checked at creation) or an empty one of the size the decoder asked for, and a live
++        // status out-pointer.
+         let r = unsafe { self.transform.ProcessOutput(0, &mut out, &mut status) };
+         // SAFETY: the descriptor's fields were initialised above and are only taken once; the
+         // decoder may have filled them in even on failure, and dropping them releases the
+@@ -378,6 +538,14 @@ impl Mft {
+         }
+     }
+ 
++    /// An empty sample of the size and alignment the decoder asks for its next picture.
++    #[cfg(feature = "mf-software-decode")]
++    fn empty_output(&self, api: &MfApi) -> Result<IMFSample, String> {
++        // SAFETY: plain COM call on a live interface.
++        let info = unsafe { self.transform.GetOutputStreamInfo(0) }.map_err(|e| format!("{}: no output stream info: {e}", self.name))?;
++        api.empty_sample(info.cbSize, info.cbAlignment)
++    }
++
+     /// Start draining: [`Mft::poll`] returns the pictures held back, then `NeedInput`.
+     pub fn drain(&self) -> Result<(), String> {
+         // SAFETY: plain COM call on a live interface.
+@@ -397,7 +565,7 @@ impl Mft {
+ /// One line per decoder MFT taking `subtype` (name, synchronous or not, Direct3D-aware or not):
+ /// diagnostics.
+ pub fn describe(api: &MfApi, subtype: GUID) -> Vec<String> {
+-    let Ok(list) = api.decoders(subtype) else { return vec!["enumeration failed".into()] };
++    let Ok(list) = api.decoders(subtype, false) else { return vec!["enumeration failed".into()] };
+     list.iter()
+         .map(|a| {
+             let name = friendly_name(a).unwrap_or_else(|| "?".into());
+```
+<!-- end patch 20 -->
+
+## 21. filmcraft-export: register_format_gate
+
+`register_format_gate(format, gate)` lets a host say a format cannot be made on this machine. `Format::compiled` is now the build's answer and every gate's answer, so the export screen and the queue leave the format out. Margin registers a gate for H.264 on Windows that is false when Windows has no H.264 or AAC encoder, so the screen does not list H.264 MP4 and a queued export is refused by name instead of failing later. With no gate registered nothing changes.
+
+<!-- patch 21 -->
+Changed: 3 files, +28 -3 lines.
+
+```diff
+diff --git a/filmcraft/crates/export/src/format.rs b/filmcraft/crates/export/src/format.rs
+index db0c9c9f..b3b13456 100644
+--- a/filmcraft/crates/export/src/format.rs
++++ b/filmcraft/crates/export/src/format.rs
+@@ -226,12 +226,14 @@ impl Format {
+     /// and `dnx` features, and MXF is offered only where it can carry one of them. Every other
+     /// format is compiled in (H.265 and AV1 still need a hardware encoder, see [`available`]).
+     pub fn compiled(self) -> bool {
+-        match self {
++        let built = match self {
+             Format::ProRes => cfg!(feature = "prores"),
+             Format::DnxHr => cfg!(feature = "dnx"),
+             Format::MxfOp1a | Format::MxfOpAtom => cfg!(feature = "prores") || cfg!(feature = "dnx"),
+             _ => true,
+-        }
++        };
++        // a host that encodes through the operating system can say the system has no encoder for it
++        built && super::registry::gates_allow(self)
+     }
+     pub const ALL: [Format; 22] = [
+         Format::H264,
+diff --git a/filmcraft/crates/export/src/lib.rs b/filmcraft/crates/export/src/lib.rs
+index 9a6a133b..6d99eec9 100644
+--- a/filmcraft/crates/export/src/lib.rs
++++ b/filmcraft/crates/export/src/lib.rs
+@@ -71,7 +71,7 @@ pub(crate) use registry::reset_frame_renderers_for_tests;
+ pub use registry::{
+     AudioEncoder, AudioEncoderFactory, EncodedPacket, EncoderFactory, EncoderFrame, FrameRenderer, FrameRendererFactory, PrepareAhead, VideoEncoder, available,
+     encoder_registered, frame_renderer_registered, hdr_available, idle_renderer_count, register_audio_encoder, register_background_thread_start,
+-    register_encoder, register_format_probe, register_frame_renderer, register_hdr_probe, release_idle_renderers,
++    register_encoder, register_format_gate, register_format_probe, register_frame_renderer, register_hdr_probe, release_idle_renderers,
+ };
+ use registry::{audio_factories, video_factories};
+ pub(crate) use registry::{keep_idle_renderers, take_frame_renderer};
+diff --git a/filmcraft/crates/export/src/registry.rs b/filmcraft/crates/export/src/registry.rs
+index ed9ab0f7..48260648 100644
+--- a/filmcraft/crates/export/src/registry.rs
++++ b/filmcraft/crates/export/src/registry.rs
+@@ -277,6 +277,29 @@ pub fn register_format_probe(format: Format, probe: fn() -> bool) {
+     }
+ }
+ 
++fn format_gates() -> &'static RwLock<Vec<FormatProbe>> {
++    static G: OnceLock<RwLock<Vec<FormatProbe>>> = OnceLock::new();
++    G.get_or_init(|| RwLock::new(Vec::new()))
++}
++
++/// Say that `format` can be exported only where `gate` is true: [`Format::compiled`] is false for it
++/// otherwise, so the export screen does not list it. For a host whose encoder is the operating
++/// system's and may be missing (a Windows without Media Foundation). `gate` runs on every call of
++/// `compiled`, so it should cache its answer. Registering the same gate twice is harmless.
++pub fn register_format_gate(format: Format, gate: fn() -> bool) {
++    let mut g = format_gates().write().unwrap_or_else(PoisonError::into_inner);
++    if !g.iter().any(|(f, p)| *f == format && std::ptr::fn_addr_eq(*p, gate)) {
++        g.push((format, gate));
++    }
++}
++
++/// Whether every gate registered for `format` is open (true with none).
++pub(crate) fn gates_allow(format: Format) -> bool {
++    // the gates run outside the lock
++    let gates: Vec<fn() -> bool> = format_gates().read().unwrap_or_else(PoisonError::into_inner).iter().filter(|(f, _)| *f == format).map(|(_, g)| *g).collect();
++    gates.into_iter().all(|g| g())
++}
++
+ fn background_thread_hook() -> &'static RwLock<Option<fn()>> {
+     static H: OnceLock<RwLock<Option<fn()>>> = OnceLock::new();
+     H.get_or_init(|| RwLock::new(None))
+```
+<!-- end patch 21 -->
+
+## 22. filmcraft-codecs: HostAacDecoder::lag
+
+Microsoft's AAC decoder returns each access unit's samples with the next unit, so the first unit gives no samples and every later one gives the samples of the unit before. The MP4 reader places a packet's samples at that packet's own time, so the sound played one unit late: 1024 samples, 21 ms at 48 kHz, and an export would write that shift into the new file. `HostAacDecoder::lag` (default `0`) tells the reader how many units the decoder runs behind, and the reader feeds packet `n + lag` to get packet `n`, also after a seek, where it primes with the packets before. The last `lag` packets of a file then have no samples. Decoders that return a unit's samples at once read as before.
+
+<!-- patch 22 -->
+Changed: 2 files, +29 -4 lines.
+
+```diff
+diff --git a/filmcraft/crates/codecs/src/audio.rs b/filmcraft/crates/codecs/src/audio.rs
+index acc3505b..ab52433d 100644
+--- a/filmcraft/crates/codecs/src/audio.rs
++++ b/filmcraft/crates/codecs/src/audio.rs
+@@ -89,6 +89,12 @@ pub trait HostAacDecoder: Send {
+     fn decode(&mut self, access_unit: &[u8]) -> Result<Vec<Vec<f32>>>;
+     /// Forget the signal state, after a seek. The stream's configuration stays.
+     fn reset(&mut self);
++    /// How many access units the decoder runs behind: the samples of unit `n` come out of the call
++    /// that decodes unit `n + lag`. Most decoders return a unit's samples at once and keep the
++    /// default of `0`. A reader that wants unit `n`'s samples feeds the units up to `n + lag`.
++    fn lag(&self) -> usize {
++        0
++    }
+ }
+ 
+ /// Builds a [`HostAacDecoder`] for an `AudioSpecificConfig` whose stream plays at `output_rate`
+@@ -414,6 +420,13 @@ impl PacketDecoder {
+         self.channels = out.len();
+         Ok(out)
+     }
++    /// How many packets this decoder runs behind (see [`HostAacDecoder::lag`]); `0` for all others.
++    pub fn lag(&self) -> usize {
++        match &self.inner {
++            Inner::HostAac { dec, .. } => dec.lag(),
++            _ => 0,
++        }
++    }
+     pub fn reset(&mut self) {
+         match &mut self.inner {
+             // craft-audio's reset clears the overlap, noise and SBR signal state but keeps the
+diff --git a/filmcraft/crates/codecs/src/mp4.rs b/filmcraft/crates/codecs/src/mp4.rs
+index d64eb8a3..77e8a24e 100644
+--- a/filmcraft/crates/codecs/src/mp4.rs
++++ b/filmcraft/crates/codecs/src/mp4.rs
+@@ -440,9 +440,13 @@ impl Mp4Source {
+                 if st.decoder.is_none() {
+                     st.decoder = Some(PacketDecoder::for_isobmff(c, ainfo.sample_rate)?);
+                 }
++                // A decoder that runs `lag` packets behind returns packet `i`'s samples when it is
++                // fed packet `i + lag`, so that is the packet to feed.
++                let lag = st.decoder.as_ref().map_or(0, PacketDecoder::lag);
++                let fed = i + lag;
+                 // Non-sequential access: reset and prime with the preceding packets (codec pre-roll:
+                 // one packet, or `OPUS_PRE_ROLL` worth for Opus).
+-                if st.last_decoded.is_none_or(|l| l + 1 != i) {
++                if st.last_decoded.is_none_or(|l| l + 1 != fed) {
+                     let d = st.decoder.as_mut().ok_or_else(|| CodecError::Decode("no audio decoder".into()))?;
+                     d.reset();
+                     let from = if a.preroll > 0 {
+@@ -450,14 +454,22 @@ impl Mp4Source {
+                     } else {
+                         i.saturating_sub(1)
+                     };
+-                    for j in from..i {
++                    for j in from..fed {
+                         if let Ok(prev) = self.read(ti, j) {
+                             let _ = d.decode(&prev, 0);
+                         }
+                     }
+                 }
+-                let result = st.decoder.as_mut().ok_or_else(|| CodecError::Decode("no audio decoder".into()))?.decode(&data, pk_start.max(0) as u64);
+-                st.last_decoded = Some(i);
++                // (past the last packet there is nothing to feed: the last `lag` packets stay silent)
++                let result = if lag > 0 && fed >= track.samples.len() {
++                    Ok(Vec::new())
++                } else {
++                    let fed_start = a.starts.get(fed).copied().unwrap_or(pk_start);
++                    let fed_data = if lag == 0 { data } else { self.read(ti, fed)? };
++                    let r = st.decoder.as_mut().ok_or_else(|| CodecError::Decode("no audio decoder".into()))?.decode(&fed_data, fed_start.max(0) as u64);
++                    st.last_decoded = Some(fed);
++                    r
++                };
+                 match result {
+                     Ok(samples) => (samples, false),
+                     Err(_) => (Vec::new(), true),
+```
+<!-- end patch 22 -->
+
+## 23. Margin's default for the Windows software decoder
+
+`filmcraft-platform` has `default = ["mf-software-decode"]`. This is the last patch, as the defaults patches are meant to be, and it is a separate commit so that reverting it makes `scripts/check-codecs.sh features` fail on the Windows target (the positive control for that check).
+
+<!-- patch 23 -->
+Changed: 1 files, +1 -1 lines.
+
+```diff
+diff --git a/filmcraft/crates/platform/Cargo.toml b/filmcraft/crates/platform/Cargo.toml
+index 05fa840f..eccd20a1 100644
+--- a/filmcraft/crates/platform/Cargo.toml
++++ b/filmcraft/crates/platform/Cargo.toml
+@@ -25,7 +25,7 @@ undocumented_unsafe_blocks = "deny"
+ [features]
+ # Ask VideoToolbox for a hardware decoder and fail the stream when it has none, so that FilmCraft's
+ # own decoder takes over. Off, VideoToolbox may use its own software decoder instead.
+-default = []
++default = ["mf-software-decode"]
+ vt-require-hardware = []
+ # Windows: when no Direct3D-aware decoder MFT takes a stream (no GPU video decoder, a virtual
+ # machine, Windows Server), decode it with Microsoft's synchronous software decoder MFT, in system
+```
+<!-- end patch 23 -->

@@ -1,6 +1,6 @@
 [package]
 name = "filmcraft-os-codecs"
-description = "FilmCraft's AAC decoder and encoder through the operating system (AudioToolbox on macOS)"
+description = "FilmCraft's AAC decoder and encoder, and H.264 encoder on Windows, through the operating system (AudioToolbox on macOS, Media Foundation on Windows)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,11 +10,24 @@ publish.workspace = true
 filmcraft-codecs = { git = "https://github.com/storytold/filmcraft.git", rev = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df", package = "filmcraft-codecs" }
 filmcraft-export.workspace = true
 filmcraft-isobmff = { git = "https://github.com/storytold/filmcraft.git", rev = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df", package = "filmcraft-isobmff" }
+filmcraft-time = { git = "https://github.com/storytold/filmcraft.git", rev = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df", package = "filmcraft-time" }
+log.workspace = true
+
+# Media Foundation is loaded at run time (`LoadLibraryExW`), so the executable imports none of its
+# DLLs and starts on a Windows without the Media Feature Pack. These are only the type bindings.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+] }
 
 [dev-dependencies]
+env_logger.workspace = true
 filmcraft-platform.workspace = true
+filmcraft-color = { git = "https://github.com/storytold/filmcraft.git", rev = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df", package = "filmcraft-color" }
 filmcraft-frame = { git = "https://github.com/storytold/filmcraft.git", rev = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df", package = "filmcraft-frame" }
-filmcraft-time = { git = "https://github.com/storytold/filmcraft.git", rev = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df", package = "filmcraft-time" }
 filmcraft-media = { git = "https://github.com/storytold/filmcraft.git", rev = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df", package = "filmcraft-media" }
 
 [lints]

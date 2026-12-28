@@ -7,6 +7,13 @@
 #   check-codecs.sh counts [binary]     only count the removed symbols, for a positive control
 #
 # Exits 1 and names what it found when a check fails. Set CARGO_FLAGS=--offline to stay offline.
+#
+# For the Windows build set CARGO_BUILD_TARGET=x86_64-pc-windows-msvc. The dependency graph is then
+# the one of that target (Media Foundation's `windows` bindings instead of the Apple frameworks),
+# and `symbols` reads the .pdb the linker wrote next to the .exe (an .exe has no symbol table, and
+# the symbols are not stripped from the .pdb in a debug build; a release build keeps them there
+# too) and wants the Media Foundation codecs in it, not the Apple imports. A Windows executable imports
+# no Media Foundation DLL: the codecs are loaded at run time (see scripts/ci/windows-binary-check.sh).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 HERE=$(pwd)
@@ -41,7 +48,7 @@ fail() { echo "FAIL: $*"; FAIL=1; }
 
 check_features() {
   local tree vendored name
-  tree=$(cargo tree ${CARGO_FLAGS:-} -e features -p filmcraft-margin 2>&1) || { echo "$tree"; fail "cargo tree failed"; return; }
+  tree=$(cargo tree ${CARGO_FLAGS:-} ${CARGO_BUILD_TARGET:+--target "$CARGO_BUILD_TARGET"} -e features -p filmcraft-margin 2>&1) || { echo "$tree"; fail "cargo tree failed"; return; }
 
   local hits
   hits=$(echo "$tree" | grep -oE '(craft-video|craft-audio) feature "(h264-decode|h264-encode|hevc-decode|aac-decode|aac-encode)"' | sort -u)
@@ -73,7 +80,7 @@ check_features() {
 
   # Every FilmCraft crate that touches craft-video or craft-audio must come from vendor/.
   local meta
-  meta=$(cargo metadata ${CARGO_FLAGS:-} --format-version 1 2>/dev/null) || { fail "cargo metadata failed"; return; }
+  meta=$(cargo metadata ${CARGO_FLAGS:-} ${CARGO_BUILD_TARGET:+--filter-platform "$CARGO_BUILD_TARGET"} --format-version 1 2>/dev/null) || { fail "cargo metadata failed"; return; }
   for name in craft-video craft-audio filmcraft-codecs filmcraft-export filmcraft-platform filmcraft-media filmcraft-interchange; do
     local where
     where=$(echo "$meta" | jq -r --arg n "$name" '[.packages[] | select(.name == $n) | (if .source == null then .manifest_path else .source end)] | join(" ")')
@@ -104,12 +111,25 @@ for line in ${EXTRA_REMOVED[@]+"${EXTRA_REMOVED[@]}"}; do
   PATTERNS+=("$rest")
 done
 
+# A Windows executable has no symbol table: the linker writes the names to a .pdb next to it, which
+# holds them as text (the same mangled names as on the Mac). So for the Windows target the symbols
+# are the strings of that .pdb, and the binary's own name is only used to find it.
+windows_target() { case "${CARGO_BUILD_TARGET:-}" in *windows*) return 0 ;; *) return 1 ;; esac; }
+
 count_symbols() { # binary pattern
-  nm "$1" 2>/dev/null | grep -cE "$2"
+  if windows_target; then
+    local pdb=${1%.exe}.pdb
+    pdb=$(dirname "$pdb")/$(basename "$pdb" | tr '-' '_')
+    [ -f "$pdb" ] || { echo 0; return; }
+    strings -a "$pdb" 2>/dev/null | grep -cE "$2"
+  else
+    nm "$1" 2>/dev/null | grep -cE "$2"
+  fi
 }
 
 check_symbols() {
   local bin=${1:-$(cd "$HERE/../.." && echo "${CARGO_TARGET_DIR:-target}")/release/filmcraft-margin}
+  if [ -z "${1:-}" ] && windows_target; then bin=${bin%/release/filmcraft-margin}/$CARGO_BUILD_TARGET/release/filmcraft-margin.exe; fi
   [ -f "$bin" ] || { fail "no binary at $bin"; return; }
   echo "binary: $bin"
   local p n total=0 line
@@ -129,6 +149,16 @@ check_symbols() {
   if [ "${COUNTS_ONLY:-0}" = 1 ]; then return; fi
   [ "$total" -gt 0 ] && fail "the binary still has symbols of the removed codecs"
   local imports sym
+  if windows_target; then
+    # The Media Foundation code is in the binary: the AAC decoder, the AAC encoder and the H.264
+    # encoder of filmcraft-os-codecs, and the software decoder path of the platform decoder.
+    for sym in 'filmcraft_os_codecs.*MfAacDecoder' 'filmcraft_os_codecs.*MfAacEncoder' 'filmcraft_os_codecs.*MfAvcEncoder' '18filmcraft_platform16media_foundation'; do
+      n=$(count_symbols "$bin" "$sym")
+      if [ "$n" -gt 0 ]; then echo "  has $sym ($n)"; else fail "the binary has no symbols for $sym"; fi
+    done
+    [ "$FAIL" = 0 ] && echo "symbols: ok"
+    return
+  fi
   imports=$(nm -u "$bin" 2>/dev/null)
   for sym in VTDecompressionSessionCreate VTCompressionSessionCreate AudioConverterNew; do
     if grep -qE "^ *(U )?_$sym\$" <<<"$imports"; then echo "  imports $sym"; else fail "the binary does not import $sym"; fi

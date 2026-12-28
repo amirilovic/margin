@@ -2615,7 +2615,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-margin"
-version = "0.21.1"
+version = "0.21.2"
 dependencies = [
  "anyhow",
  "base64",
@@ -2626,10 +2626,12 @@ dependencies = [
  "filmcraft-codecs",
  "filmcraft-engine",
  "filmcraft-export",
+ "filmcraft-isobmff",
  "filmcraft-media",
  "filmcraft-os-codecs",
  "filmcraft-platform",
  "filmcraft-project",
+ "filmcraft-time",
  "filmcraft-ui-egui",
  "log",
  "margin-editor",
@@ -2671,15 +2673,19 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-os-codecs"
-version = "0.21.1"
+version = "0.21.2"
 dependencies = [
+ "env_logger",
  "filmcraft-codecs",
+ "filmcraft-color",
  "filmcraft-export",
  "filmcraft-frame",
  "filmcraft-isobmff",
  "filmcraft-media",
  "filmcraft-platform",
  "filmcraft-time",
+ "log",
+ "windows 0.62.2",
 ]
 
 [[package]]

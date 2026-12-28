@@ -277,6 +277,29 @@ pub fn register_format_probe(format: Format, probe: fn() -> bool) {
     }
 }
 
+fn format_gates() -> &'static RwLock<Vec<FormatProbe>> {
+    static G: OnceLock<RwLock<Vec<FormatProbe>>> = OnceLock::new();
+    G.get_or_init(|| RwLock::new(Vec::new()))
+}
+
+/// Say that `format` can be exported only where `gate` is true: [`Format::compiled`] is false for it
+/// otherwise, so the export screen does not list it. For a host whose encoder is the operating
+/// system's and may be missing (a Windows without Media Foundation). `gate` runs on every call of
+/// `compiled`, so it should cache its answer. Registering the same gate twice is harmless.
+pub fn register_format_gate(format: Format, gate: fn() -> bool) {
+    let mut g = format_gates().write().unwrap_or_else(PoisonError::into_inner);
+    if !g.iter().any(|(f, p)| *f == format && std::ptr::fn_addr_eq(*p, gate)) {
+        g.push((format, gate));
+    }
+}
+
+/// Whether every gate registered for `format` is open (true with none).
+pub(crate) fn gates_allow(format: Format) -> bool {
+    // the gates run outside the lock
+    let gates: Vec<fn() -> bool> = format_gates().read().unwrap_or_else(PoisonError::into_inner).iter().filter(|(f, _)| *f == format).map(|(_, g)| *g).collect();
+    gates.into_iter().all(|g| g())
+}
+
 fn background_thread_hook() -> &'static RwLock<Option<fn()>> {
     static H: OnceLock<RwLock<Option<fn()>>> = OnceLock::new();
     H.get_or_init(|| RwLock::new(None))
