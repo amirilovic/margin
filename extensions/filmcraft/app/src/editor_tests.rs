@@ -33,8 +33,9 @@ fn clip(name: &str) -> (PathBuf, PathBuf) {
 /// The clip the tests open is H.264 with AAC sound. Where the machine has the codecs, the tests
 /// decode it. Where it lacks one (a Windows without Media Foundation or without the decoder), the
 /// editor must say so in the sentence the user reads, and the test checks that sentence instead.
-/// `FILMCRAFT_EXPECT_MF=1` turns a missing codec into a failure: the test machine is meant to have
-/// them. Nothing is skipped.
+/// `FILMCRAFT_EXPECT_MF=1` (Windows) or `FILMCRAFT_EXPECT_GST=1` (Linux) turns a missing codec into
+/// a failure: the test machine is meant to have them. `FILMCRAFT_EXPECT_GST=0` makes a found codec
+/// a failure. Nothing is skipped.
 /// The tests that export H.264 take this lock, because the encoder-order tests below put fake
 /// encoders in front of the real ones while they hold it.
 fn export_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -46,8 +47,28 @@ fn export_lock() -> std::sync::MutexGuard<'static, ()> {
 fn machine() -> SystemCodecs {
     static REPORTED: std::sync::Once = std::sync::Once::new();
     let codecs = filmcraft_os_codecs::system_codecs();
-    REPORTED.call_once(|| println!("Media Foundation on this machine: {}", codecs.describe()));
+    REPORTED.call_once(|| {
+        let framework = if codecs.framework == filmcraft_os_codecs::Framework::GStreamer {
+            "GStreamer"
+        } else {
+            "Media Foundation"
+        };
+        println!("{framework} on this machine: {}", codecs.describe());
+    });
     codecs
+}
+
+/// Whether this run says the machine must have the codecs: `FILMCRAFT_EXPECT_GST=1` on Linux,
+/// `FILMCRAFT_EXPECT_MF` anywhere else.
+fn codecs_required() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        filmcraft_os_codecs::Expect::from_env() == filmcraft_os_codecs::Expect::Present
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        std::env::var_os("FILMCRAFT_EXPECT_MF").is_some()
+    }
 }
 
 /// Opens the committed clip. `true` when it opened. `false` when this machine has no decoder for
@@ -55,6 +76,10 @@ fn machine() -> SystemCodecs {
 /// run on.
 fn opens(editor: &mut FilmcraftEditor, path: &Path) -> bool {
     let codecs = machine();
+    #[cfg(target_os = "linux")]
+    filmcraft_os_codecs::Expect::from_env()
+        .check(codecs.h264_decoder || codecs.hw_h264, "H.264 decoder")
+        .unwrap();
     let Err(why) = editor.open(&info(path), Vec::new()) else {
         return true;
     };
@@ -73,8 +98,8 @@ fn opens(editor: &mut FilmcraftEditor, path: &Path) -> bool {
     );
     assert!(why.contains(&expected), "{why}");
     assert!(
-        std::env::var_os("FILMCRAFT_EXPECT_MF").is_none(),
-        "FILMCRAFT_EXPECT_MF is set and this machine cannot decode the clip: {why}"
+        !codecs_required(),
+        "FILMCRAFT_EXPECT_MF or FILMCRAFT_EXPECT_GST=1 is set and this machine cannot decode the clip: {why}"
     );
     false
 }
@@ -876,14 +901,16 @@ fn the_export_screen_lists_no_prores_dnx_or_mxf_output() {
             assert!(!label.contains(word), "{label} is offered");
         }
     }
+    // H.264 is listed where both system encoders exist, and only there (the format gate).
+    let codecs = machine();
+    assert_eq!(
+        offered.contains(&Format::H264),
+        codecs.h264_encoder && codecs.aac_encoder,
+        "H.264 export against {}",
+        codecs.describe()
+    );
     // What stays is there.
-    for kept in [
-        Format::H264,
-        Format::Apv,
-        Format::Mjpeg,
-        Format::PngSequence,
-        Format::Wav,
-    ] {
+    for kept in [Format::Apv, Format::Mjpeg, Format::PngSequence, Format::Wav] {
         assert!(offered.contains(&kept), "{kept:?} is gone");
     }
     // No built-in preset hides a removed format behind its name.
@@ -994,6 +1021,22 @@ fn an_h264_and_aac_export_still_works() {
         assert!(
             codecs.contains("h264") && codecs.contains("aac"),
             "{codecs}"
+        );
+    }
+    assert_decodes(&written);
+}
+
+/// ffmpeg, when it is installed, decodes every picture and every sound sample of `path` without an
+/// error: a file whose `avcC` has no parameter sets passes ffprobe's codec name and fails here.
+fn assert_decodes(path: &str) {
+    if let Ok(run) = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-i", path, "-f", "null", "-"])
+        .output()
+    {
+        let said = String::from_utf8_lossy(&run.stderr).into_owned();
+        assert!(
+            run.status.success() && said.trim().is_empty(),
+            "{path}: {said}"
         );
     }
 }
@@ -1350,8 +1393,8 @@ fn a_trimmed_range_exports_as_h264_and_aac_of_the_length_asked_for() {
             .unwrap_or_default();
         assert!(why.contains("H.264"), "{why}");
         assert!(
-            std::env::var_os("FILMCRAFT_EXPECT_MF").is_none(),
-            "FILMCRAFT_EXPECT_MF is set and this machine has no H.264 or AAC encoder: {why}"
+            !codecs_required(),
+            "FILMCRAFT_EXPECT_MF or FILMCRAFT_EXPECT_GST=1 is set and this machine has no H.264 or AAC encoder: {why}"
         );
         assert!(!out.exists());
         assert_eq!(files_in(&dir), ["clip.mp4"]);
@@ -1379,6 +1422,14 @@ fn a_trimmed_range_exports_as_h264_and_aac_of_the_length_asked_for() {
     );
     let seconds = info.duration.seconds();
     assert!((seconds - 1.0).abs() < 1.5 / 30.0, "{seconds} s");
+    // the file decodes: ffmpeg reads all of it, and so does this machine's decoder for one picture
+    assert_decodes(&out.to_string_lossy());
+    let rate = video.frame_rate;
+    source
+        .video_frame(filmcraft_media::FrameRequest::full(
+            rate.frame_duration() * 15,
+        ))
+        .unwrap();
     assert_eq!(files_in(&dir), ["clip.mp4", "range.mp4"]);
 }
 

@@ -34,6 +34,8 @@ PACKAGES=(
   libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev
   libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xkb-dev libxcb-randr0-dev
   libxcb-xinput-dev libvulkan-dev
+  # FilmCraft plays and records sound through ALSA (cpal).
+  libasound2-dev
   # The headless session (scripts/linux/session.sh) and its screenshot tools.
   sway grim xvfb imagemagick mesa-vulkan-drivers libgl1-mesa-dri dbus-x11
   xdg-desktop-portal xdg-desktop-portal-gtk

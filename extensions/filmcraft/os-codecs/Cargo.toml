@@ -1,6 +1,6 @@
 [package]
 name = "filmcraft-os-codecs"
-description = "FilmCraft's AAC decoder and encoder, and H.264 encoder on Windows, through the operating system (AudioToolbox on macOS, Media Foundation on Windows)"
+description = "FilmCraft's AAC decoder and encoder, and H.264 encoder on Windows and Linux, and its H.264 and HEVC decoder on Linux, through the operating system (AudioToolbox on macOS, Media Foundation on Windows, GStreamer on Linux)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,7 +8,9 @@ publish.workspace = true
 
 [dependencies]
 filmcraft-codecs = { git = "https://github.com/storytold/filmcraft.git", rev = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df", package = "filmcraft-codecs" }
+filmcraft-color = { git = "https://github.com/storytold/filmcraft.git", rev = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df", package = "filmcraft-color" }
 filmcraft-export.workspace = true
+filmcraft-frame = { git = "https://github.com/storytold/filmcraft.git", rev = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df", package = "filmcraft-frame" }
 filmcraft-isobmff = { git = "https://github.com/storytold/filmcraft.git", rev = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df", package = "filmcraft-isobmff" }
 filmcraft-time = { git = "https://github.com/storytold/filmcraft.git", rev = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df", package = "filmcraft-time" }
 log.workspace = true
@@ -23,11 +25,15 @@ windows = { version = "0.62", features = [
     "Win32_System_LibraryLoader",
 ] }
 
+# GStreamer is loaded at run time (`dlopen`), so the executable links none of its libraries and
+# starts on a Linux without them. `filmcraft-platform` is where VA-API and NVDEC fall back to it.
+[target.'cfg(target_os = "linux")'.dependencies]
+filmcraft-platform.workspace = true
+libloading = "0.8"
+
 [dev-dependencies]
 env_logger.workspace = true
 filmcraft-platform.workspace = true
-filmcraft-color = { git = "https://github.com/storytold/filmcraft.git", rev = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df", package = "filmcraft-color" }
-filmcraft-frame = { git = "https://github.com/storytold/filmcraft.git", rev = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df", package = "filmcraft-frame" }
 filmcraft-media = { git = "https://github.com/storytold/filmcraft.git", rev = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df", package = "filmcraft-media" }
 
 [lints]

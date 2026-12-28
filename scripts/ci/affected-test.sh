@@ -251,9 +251,9 @@ lin_case() { # name expected path...
   shift 2
   check "$name" "$expected" "$(printf '%s\n' "$@" | "$AFFECTED" --linux --paths)"
 }
-lin_case "S12 filmcraft has no Linux job" '{"core":false,"extensions":[]}' extensions/filmcraft/app/src/main.rs
+lin_case "S12 filmcraft has a Linux job" '{"core":false,"extensions":["filmcraft"]}' extensions/filmcraft/app/src/main.rs
 lin_case "S12 a surface extension with a linux-x64 executable runs its Linux job" '{"core":false,"extensions":["figcraft"]}' extensions/figcraft/app/src/main.rs
-lin_case "S12 the editor library runs every Linux extension but filmcraft" '{"core":false,"extensions":["deckcraft","figcraft","gridcraft","pdfcraft","photocraft","vectorcraft","wordcraft"]}' editors/margin-editor/src/lib.rs
+lin_case "S12 the editor library runs every Linux extension" '{"core":false,"extensions":["deckcraft","figcraft","filmcraft","gridcraft","pdfcraft","photocraft","vectorcraft","wordcraft"]}' editors/margin-editor/src/lib.rs
 paths_case "S12 filmcraft only" '{"core":false,"editor":false,"extensions":["filmcraft"]}' extensions/filmcraft/app/src/main.rs
 paths_case "S12 filmcraft vendored crate" '{"core":false,"editor":false,"extensions":["filmcraft"]}' extensions/filmcraft/vendor/filmcraft/crates/export/src/run.rs
 # linux-core runs when core is true, so it uses the same rule as the Windows core job.

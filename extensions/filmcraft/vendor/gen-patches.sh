@@ -3,7 +3,8 @@
 # vendored sources, and the line counts. The commit for a patch is found by its subject. The first
 # vendoring commit holds FilmCraft v0.21.1's and craft-libs' sources unchanged, so each diff is
 # exactly what that patch changed. Patches 1 to 18 were squashed into one commit on main, so their
-# blocks are kept as they are when their commits are not in the history. Run from anywhere.
+# blocks are kept as they are when their commits are not in the history, and so are the blocks of any
+# patch squashed into main later (19 to 23 and Linux's, 24 and up). Run from anywhere.
 set -euo pipefail
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 exec python3 - <<'PY'
@@ -34,6 +35,7 @@ PATCHES = [
     ("filmcraft-export: register_format_gate", "21"),
     ("filmcraft-codecs: HostAacDecoder::lag", "22"),
     ("Vendor: mf-software-decode is on by default", "23"),
+    ("filmcraft-platform: register_software_fallback", "24"),
 ]
 
 def git(*a):
@@ -43,9 +45,9 @@ text = open(P).read()
 for subject, n in PATCHES:
     sha = git("log", "--format=%H", "-1", "--fixed-strings", f"--grep={subject}").strip()
     if not sha:
-        # Patches 1 to 18 were squashed into one commit on main, so their commits are gone and their
-        # diff blocks stay as they are. A patch that never had a commit is an error.
-        if f"<!-- patch {n} -->" in text and int(n) <= 18:
+        # A patch squashed into one commit on main has no commit of its own any more, so its diff
+        # block stays as it is. A patch that never had a block is an error.
+        if f"<!-- patch {n} -->" in text and "<!-- end patch {n} -->".format(n=n) in text:
             continue
         raise SystemExit(f"no commit for patch {n}: {subject}")
     paths = ["extensions/filmcraft/vendor"]

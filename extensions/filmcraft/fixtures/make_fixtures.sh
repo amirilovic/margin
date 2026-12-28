@@ -30,6 +30,17 @@ if [ "$SET" = trial ] || [ "$SET" = all ]; then
   -c:v libx264 -profile:v high -b:v 45M -maxrate 50M -bufsize 90M -g 60 -pix_fmt yuv420p \
   -c:a aac -b:a 160k -ac 2 -movflags +faststart "$OUT/h264-4k30.mp4"
 
+# 1080p30 HEVC Main 10 in .mp4, tagged hvc1, about 15 Mbit/s, as phones record 10-bit (the Linux
+# decode tests use it; no 4K in the containers)
+"$FFMPEG" -y -hide_banner -loglevel error -f lavfi -i "$(src 1920 1080 30),format=yuv420p10le" -f lavfi -i "$AUDIO" -t 60 \
+  -c:v libx265 -profile:v main10 -b:v 15M -x265-params "log-level=error:keyint=60" -tag:v hvc1 -pix_fmt yuv420p10le \
+  -c:a aac -b:a 160k -ac 2 -movflags +faststart "$OUT/hevc-1080p30-main10.mp4"
+
+# 1080p30 HEVC Main, 8-bit, same settings
+"$FFMPEG" -y -hide_banner -loglevel error -f lavfi -i "$(src 1920 1080 30)" -f lavfi -i "$AUDIO" -t 60 \
+  -c:v libx265 -profile:v main -b:v 15M -x265-params "log-level=error:keyint=60" -tag:v hvc1 -pix_fmt yuv420p \
+  -c:a aac -b:a 160k -ac 2 -movflags +faststart "$OUT/hevc-1080p30.mp4"
+
 # 4K30 HEVC Main 10 in .mov, tagged hvc1, about 30 Mbit/s
 "$FFMPEG" -y -hide_banner -loglevel error -f lavfi -i "$(src 3840 2160 30),format=yuv420p10le" -f lavfi -i "$AUDIO" -t 60 \
   -c:v libx265 -profile:v main10 -b:v 30M -x265-params "log-level=error:keyint=60" -tag:v hvc1 -pix_fmt yuv420p10le \
