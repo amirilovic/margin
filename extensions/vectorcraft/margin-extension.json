@@ -1,7 +1,7 @@
 {
   "id": "vectorcraft",
   "name": "VectorCraft",
-  "version": "0.27.0",
+  "version": "0.28.0",
   "marginApi": 1,
   "contributes": {
     "fileEditors": [
@@ -20,6 +20,11 @@
         "preview": true,
         "binary": true,
         "tools": "tools.json",
+        "exports": [
+          { "id": "png", "label": "PNG image", "extension": "png", "mediaType": "image/png" },
+          { "id": "pdf", "label": "PDF", "extension": "pdf", "mediaType": "application/pdf" },
+          { "id": "svg", "label": "SVG", "extension": "svg", "mediaType": "image/svg+xml" }
+        ],
         "executable": {
           "macos-arm64": "bin/vectorcraft-margin",
           "windows-x64": "bin/vectorcraft-margin.exe",

@@ -269,6 +269,40 @@ impl Editor for VectorcraftEditor {
         self.encode_doc().map(|(bytes, _)| bytes)
     }
 
+    /// The snapshot is an `Arc<Document>`; the encoding runs on a worker thread. The export never
+    /// runs a command or touches the encode cache, so the dirty flag, the undo stack and the file
+    /// stay as they were, and nothing asks Margin to save.
+    fn export_job(&mut self, format: &str) -> Option<Result<margin_editor::ExportJob, String>> {
+        if !crate::export::knows(format) {
+            return Some(Err(format!("VectorCraft cannot export to {format}")));
+        }
+        if self.broken {
+            return Some(Err(format!(
+                "{} did not open, so there is nothing to export",
+                self.name
+            )));
+        }
+        let doc = {
+            let app = match self.app.try_borrow() {
+                Ok(app) => app,
+                Err(_) => return Some(Err("VectorCraft is busy".to_string())),
+            };
+            match app.session.active() {
+                Some(state) => state.doc.clone(),
+                None => return Some(Err("no document is open".to_string())),
+            }
+        };
+        let format = format.to_string();
+        Some(Ok(Box::new(move || crate::export::export(&doc, &format))))
+    }
+
+    fn export(&mut self, format: &str) -> Result<margin_editor::Exported, String> {
+        match self.export_job(format) {
+            Some(job) => job?(),
+            None => Err(format!("VectorCraft cannot export to {format}")),
+        }
+    }
+
     fn selection(&mut self, ctx: &egui::Context) -> Option<Selection> {
         let app = self.app.try_borrow().ok()?;
         selection(&app, ctx)
@@ -408,6 +442,11 @@ fn shorten(text: &str, max: usize) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "editor_tests.rs"]
 mod editor_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "editor_export_tests.rs"]
+mod editor_export_tests;
 
 #[cfg(test)]
 mod tests {
