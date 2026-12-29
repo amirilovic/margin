@@ -134,7 +134,11 @@ pub fn poll(app: &FilmcraftApp, running: &Running) -> ExportStatus {
         None => ExportStatus::Running(Some(job.progress.fraction().clamp(0.0, 1.0))),
         Some(Ok(report)) => match std::fs::rename(&running.written, &running.file) {
             Ok(()) => {
-                let mut warnings = report.warnings;
+                let mut warnings: Vec<String> = report
+                    .warnings
+                    .into_iter()
+                    .filter(|warning| !is_encoder_fallback(warning))
+                    .collect();
                 warnings.extend(running.warnings.iter().cloned());
                 ExportStatus::Written(warnings)
             }
@@ -155,6 +159,14 @@ pub fn poll(app: &FilmcraftApp, running: &Running) -> ExportStatus {
             })
         }
     }
+}
+
+/// Whether a warning of the engine only says that the software H.264 encoder ran where a hardware
+/// one was asked for or declined. The video is the same H.264 either way, so Margin does not pass
+/// this on as something that could not be exported faithfully. It also keeps the result the same
+/// on a machine without a hardware encoder, such as a CI runner.
+fn is_encoder_fallback(warning: &str) -> bool {
+    warning.starts_with("hardware encoding ") && warning.contains("the software")
 }
 
 /// Stops the export. The engine removes the file it was writing once it notices.
@@ -256,5 +268,24 @@ fn same_file(a: &Path, b: &Path) -> bool {
         (Ok(a), Ok(b)) => a == b,
         // One of them does not exist, so it is not the other, unless they are spelled alike.
         _ => a == b,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_encoder_fallback;
+
+    #[test]
+    fn only_the_software_encoder_fallback_is_dropped() {
+        assert!(is_encoder_fallback(
+            "hardware encoding declined (NVENC: no NVIDIA encoder driver); the software H.264 encoder ran"
+        ));
+        assert!(is_encoder_fallback(
+            "hardware encoding is Auto, but no hardware H.264 encoder is available here; the software encoder ran"
+        ));
+        assert!(!is_encoder_fallback(
+            "The captions were left out of the video."
+        ));
+        assert!(!is_encoder_fallback("the audio was resampled"));
     }
 }
