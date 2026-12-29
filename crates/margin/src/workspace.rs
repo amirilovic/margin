@@ -3788,6 +3788,7 @@ mod tests {
     mod control_app;
     mod control_document;
     mod control_export;
+    mod control_export_photocraft;
     mod control_tools;
     mod export;
     mod export_text;
