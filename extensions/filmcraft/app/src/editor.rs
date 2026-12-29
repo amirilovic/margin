@@ -15,8 +15,10 @@
 //!   or update dialogs, and no command that opens, saves, closes or switches projects.
 //! - File dialogs are Margin's panels (`files.rs`). Export writes where Margin's Save panel
 //!   says.
+//! - File > Export opens FilmCraft's Export screen (`show_export`). The agent and the CLI export
+//!   H.264 MP4 through Margin's shared export (`export.rs`).
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -27,7 +29,9 @@ use filmcraft_os_codecs::SystemCodecs;
 use filmcraft_project::Project;
 use filmcraft_ui_egui::FilmcraftApp;
 use filmcraft_ui_egui::theme::{ThemeKind, Tokens};
-use margin_editor::{Editor, FileInfo, MarginFiles, Selection, ThemeMode};
+use margin_editor::{
+    Editor, ExportRequest, ExportStatus, FileInfo, MarginFiles, Selection, ThemeMode,
+};
 use serde_json::{Value, json};
 
 use crate::bench::Bench;
@@ -97,12 +101,35 @@ pub struct FilmcraftEditor {
     sent: VecDeque<Sent>,
     /// The last encoding and the project it encodes.
     encoded: Option<(Arc<Project>, Vec<u8>)>,
+    /// The exports Margin asked for that have not ended, by the id of its request.
+    exports: HashMap<u64, crate::export::Running>,
+    /// Exports Margin cancelled whose job has not ended. Their file is removed when it does.
+    cancelled: Vec<crate::export::Running>,
     appearance: &'static str,
     opened: Instant,
     bench: Option<Bench>,
 }
 
+impl Drop for FilmcraftEditor {
+    /// A tab closed during an export. Margin sends no cancel for it and stops asking, so the
+    /// exports end here with their files removed.
+    fn drop(&mut self) {
+        crate::export::abandon(
+            &self.app,
+            self.exports.values().chain(self.cancelled.iter()),
+        );
+    }
+}
+
 impl FilmcraftEditor {
+    /// Removes the file of each cancelled export whose job has ended, whether it was cancelled in
+    /// time, finished first or failed. Nobody polls for these.
+    fn sweep_cancelled(&mut self) {
+        let app = &self.app;
+        self.cancelled
+            .retain(|running| !crate::export::sweep(app, running));
+    }
+
     pub fn new(ctx: &egui::Context, files: MarginFiles) -> Self {
         filmcraft_ui_egui::framework::install_headless(ctx);
         register_hardware_decoders();
@@ -143,6 +170,8 @@ impl FilmcraftEditor {
             failed: false,
             sent: VecDeque::new(),
             encoded: None,
+            exports: HashMap::new(),
+            cancelled: Vec::new(),
             appearance: "dark",
             opened: Instant::now(),
             bench: None,
@@ -417,6 +446,58 @@ impl Editor for FilmcraftEditor {
         self.project_bytes()
     }
 
+    /// File > Export opens FilmCraft's own Export screen for the active sequence, as its Export
+    /// button does. Nothing is written until the person confirms there.
+    fn show_export(&mut self) {
+        if self.broken.is_some() {
+            return;
+        }
+        if let Err(why) =
+            filmcraft_ui_egui::menus::invoke(&mut self.app, &self.ctx, "mode.export", json!({}))
+        {
+            log::warn!("the export screen did not open: {why}");
+        }
+        self.ctx.request_repaint();
+    }
+
+    /// An export of the whole active sequence as H.264 MP4 into Margin's file, with FilmCraft's
+    /// default settings. The render is FilmCraft's own background job.
+    fn begin_export(&mut self, request: ExportRequest) -> Option<Result<(), String>> {
+        if let Some(why) = &self.broken {
+            return Some(Err(format!(
+                "{} did not open, so there is nothing to export ({why})",
+                self.name
+            )));
+        }
+        let id = request.id;
+        let started =
+            crate::export::start(&mut self.app, &request, &self.project_path, &self.codecs);
+        self.ctx.request_repaint();
+        Some(started.map(|running| {
+            self.exports.insert(id, running);
+        }))
+    }
+
+    fn poll_export(&mut self, id: u64) -> ExportStatus {
+        let Some(running) = self.exports.get(&id) else {
+            return ExportStatus::Failed("FilmCraft has no such export".into());
+        };
+        let status = crate::export::poll(&self.app, running);
+        if !matches!(status, ExportStatus::Running(_)) {
+            self.exports.remove(&id);
+        }
+        self.ctx.request_repaint();
+        status
+    }
+
+    fn cancel_export(&mut self, id: u64) {
+        if let Some(running) = self.exports.remove(&id) {
+            crate::export::cancel(&self.app, &running);
+            self.cancelled.push(running);
+            self.sweep_cancelled();
+        }
+    }
+
     fn selection(&mut self, _ctx: &egui::Context) -> Option<Selection> {
         None
     }
@@ -450,6 +531,7 @@ impl Editor for FilmcraftEditor {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
+        self.sweep_cancelled();
         // The app sets its own colours on its first pass, which a screen drawn here comes before.
         let tokens = Tokens::for_kind(if self.appearance == "light" {
             ThemeKind::Light
@@ -544,6 +626,6 @@ fn dump_commands() {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #[path = "editor_tests.rs"]
 mod editor_tests;

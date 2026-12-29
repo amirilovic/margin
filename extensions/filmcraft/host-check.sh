@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The chat test of the extension against the host (crates/margin, edit_filmcraft). Margin's tests
+# The chat tests of the extension against the host (crates/margin, edit_filmcraft and export_filmcraft). Margin's tests
 # look for filmcraft-margin in the folder of their own binary, so this copies the build there.
 #
 #   ./host-check.sh <filmcraft-margin binary> <core target folder>
@@ -12,11 +12,11 @@ core_target=${2:?usage: host-check.sh <binary> <core target folder>}
 mkdir -p "$core_target/debug"
 cp "$bin" "$core_target/debug/filmcraft-margin"
 cd "$(dirname "$0")/../.."
-# The test prints "skipped" and passes when it cannot find the binary, so check that it ran.
-out=$(cargo test --locked -p margin --lib edit_filmcraft -- --nocapture 2>&1) || { echo "$out"; exit 1; }
+# The tests print "skipped" and pass when they cannot find the binary, so check that they ran.
+out=$(cargo test --locked -p margin --lib filmcraft -- --nocapture 2>&1) || { echo "$out"; exit 1; }
 echo "$out"
 if grep -q "skipped:" <<< "$out"; then
-  echo "host-check: the chat test skipped itself" >&2
+  echo "host-check: the chat tests skipped themselves" >&2
   exit 1
 fi
-grep -q "test result: ok. [1-9]" <<< "$out" || { echo "host-check: the chat test did not run" >&2; exit 1; }
+grep -q "test result: ok. [1-9]" <<< "$out" || { echo "host-check: the chat tests did not run" >&2; exit 1; }

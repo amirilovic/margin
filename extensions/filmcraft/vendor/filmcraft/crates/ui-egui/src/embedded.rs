@@ -214,6 +214,46 @@ use crate::theme::Tokens;
 /// The height of the strip with Back above the Export screen.
 const EXPORT_BAR: f32 = 30.0;
 
+/// The height of one row of the strip that shows a running export.
+const EXPORT_ROW: f32 = 28.0;
+
+/// One running export, as the strip shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportRow {
+    /// The job's id in the session.
+    pub job: u64,
+    /// The file the export writes, from the job's label.
+    pub name: String,
+    /// How far it is, from 0 to 1.
+    pub fraction: f32,
+}
+
+/// The exports that are running now, oldest first: the ones the Export screen started and the
+/// ones the host started with `file.exportMedia`. The Progress panel that lists them in the full
+/// app is hidden here.
+pub fn running_exports(app: &FilmcraftApp) -> Vec<ExportRow> {
+    use std::sync::atomic::Ordering;
+    app.session
+        .jobs
+        .iter()
+        .filter(|job| job.label.starts_with("Export") || job.label.starts_with("Quick Export"))
+        .filter(|job| !job.progress.finished.load(Ordering::Relaxed) && job.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_none())
+        .map(|job| ExportRow {
+            job: job.id,
+            name: job.label.trim_start_matches("Quick ").trim_start_matches("Export").trim().to_string(),
+            fraction: job.progress.fraction().clamp(0.0, 1.0),
+        })
+        .collect()
+}
+
+/// Asks the export job `job` to stop. The export removes the file it was writing and the job ends
+/// with the error `cancelled`.
+pub fn cancel_export(app: &FilmcraftApp, job: u64) {
+    if let Some(job) = app.session.jobs.iter().find(|j| j.id == job) {
+        job.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 impl FilmcraftApp {
     /// Runs before each pass of an embedded app: no header, menu bar or Home screen, no About,
     /// Recovery or update dialog, and none of the hidden panels in the layout.
@@ -288,4 +328,41 @@ pub(crate) fn status_actions(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: egu
         app.set_mode(Mode::Export);
     }
     button.min.x - 8.0
+}
+
+/// The strip above the editor with one row for each running export: its file, a progress bar and
+/// Cancel. Returns what is left of `body`.
+pub(crate) fn export_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, body: egui::Rect) -> egui::Rect {
+    let rows = running_exports(app);
+    if rows.is_empty() {
+        return body;
+    }
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+    let t = app.tokens;
+    let mut top = body.min.y;
+    for row in &rows {
+        let bar = egui::Rect::from_min_size(egui::pos2(body.min.x, top), egui::vec2(body.width(), EXPORT_ROW));
+        top = bar.max.y;
+        ui.painter().rect_filled(bar, 0.0, t.header_bg);
+        let cancel = egui::Rect::from_min_size(egui::pos2(bar.max.x - 78.0, bar.min.y + 4.0), egui::vec2(70.0, EXPORT_ROW - 8.0));
+        let percent = egui::pos2(cancel.min.x - 10.0, bar.center().y);
+        let track = egui::Rect::from_center_size(egui::pos2(percent.x - 44.0 - 70.0, bar.center().y), egui::vec2(140.0, 6.0));
+        ui.painter().rect_filled(track, 3.0, t.separator);
+        let filled = egui::Rect::from_min_size(track.min, egui::vec2(track.width() * row.fraction, track.height()));
+        ui.painter().rect_filled(filled, 3.0, t.accent);
+        ui.painter().text(percent, egui::Align2::RIGHT_CENTER, format!("{:.0}%", row.fraction * 100.0), Tokens::ui(12.0), t.text_dim);
+        let text = egui::Rect::from_min_max(egui::pos2(bar.min.x + 10.0, bar.min.y), egui::pos2((track.min.x - 10.0).max(bar.min.x + 10.0), bar.max.y));
+        ui.painter().with_clip_rect(text).text(
+            egui::pos2(text.min.x, bar.center().y),
+            egui::Align2::LEFT_CENTER,
+            format!("Exporting {}", row.name),
+            Tokens::ui(12.0),
+            t.text,
+        );
+        app.auto.add("embedded.export.progress", track, &format!("Exporting {}: {:.0}%", row.name, row.fraction * 100.0));
+        if bar_button(app, ui, cancel, &format!("export.cancel.{}", row.job), "Cancel") {
+            cancel_export(app, row.job);
+        }
+    }
+    egui::Rect::from_min_max(egui::pos2(body.min.x, top), body.max)
 }
