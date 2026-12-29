@@ -5,7 +5,7 @@
       "annotations": {
         "readOnlyHint": true
       },
-      "description": "List commands (id, label, menu path, parameter doc, enabled now). Pass {\"filter\": text} for the ones whose id or label contains it, {\"enabled_only\": true} for the ones that can run now. Commands that open, save or export files are not listed.",
+      "description": "List commands (id, label, menu path, parameter doc, enabled now). Pass {\"filter\": text} for the ones whose id or label contains it, {\"enabled_only\": true} for the ones that can run now. Commands that open, save or export files are listed as blocked (`enabled: false`, `blockedBy: \"margin\"`), with `instead: \"export_document\"` for the exports; `enabled_only` leaves them out.",
       "inputSchema": {
         "properties": {
           "enabled_only": {

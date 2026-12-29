@@ -6,7 +6,7 @@ Each vendor root (`vendor/filmcraft/Cargo.toml`, `vendor/craft-libs/Cargo.toml`)
 
 Why the patches exist: FilmCraft's own H.264, HEVC and AAC decoders and encoders are not in Margin's build. Those formats go through the operating system's codecs: VideoToolbox for video and AudioToolbox for AAC on macOS, Media Foundation on Windows. FilmCraft's H.264 and HEVC parsers, and the AAC header parsers, stay because the container code and the hardware decoders use them. ProRes, DNxHD and DNxHR (decode and encode), E-AC-3 decode and the MPEG-2 encoder are also left out. The other codecs are FilmCraft's own: VP8, VP9, AV1, APV, Motion JPEG, MPEG-1 and MPEG-2 decode, MP1, MP2, MP3, AC-3, Opus, FLAC, ALAC, Vorbis and PCM.
 
-Patches 1 to 5 are written so they could go upstream as they are: each adds Cargo features and leaves the default build unchanged. Patch 6 is Margin's choice of what to turn off. Patch 7 is the one patch to FilmCraft's own interface: a host switch. Patch 8 makes a cancelled export remove its file. Patch 9 refuses an export that would write over one of the project's own media files. Patch 10 removes the demo project button from an empty timeline in embedded mode. Patch 11 reports a failed job in the status line in embedded mode. Patches 12 to 17 are written so they could go upstream as they are: they add Cargo features or a check, and leave the default build unchanged, except patch 17, which adds to the host's blocked list. Patch 18 is Margin's choice of what to turn off, as patch 6 is for the H.264, HEVC and AAC codecs. Patches 19 to 22 and 25 are written so they could go upstream as they are: each adds a method, a feature or a hook and leaves the default build unchanged. Patch 26 is written the same way: it adds a trait method with a default that returns no samples. Patch 23 is Margin's choice, as patches 6 and 18 are, and it stays last among the choices.
+Patches 1 to 5 are written so they could go upstream as they are: each adds Cargo features and leaves the default build unchanged. Patch 6 is Margin's choice of what to turn off. Patch 7 is the one patch to FilmCraft's own interface: a host switch. Patch 8 makes a cancelled export remove its file. Patch 9 refuses an export that would write over one of the project's own media files. Patch 10 removes the demo project button from an empty timeline in embedded mode. Patch 11 reports a failed job in the status line in embedded mode. Patches 12 to 17 are written so they could go upstream as they are: they add Cargo features or a check, and leave the default build unchanged, except patch 17, which adds to the host's blocked list. Patch 18 is Margin's choice of what to turn off, as patch 6 is for the H.264, HEVC and AAC codecs. Patches 19 to 22 and 25 are written so they could go upstream as they are: each adds a method, a feature or a hook and leaves the default build unchanged. Patch 26 is written the same way: it adds a trait method with a default that returns no samples. Patch 27 is Margin's choice of what an embedded app shows, as patches 7, 10 and 11 are. Patch 23 is Margin's choice, as patches 6 and 18 are.
 
 ## 1. craft-video: h264-parse and hevc-parse
 
@@ -4301,3 +4301,119 @@ index 77e8a24e..8e7235e7 100644
                      let fed_data = if lag == 0 { data } else { self.read(ti, fed)? };
 ```
 <!-- end patch 26 -->
+
+## 27. filmcraft-ui-egui: a strip shows the running exports with Cancel in embedded mode
+
+The Progress panel lists the running export jobs in the full app, and it is hidden in embedded mode. The status bar shows only the newest running job, without its file. An export that Margin starts for the agent or the CLI (`file.exportMedia` with the temporary file Margin names) had no visible progress in its tab, and a person had no way to stop it. `embedded::export_strip` draws one row above the editor for each running job whose label starts with `Export` or `Quick Export`: the file name, a progress bar, the percentage and a Cancel button that sets the job's `cancel` flag, which patch 8 answers by removing the file. `frame` calls it in every mode, above the editor and above the strip with Back in the Export screen. `running_exports` and `cancel_export` are public, so the host's tests read the strip's rows and press Cancel without drawing. The strip uses the app's own theme tokens, as the strip with Back does. This is Margin's choice of what an embedded app shows, not an upstream change.
+
+<!-- patch 27 -->
+Changed: 2 files, +79 -0 lines.
+
+```diff
+diff --git a/filmcraft/crates/ui-egui/src/app/frame.rs b/filmcraft/crates/ui-egui/src/app/frame.rs
+index 463c9e3b..a919e18b 100644
+--- a/filmcraft/crates/ui-egui/src/app/frame.rs
++++ b/filmcraft/crates/ui-egui/src/app/frame.rs
+@@ -69,6 +69,8 @@ impl FilmcraftApp {
+         }
+         let status_h = if self.ui.show_status_bar { 20.0 } else { 0.0 };
+         let body = egui::Rect::from_min_max(egui::pos2(full.min.x + 1.0, header.max.y + 1.0), egui::pos2(full.max.x - 1.0, full.max.y - status_h - 2.0));
++        // Margin's patch: the exports that run show in a strip, because the Progress panel is hidden
++        let body = if self.embedded { crate::embedded::export_strip(self, ui, body) } else { body };
+         match self.ui.mode {
+             state::Mode::Edit => self.dock_area(ui, body),
+             state::Mode::Import => panels::import_mode::show(self, ui, body),
+diff --git a/filmcraft/crates/ui-egui/src/embedded.rs b/filmcraft/crates/ui-egui/src/embedded.rs
+index 7908ddf7..7cc878f3 100644
+--- a/filmcraft/crates/ui-egui/src/embedded.rs
++++ b/filmcraft/crates/ui-egui/src/embedded.rs
+@@ -214,6 +214,46 @@ use crate::theme::Tokens;
+ /// The height of the strip with Back above the Export screen.
+ const EXPORT_BAR: f32 = 30.0;
+ 
++/// The height of one row of the strip that shows a running export.
++const EXPORT_ROW: f32 = 28.0;
++
++/// One running export, as the strip shows it.
++#[derive(Clone, Debug, PartialEq)]
++pub struct ExportRow {
++    /// The job's id in the session.
++    pub job: u64,
++    /// The file the export writes, from the job's label.
++    pub name: String,
++    /// How far it is, from 0 to 1.
++    pub fraction: f32,
++}
++
++/// The exports that are running now, oldest first: the ones the Export screen started and the
++/// ones the host started with `file.exportMedia`. The Progress panel that lists them in the full
++/// app is hidden here.
++pub fn running_exports(app: &FilmcraftApp) -> Vec<ExportRow> {
++    use std::sync::atomic::Ordering;
++    app.session
++        .jobs
++        .iter()
++        .filter(|job| job.label.starts_with("Export") || job.label.starts_with("Quick Export"))
++        .filter(|job| !job.progress.finished.load(Ordering::Relaxed) && job.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_none())
++        .map(|job| ExportRow {
++            job: job.id,
++            name: job.label.trim_start_matches("Quick ").trim_start_matches("Export").trim().to_string(),
++            fraction: job.progress.fraction().clamp(0.0, 1.0),
++        })
++        .collect()
++}
++
++/// Asks the export job `job` to stop. The export removes the file it was writing and the job ends
++/// with the error `cancelled`.
++pub fn cancel_export(app: &FilmcraftApp, job: u64) {
++    if let Some(job) = app.session.jobs.iter().find(|j| j.id == job) {
++        job.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
++    }
++}
++
+ impl FilmcraftApp {
+     /// Runs before each pass of an embedded app: no header, menu bar or Home screen, no About,
+     /// Recovery or update dialog, and none of the hidden panels in the layout.
+@@ -289,3 +329,40 @@ pub(crate) fn status_actions(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: egu
+     }
+     button.min.x - 8.0
+ }
++
++/// The strip above the editor with one row for each running export: its file, a progress bar and
++/// Cancel. Returns what is left of `body`.
++pub(crate) fn export_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, body: egui::Rect) -> egui::Rect {
++    let rows = running_exports(app);
++    if rows.is_empty() {
++        return body;
++    }
++    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
++    let t = app.tokens;
++    let mut top = body.min.y;
++    for row in &rows {
++        let bar = egui::Rect::from_min_size(egui::pos2(body.min.x, top), egui::vec2(body.width(), EXPORT_ROW));
++        top = bar.max.y;
++        ui.painter().rect_filled(bar, 0.0, t.header_bg);
++        let cancel = egui::Rect::from_min_size(egui::pos2(bar.max.x - 78.0, bar.min.y + 4.0), egui::vec2(70.0, EXPORT_ROW - 8.0));
++        let percent = egui::pos2(cancel.min.x - 10.0, bar.center().y);
++        let track = egui::Rect::from_center_size(egui::pos2(percent.x - 44.0 - 70.0, bar.center().y), egui::vec2(140.0, 6.0));
++        ui.painter().rect_filled(track, 3.0, t.separator);
++        let filled = egui::Rect::from_min_size(track.min, egui::vec2(track.width() * row.fraction, track.height()));
++        ui.painter().rect_filled(filled, 3.0, t.accent);
++        ui.painter().text(percent, egui::Align2::RIGHT_CENTER, format!("{:.0}%", row.fraction * 100.0), Tokens::ui(12.0), t.text_dim);
++        let text = egui::Rect::from_min_max(egui::pos2(bar.min.x + 10.0, bar.min.y), egui::pos2((track.min.x - 10.0).max(bar.min.x + 10.0), bar.max.y));
++        ui.painter().with_clip_rect(text).text(
++            egui::pos2(text.min.x, bar.center().y),
++            egui::Align2::LEFT_CENTER,
++            format!("Exporting {}", row.name),
++            Tokens::ui(12.0),
++            t.text,
++        );
++        app.auto.add("embedded.export.progress", track, &format!("Exporting {}: {:.0}%", row.name, row.fraction * 100.0));
++        if bar_button(app, ui, cancel, &format!("export.cancel.{}", row.job), "Cancel") {
++            cancel_export(app, row.job);
++        }
++    }
++    egui::Rect::from_min_max(egui::pos2(body.min.x, top), body.max)
++}
+```
+<!-- end patch 27 -->

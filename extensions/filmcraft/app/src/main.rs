@@ -16,6 +16,7 @@
 mod audio;
 mod bench;
 mod editor;
+mod export;
 mod files;
 mod formats;
 mod mcp;
@@ -30,7 +31,9 @@ fn main() -> ExitCode {
         Some(margin_editor::EDITOR_ARG) => margin_editor::run(
             margin_editor::Options {
                 capabilities: vec![margin_editor::CAP_FILES.into()],
-            },
+            }
+            .with_export_screen()
+            .with_export_file(),
             |ctx, files| Box::new(editor::FilmcraftEditor::new(ctx, files)),
         ),
         _ => Err(anyhow::anyhow!(

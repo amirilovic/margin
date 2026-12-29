@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use filmcraft_os_codecs::SystemCodecs;
-use margin_editor::{Editor, FileInfo, MarginFiles};
+use margin_editor::{Editor, ExportRequest, ExportStatus, FileInfo, MarginFiles};
 use serde_json::{Value, json};
 
 use crate::editor::{FilmcraftEditor, project_path_for};
@@ -402,6 +402,7 @@ fn the_agent_lists_only_commands_it_may_run() {
     assert!(rows.len() > 100, "{} commands", rows.len());
     let ids: Vec<&str> = rows.iter().filter_map(|r| r["id"].as_str()).collect();
     assert!(ids.contains(&"timeline.razor"));
+    // The commands Margin blocks stay in the list, marked as blocked and disabled.
     for blocked in [
         "file.open",
         "file.saveAs",
@@ -410,8 +411,16 @@ fn the_agent_lists_only_commands_it_may_run() {
         "sequence.renderInToOut",
         "project.ingestSettings",
     ] {
-        assert!(!ids.contains(&blocked), "{blocked}");
+        let row = rows.iter().find(|row| row["id"] == blocked).expect(blocked);
+        assert_eq!(row["blockedBy"], "margin", "{blocked}");
+        assert_eq!(row["enabled"], false, "{blocked}");
     }
+    // `enabled_only` leaves them out.
+    let (text, failed) = call(&mut editor, "command_list", json!({"enabled_only": true}));
+    assert!(!failed, "{text}");
+    let rows: Vec<Value> = serde_json::from_str(&text).unwrap();
+    assert!(rows.iter().all(|row| row.get("blockedBy").is_none()));
+    assert!(rows.iter().any(|row| row["id"] == "timeline.razor"));
 }
 
 #[test]
@@ -583,7 +592,7 @@ fn an_export_writes_an_mp4_beside_the_clip_and_a_cancelled_one_leaves_nothing() 
         "file.exportMedia",
         json!({"path": dir.join("agent.mp4")}),
     );
-    assert!(failed && text.contains("not available"), "{text}");
+    assert!(failed && text.contains("export_document"), "{text}");
     // A finished export.
     let done = dir.join("done.mp4");
     editor
@@ -949,14 +958,20 @@ fn an_export_in_a_removed_format_is_refused_by_name_and_writes_nothing() {
         ("dnxhr", "Avid DNxHR"),
         ("mxf", "MXF OP1a"),
     ] {
-        // The agent's route: queue it, start it.
-        let (text, failed) = run(&mut editor, "export.queue.clear", json!({}));
-        assert!(!failed || text.contains("export.queue"), "{text}");
-        let (text, failed) = run(&mut editor, "export.queue.add", json!({"format": format}));
-        assert!(!failed, "{format}: {text}");
-        let (text, failed) = run(&mut editor, "export.queue.start", json!({"wait": true}));
-        assert!(!failed, "{format}: {text}");
-        let (text, _) = run(&mut editor, "export.queue.list", json!({}));
+        // The queue's route: add it, start it. (The agent cannot run these commands: Margin exports
+        // for it.)
+        let _ = editor.app.session.execute("export.queue.clear", json!({}));
+        let session = &mut editor.app.session;
+        session
+            .execute("export.queue.add", json!({"format": format}))
+            .unwrap();
+        session
+            .execute("export.queue.start", json!({"wait": true}))
+            .unwrap();
+        let text = session
+            .execute("export.queue.list", json!({}))
+            .unwrap()
+            .to_string();
         assert!(
             text.contains(&format!("{label} export is not available")),
             "{format}: {text}"
@@ -1731,5 +1746,603 @@ fn properties_level_and_pan_of_a_narrow_panel_are_readable_and_clear_of_the_diam
             "Level and Pan are both drawn at {screen}: {found:?}"
         );
         assert_clear(&editor, &found, screen);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Export through Margin's shared export (#143)
+// ---------------------------------------------------------------------------------------------
+
+/// The `export` request Margin sends for `target`: a hidden file in the target's folder to write
+/// into, which does not exist yet.
+fn request(id: u64, dir: &Path, target: &str, options: Value) -> ExportRequest {
+    ExportRequest {
+        id,
+        format: "mp4".into(),
+        options,
+        file: dir.join(format!(".{target}.margin-export-{id}")),
+        target: dir.join(target),
+    }
+}
+
+/// Polls the export as Margin does, about every 200 ms, until it ends.
+fn finish(editor: &mut FilmcraftEditor, id: u64) -> ExportStatus {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        match editor.poll_export(id) {
+            ExportStatus::Running(fraction) => {
+                assert!(fraction.is_none_or(|f| (0.0..=1.0).contains(&f)));
+                assert!(std::time::Instant::now() < end, "the export never ended");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            ended => return ended,
+        }
+    }
+}
+
+/// What ffprobe says about `path`, when it is installed.
+fn probe(path: &Path) -> Option<Value> {
+    let out = std::process::Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_streams",
+            "-show_format",
+            "-of",
+            "json",
+        ])
+        .arg(path)
+        .output()
+        .ok()?;
+    serde_json::from_slice(&out.stdout).ok()
+}
+
+fn seconds_of(probe: &Value) -> f64 {
+    probe["format"]["duration"]
+        .as_str()
+        .and_then(|d| d.parse().ok())
+        .unwrap_or_default()
+}
+
+/// The length of the active sequence in seconds.
+fn sequence_seconds(editor: &FilmcraftEditor) -> f64 {
+    editor
+        .app
+        .session
+        .active_sequence()
+        .map(|q| q.duration().seconds())
+        .unwrap()
+}
+
+/// A larger picture, so the export takes long enough to be seen and cancelled while it runs.
+fn make_export_slow(editor: &mut FilmcraftEditor) {
+    let item = editor.app.session.project.items.keys().next().unwrap().0;
+    editor
+        .app
+        .session
+        .execute(
+            "file.newSequence",
+            json!({"name": "big", "fromItem": item, "width": 3840, "height": 2160}),
+        )
+        .unwrap();
+}
+
+#[test]
+fn file_export_opens_the_export_screen_and_writes_nothing() {
+    let (dir, path) = clip("show-export");
+    let mut editor = editor();
+    if !opens(&mut editor, &path) {
+        return;
+    }
+    assert_eq!(editor.app.ui.mode, filmcraft_ui_egui::state::Mode::Edit);
+    editor.show_export();
+    assert_eq!(editor.app.ui.mode, filmcraft_ui_egui::state::Mode::Export);
+    // The screen draws, and nothing ran: no job, no file, no edit.
+    for _ in 0..3 {
+        pass(&mut editor, egui::RawInput::default());
+    }
+    assert_eq!(editor.app.ui.mode, filmcraft_ui_egui::state::Mode::Export);
+    assert!(editor.app.session.jobs.is_empty());
+    assert_eq!(files_in(&dir), ["clip.mp4"]);
+    assert!(!editor.is_dirty());
+    // Asking again leaves the screen open.
+    editor.show_export();
+    assert_eq!(editor.app.ui.mode, filmcraft_ui_egui::state::Mode::Export);
+}
+
+#[test]
+fn an_export_is_an_h264_mp4_with_sound_of_the_whole_sequence() {
+    let _lock = export_lock();
+    let (dir, path) = clip("margin-export");
+    let mut editor = editor();
+    if !opens(&mut editor, &path) {
+        return;
+    }
+    if !(machine().h264_encoder && machine().aac_encoder) {
+        return;
+    }
+    // In and Out marks do not shorten it: the whole sequence is exported.
+    let marked = editor
+        .app
+        .session
+        .execute("markers.markIn", json!({"seconds": 0.5}));
+    assert!(marked.is_ok(), "{marked:?}");
+    let dirty = editor.is_dirty();
+    let asked = request(1, &dir, "out.mp4", json!({}));
+    assert_eq!(editor.begin_export(asked.clone()), Some(Ok(())));
+    let ended = finish(&mut editor, 1);
+    assert_eq!(ended, ExportStatus::Written(Vec::new()));
+    // The video is in the file Margin named, and the engine left nothing else.
+    let size = std::fs::metadata(&asked.file).unwrap().len();
+    assert!(size > 1000, "{size} bytes");
+    assert_eq!(files_in(&dir), [".out.mp4.margin-export-1", "clip.mp4"]);
+    assert!(!asked.target.exists());
+    if let Some(info) = probe(&asked.file) {
+        let kinds: Vec<(&str, &str)> = info["streams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                (
+                    s["codec_type"].as_str().unwrap(),
+                    s["codec_name"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert!(kinds.contains(&("video", "h264")), "{kinds:?}");
+        assert!(kinds.contains(&("audio", "aac")), "{kinds:?}");
+        let video = info["streams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["codec_type"] == "video")
+            .unwrap();
+        assert_eq!(
+            (video["width"].as_u64(), video["height"].as_u64()),
+            (Some(160), Some(90))
+        );
+        assert!(
+            (seconds_of(&info) - sequence_seconds(&editor)).abs() < 0.15,
+            "{} s against {} s",
+            seconds_of(&info),
+            sequence_seconds(&editor)
+        );
+    }
+    assert_decodes(&asked.file.to_string_lossy());
+    assert_eq!(editor.is_dirty(), dirty);
+    // The poll of an export that ended is not answered twice.
+    assert!(matches!(editor.poll_export(1), ExportStatus::Failed(_)));
+}
+
+#[test]
+fn an_export_includes_unsaved_edits_and_changes_nothing_in_the_project() {
+    let _lock = export_lock();
+    let (dir, path) = clip("export-edits");
+    let mut editor = editor();
+    if !opens(&mut editor, &path) {
+        return;
+    }
+    if !(machine().h264_encoder && machine().aac_encoder) {
+        return;
+    }
+    // Cut the clip at one second and delete the second half.
+    let (text, failed) = run(&mut editor, "timeline.razor", json!({"seconds": 1.0}));
+    assert!(!failed, "{text}");
+    let (inspect, _) = call(&mut editor, "sequence_inspect", json!({}));
+    let inspect: Value = serde_json::from_str(&inspect).unwrap();
+    let second_half: Vec<u64> = ["video", "audio"]
+        .iter()
+        .flat_map(|kind| inspect[kind].as_array().cloned().unwrap_or_default())
+        .flat_map(|track| track["items"].as_array().cloned().unwrap_or_default())
+        .filter(|clip| clip["start"].as_i64().unwrap_or(0) > 0)
+        .filter_map(|clip| clip["clip"].as_u64())
+        .collect();
+    assert!(!second_half.is_empty(), "{inspect}");
+    let (text, failed) = run(
+        &mut editor,
+        "timeline.delete",
+        json!({"clips": second_half}),
+    );
+    assert!(!failed, "{text}");
+    assert!((sequence_seconds(&editor) - 1.0).abs() < 0.05);
+    let (dirty, undo, project) = (
+        editor.is_dirty(),
+        editor.app.session.history.undo.len(),
+        editor.app.session.project.clone(),
+    );
+    assert!(dirty);
+    let asked = request(2, &dir, "edited.mp4", json!({}));
+    assert_eq!(editor.begin_export(asked.clone()), Some(Ok(())));
+    assert_eq!(finish(&mut editor, 2), ExportStatus::Written(Vec::new()));
+    if let Some(info) = probe(&asked.file) {
+        assert!(
+            (seconds_of(&info) - 1.0).abs() < 0.15,
+            "{} s",
+            seconds_of(&info)
+        );
+    }
+    // The tab is as it was: still unsaved, the same edits to undo, the same project.
+    assert!(editor.is_dirty());
+    assert_eq!(editor.app.session.history.undo.len(), undo);
+    assert!(std::sync::Arc::ptr_eq(
+        &editor.app.session.project,
+        &project
+    ));
+    assert_eq!(files_in(&dir), [".edited.mp4.margin-export-2", "clip.mp4"]);
+}
+
+#[test]
+fn the_strip_shows_a_running_export_and_a_cancel_leaves_no_file() {
+    let _lock = export_lock();
+    let (dir, path) = clip("export-cancel");
+    let mut editor = editor();
+    if !opens(&mut editor, &path) {
+        return;
+    }
+    if !(machine().h264_encoder && machine().aac_encoder) {
+        return;
+    }
+    make_export_slow(&mut editor);
+    let dirty = editor.is_dirty();
+    let asked = request(3, &dir, "slow.mp4", json!({}));
+    assert_eq!(editor.begin_export(asked.clone()), Some(Ok(())));
+    // The strip's rows are the running exports, named by the file the person asked for.
+    let rows = filmcraft_ui_egui::embedded::running_exports(&editor.app);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].name, "slow.mp4");
+    pass(&mut editor, egui::RawInput::default());
+    // The Cancel button of the strip does this.
+    filmcraft_ui_egui::embedded::cancel_export(&editor.app, rows[0].job);
+    assert_eq!(
+        finish(&mut editor, 3),
+        ExportStatus::Failed("The export was cancelled.".into())
+    );
+    let job = editor
+        .app
+        .session
+        .jobs
+        .iter()
+        .find(|job| job.id == rows[0].job)
+        .unwrap();
+    let result = job.result.lock().unwrap().clone().unwrap();
+    assert_eq!(result.err().as_deref(), Some("cancelled"));
+    assert!(filmcraft_ui_egui::embedded::running_exports(&editor.app).is_empty());
+    assert_eq!(files_in(&dir), ["clip.mp4"], "no partial file stays");
+    // A cancel says nothing in the status line.
+    editor.app.ui.status.clear();
+    editor.app.embedded_prepare();
+    assert_eq!(editor.app.ui.status, "");
+    assert_eq!(editor.is_dirty(), dirty);
+}
+
+#[test]
+fn when_margin_gives_up_the_export_stops_and_leaves_no_file() {
+    let _lock = export_lock();
+    let (dir, path) = clip("export-give-up");
+    let mut editor = editor();
+    if !opens(&mut editor, &path) {
+        return;
+    }
+    if !(machine().h264_encoder && machine().aac_encoder) {
+        return;
+    }
+    make_export_slow(&mut editor);
+    assert_eq!(
+        editor.begin_export(request(4, &dir, "late.mp4", json!({}))),
+        Some(Ok(()))
+    );
+    editor.cancel_export(4);
+    wait_for_jobs(&mut editor, 60);
+    assert!(filmcraft_ui_egui::embedded::running_exports(&editor.app).is_empty());
+    assert_eq!(files_in(&dir), ["clip.mp4"]);
+    // Nothing more is reported for it.
+    assert!(matches!(editor.poll_export(4), ExportStatus::Failed(_)));
+}
+
+#[test]
+fn a_cancelled_export_that_finishes_first_still_leaves_no_file() {
+    let _lock = export_lock();
+    let (dir, path) = clip("export-cancel-late");
+    let mut editor = editor();
+    if !opens(&mut editor, &path) {
+        return;
+    }
+    if !(machine().h264_encoder && machine().aac_encoder) {
+        return;
+    }
+    assert_eq!(
+        editor.begin_export(request(6, &dir, "late.mp4", json!({}))),
+        Some(Ok(()))
+    );
+    // Wait until the render is done, then cancel: nobody polls for it any more.
+    wait_for_jobs(&mut editor, 60);
+    editor.cancel_export(6);
+    editor.sweep_cancelled();
+    assert!(editor.cancelled.is_empty());
+    assert_eq!(files_in(&dir), ["clip.mp4"]);
+}
+
+#[test]
+fn a_tab_closed_during_an_export_stops_it_and_leaves_no_file() {
+    let _lock = export_lock();
+    let (dir, path) = clip("export-close");
+    let mut editor = editor();
+    if !opens(&mut editor, &path) {
+        return;
+    }
+    if !(machine().h264_encoder && machine().aac_encoder) {
+        return;
+    }
+    make_export_slow(&mut editor);
+    assert_eq!(
+        editor.begin_export(request(7, &dir, "closed.mp4", json!({}))),
+        Some(Ok(()))
+    );
+    // The render has started writing when the tab closes.
+    for _ in 0..100 {
+        if files_in(&dir).len() > 1 {
+            break;
+        }
+        pass(&mut editor, egui::RawInput::default());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(files_in(&dir).len() > 1, "the export wrote nothing yet");
+    // Margin closes the document: it drops the editor and polls no more.
+    drop(editor);
+    assert_eq!(files_in(&dir), ["clip.mp4"]);
+}
+
+#[test]
+fn a_failed_export_says_why_and_leaves_no_file() {
+    let _lock = export_lock();
+    let (dir, path) = clip("export-fails");
+    let mut editor = editor();
+    if !opens(&mut editor, &path) {
+        return;
+    }
+    if !(machine().h264_encoder && machine().aac_encoder) {
+        return;
+    }
+    // The file to write into is below a file, so the export fails after it started.
+    let mut asked = request(5, &dir, "fails.mp4", json!({}));
+    asked.file = path.join(".fails.mp4.margin-export-5");
+    assert_eq!(editor.begin_export(asked), Some(Ok(())));
+    let ExportStatus::Failed(why) = finish(&mut editor, 5) else {
+        panic!("the export did not fail");
+    };
+    assert!(
+        !why.is_empty() && why != "The export was cancelled.",
+        "{why}"
+    );
+    assert_eq!(files_in(&dir), ["clip.mp4"]);
+    // The tab's status line says which export failed and why.
+    editor.app.embedded_prepare();
+    let status = editor.app.ui.status.clone();
+    assert!(
+        status.contains("fails.mp4") && status.contains("failed"),
+        "{status}"
+    );
+    assert!(filmcraft_ui_egui::embedded::running_exports(&editor.app).is_empty());
+}
+
+#[test]
+fn the_project_file_and_its_media_are_never_the_target() {
+    let _lock = export_lock();
+    let (dir, path) = clip("export-target");
+    let before = std::fs::read(&path).unwrap();
+    let mut editor = editor();
+    if !opens(&mut editor, &path) {
+        return;
+    }
+    for (target, names) in [
+        (path.clone(), "uses"),
+        (dir.join(".").join("clip.mp4"), "uses"),
+        (dir.join("sub").join("..").join("clip.mp4"), "uses"),
+        (dir.join("clip.fcproj"), "project file"),
+    ] {
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let mut asked = request(6, &dir, "unused.mp4", json!({}));
+        asked.target = target.clone();
+        let Some(Err(why)) = editor.begin_export(asked) else {
+            panic!("{target:?} was not refused");
+        };
+        assert!(why.contains(names), "{why}");
+        assert!(why.contains(&target.file_name().unwrap().to_string_lossy().into_owned()));
+    }
+    assert!(editor.app.session.jobs.is_empty(), "no job started");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    std::fs::remove_dir(dir.join("sub")).unwrap();
+    assert_eq!(files_in(&dir), ["clip.mp4"]);
+}
+
+/// A caption over the whole clip.
+fn add_caption(editor: &mut FilmcraftEditor) {
+    let (text, failed) = run(
+        editor,
+        "captions.add",
+        json!({"text": "BURNED IN", "seconds": 0.0, "durationSeconds": 2.0}),
+    );
+    assert!(!failed, "{text}");
+}
+
+/// One frame of the video at one second, as raw RGB, when ffmpeg is installed.
+fn frame_at_one_second(file: &Path) -> Option<Vec<u8>> {
+    let out = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-ss", "1.0", "-i"])
+        .arg(file)
+        .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+        .output()
+        .ok()?;
+    out.status.success().then_some(out.stdout)
+}
+
+#[test]
+fn captions_are_burned_in_only_when_asked_for_and_the_result_says_when_they_are_left_out() {
+    let _lock = export_lock();
+    let (dir, path) = clip("export-captions");
+    let mut editor = editor();
+    if !opens(&mut editor, &path) {
+        return;
+    }
+    if !(machine().h264_encoder && machine().aac_encoder) {
+        return;
+    }
+    add_caption(&mut editor);
+    // Without the option: no captions in the picture, and a warning.
+    let plain = request(7, &dir, "plain.mp4", json!({}));
+    assert_eq!(editor.begin_export(plain.clone()), Some(Ok(())));
+    let ExportStatus::Written(warnings) = finish(&mut editor, 7) else {
+        panic!("the export failed");
+    };
+    assert_eq!(warnings, [crate::export::CAPTIONS_LEFT_OUT]);
+    assert!(warnings[0].contains("captions"));
+    // With it: no warning, and the picture is not the one without captions.
+    let burned = request(8, &dir, "burned.mp4", json!({"captions": true}));
+    assert_eq!(editor.begin_export(burned.clone()), Some(Ok(())));
+    assert_eq!(finish(&mut editor, 8), ExportStatus::Written(Vec::new()));
+    // The option false is the same as no option.
+    let off = request(9, &dir, "off.mp4", json!({"captions": false}));
+    assert_eq!(editor.begin_export(off), Some(Ok(())));
+    assert_eq!(
+        finish(&mut editor, 9),
+        ExportStatus::Written(vec![crate::export::CAPTIONS_LEFT_OUT.to_string()])
+    );
+    if let (Some(without), Some(with)) = (
+        frame_at_one_second(&plain.file),
+        frame_at_one_second(&burned.file),
+    ) {
+        assert_eq!(without.len(), with.len());
+        let differing = without.iter().zip(&with).filter(|(a, b)| a != b).count();
+        assert!(
+            differing > 100,
+            "{differing} bytes differ: no caption in the picture"
+        );
+    }
+    // A sequence without captions has nothing to warn about.
+    let (dir, path) = clip("export-no-captions");
+    let mut editor = self::editor();
+    assert!(opens(&mut editor, &path));
+    let plain = request(10, &dir, "plain.mp4", json!({}));
+    assert_eq!(editor.begin_export(plain), Some(Ok(())));
+    assert_eq!(finish(&mut editor, 10), ExportStatus::Written(Vec::new()));
+}
+
+#[test]
+fn a_project_with_no_sequence_or_an_empty_one_has_nothing_to_export() {
+    let (dir, path) = clip("export-nothing");
+    let mut editor = editor();
+    if !opens(&mut editor, &path) {
+        return;
+    }
+    // An empty sequence.
+    editor
+        .app
+        .session
+        .execute("file.newSequence", json!({"name": "empty"}))
+        .unwrap();
+    let Some(Err(why)) = editor.begin_export(request(11, &dir, "empty.mp4", json!({}))) else {
+        panic!("an empty sequence was exported");
+    };
+    assert!(why.contains("nothing to export"), "{why}");
+    // No sequence at all.
+    let mut bare = self::editor();
+    bare.app
+        .session
+        .execute("file.newProject", json!({"name": "bare"}))
+        .unwrap();
+    let Some(Err(why)) = bare.begin_export(request(12, &dir, "bare.mp4", json!({}))) else {
+        panic!("a project without a sequence was exported");
+    };
+    assert!(why.contains("nothing to export"), "{why}");
+    assert!(editor.app.session.jobs.is_empty() && bare.app.session.jobs.is_empty());
+    assert_eq!(files_in(&dir), ["clip.mp4"]);
+}
+
+#[test]
+fn a_system_without_an_h264_encoder_says_so_and_writes_no_file() {
+    let (dir, path) = clip("export-no-encoder");
+    let mut editor = editor();
+    if !opens(&mut editor, &path) {
+        return;
+    }
+    editor.codecs = without(|c| {
+        c.framework = filmcraft_os_codecs::Framework::GStreamer;
+        c.h264_encoder = false;
+    });
+    let Some(Err(why)) = editor.begin_export(request(13, &dir, "none.mp4", json!({}))) else {
+        panic!("exported without an encoder");
+    };
+    assert_eq!(
+        Some(why.clone()),
+        crate::formats::export_notice(&editor.codecs)
+    );
+    assert!(why.contains("H.264 encoder"), "{why}");
+    assert!(editor.app.session.jobs.is_empty());
+    assert_eq!(files_in(&dir), ["clip.mp4"]);
+}
+
+#[test]
+fn another_format_or_a_project_that_did_not_open_is_refused() {
+    let (dir, path) = clip("export-other");
+    let mut editor = editor();
+    if !opens(&mut editor, &path) {
+        return;
+    }
+    let mut asked = request(14, &dir, "x.mov", json!({}));
+    asked.format = "mov".into();
+    let Some(Err(why)) = editor.begin_export(asked) else {
+        panic!("an unknown format was exported");
+    };
+    assert!(why.contains("mov"), "{why}");
+    let (mut broken, _path, _why) = open_with("export-broken", without(|c| c.h264_decoder = false));
+    if broken.broken.is_some() {
+        let Some(Err(why)) = broken.begin_export(request(15, &dir, "b.mp4", json!({}))) else {
+            panic!("a file that did not open was exported");
+        };
+        assert!(why.contains("did not open"), "{why}");
+    }
+    assert!(editor.app.session.jobs.is_empty());
+}
+
+#[test]
+fn the_agent_cannot_run_an_export_command_and_is_told_about_margins_export() {
+    let (dir, path) = clip("export-agent");
+    let mut editor = editor();
+    if !opens(&mut editor, &path) {
+        return;
+    }
+    for id in [
+        "file.exportMedia",
+        "file.exportFrame",
+        "mode.export",
+        "export.quick",
+    ] {
+        let (text, failed) = run(&mut editor, id, json!({}));
+        assert!(failed, "{id}: {text}");
+        assert!(text.contains("export_document"), "{id}: {text}");
+    }
+    let (text, failed) = run(
+        &mut editor,
+        "file.exportMedia",
+        json!({"path": dir.join("agent.mp4")}),
+    );
+    assert!(failed && text.contains("export_document"), "{text}");
+    assert_eq!(editor.app.ui.mode, filmcraft_ui_egui::state::Mode::Edit);
+    assert!(editor.app.session.jobs.is_empty());
+    assert_eq!(files_in(&dir), ["clip.mp4"]);
+    // The list marks them as blocked by Margin.
+    let (text, failed) = call(&mut editor, "command_list", json!({"filter": "export"}));
+    assert!(!failed, "{text}");
+    let rows: Vec<Value> = serde_json::from_str(&text).unwrap();
+    for id in [
+        "file.exportMedia",
+        "file.exportFrame",
+        "mode.export",
+        "export.quick",
+    ] {
+        let row = rows.iter().find(|row| row["id"] == id).expect(id);
+        assert_eq!(row["blockedBy"], "margin", "{id}");
+        assert_eq!(row["enabled"], false, "{id}");
+        assert_eq!(row["instead"], "export_document", "{id}");
     }
 }

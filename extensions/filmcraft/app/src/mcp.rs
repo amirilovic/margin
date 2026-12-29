@@ -14,9 +14,14 @@
 //! - refuses under every tool a command the app's embedded mode refuses
 //!   (`filmcraft_ui_egui::embedded`) and any call that names a file on disk. JSON-RPC batches are
 //!   refused, so every call goes through these checks.
+//! - refuses the commands that export (`mode.export`, `file.exportMedia`, `file.exportFrame` and
+//!   `export.*`) and sends the agent to Margin's `export_document`. The app's embedded mode allows
+//!   them, so the person's Export button and File > Export keep working. `command_list` shows
+//!   them, marked as blocked by Margin.
 
 use filmcraft_ui_egui::FilmcraftApp;
 use filmcraft_ui_egui::control::{ControlRequest, Outcome, handle};
+use margin_editor::commands::{Blocking, export_refusal, mark_blocked};
 use serde_json::{Value, json};
 
 /// Tools the agent must not call: they import files, take a path or drive the window.
@@ -71,7 +76,7 @@ pub fn tools() -> Vec<Value> {
     let mut tools = vec![
         tool(
             "command_list",
-            "List commands (id, label, menu path, parameter doc, enabled now). Pass {\"filter\": text} for the ones whose id or label contains it, {\"enabled_only\": true} for the ones that can run now. Commands that open, save or export files are not listed.",
+            "List commands (id, label, menu path, parameter doc, enabled now). Pass {\"filter\": text} for the ones whose id or label contains it, {\"enabled_only\": true} for the ones that can run now. Commands that open, save or export files are listed as blocked (`enabled: false`, `blockedBy: \"margin\"`), with `instead: \"export_document\"` for the exports; `enabled_only` leaves them out.",
             json!({"type": "object", "properties": {
                 "filter": {"type": "string"},
                 "enabled_only": {"type": "boolean"}
@@ -127,6 +132,23 @@ enum Output {
     Png(Vec<u8>),
 }
 
+/// Whether `id` exports a file, which Margin does for the agent (`export_document`).
+pub fn is_export_command(id: &str) -> bool {
+    matches!(id, "mode.export" | "file.exportMedia" | "file.exportFrame")
+        || id.starts_with("export.")
+}
+
+/// How Margin treats the command `id` for the agent.
+fn blocking(id: &str) -> Blocking {
+    if is_export_command(id) {
+        Blocking::BlockedExport
+    } else if filmcraft_ui_egui::embedded::blocked(id) {
+        Blocking::Blocked
+    } else {
+        Blocking::Allowed
+    }
+}
+
 /// The reason a control method with `params` is refused, or `None` when it may run.
 pub fn refusal(method: &str, params: &Value) -> Option<String> {
     if filmcraft_ui_egui::embedded::blocked_method(method) {
@@ -139,6 +161,9 @@ pub fn refusal(method: &str, params: &Value) -> Option<String> {
             .get("command")
             .or_else(|| params.get("id"))
             .and_then(Value::as_str)?;
+        if is_export_command(id) {
+            return Some(export_refusal());
+        }
         let inner = params.get("params").unwrap_or(&Value::Null);
         if filmcraft_ui_egui::embedded::blocked_call(id, inner) {
             return Some(format!(
@@ -230,7 +255,10 @@ fn call_tool(
     match name {
         "command_list" => {
             let all = control(app, ctx, "engine.commands", json!({}))?;
-            Ok(Output::Json(list_commands(all, &args)))
+            Ok(Output::Json(list_commands(
+                with_blocked_ui_commands(all),
+                &args,
+            )))
         }
         "command_run" => {
             let id = args
@@ -307,7 +335,29 @@ fn batch(app: &mut FilmcraftApp, ctx: &egui::Context, args: &Value) -> Result<Va
     Ok(json!({"completed": completed, "failed": failed, "results": results}))
 }
 
-/// The commands that match `filter` and `enabled_only`, without the ones the app refuses.
+/// The engine's commands and the app's own commands that Margin blocks for the agent, such as
+/// `mode.export` and `app.quit`. The engine does not list those, and the agent should see what it
+/// cannot run. The app's other commands stay out of the list, as they always have.
+fn with_blocked_ui_commands(all: Value) -> Value {
+    let mut rows = all.as_array().cloned().unwrap_or_default();
+    for command in filmcraft_ui_egui::menus::external_commands() {
+        if blocking(&command.id) == Blocking::Allowed
+            || rows.iter().any(|row| row["id"] == command.id.as_str())
+        {
+            continue;
+        }
+        rows.push(json!({
+            "id": command.id,
+            "label": command.label,
+            "menu": command.menu,
+            "enabled": true,
+        }));
+    }
+    Value::Array(rows)
+}
+
+/// The commands that match `filter` and `enabled_only`. The ones Margin blocks stay in the list,
+/// marked as blocked, unless `enabled_only` drops them.
 fn list_commands(all: Value, args: &Value) -> Value {
     let filter = args
         .get("filter")
@@ -318,19 +368,23 @@ fn list_commands(all: Value, args: &Value) -> Value {
         .get("enabled_only")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let rows = all.as_array().cloned().unwrap_or_default();
+    let rows: Vec<Value> = all
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|row| {
+            let id = row["id"].as_str().unwrap_or_default();
+            let label = row["label"].as_str().unwrap_or_default();
+            filter.is_empty()
+                || id.to_ascii_lowercase().contains(&filter)
+                || label.to_ascii_lowercase().contains(&filter)
+        })
+        .collect();
+    let rows = mark_blocked(rows, blocking, enabled_only);
     Value::Array(
         rows.into_iter()
-            .filter(|row| {
-                let id = row["id"].as_str().unwrap_or_default();
-                let label = row["label"].as_str().unwrap_or_default();
-                let wanted = filter.is_empty()
-                    || id.to_ascii_lowercase().contains(&filter)
-                    || label.to_ascii_lowercase().contains(&filter);
-                wanted
-                    && !filmcraft_ui_egui::embedded::blocked(id)
-                    && (!enabled_only || row["enabled"].as_bool() == Some(true))
-            })
+            .filter(|row| !enabled_only || row["enabled"].as_bool() == Some(true))
             .collect(),
     )
 }
@@ -405,4 +459,127 @@ fn image_result(png: &[u8]) -> Value {
 
 fn error_reply(id: &Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    fn rows() -> Value {
+        json!([
+            {"id": "timeline.razor", "label": "Razor", "enabled": true},
+            {"id": "edit.undo", "label": "Undo", "enabled": false},
+            {"id": "mode.export", "label": "Export", "enabled": true},
+            {"id": "file.exportMedia", "label": "Export Media", "enabled": true},
+            {"id": "file.exportFrame", "label": "Export Frame", "enabled": true},
+            {"id": "export.quick", "label": "Quick Export", "enabled": true},
+            {"id": "export.queue.add", "label": "Add to Queue", "enabled": true},
+            {"id": "file.open", "label": "Open", "enabled": true},
+            {"id": "mode.edit", "label": "Edit", "enabled": true},
+        ])
+    }
+
+    fn row<'a>(list: &'a Value, id: &str) -> &'a Value {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap_or_else(|| panic!("{id} is not listed"))
+    }
+
+    #[test]
+    fn the_export_commands_are_listed_as_blocked_by_margin() {
+        let list = list_commands(rows(), &json!({}));
+        for id in [
+            "mode.export",
+            "file.exportMedia",
+            "file.exportFrame",
+            "export.quick",
+            "export.queue.add",
+        ] {
+            let row = row(&list, id);
+            assert_eq!(row["enabled"], false, "{id}");
+            assert_eq!(row["blockedBy"], "margin", "{id}");
+            assert_eq!(row["instead"], "export_document", "{id}");
+            let reason = row["reason"].as_str().unwrap();
+            assert!(reason.contains("export_document"), "{id}: {reason}");
+        }
+    }
+
+    #[test]
+    fn another_blocked_command_is_marked_without_a_replacement_and_the_rest_are_untouched() {
+        let list = list_commands(rows(), &json!({}));
+        let open = row(&list, "file.open");
+        assert_eq!(open["blockedBy"], "margin");
+        assert_eq!(open["enabled"], false);
+        assert!(open.get("instead").is_none());
+        for id in ["timeline.razor", "edit.undo", "mode.edit"] {
+            assert!(row(&list, id).get("blockedBy").is_none(), "{id}");
+        }
+        assert_eq!(row(&list, "edit.undo")["enabled"], false);
+        assert_eq!(row(&list, "timeline.razor")["enabled"], true);
+    }
+
+    #[test]
+    fn enabled_only_leaves_out_the_blocked_and_the_disabled() {
+        let list = list_commands(rows(), &json!({"enabled_only": true}));
+        let ids: Vec<&str> = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row["id"].as_str())
+            .collect();
+        assert_eq!(ids, ["timeline.razor", "mode.edit"]);
+    }
+
+    #[test]
+    fn the_filter_still_finds_a_blocked_export_command() {
+        let list = list_commands(rows(), &json!({"filter": "export"}));
+        assert_eq!(list.as_array().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn a_blocked_export_command_is_refused_with_margins_export() {
+        for id in [
+            "mode.export",
+            "file.exportMedia",
+            "file.exportFrame",
+            "export.quick",
+            "export.queue.start",
+        ] {
+            for method in ["engine.execute", "ui.menu.invoke"] {
+                let why = refusal(method, &json!({"command": id, "params": {}})).unwrap();
+                assert_eq!(why, export_refusal(), "{method} {id}");
+                for name in ["export_formats", "export_document", "File > Export"] {
+                    assert!(why.contains(name), "{id}: {why}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_export_command_with_a_path_names_margins_export_not_the_file_rule() {
+        let why = refusal(
+            "engine.execute",
+            &json!({"command": "file.exportMedia", "params": {"path": "/tmp/x.mp4"}}),
+        )
+        .unwrap();
+        assert!(why.contains("export_document"), "{why}");
+    }
+
+    #[test]
+    fn an_edit_is_not_refused_and_the_person_keeps_the_export_screen() {
+        assert_eq!(
+            refusal(
+                "engine.execute",
+                &json!({"command": "timeline.razor", "params": {"seconds": 1.0}})
+            ),
+            None
+        );
+        // The agent-only set sits on top of the app's list: it does not decide for the person.
+        for id in ["mode.export", "file.exportMedia", "export.quick"] {
+            assert!(!filmcraft_ui_egui::embedded::blocked(id), "{id}");
+        }
+    }
 }

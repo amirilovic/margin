@@ -1,7 +1,7 @@
 {
   "id": "filmcraft",
   "name": "FilmCraft",
-  "version": "0.21.5",
+  "version": "0.22.0",
   "description": "Edit video: cut, trim, arrange and export H.264 MP4. Plays H.264, HEVC and AAC through the system's own codecs: VideoToolbox on macOS, Media Foundation on Windows, GStreamer's plugins on Linux. The Windows build was not checked on real hardware: hardware video decoding, hardware H.264 export and sound sync are untested there. The Linux build was not checked on real hardware: VA-API and NVDEC decoding, NVENC export and sound sync are untested there. When a codec is missing, FilmCraft names the package to install for your distribution.",
   "marginApi": 1,
   "contributes": {
@@ -31,6 +31,24 @@
         "binary": true,
         "opensPath": true,
         "tools": "tools.json",
+        "exportScreen": true,
+        "exports": [
+          {
+            "id": "mp4",
+            "label": "H.264 (MP4)",
+            "extension": "mp4",
+            "mediaType": "video/mp4",
+            "options": [
+              {
+                "id": "captions",
+                "label": "Burn in captions",
+                "type": "boolean",
+                "default": false,
+                "description": "Draw the sequence's captions into the picture. Without it the video has none."
+              }
+            ]
+          }
+        ],
         "executable": {
           "macos-arm64": "bin/filmcraft-margin",
           "windows-x64": "bin/filmcraft-margin.exe",
