@@ -44,6 +44,7 @@ pub use margin_editor_protocol::protocol::{
     CAP_EXPORT, CAP_EXPORT_FILE, CAP_EXPORT_SCREEN, CAP_FILES, CAP_FILES_DROP, DocRect, EDITOR_ARG,
     FileInfo, Rect, Selection, ThemeMode,
 };
+use margin_editor_protocol::transport::MAX_MESSAGE;
 use margin_editor_protocol::{
     protocol::{API, EditorMessage, HostMessage},
     transport::{Received, read_message, write_message_with_bytes},
@@ -447,13 +448,90 @@ pub(crate) struct Host {
     capabilities: Vec<String>,
 }
 
+/// What a document's bytes are for. It picks the end of the sentence for an over-size refusal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Payload {
+    Export,
+    Save,
+    Encode,
+}
+
+/// The sentence for the person when `len` bytes are over `limit`, or `None` when they fit.
+fn too_large(len: usize, limit: usize, what: Payload) -> Option<String> {
+    if len <= limit {
+        return None;
+    }
+    const MIB: f64 = 1024.0 * 1024.0;
+    // Round up, so a result one byte over the limit never reads as exactly the limit.
+    let size = (len as f64 / MIB * 10.0).ceil() / 10.0;
+    let max = limit as f64 / MIB;
+    Some(match what {
+        Payload::Export => format!(
+            "The export is {size:.1} MiB, more than the {max:.0} MiB an editor can send to Margin, so nothing was written."
+        ),
+        Payload::Save => format!(
+            "The file is {size:.1} MiB, more than the {max:.0} MiB an editor can send to Margin, so the file was not saved."
+        ),
+        Payload::Encode => format!(
+            "The document is {size:.1} MiB, more than the {max:.0} MiB an editor can send to Margin, so it could not be sent to Margin."
+        ),
+    })
+}
+
+/// Decides what goes on the wire for an answer that carries a document's bytes. Within `limit`,
+/// the message and the bytes are unchanged. Over it, the message gets an error and no bytes
+/// follow. `export`, `save` and `encode` all go through here, for sync and for background jobs.
+fn payload_message(
+    mut message: EditorMessage,
+    bytes: &[u8],
+    limit: usize,
+    what: Payload,
+) -> (EditorMessage, Option<&[u8]>) {
+    let Some(sentence) = too_large(bytes.len(), limit, what) else {
+        return (message, Some(bytes));
+    };
+    log::warn!(
+        "{}: {} bytes are over the {limit} byte limit, answering with an error",
+        message.doc().unwrap_or("?"),
+        bytes.len()
+    );
+    match &mut message {
+        EditorMessage::Exported {
+            error,
+            warnings,
+            script_hashes,
+            written,
+            ..
+        } => {
+            *error = Some(sentence);
+            warnings.clear();
+            script_hashes.clear();
+            *written = false;
+        }
+        EditorMessage::Save { error, .. } | EditorMessage::Encoded { error, .. } => {
+            *error = Some(sentence);
+        }
+        _ => {}
+    }
+    (message, None)
+}
+
 impl Host {
     pub(crate) fn send(&mut self, message: &EditorMessage) -> Result<()> {
         write_message_with_bytes(&mut self.writer, message, None)
     }
 
-    pub(crate) fn send_bytes(&mut self, message: &EditorMessage, bytes: &[u8]) -> Result<()> {
-        write_message_with_bytes(&mut self.writer, message, Some(bytes))
+    /// Sends a document's bytes after `message`. Bytes over the limit are not sent: the message
+    /// goes out with an error sentence instead, and the editor keeps running. Only a failing
+    /// writer returns an error.
+    pub(crate) fn send_payload(
+        &mut self,
+        message: EditorMessage,
+        bytes: &[u8],
+        what: Payload,
+    ) -> Result<()> {
+        let (message, bytes) = payload_message(message, bytes, MAX_MESSAGE, what);
+        write_message_with_bytes(&mut self.writer, &message, bytes)
     }
 
     #[cfg(windows)]
@@ -499,13 +577,14 @@ impl Host {
             Wake::Host(received) => self.handle(received, new_editor)?,
             Wake::Exported { doc, id, result } => self.send_exported(doc, id, result)?,
             Wake::Encoded { doc, id, result } => match result {
-                Ok(bytes) => self.send_bytes(
-                    &EditorMessage::Encoded {
+                Ok(bytes) => self.send_payload(
+                    EditorMessage::Encoded {
                         doc,
                         id,
                         error: None,
                     },
                     &bytes,
+                    Payload::Encode,
                 )?,
                 Err(error) => self.send(&EditorMessage::Encoded {
                     doc,
@@ -525,8 +604,8 @@ impl Host {
         result: std::result::Result<Exported, String>,
     ) -> Result<()> {
         match result {
-            Ok(exported) => self.send_bytes(
-                &EditorMessage::Exported {
+            Ok(exported) => self.send_payload(
+                EditorMessage::Exported {
                     doc,
                     id,
                     error: None,
@@ -535,6 +614,7 @@ impl Host {
                     written: false,
                 },
                 &exported.bytes,
+                Payload::Export,
             ),
             Err(error) => self.send(&EditorMessage::Exported {
                 doc,
@@ -931,6 +1011,110 @@ mod encode_tests {
         match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
             Wake::Encoded { result, .. } => assert_eq!(result.unwrap_err(), "nope"),
             _ => panic!("expected the error"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod payload_tests {
+    use super::*;
+
+    const LIMIT: usize = 64 * 1024 * 1024;
+
+    fn exported() -> EditorMessage {
+        EditorMessage::Exported {
+            doc: "d".into(),
+            id: 3,
+            error: None,
+            warnings: vec!["w".into()],
+            script_hashes: Vec::new(),
+            written: false,
+        }
+    }
+
+    // `Host::send_exported` is the one place that answers an export, for the request path
+    // (`export_with`) and for a finished background job (`Wake::Exported`), so this covers both.
+    #[test]
+    fn an_export_over_the_limit_is_an_error_without_bytes() {
+        let bytes = vec![0u8; LIMIT + 1];
+        let (message, sent) = payload_message(exported(), &bytes, LIMIT, Payload::Export);
+        assert!(sent.is_none());
+        let sentence = "The export is 64.1 MiB, more than the 64 MiB an editor can send to Margin, so nothing was written.";
+        assert_eq!(
+            message,
+            EditorMessage::Exported {
+                doc: "d".into(),
+                id: 3,
+                error: Some(sentence.into()),
+                warnings: Vec::new(),
+                script_hashes: Vec::new(),
+                written: false,
+            }
+        );
+    }
+
+    #[test]
+    fn the_size_has_one_decimal() {
+        let sentence = too_large(LIMIT * 2 + LIMIT / 2, LIMIT, Payload::Export);
+        assert_eq!(
+            sentence.as_deref(),
+            Some(
+                "The export is 160.0 MiB, more than the 64 MiB an editor can send to Margin, so nothing was written."
+            )
+        );
+    }
+
+    #[test]
+    fn save_and_encode_over_the_limit_are_errors_without_bytes() {
+        let bytes = vec![0u8; LIMIT + 1];
+        let save = EditorMessage::Save {
+            doc: "d".into(),
+            id: None,
+            error: None,
+        };
+        let (message, sent) = payload_message(save, &bytes, LIMIT, Payload::Save);
+        assert!(sent.is_none());
+        assert_eq!(
+            message,
+            EditorMessage::Save {
+                doc: "d".into(),
+                id: None,
+                error: too_large(bytes.len(), LIMIT, Payload::Save),
+            }
+        );
+        assert!(
+            too_large(bytes.len(), LIMIT, Payload::Save)
+                .is_some_and(|e| e.ends_with("so the file was not saved."))
+        );
+
+        let encoded = EditorMessage::Encoded {
+            doc: "d".into(),
+            id: 1,
+            error: None,
+        };
+        let (message, sent) = payload_message(encoded, &bytes, LIMIT, Payload::Encode);
+        assert!(sent.is_none());
+        assert_eq!(
+            message,
+            EditorMessage::Encoded {
+                doc: "d".into(),
+                id: 1,
+                error: too_large(bytes.len(), LIMIT, Payload::Encode),
+            }
+        );
+        assert!(
+            too_large(bytes.len(), LIMIT, Payload::Encode)
+                .is_some_and(|e| e.ends_with("so it could not be sent to Margin."))
+        );
+    }
+
+    #[test]
+    fn a_result_within_the_limit_is_sent_unchanged() {
+        let bytes = [1u8; 10];
+        for len in [10, 0] {
+            let (message, sent) = payload_message(exported(), &bytes[..len], 10, Payload::Export);
+            assert_eq!(sent, Some(&bytes[..len]));
+            assert_eq!(message, exported());
         }
     }
 }
