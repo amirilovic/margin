@@ -16,6 +16,13 @@
       "inputSchema": { "type": "object", "properties": {} },
       "annotations": { "readOnlyHint": true },
       "agent": false
+    },
+    {
+      "name": "export_cancels",
+      "description": "Test only: the ids of the exports Margin cancelled, comma separated.",
+      "inputSchema": { "type": "object", "properties": {} },
+      "annotations": { "readOnlyHint": true },
+      "agent": false
     }
   ]
 }

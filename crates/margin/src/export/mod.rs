@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde_json::{Map, Value};
 
 use crate::extensions::manifest::{ExportFormat, ExportOption, ExportOptionKind};
-use crate::extensions::process::Produced;
+use crate::extensions::process::{ExportFile, Produced};
 
 pub mod agent;
 pub mod page;
@@ -122,6 +122,20 @@ pub trait Producer {
         options: &Map<String, Value>,
         timeout: Duration,
     ) -> Result<Produced, ExportError>;
+
+    /// Like [`Self::produce`], for an editor that writes the export into `file.temp` itself and
+    /// answers [`Produced::written`]. `Ok(None)` means the tab's editor does not do that, and
+    /// nothing was started: the service then calls [`Self::produce`]. `timeout` is the longest
+    /// wait with no progress from the editor. On a timeout the editor is told to stop.
+    fn produce_to_file(
+        &self,
+        _format: &ExportFormat,
+        _options: &Map<String, Value>,
+        _file: &ExportFile<'_>,
+        _timeout: Duration,
+    ) -> Result<Option<Produced>, ExportError> {
+        Ok(None)
+    }
 }
 
 /// Exports the tab's document in the format `format` (an id from [`Producer::formats`]) to
@@ -150,12 +164,46 @@ pub fn export(
     };
     let options = resolve_options(chosen, options)?;
     write::check_target(target, producer.document_path().as_deref(), overwrite)?;
-    let produced = producer.produce(chosen, &options, timeout)?;
+    // A temporary file the editor writes into, if it can. The guard removes it on every return
+    // below that does not move it to the target.
+    let temp = write::temp_for(target)?;
+    let target_info = ExportFile {
+        temp: &temp,
+        target,
+    };
+    let produced = match producer.produce_to_file(chosen, &options, &target_info, timeout)? {
+        Some(produced) => produced,
+        None => producer.produce(chosen, &options, timeout)?,
+    };
     let Produced {
         bytes,
         warnings,
         script_hashes,
+        written,
     } = produced;
+    if written {
+        let bytes = if page::is_page_media_type(&chosen.media_type) {
+            // A page needs its policy first in the head, so it is read back and written anew.
+            let page = std::fs::read(&temp).map_err(|error| {
+                ExportError::new(
+                    ErrorKind::ExportFailed,
+                    format!("couldn't read the editor's file: {error}"),
+                )
+            })?;
+            let page = page::apply_policy(&page, &script_hashes)
+                .map_err(|message| ExportError::new(ErrorKind::ExportFailed, message))?;
+            write::write_file(target, &page, overwrite)?;
+            page.len() as u64
+        } else {
+            write::finish_file(temp, target, overwrite)?
+        };
+        return Ok(Exported {
+            path: target.to_path_buf(),
+            format: chosen.id.clone(),
+            bytes: usize::try_from(bytes).unwrap_or(usize::MAX),
+            warnings,
+        });
+    }
     let bytes = if page::is_page_media_type(&chosen.media_type) {
         page::apply_policy(&bytes, &script_hashes)
             .map_err(|message| ExportError::new(ErrorKind::ExportFailed, message))?

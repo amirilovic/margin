@@ -151,6 +151,7 @@ impl Producer for TextProducer {
                 bytes,
                 warnings,
                 script_hashes,
+                written: false,
             }),
             Ok(Output::Print { markup, warnings }) => {
                 if !super::print::is_pdf_media_type(&format.media_type) {
@@ -167,6 +168,7 @@ impl Producer for TextProducer {
                     bytes,
                     warnings,
                     script_hashes: Vec::new(),
+                    written: false,
                 })
             }
             Err(ExportFailure::Guest(message)) => {

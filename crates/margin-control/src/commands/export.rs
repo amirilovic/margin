@@ -63,7 +63,9 @@ pub struct ExportInput {
     #[arg(long = "force")]
     #[serde(default)]
     pub overwrite: bool,
-    /// Give up after this many seconds. Default 300.
+    /// Give up after this many seconds without news from the editor. An editor that reports progress
+    /// while it works, as a long video export does, has the time counted again from each report,
+    /// so the whole export may take longer. Default 300.
     #[arg(long, value_name = "SECONDS")]
     #[serde(default)]
     pub timeout: Option<u64>,

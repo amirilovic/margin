@@ -47,6 +47,12 @@ pub const CAP_EXPORT: &str = "export";
 /// `showExport`. Margin's File menu then has one "Export…" item instead of a list of formats.
 pub const CAP_EXPORT_SCREEN: &str = "export.screen";
 
+/// The capability an editor declares in `hello` to write an export into a file that Margin
+/// names, instead of sending the bytes over the control channel. Margin then puts `file` and
+/// `target` in `export`, restarts the export's timeout at every `exportProgress`, and sends
+/// `exportCancel` when it gives up. Needs `export`.
+pub const CAP_EXPORT_FILE: &str = "export.file";
+
 /// A view size in points plus the backing scale.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct View {
@@ -286,6 +292,22 @@ pub enum HostMessage {
         /// has no options, so an older editor sees the same message as before.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         options: Option<serde_json::Map<String, Value>>,
+        /// The temporary file to write the export into, instead of sending its bytes. Margin
+        /// names it in the target's folder and moves it to `target` when the editor answers
+        /// `written`. Sent only to an editor that declared `export.file`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
+        /// The path the export will end up at, so an editor can refuse a target that is one of
+        /// its own source files. Sent with `file`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
+    },
+    /// Margin gave up on the export `id`: stop working and remove nothing, Margin removes the
+    /// temporary file. Sent only to an editor that declared `export.file`. The editor may still
+    /// answer `exported`, which Margin ignores.
+    ExportCancel {
+        doc: String,
+        id: u64,
     },
     /// The person chose File > Export. Show the editor's own export screen. Changes nothing in
     /// the document. Sent only to an editor that declared `export.screen`.
@@ -415,6 +437,22 @@ pub enum EditorMessage {
         warnings: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         script_hashes: Vec<String>,
+        /// The export is complete in the request's `file` and no bytes follow. Left out for an
+        /// answer that carries the bytes.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        written: bool,
+    },
+    /// The export `id` is still working. Margin restarts its timeout. Sent while an export
+    /// runs, any number of times, before `exported`.
+    ExportProgress {
+        doc: String,
+        id: u64,
+        /// How much is done, from 0 to 1, when the editor knows.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fraction: Option<f32>,
+        /// A short phrase for what the editor is doing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
     /// The selection after it stayed the same for 250 ms, or `None` when nothing is selected.
     Selection {
@@ -463,6 +501,7 @@ impl HostMessage {
             | Self::Reload { doc }
             | Self::Encode { doc, .. }
             | Self::Export { doc, .. }
+            | Self::ExportCancel { doc, .. }
             | Self::ShowExport { doc }
             | Self::Mcp { doc, .. }
             | Self::Close { doc }
@@ -487,6 +526,7 @@ impl EditorMessage {
             | Self::Save { doc, .. }
             | Self::Encoded { doc, .. }
             | Self::Exported { doc, .. }
+            | Self::ExportProgress { doc, .. }
             | Self::Selection { doc, .. }
             | Self::Mcp { doc, .. }
             | Self::FilesPick { doc, .. }
@@ -828,6 +868,8 @@ mod tests {
             id: 7,
             format: "page".into(),
             options: None,
+            file: None,
+            target: None,
         };
         assert_eq!(
             serde_json::to_value(&request)?,
@@ -838,6 +880,8 @@ mod tests {
             id: 8,
             format: "text".into(),
             options: serde_json::json!({"upper": true}).as_object().cloned(),
+            file: None,
+            target: None,
         };
         assert_eq!(
             serde_json::to_value(&with_options)?,
@@ -865,6 +909,7 @@ mod tests {
             error: None,
             warnings: vec!["The font Söhne is missing.".into()],
             script_hashes: vec!["sha256-abc=".into()],
+            written: false,
         };
         assert_eq!(
             serde_json::to_value(&answer)?,
@@ -887,9 +932,84 @@ mod tests {
                 error: Some("no".into()),
                 warnings: Vec::new(),
                 script_hashes: Vec::new(),
+                written: false,
             }
         );
         assert_eq!(bare.doc(), Some("d1"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_export_its_progress_and_its_cancel_round_trip() -> anyhow::Result<()> {
+        let request = HostMessage::Export {
+            doc: "d1".into(),
+            id: 7,
+            format: "mp4".into(),
+            options: None,
+            file: Some("/v/.a.mp4.margin-export-x".into()),
+            target: Some("/v/a.mp4".into()),
+        };
+        assert_eq!(
+            serde_json::to_value(&request)?,
+            serde_json::json!({"type":"export","doc":"d1","id":7,"format":"mp4",
+                "file":"/v/.a.mp4.margin-export-x","target":"/v/a.mp4"})
+        );
+        assert_eq!(
+            serde_json::from_value::<HostMessage>(serde_json::to_value(&request)?)?,
+            request
+        );
+        let cancel = HostMessage::ExportCancel {
+            doc: "d1".into(),
+            id: 7,
+        };
+        assert_eq!(
+            serde_json::to_value(&cancel)?,
+            serde_json::json!({"type":"exportCancel","doc":"d1","id":7})
+        );
+        assert_eq!(cancel.doc(), Some("d1"));
+        let progress = EditorMessage::ExportProgress {
+            doc: "d1".into(),
+            id: 7,
+            fraction: Some(0.5),
+            detail: Some("Encoding".into()),
+        };
+        assert_eq!(
+            serde_json::to_value(&progress)?,
+            serde_json::json!({"type":"exportProgress","doc":"d1","id":7,
+                "fraction":0.5,"detail":"Encoding"})
+        );
+        assert_eq!(
+            serde_json::from_value::<EditorMessage>(serde_json::to_value(&progress)?)?,
+            progress
+        );
+        let bare: EditorMessage =
+            serde_json::from_str(r#"{"type":"exportProgress","doc":"d1","id":7}"#)?;
+        assert_eq!(
+            bare,
+            EditorMessage::ExportProgress {
+                doc: "d1".into(),
+                id: 7,
+                fraction: None,
+                detail: None
+            }
+        );
+        assert_eq!(bare.doc(), Some("d1"));
+        let written = EditorMessage::Exported {
+            doc: "d1".into(),
+            id: 7,
+            error: None,
+            warnings: Vec::new(),
+            script_hashes: Vec::new(),
+            written: true,
+        };
+        assert_eq!(
+            serde_json::to_value(&written)?,
+            serde_json::json!({"type":"exported","doc":"d1","id":7,"written":true})
+        );
+        assert_eq!(
+            serde_json::from_value::<EditorMessage>(serde_json::to_value(&written)?)?,
+            written
+        );
         Ok(())
     }
 

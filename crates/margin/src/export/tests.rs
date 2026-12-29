@@ -47,6 +47,7 @@ impl Fake {
             bytes: bytes.to_vec(),
             warnings: Vec::new(),
             script_hashes: Vec::new(),
+            written: false,
         }))
     }
 }
@@ -124,6 +125,7 @@ fn a_plain_export_writes_the_bytes_and_hands_on_the_warnings() {
         bytes: b"hello".to_vec(),
         warnings: vec!["The font Zapfino is missing.".into()],
         script_hashes: Vec::new(),
+        written: false,
     }));
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("out.txt");
@@ -142,6 +144,7 @@ fn an_html_export_gets_the_policy_with_the_editors_hashes() {
         bytes: b"<!doctype html><html><head><script>v()</script></head><body><script>evil()</script></body></html>".to_vec(),
         warnings: Vec::new(),
         script_hashes: vec!["sha256-VIEWER=".into()],
+        written: false,
     }));
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("out.html");

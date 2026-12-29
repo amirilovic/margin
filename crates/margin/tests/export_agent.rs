@@ -433,4 +433,21 @@ mod with_editor {
         assert!(error.0.contains("takes no options"), "{error}");
         assert!(!open.folder.join("bad.html").exists());
     }
+
+    #[test]
+    fn a_file_larger_than_a_control_message_is_written_by_the_editor_and_moved_to_the_target() {
+        // 100 MB is more than the 64 MiB a control message may carry, so the bytes cannot have
+        // travelled over the channel.
+        let open = Open::new("#size 100000000\n");
+        let done = call(&open.tools(), json!({"format": "text", "path": "big.txt"})).unwrap();
+        let target = open.folder.join("big.txt");
+        assert_eq!(done["bytes"], json!(100_000_000u64));
+        assert_eq!(std::fs::metadata(&target).unwrap().len(), 100_000_000);
+        let mut names: Vec<String> = std::fs::read_dir(&open.folder)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["big.txt", "extensions", "note.xtest"]);
+    }
 }

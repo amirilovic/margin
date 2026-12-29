@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 use super::{ErrorKind, ExportError, Producer};
 use crate::extensions::agent::DocLink;
 use crate::extensions::manifest::ExportFormat;
-use crate::extensions::process::{ExportError as ProcessError, Produced};
+use crate::extensions::process::{ExportError as ProcessError, ExportFile, Produced};
 
 /// A tab whose editor is a surface extension.
 pub struct SurfaceProducer {
@@ -29,6 +29,47 @@ impl SurfaceProducer {
     }
 }
 
+impl SurfaceProducer {
+    fn running(
+        &self,
+        timeout: Duration,
+    ) -> Result<
+        (
+            std::sync::Arc<crate::extensions::process::ExtensionProcess>,
+            String,
+        ),
+        ExportError,
+    > {
+        // This runs on a thread of its own. An editor that has not started (a tab showing its
+        // Preview) is started behind the Preview, and one that is starting is waited for.
+        self.link
+            .wait_running(timeout.min(crate::extensions::agent::START_WAIT))
+            .ok_or_else(not_running)
+    }
+}
+
+fn not_running() -> ExportError {
+    ExportError::new(
+        ErrorKind::NotRunning,
+        "the editor is not running; restart it from the tab",
+    )
+}
+
+fn map_error(error: ProcessError, timeout: Duration) -> ExportError {
+    match error {
+        ProcessError::NotDeclared => ExportError::new(
+            ErrorKind::NotSupported,
+            "the editor did not declare the export capability",
+        ),
+        ProcessError::NotRunning => not_running(),
+        ProcessError::Timeout => ExportError::new(
+            ErrorKind::Timeout,
+            format!("the editor sent no news about the export for {timeout:?}"),
+        ),
+        ProcessError::Failed(message) => ExportError::new(ErrorKind::ExportFailed, message),
+    }
+}
+
 impl Producer for SurfaceProducer {
     fn formats(&self) -> Vec<ExportFormat> {
         self.formats.clone()
@@ -44,31 +85,26 @@ impl Producer for SurfaceProducer {
         options: &Map<String, Value>,
         timeout: Duration,
     ) -> Result<Produced, ExportError> {
-        let not_running = || {
-            ExportError::new(
-                ErrorKind::NotRunning,
-                "the editor is not running; restart it from the tab",
-            )
-        };
-        // This runs on a thread of its own. An editor that has not started (a tab showing its
-        // Preview) is started behind the Preview, and one that is starting is waited for.
-        let (process, doc) = self
-            .link
-            .wait_running(timeout.min(crate::extensions::agent::START_WAIT))
-            .ok_or_else(not_running)?;
+        let (process, doc) = self.running(timeout)?;
         process
             .export(&doc, &format.id, options, timeout)
-            .map_err(|error| match error {
-                ProcessError::NotDeclared => ExportError::new(
-                    ErrorKind::NotSupported,
-                    "the editor did not declare the export capability",
-                ),
-                ProcessError::NotRunning => not_running(),
-                ProcessError::Timeout => ExportError::new(
-                    ErrorKind::Timeout,
-                    format!("the editor did not finish exporting within {timeout:?}"),
-                ),
-                ProcessError::Failed(message) => ExportError::new(ErrorKind::ExportFailed, message),
-            })
+            .map_err(|error| map_error(error, timeout))
+    }
+
+    fn produce_to_file(
+        &self,
+        format: &ExportFormat,
+        options: &Map<String, Value>,
+        file: &ExportFile<'_>,
+        timeout: Duration,
+    ) -> Result<Option<Produced>, ExportError> {
+        let (process, doc) = self.running(timeout)?;
+        if !process.has_export_file() {
+            return Ok(None);
+        }
+        process
+            .export_to_file(&doc, &format.id, options, *file, timeout)
+            .map(Some)
+            .map_err(|error| map_error(error, timeout))
     }
 }
