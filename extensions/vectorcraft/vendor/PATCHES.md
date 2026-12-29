@@ -13,7 +13,9 @@ A new public field `VectorcraftApp::embedded`, off by default, for a host that o
 - the Home screen never shows (`menus::home_showing` is false);
 - `VectorcraftApp::run`, the one place every menu, shortcut, command palette entry, panel, control request and agent call runs a command through, refuses the commands listed in `src/embedded.rs`: every `file.*` command except `file.info`, `file.documentColorMode`, `file.documentSetup`, `file.place` and `file.place.info`, the `document.*` commands that open, save, export or switch documents, `window.newWindow`, `window.nextDocument`, `window.previousDocument`, `window.arrange.*`, the workspace import and export, `app.home`, `app.quit`, `app.language`, `help.checkForUpdates`, `help.discord`, `help.safeMode`, `prefs.agents`, `prefs.import`, `prefs.export`, and every `script.*` and `recovery.*` command.
 
-`embedded::blocked_call` adds a check for callers that are not the person at the keyboard: a call that names a file on disk (`path`, `paths`, `file`, `files`, `folder`, `directory`). The extension's MCP wrapper uses it.
+The person's Export As route is the exception: `file.exportAs`, `file.export.svg` and `file.export.pdf`, which the Export As screen, its SVG options and its Save PDF dialog run, are allowed for the person. `embedded::blocked_for_agent` still refuses them with every other blocked command, and `VectorcraftApp::run` also refuses them while automation asked for the command. Export for Screens, Export Selection and the other exports stay refused for everyone. An embedded app never opens an exported file in the system viewer (`view_file`).
+
+`embedded::blocked_call` adds a check for callers that are not the person at the keyboard: `blocked_for_agent`, and a call that names a file on disk (`path`, `paths`, `file`, `files`, `folder`, `directory`). The extension's MCP wrapper uses it.
 
 VectorCraft's own AI agent link needs no patch. `VectorcraftApp::with_agents` and `with_control` are never called, so no settings are read, no control port opens and no `agent-connection.json` is written. The update check at start is switched on only by VectorCraft's desktop app, and it is off here.
 
@@ -28,6 +30,24 @@ The change could go upstream as is: with `embedded` off the app behaves exactly 
 `vendor/gen-patches.sh` regenerates it.
 
 ```diff
+diff --git a/crates/ui-egui/src/app/commands.rs b/crates/ui-egui/src/app/commands.rs
+index 27417796..8ec21bbd 100644
+--- a/crates/ui-egui/src/app/commands.rs
++++ b/crates/ui-egui/src/app/commands.rs
+@@ -295,6 +295,13 @@ impl VectorcraftApp {
+     }
+ 
+     fn run_command(&mut self, id: &str, params: Value, for_download: bool) -> Result<Value, String> {
++        // Margin's patch: the one place every menu, shortcut, palette entry, panel, drop and control
++        // request runs a command through. An embedded app refuses the commands that open, create,
++        // close, switch or save documents ([`crate::embedded`]).
++        // The person's Export As route runs; a caller that is automation is refused it as well.
++        if self.embedded && (crate::embedded::blocked(id) || (self.automation_asked() && crate::embedded::blocked_for_agent(id))) {
++            return Err(crate::embedded::refusal(id));
++        }
+         if self.font_preview_owner.is_some() {
+             let dismiss = match id {
+                 "document.find" => params.get("select").and_then(Value::as_bool) == Some(true),
 diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
 index 3463e314..a7c7456a 100644
 --- a/crates/ui-egui/src/app.rs
@@ -88,29 +108,12 @@ index 3463e314..a7c7456a 100644
              .options_bar(
                  self.ui.control_bar,
                  |app| chrome::control_version(app, &ctx),
-diff --git a/crates/ui-egui/src/app/commands.rs b/crates/ui-egui/src/app/commands.rs
-index 27417796..bf9d7f9c 100644
---- a/crates/ui-egui/src/app/commands.rs
-+++ b/crates/ui-egui/src/app/commands.rs
-@@ -295,6 +295,12 @@ impl VectorcraftApp {
-     }
- 
-     fn run_command(&mut self, id: &str, params: Value, for_download: bool) -> Result<Value, String> {
-+        // Margin's patch: the one place every menu, shortcut, palette entry, panel, drop and control
-+        // request runs a command through. An embedded app refuses the commands that open, create,
-+        // close, switch or save documents ([`crate::embedded`]).
-+        if self.embedded && crate::embedded::blocked(id) {
-+            return Err(crate::embedded::refusal(id));
-+        }
-         if self.font_preview_owner.is_some() {
-             let dismiss = match id {
-                 "document.find" => params.get("select").and_then(Value::as_bool) == Some(true),
 diff --git a/crates/ui-egui/src/embedded.rs b/crates/ui-egui/src/embedded.rs
 new file mode 100644
-index 00000000..903b5aa9
+index 00000000..93eaa262
 --- /dev/null
 +++ b/crates/ui-egui/src/embedded.rs
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,142 @@
 +//! Embedded mode (Margin's patch): the app edits the one document a host gave it, inside the
 +//! host's own window, tabs and file handling. [`VectorcraftApp::embedded`] turns it on. The window
 +//! then has no title bar (menus, Home, Discord, search, workspace switcher), no document tab strip
@@ -168,8 +171,21 @@ index 00000000..903b5aa9
 +    }
 +}
 +
-+/// Whether embedded mode refuses command `id`.
++/// Export commands the person at the keyboard runs through Export As: the screen itself, the
++/// options dialogs that run a command on OK (Save as PDF, Export As SVG) and the retry after the
++/// replace-files question. Each writes one file through the host's save panel. [`blocked`] lets
++/// them through; [`blocked_for_agent`] and [`blocked_call`] still refuse them.
++const PERSON_EXPORT: &[&str] = &["file.exportAs", "file.export.svg", "file.export.pdf"];
++
++/// Whether embedded mode refuses command `id` for the person at the keyboard. Their Export As
++/// route ([`PERSON_EXPORT`]) runs; everything [`blocked_for_agent`] refuses otherwise stays refused.
 +pub fn blocked(id: &str) -> bool {
++    !PERSON_EXPORT.contains(&id) && blocked_for_agent(id)
++}
++
++/// Whether embedded mode refuses command `id` for a caller that is not the person (an agent):
++/// everything [`blocked`] refuses, and the person's export commands too.
++pub fn blocked_for_agent(id: &str) -> bool {
 +    if id.starts_with("file.") {
 +        return !FILE_ALLOWED.contains(&id);
 +    }
@@ -183,7 +199,7 @@ index 00000000..903b5aa9
 +/// at the keyboard (an agent): a refused command, or a call that names a file on disk.
 +pub fn blocked_call(id: &str, params: &serde_json::Value) -> bool {
 +    let names_a_file = PATH_PARAMS.iter().any(|k| params.get(*k).is_some_and(is_file_name));
-+    blocked(id) || names_a_file
++    blocked_for_agent(id) || names_a_file
 +}
 +
 +/// The refusal for a blocked command.
@@ -201,7 +217,9 @@ index 00000000..903b5aa9
 +            "file.save",
 +            "file.saveAs",
 +            "file.close",
-+            "file.exportAs",
++            "file.exportForScreens",
++            "file.export.png",
++            "document.export",
 +            "file.print",
 +            "document.open",
 +            "document.activate",
@@ -217,12 +235,41 @@ index 00000000..903b5aa9
 +    }
 +
 +    #[test]
++    fn lets_the_person_export_but_not_the_agent() {
++        use serde_json::json;
++        for id in super::PERSON_EXPORT {
++            assert!(!super::blocked(id), "{id}");
++            assert!(super::blocked_for_agent(id), "{id}");
++            assert!(super::blocked_call(id, &json!({})), "{id}");
++        }
++        for id in ["file.exportForScreens", "file.export.png", "document.export", "document.exportSelection", "file.save"] {
++            assert!(super::blocked(id), "{id}");
++            assert!(super::blocked_for_agent(id), "{id}");
++        }
++        assert!(!super::blocked_for_agent("edit.undo"));
++    }
++
++    #[test]
 +    fn refuses_calls_that_name_a_file() {
 +        use serde_json::json;
 +        assert!(super::blocked_call("file.place", &json!({"path": "/tmp/x.png"})));
 +        assert!(!super::blocked_call("file.place", &json!({"dataBase64": "iVBOR"})));
 +    }
 +}
+diff --git a/crates/ui-egui/src/io/save.rs b/crates/ui-egui/src/io/save.rs
+index 1f40f121..e9666c3d 100644
+--- a/crates/ui-egui/src/io/save.rs
++++ b/crates/ui-egui/src/io/save.rs
+@@ -2037,7 +2037,8 @@ pub(crate) fn save_pdf_with(app: &mut VectorcraftApp, mode: SaveMode, mut params
+ pub(super) fn view_file(app: &mut VectorcraftApp, path: &str) {
+     // The viewer is another app: an export automation asked for is written but not opened, also
+     // when it goes on from a save panel automation opened.
+-    if !is_web(app) && !app.automation_asked() {
++    // Margin's patch: an embedded app never opens a file; the host owns what is shown.
++    if !is_web(app) && !app.automation_asked() && !app.embedded {
+         app.open_url(&file_url(path));
+     }
+ }
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
 index 279f1548..82ab27ee 100644
 --- a/crates/ui-egui/src/lib.rs

@@ -55,8 +55,21 @@ fn is_file_name(value: &serde_json::Value) -> bool {
     }
 }
 
-/// Whether embedded mode refuses command `id`.
+/// Export commands the person at the keyboard runs through Export As: the screen itself, the
+/// options dialogs that run a command on OK (Save as PDF, Export As SVG) and the retry after the
+/// replace-files question. Each writes one file through the host's save panel. [`blocked`] lets
+/// them through; [`blocked_for_agent`] and [`blocked_call`] still refuse them.
+const PERSON_EXPORT: &[&str] = &["file.exportAs", "file.export.svg", "file.export.pdf"];
+
+/// Whether embedded mode refuses command `id` for the person at the keyboard. Their Export As
+/// route ([`PERSON_EXPORT`]) runs; everything [`blocked_for_agent`] refuses otherwise stays refused.
 pub fn blocked(id: &str) -> bool {
+    !PERSON_EXPORT.contains(&id) && blocked_for_agent(id)
+}
+
+/// Whether embedded mode refuses command `id` for a caller that is not the person (an agent):
+/// everything [`blocked`] refuses, and the person's export commands too.
+pub fn blocked_for_agent(id: &str) -> bool {
     if id.starts_with("file.") {
         return !FILE_ALLOWED.contains(&id);
     }
@@ -70,7 +83,7 @@ pub fn blocked(id: &str) -> bool {
 /// at the keyboard (an agent): a refused command, or a call that names a file on disk.
 pub fn blocked_call(id: &str, params: &serde_json::Value) -> bool {
     let names_a_file = PATH_PARAMS.iter().any(|k| params.get(*k).is_some_and(is_file_name));
-    blocked(id) || names_a_file
+    blocked_for_agent(id) || names_a_file
 }
 
 /// The refusal for a blocked command.
@@ -88,7 +101,9 @@ mod tests {
             "file.save",
             "file.saveAs",
             "file.close",
-            "file.exportAs",
+            "file.exportForScreens",
+            "file.export.png",
+            "document.export",
             "file.print",
             "document.open",
             "document.activate",
@@ -101,6 +116,21 @@ mod tests {
         for id in ["edit.undo", "paint.setFill", "file.info", "file.place", "view.fitArtboard", "document.inspect", "document.setup"] {
             assert!(!super::blocked(id), "{id}");
         }
+    }
+
+    #[test]
+    fn lets_the_person_export_but_not_the_agent() {
+        use serde_json::json;
+        for id in super::PERSON_EXPORT {
+            assert!(!super::blocked(id), "{id}");
+            assert!(super::blocked_for_agent(id), "{id}");
+            assert!(super::blocked_call(id, &json!({})), "{id}");
+        }
+        for id in ["file.exportForScreens", "file.export.png", "document.export", "document.exportSelection", "file.save"] {
+            assert!(super::blocked(id), "{id}");
+            assert!(super::blocked_for_agent(id), "{id}");
+        }
+        assert!(!super::blocked_for_agent("edit.undo"));
     }
 
     #[test]

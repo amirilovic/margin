@@ -22,6 +22,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft::automation::control::{ControlRequest, Reply};
+use margin_editor::commands::{self, Blocking};
 use serde_json::{Value, json};
 use vectorcraft_mcp::{Backend, Server};
 use vectorcraft_ui_egui::VectorcraftApp;
@@ -60,8 +61,28 @@ const COMMAND_METHODS: &[&str] = &["engine.execute", "ui.menu.invoke", "command"
 /// Parameters that name a file on disk to read or write, for any control method.
 const PATH_KEYS: &[&str] = &["path", "paths", "file", "files", "folder", "directory"];
 
+/// Whether command `id` writes an export file. The agent exports through Margin.
+fn is_export(id: &str) -> bool {
+    id.starts_with("document.export") || id.starts_with("file.export")
+}
+
+/// How Margin treats command `id` for the agent: the commands embedded mode refuses, an export
+/// as one the agent replaces with `export_document`.
+fn blocking(id: &str) -> Blocking {
+    if !vectorcraft_ui_egui::embedded::blocked_for_agent(id) {
+        Blocking::Allowed
+    } else if is_export(id) {
+        Blocking::BlockedExport
+    } else {
+        Blocking::Blocked
+    }
+}
+
 /// The reason `method` with `params` is refused, or `None` when it may run.
 pub fn refusal(method: &str, params: &Value) -> Option<String> {
+    if method == "app.export" {
+        return Some(commands::export_refusal());
+    }
     if REFUSED_METHODS.contains(&method) {
         return Some(format!(
             "{method}: not available in Margin. Margin owns the file and saves it after your turn."
@@ -74,6 +95,9 @@ pub fn refusal(method: &str, params: &Value) -> Option<String> {
             .and_then(Value::as_str)?;
         let inner = params.get("params").unwrap_or(&Value::Null);
         if vectorcraft_ui_egui::embedded::blocked_call(id, inner) {
+            if is_export(id) {
+                return Some(commands::export_refusal());
+            }
             return Some(format!(
                 "{id}: Margin owns the file and saves it after your turn, so commands that open, save, close, create, print or export files, or that read or write a file by path, are not available. Pass the content itself (text or data) instead of a path."
             ));
@@ -144,15 +168,20 @@ impl McpHost {
                 json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32600, "message": "batches are not supported: send one request at a time"}}),
             );
         }
-        if let Some((id, name)) = tool_call(&message)
-            && NOT_FOR_AGENTS.contains(&name.as_str())
-        {
-            return Some(tool_reply(
-                &id,
-                &format!(
-                    "{name}: not available in Margin. Margin opened this document in the tab and saves it after your turn."
-                ),
-            ));
+        let mut listing = None;
+        if let Some((id, name)) = tool_call(&message) {
+            if name == "export" {
+                return Some(tool_reply(&id, &commands::export_refusal()));
+            }
+            if NOT_FOR_AGENTS.contains(&name.as_str()) {
+                return Some(tool_reply(
+                    &id,
+                    &format!(
+                        "{name}: not available in Margin. Margin opened this document in the tab and saves it after your turn."
+                    ),
+                ));
+            }
+            listing = listing_of(&name, &message);
         }
         if let Some(args) = message
             .pointer_mut("/params/arguments")
@@ -161,13 +190,81 @@ impl McpHost {
             args.remove("doc");
         }
         let reply = self.server.handle_line(&message.to_string())?;
-        match serde_json::from_str(&reply) {
-            Ok(value) => Some(value),
+        match serde_json::from_str::<Value>(&reply) {
+            Ok(mut value) => {
+                if let Some(listing) = listing {
+                    mark_listing(&mut value, listing);
+                }
+                Some(value)
+            }
             Err(error) => {
                 log::error!("VectorCraft's MCP server sent bad JSON: {error}");
                 None
             }
         }
+    }
+}
+
+/// A command listing tool's call: whether it lists bare rows or `{count, commands}`, and whether
+/// it asked for the enabled commands only.
+#[derive(Clone, Copy)]
+struct Listing {
+    counted: bool,
+    enabled_only: bool,
+}
+
+/// The listing a `tools/call` of `name` asks for, when `name` lists commands. `command_list`
+/// replies with a bare array and takes `enabled_only`; `list_commands` replies with
+/// `{count, commands}` and takes `enabledOnly`.
+fn listing_of(name: &str, message: &Value) -> Option<Listing> {
+    let (counted, key) = match name {
+        "command_list" => (false, "enabled_only"),
+        "list_commands" => (true, "enabledOnly"),
+        _ => return None,
+    };
+    let enabled_only = message
+        .pointer(&format!("/params/arguments/{key}"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    Some(Listing {
+        counted,
+        enabled_only,
+    })
+}
+
+/// Marks the commands Margin blocks in a listing's reply, or drops them for `enabled_only`. The
+/// reply keeps its shape; an error or a reply that is not the expected JSON stays as it is.
+fn mark_listing(reply: &mut Value, listing: Listing) {
+    let Some(text) = reply.pointer_mut("/result/content/0/text") else {
+        return;
+    };
+    let Some(parsed) = text
+        .as_str()
+        .and_then(|t| serde_json::from_str::<Value>(t).ok())
+    else {
+        return;
+    };
+    let marked = if listing.counted {
+        let Some(rows) = parsed.get("commands").and_then(Value::as_array) else {
+            return;
+        };
+        let rows = commands::mark_blocked(rows.clone(), blocking, listing.enabled_only);
+        let mut out = parsed.clone();
+        out["count"] = json!(rows.len());
+        out["commands"] = Value::Array(rows);
+        out
+    } else {
+        let Some(rows) = parsed.as_array() else {
+            return;
+        };
+        Value::Array(commands::mark_blocked(
+            rows.clone(),
+            blocking,
+            listing.enabled_only,
+        ))
+    };
+    if let Ok(pretty) = serde_json::to_string_pretty(&marked) {
+        *text = Value::String(pretty);
     }
 }
 

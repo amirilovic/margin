@@ -275,7 +275,7 @@ fn every_file_and_window_command_of_the_engine_is_classified() {
             .iter()
             .any(|p| id.starts_with(p))
         })
-        .filter(|id| !vectorcraft_ui_egui::embedded::blocked(id))
+        .filter(|id| !vectorcraft_ui_egui::embedded::blocked_for_agent(id))
         .collect();
     allowed.sort();
     eprintln!("allowed: {allowed:?}");

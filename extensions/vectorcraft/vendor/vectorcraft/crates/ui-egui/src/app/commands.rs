@@ -298,7 +298,8 @@ impl VectorcraftApp {
         // Margin's patch: the one place every menu, shortcut, palette entry, panel, drop and control
         // request runs a command through. An embedded app refuses the commands that open, create,
         // close, switch or save documents ([`crate::embedded`]).
-        if self.embedded && crate::embedded::blocked(id) {
+        // The person's Export As route runs; a caller that is automation is refused it as well.
+        if self.embedded && (crate::embedded::blocked(id) || (self.automation_asked() && crate::embedded::blocked_for_agent(id))) {
             return Err(crate::embedded::refusal(id));
         }
         if self.font_preview_owner.is_some() {

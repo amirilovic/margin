@@ -27,14 +27,43 @@ pub fn params(format: &str) -> Value {
     }
 }
 
+/// The options `format` takes, as the manifest declares them. Margin has checked their types and
+/// limits; this only refuses an option the format does not declare.
+pub fn check_options(format: &str, options: &Value) -> Result<(), String> {
+    let allowed: &[&str] = if format == PNG {
+        &["scale", "background"]
+    } else {
+        &[]
+    };
+    let Some(object) = options.as_object() else {
+        return Ok(());
+    };
+    match object.keys().find(|key| !allowed.contains(&key.as_str())) {
+        Some(key) => Err(format!("{format} takes no option {key}")),
+        None => Ok(()),
+    }
+}
+
+/// [`params`] of `format` with `options` laid over them.
+fn params_with(format: &str, options: &Value) -> Value {
+    let mut params = params(format);
+    if let (Some(into), Some(from)) = (params.as_object_mut(), options.as_object()) {
+        for (key, value) in from {
+            into.insert(key.clone(), value.clone());
+        }
+    }
+    params
+}
+
 /// `format` of `doc`, with the encoder's notes as warnings. PNG and SVG hold one artboard, so a
 /// drawing with more gets a warning that names the first and counts the rest.
-pub fn export(doc: &Document, format: &str) -> Result<Exported, String> {
+pub fn export(doc: &Document, format: &str, options: &Value) -> Result<Exported, String> {
     if !knows(format) {
         return Err(format!("VectorCraft cannot export to {format}"));
     }
+    check_options(format, options)?;
     let (bytes, notes) =
-        encode_with_notes(doc, format, &params(format)).map_err(|e| e.to_string())?;
+        encode_with_notes(doc, format, &params_with(format, options)).map_err(|e| e.to_string())?;
     let own = if format == SVG {
         svg_notes(doc)
     } else {

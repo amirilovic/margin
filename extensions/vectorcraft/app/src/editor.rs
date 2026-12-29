@@ -17,6 +17,7 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -199,9 +200,40 @@ pub fn open_session(name: &str, bytes: &[u8]) -> Result<Session, String> {
 
 /// An embedded app around `session`, with Margin's file panels.
 fn new_app(session: Session, files: &Arc<dyn craft::host::Files>) -> VectorcraftApp {
-    let mut app = VectorcraftApp::new(session, Services::default()).with_files(files.clone());
+    let mut app = VectorcraftApp::new(session, services(files)).with_files(files.clone());
     app.embedded = true;
     app
+}
+
+/// The services VectorCraft's exports write through. An export writes whole files: a new file is
+/// created without replacing anything and removed again when the write fails part way, and a file
+/// the person agreed to replace is written to a temporary file next to it and renamed over it, so
+/// a failed or cancelled export leaves nothing half written at the target.
+fn services(files: &Arc<dyn craft::host::Files>) -> Services {
+    let replace = |files: Arc<dyn craft::host::Files>| {
+        move |path: &str, bytes: &[u8]| -> Result<(), String> {
+            files
+                .write(Path::new(path), bytes, craft::host::WriteIntent::Copy)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        }
+    };
+    let once = replace(files.clone());
+    Services {
+        write: Some(Box::new(move |path, bytes| once(path, bytes))),
+        write_shared: Some(Arc::new(replace(files.clone()))),
+        write_new: Some(Arc::new(|path, bytes| {
+            match vectorcraft_engine::cmd::fileio::write_new_file_with(path, |file| {
+                std::io::Write::write_all(file, bytes)
+            }) {
+                Ok(()) => Ok(true),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+                Err(error) => Err(error.to_string()),
+            }
+        })),
+        exists: Some(Arc::new(|path| Path::new(path).exists())),
+        ..Services::default()
+    }
 }
 
 fn blank_app(files: &Arc<dyn craft::host::Files>) -> VectorcraftApp {
@@ -273,8 +305,19 @@ impl Editor for VectorcraftEditor {
     /// runs a command or touches the encode cache, so the dirty flag, the undo stack and the file
     /// stay as they were, and nothing asks Margin to save.
     fn export_job(&mut self, format: &str) -> Option<Result<margin_editor::ExportJob, String>> {
+        self.export_job_with(format, &json!({}))
+    }
+
+    fn export_job_with(
+        &mut self,
+        format: &str,
+        options: &Value,
+    ) -> Option<Result<margin_editor::ExportJob, String>> {
         if !crate::export::knows(format) {
             return Some(Err(format!("VectorCraft cannot export to {format}")));
+        }
+        if let Err(error) = crate::export::check_options(format, options) {
+            return Some(Err(error));
         }
         if self.broken {
             return Some(Err(format!(
@@ -293,14 +336,40 @@ impl Editor for VectorcraftEditor {
             }
         };
         let format = format.to_string();
-        Some(Ok(Box::new(move || crate::export::export(&doc, &format))))
+        let options = options.clone();
+        Some(Ok(Box::new(move || {
+            crate::export::export(&doc, &format, &options)
+        })))
     }
 
     fn export(&mut self, format: &str) -> Result<margin_editor::Exported, String> {
-        match self.export_job(format) {
+        self.export_with(format, &json!({}))
+    }
+
+    fn export_with(
+        &mut self,
+        format: &str,
+        options: &Value,
+    ) -> Result<margin_editor::Exported, String> {
+        match self.export_job_with(format, options) {
             Some(job) => job?(),
             None => Err(format!("VectorCraft cannot export to {format}")),
         }
+    }
+
+    /// File > Export: VectorCraft's own Export As screen opens in the tab. The screen writes
+    /// nothing until the person confirms it and picks a file in Margin's save panel.
+    fn show_export(&mut self) {
+        if self.broken {
+            return;
+        }
+        let Ok(mut app) = self.app.try_borrow_mut() else {
+            return;
+        };
+        if let Err(error) = app.run("file.exportAs", json!({})) {
+            log::warn!("Export As did not open: {error}");
+        }
+        self.ctx.request_repaint();
     }
 
     fn selection(&mut self, ctx: &egui::Context) -> Option<Selection> {
@@ -339,6 +408,14 @@ impl Editor for VectorcraftEditor {
         app.adopt_context(ctx);
         app.raw_input(ctx, raw);
         embed::before_input(ctx, |out| app.frame_input(out));
+        // The file flows (Export As, Place) look the service up on the context, where the runtime
+        // installs none. Without the app's host there, a file panel is never asked for and the
+        // flow ends without a word. The host is installed again when the app replaces it.
+        if craft::host::Host::try_of_ctx(ctx).map(|host| host.generation())
+            != Some(app.host.generation())
+        {
+            (*app.host).clone().install(ctx);
+        }
         app.tick(ctx);
         embed::logic(ctx, || embed::CloseDecision::Hold);
     }
@@ -447,6 +524,11 @@ mod editor_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "editor_export_tests.rs"]
 mod editor_export_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "export_screen_tests.rs"]
+mod export_screen_tests;
 
 #[cfg(test)]
 mod tests {
