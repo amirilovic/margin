@@ -314,18 +314,22 @@ impl Doc {
                     })?,
                 }
             }
-            HostMessage::Export { id, format, .. } => {
+            HostMessage::Export {
+                id,
+                format,
+                options,
+                ..
+            } => {
                 let doc = self.id.clone();
                 // A job runs on its own thread and answers through `Wake::Exported`.
-                match self.editor.export_job(&format) {
-                    Some(Ok(job)) => crate::spawn_export(doc, id, job, self.wake.clone()),
-                    Some(Err(error)) => host.send_exported(doc, id, Err(error))?,
-                    None => {
-                        let result = self.editor.export(&format);
-                        host.send_exported(doc, id, result)?;
+                match crate::start_export(&mut *self.editor, &format, options) {
+                    crate::ExportStart::Job(job) => {
+                        crate::spawn_export(doc, id, job, self.wake.clone())
                     }
+                    crate::ExportStart::Done(result) => host.send_exported(doc, id, result)?,
                 }
             }
+            HostMessage::ShowExport { .. } => self.editor.show_export(),
             HostMessage::Mcp { message, .. } => {
                 if let Some(reply) = self.editor.mcp(message) {
                     host.send(&EditorMessage::Mcp {

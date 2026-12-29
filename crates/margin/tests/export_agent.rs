@@ -370,4 +370,67 @@ mod with_editor {
         assert_eq!(done["path"], json!(target));
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "draft");
     }
+    #[test]
+    fn a_format_lists_its_options_and_the_agent_sets_one() {
+        let open = Open::new("Hello there");
+        let tools = open.tools();
+        let formats = tools.call(EXPORT_FORMATS, json!({})).unwrap();
+        let option = &formats[0]["options"][0];
+        assert_eq!(option["id"], "upper");
+        assert_eq!(option["type"], "boolean");
+        assert_eq!(option["label"], "Upper case");
+        assert_eq!(option["default"], false);
+        assert!(
+            formats[1].get("options").is_none(),
+            "a format without options lists none"
+        );
+        let schema = tools.visible_tool(EXPORT_DOCUMENT).unwrap();
+        assert_eq!(
+            schema["inputSchema"]["properties"]["options"]["type"],
+            "object"
+        );
+
+        call(
+            &tools,
+            json!({"format": "text", "path": "upper.txt", "options": {"upper": true}}),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(open.folder.join("upper.txt")).unwrap(),
+            "HELLO THERE"
+        );
+        // Without `options` the default applies.
+        call(&tools, json!({"format": "text", "path": "plain.txt"})).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(open.folder.join("plain.txt")).unwrap(),
+            "Hello there"
+        );
+    }
+
+    #[test]
+    fn an_unknown_or_wrongly_typed_option_is_refused_and_writes_no_file() {
+        let open = Open::new("Hello");
+        let tools = open.tools();
+        for options in [
+            json!({"nope": 1}),
+            json!({"upper": "maybe"}),
+            json!({"upper": 3}),
+        ] {
+            let error = call(
+                &tools,
+                json!({"format": "text", "path": "bad.txt", "options": options}),
+            )
+            .unwrap_err();
+            assert!(error.0.contains("not_supported"), "{error}");
+            assert!(error.0.contains("upper"), "names the options: {error}");
+            assert!(!open.folder.join("bad.txt").exists());
+        }
+        let error = call(
+            &tools,
+            json!({"format": "page", "path": "bad.html", "options": {"upper": true}}),
+        )
+        .unwrap_err();
+        assert!(error.0.contains("takes no options"), "{error}");
+        assert!(!open.folder.join("bad.html").exists());
+    }
 }

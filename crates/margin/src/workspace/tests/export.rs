@@ -15,7 +15,7 @@ use super::*;
 use crate::extensions::manifest::load_extension;
 use crate::extensions::panels;
 use crate::extensions::tests::StubPanels;
-use crate::menus::ExportAs;
+use crate::menus::{ExportAs, ShowExportScreen};
 
 /// The test editor's binary, built once.
 fn test_editor() -> &'static PathBuf {
@@ -174,6 +174,12 @@ pub(super) fn prepare_xtest(
     )
     .unwrap();
     std::fs::copy(test_editor(), extension.join("bin/margin-test-editor")).unwrap();
+    // The same editor under the name that makes it leave out `export.screen`.
+    std::fs::copy(
+        test_editor(),
+        extension.join("bin/margin-test-editor-noscreen"),
+    )
+    .unwrap();
     let editor = load_extension(&extension).unwrap();
     cx.update(|cx| ExtensionHost::init_with(editor, cx));
     let panels = Rc::new(StubPanels::default());
@@ -422,4 +428,147 @@ fn the_sheet_suggests_the_format_id_when_the_name_would_be_the_documents_own(
     o.choose("page", cx);
     let asked = o.panels.asked.borrow().clone();
     assert_eq!(asked[1].file_name.as_deref(), Some("note.html"));
+}
+
+/// The manifest of an editor with its own export screen. `process` is the executable the
+/// editor runs: the test editor declares `export.screen` unless it is the `-noscreen` copy.
+fn screen_manifest(process_declares: bool) -> impl Fn(&mut serde_json::Value) {
+    move |manifest| {
+        let editor = &mut manifest["contributes"]["fileEditors"][0];
+        editor["exportScreen"] = json!(true);
+        if !process_declares {
+            editor["executable"]["macos-arm64"] = json!("bin/margin-test-editor-noscreen");
+        }
+    }
+}
+
+/// How many times the editor of the tab got `showExport`, asked through its test-only tool.
+fn shown_exports(o: &Open, cx: &mut VisualTestContext) -> u64 {
+    let link = o
+        .view
+        .read_with(cx, |this, _| this.active_extension_view())
+        .unwrap()
+        .read_with(cx, |v, _| v.link());
+    let (process, doc) = link.get().unwrap();
+    let reply = process
+        .mcp(
+            &doc,
+            json!({"jsonrpc":"2.0","id":0,"method":"tools/call",
+                "params":{"name":"shown_exports","arguments":{}}}),
+            Duration::from_secs(10),
+        )
+        .unwrap();
+    reply["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+fn choose_screen(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| window.dispatch_action(Box::new(ShowExportScreen), cx));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn an_editor_with_an_export_screen_gets_one_item_that_sends_show_export_and_writes_nothing(
+    cx: &mut TestAppContext,
+) {
+    let (o, cx) = open_xtest_custom(
+        cx,
+        "note.xtest",
+        "hello",
+        &[],
+        true,
+        false,
+        &screen_manifest(true),
+    );
+    o.wait_until(cx, |this, cx| {
+        this.active_extension_view()
+            .is_some_and(|v| *v.read(cx).status() == Status::Running)
+    });
+    // The process's `hello` is in, so the menu shows the one item.
+    o.wait_until(cx, |this, cx| {
+        this.active_extension_view()
+            .is_some_and(|v| v.read(cx).has_export_screen())
+    });
+    assert!(o.state(cx).export_screen);
+    assert!(available(&ShowExportScreen, cx));
+    assert_eq!(shown_exports(&o, cx), 0);
+    choose_screen(cx);
+    assert_eq!(shown_exports(&o, cx), 1);
+    assert!(o.panels.asked.borrow().is_empty(), "no save panel");
+    assert_eq!(o.names(), ["note.xtest"], "no file is written");
+}
+
+#[gpui::test]
+fn an_editor_that_did_not_declare_the_screen_keeps_the_formats_submenu(cx: &mut TestAppContext) {
+    let (o, cx) = open_xtest_custom(
+        cx,
+        "note.xtest",
+        "hello",
+        &[],
+        true,
+        false,
+        &screen_manifest(false),
+    );
+    o.wait_until(cx, |this, cx| {
+        this.active_extension_view()
+            .is_some_and(|v| *v.read(cx).status() == Status::Running)
+    });
+    // Wait for the `hello`: with no `export.screen` in it the flag the manifest set is not enough.
+    o.wait_until(cx, |this, cx| {
+        this.active_extension_view()
+            .is_some_and(|v| v.read(cx).link().get().is_some())
+    });
+    let state = o.state(cx);
+    assert!(!state.export_screen);
+    assert_eq!(state.exports.len(), 2);
+    assert!(available(
+        &ExportAs {
+            format: "text".into()
+        },
+        cx
+    ));
+}
+
+#[gpui::test]
+fn the_screen_of_a_preview_tab_starts_the_editor_in_edit_and_shows_after_ready(
+    cx: &mut TestAppContext,
+) {
+    let tweak = |manifest: &mut serde_json::Value| {
+        screen_manifest(true)(manifest);
+        let editor = &mut manifest["contributes"]["fileEditors"][0];
+        editor["selector"] = json!(["*.svg", "*.xtest"]);
+        editor["preview"] = json!(true);
+        manifest["contributes"]["fileTypes"] = json!([{"selector": ["*.svg"], "media": "image"}]);
+    };
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>"#;
+    let (o, cx) = open_xtest_custom(cx, "pic.svg", svg, &[], true, false, &tweak);
+    o.wait_until(cx, |this, _| this.tabs.len() == 1);
+    let view = o
+        .view
+        .read_with(cx, |this, _| this.extension_view_at(0))
+        .unwrap();
+    assert!(o.view.read_with(cx, |this, _| this.is_previewing(0)));
+    assert_eq!(view.read_with(cx, |v, _| v.status().clone()), Status::Idle);
+    // A tab that shows its Preview, with no process, has the screen.
+    assert!(o.state(cx).export_screen);
+    assert!(available(&ShowExportScreen, cx));
+    choose_screen(cx);
+    o.wait_until(cx, |this, cx| {
+        !this.is_previewing(0)
+            && this
+                .extension_view_at(0)
+                .is_some_and(|v| *v.read(cx).status() == Status::Running)
+    });
+    // `showExport` follows `ready`, so wait for the editor to count it.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while shown_exports(&o, cx) == 0 {
+        assert!(Instant::now() < deadline, "the editor got no showExport");
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(shown_exports(&o, cx), 1);
+    assert!(o.panels.asked.borrow().is_empty());
 }

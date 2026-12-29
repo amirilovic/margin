@@ -167,6 +167,10 @@ pub struct FileEditor {
     /// `text: true`, which also has Source, and for a surface editor, whose Preview is the media
     /// view and starts no process.
     pub preview_mode: bool,
+    /// The editor shows its own export screen (`exportScreen`). A surface editor whose process
+    /// declared `export.screen` in `hello` gets `showExport` from File > Export, which then has
+    /// one "Export…" item instead of a list of formats.
+    pub export_screen: bool,
     /// The figure module of the extension that draws the whole text (`figure`), for a text
     /// editor of a component extension. Always the name of a figure module of its component.
     pub figure: Option<String>,
@@ -195,7 +199,7 @@ pub struct FileEditor {
 }
 
 /// One format a file editor exports to.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ExportFormat {
     /// Lowercase letters, digits and `-`, unique in the editor. The protocol, the chat tool and
     /// the CLI's `--format` use it.
@@ -206,6 +210,53 @@ pub struct ExportFormat {
     pub extension: String,
     /// The media type of the result, for example `application/pdf`.
     pub media_type: String,
+    /// The options the format takes (`options` in the manifest), in manifest order. Empty for a
+    /// format without options.
+    pub options: Vec<ExportOption>,
+}
+
+/// One option of an export format: a value the person or the agent sets before the export.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportOption {
+    /// Lowercase letters, digits, `-` and `_`, unique in the format.
+    pub id: String,
+    /// What a listing shows, for example "Upper case".
+    pub label: String,
+    /// One sentence on what the option does, when the manifest gives one.
+    pub description: Option<String>,
+    pub kind: ExportOptionKind,
+    /// The value used when none is given. It has the option's type and is inside its limits.
+    pub default: Value,
+}
+
+/// The type of an [`ExportOption`], named `boolean`, `integer`, `number` or `choice` in JSON.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ExportOptionKind {
+    Boolean,
+    Integer {
+        min: Option<i64>,
+        max: Option<i64>,
+    },
+    Number {
+        min: Option<f64>,
+        max: Option<f64>,
+    },
+    /// One of the listed strings.
+    Choice {
+        choices: Vec<String>,
+    },
+}
+
+impl ExportOptionKind {
+    /// The JSON type name the manifest and the listings use.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Boolean => "boolean",
+            Self::Integer { .. } => "integer",
+            Self::Number { .. } => "number",
+            Self::Choice { .. } => "choice",
+        }
+    }
 }
 
 /// The `order` of a create entry that gives none: after every entry that does.
@@ -361,6 +412,9 @@ struct ManifestEditor {
     /// The page can show as a browser does, without the editor's own marks on it.
     #[serde(default)]
     preview: bool,
+    /// The editor has its own export screen. Only a surface editor uses it.
+    #[serde(default)]
+    export_screen: bool,
     /// The name of a figure module of the component that draws the whole text as the editor's
     /// rendered view.
     #[serde(default)]
@@ -383,6 +437,28 @@ struct ManifestExport {
     label: String,
     extension: String,
     media_type: String,
+    /// Read as a raw value, so one bad option is skipped and does not fail its format.
+    #[serde(default)]
+    options: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ManifestOption {
+    id: String,
+    label: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    default: Value,
+    #[serde(default)]
+    min: Option<f64>,
+    #[serde(default)]
+    max: Option<f64>,
+    #[serde(default)]
+    choices: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -756,6 +832,7 @@ pub fn load_extension(folder: &Path) -> Result<Vec<FileEditor>> {
                     ExtensionType::Surface => true,
                     _ => false,
                 },
+            export_screen: editor.export_screen && kind == ExtensionType::Surface,
             figure,
             default: editor.default,
             component,
@@ -853,9 +930,135 @@ fn parse_exports(
             label: parsed.label,
             extension,
             media_type: parsed.media_type,
+            options: parse_options(editor, &name, parsed.options, &mut warnings),
         });
     }
     (formats, warnings)
+}
+
+/// The valid options of one format, in order, and a warning for each one skipped.
+fn parse_options(
+    editor: &str,
+    format: &str,
+    raw: Value,
+    warnings: &mut Vec<String>,
+) -> Vec<ExportOption> {
+    let entries = match raw {
+        Value::Null => return Vec::new(),
+        Value::Array(entries) => entries,
+        _ => {
+            warnings.push(format!(
+                "{editor}: options of export {format} ignored, they are not a list"
+            ));
+            return Vec::new();
+        }
+    };
+    let mut options: Vec<ExportOption> = Vec::new();
+    for (index, entry) in entries.into_iter().enumerate() {
+        let name = entry
+            .get("id")
+            .and_then(Value::as_str)
+            .map_or_else(|| format!("#{}", index + 1), str::to_string);
+        let skipped =
+            |why: &str| format!("{editor}: option {name} of export {format} skipped, {why}");
+        let parsed: ManifestOption = match serde_json::from_value(entry) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                warnings.push(skipped(&error.to_string()));
+                continue;
+            }
+        };
+        if parsed.id.is_empty()
+            || !parsed
+                .id
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+        {
+            warnings.push(skipped(
+                "its id may only have lowercase letters, digits, - and _",
+            ));
+            continue;
+        }
+        if options.iter().any(|o| o.id == parsed.id) {
+            warnings.push(skipped("its id is already used"));
+            continue;
+        }
+        if parsed.label.trim().is_empty() {
+            warnings.push(skipped("it has no label"));
+            continue;
+        }
+        let kind = match option_kind(&parsed) {
+            Ok(kind) => kind,
+            Err(why) => {
+                warnings.push(skipped(&why));
+                continue;
+            }
+        };
+        let default = if parsed.default.is_null() {
+            match &kind {
+                ExportOptionKind::Boolean => Value::Bool(false),
+                _ => {
+                    warnings.push(skipped("it has no default"));
+                    continue;
+                }
+            }
+        } else {
+            parsed.default.clone()
+        };
+        let default = match crate::export::check_option_value(&kind, &default) {
+            Ok(default) => default,
+            Err(why) => {
+                warnings.push(skipped(&format!("its default is wrong, {why}")));
+                continue;
+            }
+        };
+        options.push(ExportOption {
+            id: parsed.id,
+            label: parsed.label,
+            description: parsed.description.filter(|d| !d.trim().is_empty()),
+            kind,
+            default,
+        });
+    }
+    options
+}
+
+fn option_kind(option: &ManifestOption) -> std::result::Result<ExportOptionKind, String> {
+    let whole = |v: Option<f64>| match v {
+        None => Ok(None),
+        Some(n) if n.fract() == 0.0 && n.abs() < 9.0e15 => Ok(Some(n as i64)),
+        Some(_) => Err("min and max of an integer must be whole numbers".to_string()),
+    };
+    let kind = match option.kind.as_str() {
+        "boolean" => ExportOptionKind::Boolean,
+        "integer" => ExportOptionKind::Integer {
+            min: whole(option.min)?,
+            max: whole(option.max)?,
+        },
+        "number" => ExportOptionKind::Number {
+            min: option.min,
+            max: option.max,
+        },
+        "choice" => {
+            if option.choices.is_empty() {
+                return Err("a choice needs `choices`".into());
+            }
+            ExportOptionKind::Choice {
+                choices: option.choices.clone(),
+            }
+        }
+        other => {
+            return Err(format!(
+                "its type {other:?} is not boolean, integer, number or choice"
+            ));
+        }
+    };
+    if let (Some(min), Some(max)) = (option.min, option.max)
+        && min > max
+    {
+        return Err("its min is above its max".into());
+    }
+    Ok(kind)
 }
 
 fn read_tools(path: &Path) -> Result<Vec<Value>> {
@@ -1049,6 +1252,94 @@ mod tests {
         assert_eq!(ids, vec!["a", "c"]);
         write("");
         assert!(load_extension(&ext).unwrap()[0].exports.is_empty());
+    }
+
+    #[test]
+    fn export_options_load_with_their_types_and_a_bad_one_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let ext = dir.path().join("x");
+        std::fs::create_dir_all(ext.join("bin")).unwrap();
+        std::fs::write(ext.join("bin/x"), b"").unwrap();
+        let write = |extra: &str, options: &str| {
+            std::fs::write(
+                ext.join(MANIFEST),
+                format!(
+                    r#"{{"id":"x","marginApi":1,"contributes":{{"fileEditors":[{{"id":"e",
+                    "label":"E","selector":["*.x"],{extra}"executable":{{"{PLATFORM}":"bin/x"}},
+                    "exports":[{{"id":"a","label":"A","extension":"a","mediaType":"a/a",
+                    "options":{options}}}]}}]}}}}"#
+                ),
+            )
+            .unwrap();
+        };
+        write(
+            r#""exportScreen":true,"#,
+            r#"[{"id":"upper","label":"Upper","type":"boolean"},
+            {"id":"width","label":"Width","type":"integer","min":1,"max":9,"default":3,
+             "description":"The width."},
+            {"id":"scale","label":"Scale","type":"number","min":0.5,"default":1.5},
+            {"id":"mode","label":"Mode","type":"choice","choices":["a","b"],"default":"b"},
+            {"id":"BAD","label":"Bad","type":"boolean"},
+            {"id":"width","label":"Again","type":"boolean"},
+            {"id":"nodefault","label":"No default","type":"integer"},
+            {"id":"outside","label":"Outside","type":"integer","max":2,"default":5},
+            {"id":"nochoice","label":"No choice","type":"choice","choices":[],"default":"x"},
+            {"id":"weird","label":"Weird","type":"colour","default":1},
+            {"label":"No id","type":"boolean"}]"#,
+        );
+        let editor = load_extension(&ext).unwrap().remove(0);
+        assert!(editor.export_screen);
+        let options = &editor.exports[0].options;
+        let ids: Vec<_> = options.iter().map(|o| o.id.as_str()).collect();
+        assert_eq!(ids, vec!["upper", "width", "scale", "mode"]);
+        assert_eq!(options[0].kind, ExportOptionKind::Boolean);
+        assert_eq!(options[0].default, Value::Bool(false));
+        assert_eq!(
+            options[1].kind,
+            ExportOptionKind::Integer {
+                min: Some(1),
+                max: Some(9)
+            }
+        );
+        assert_eq!(options[1].default, serde_json::json!(3));
+        assert_eq!(options[1].description.as_deref(), Some("The width."));
+        assert_eq!(
+            options[2].kind,
+            ExportOptionKind::Number {
+                min: Some(0.5),
+                max: None
+            }
+        );
+        assert_eq!(
+            options[3].kind,
+            ExportOptionKind::Choice {
+                choices: vec!["a".into(), "b".into()]
+            }
+        );
+        assert_eq!(options[3].default, serde_json::json!("b"));
+        // No `exportScreen` and no `options`: both are off and empty.
+        write("", "null");
+        let editor = load_extension(&ext).unwrap().remove(0);
+        assert!(!editor.export_screen);
+        assert!(editor.exports[0].options.is_empty());
+    }
+
+    #[test]
+    fn bad_options_give_one_warning_each() {
+        let entries = vec![serde_json::json!({
+            "id": "a", "label": "A", "extension": "a", "mediaType": "a/a",
+            "options": [
+                {"id": "ok", "label": "Ok", "type": "boolean"},
+                {"id": "ok", "label": "Twice", "type": "boolean"},
+                {"id": "bad", "label": "Bad", "type": "integer", "default": "x"}
+            ]
+        })];
+        let (formats, warnings) =
+            parse_exports("e", ExtensionType::Surface, false, false, false, entries);
+        assert_eq!(formats[0].options.len(), 1);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[0].contains("already used"), "{warnings:?}");
+        assert!(warnings[1].contains("default is wrong"), "{warnings:?}");
     }
 
     /// `opensPath` marks the files the editor does not write as opened by path. The editor's own

@@ -48,6 +48,7 @@ actions!(
         ShowNextTab,
         ShowPreviousTab,
         BringAllToFront,
+        ShowExportScreen,
         OpenHelp,
         OpenAppMenu,
     ]
@@ -158,6 +159,9 @@ pub struct MenuState {
     pub exports: Vec<(String, String)>,
     /// An export of the active tab is running.
     pub exporting: bool,
+    /// The active tab's editor shows its own export screen: File › Export is one "Export…" item
+    /// that opens it, and `exports` is not listed.
+    pub export_screen: bool,
     /// Margin runs from an AppImage (`$APPIMAGE` is set), so it can add itself to the
     /// applications menu. Linux only.
     pub appimage: bool,
@@ -278,8 +282,18 @@ pub fn app_menus(state: &MenuState) -> Vec<Menu> {
     ]
 }
 
-/// File › Export: a submenu with one item per format, or one disabled item without formats.
+/// File › Export: one "Export…" item for an editor with its own export screen, otherwise a
+/// submenu with one item per format, or one disabled item without formats.
 fn export_item(state: &MenuState) -> MenuItem {
+    if state.export_screen {
+        return MenuItem::Action {
+            name: "Export…".into(),
+            action: Box::new(ShowExportScreen),
+            os_action: None,
+            checked: false,
+            disabled: state.exporting,
+        };
+    }
     if state.exports.is_empty() {
         return MenuItem::Action {
             name: "Export".into(),
@@ -479,6 +493,19 @@ mod tests {
         assert_eq!(items[at + 1], "  Plain text… [margin::ExportAs]");
         assert_eq!(items[at + 2], "  Web page… [margin::ExportAs]");
         assert!(items[at - 1].starts_with("Save As"));
+    }
+
+    #[test]
+    fn an_editor_with_an_export_screen_gets_one_export_item_and_no_submenu() {
+        let state = MenuState {
+            exports: vec![("text".into(), "Plain text".into())],
+            export_screen: true,
+            ..MenuState::default()
+        };
+        let items = file_items(&state);
+        assert!(items.contains(&"Export… [margin::ShowExportScreen]".to_string()));
+        assert!(!items.iter().any(|i| i == "Export ›"));
+        assert!(!items.iter().any(|i| i.contains("Plain text")));
     }
 
     #[test]

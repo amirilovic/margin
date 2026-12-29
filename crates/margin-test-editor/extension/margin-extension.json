@@ -17,7 +17,15 @@
           "linux-x64": "bin/margin-test-editor"
         },
         "exports": [
-          { "id": "text", "label": "Plain text", "extension": "txt", "mediaType": "text/plain" },
+          {
+            "id": "text", "label": "Plain text", "extension": "txt", "mediaType": "text/plain",
+            "options": [
+              {
+                "id": "upper", "label": "Upper case", "type": "boolean", "default": false,
+                "description": "Write the text in upper case."
+              }
+            ]
+          },
           { "id": "page", "label": "Web page", "extension": "html", "mediaType": "text/html" }
         ]
       }

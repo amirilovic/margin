@@ -9,6 +9,13 @@
         "required": ["text"]
       },
       "annotations": { "readOnlyHint": false }
+    },
+    {
+      "name": "shown_exports",
+      "description": "Test only: how many times Margin asked the editor to show its export screen.",
+      "inputSchema": { "type": "object", "properties": {} },
+      "annotations": { "readOnlyHint": true },
+      "agent": false
     }
   ]
 }

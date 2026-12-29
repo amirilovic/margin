@@ -18,7 +18,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use futures::channel::mpsc::UnboundedSender;
-use margin_editor_protocol::protocol::{API, CAP_EXPORT, EDITOR_ARG, EditorMessage, HostMessage};
+use margin_editor_protocol::protocol::{
+    API, CAP_EXPORT, CAP_EXPORT_SCREEN, EDITOR_ARG, EditorMessage, HostMessage,
+};
 use margin_editor_protocol::transport::{read_message, write_message_with_bytes};
 use serde_json::Value;
 
@@ -407,6 +409,7 @@ impl ExtensionProcess {
         &self,
         doc: &str,
         format: &str,
+        options: &serde_json::Map<String, Value>,
         timeout: Duration,
     ) -> Result<Produced, ExportError> {
         if !self.is_alive() {
@@ -416,9 +419,19 @@ impl ExtensionProcess {
             return Err(ExportError::NotDeclared);
         }
         let (doc, format) = (doc.to_string(), format.to_string());
+        // A format without options sends no `options` field, as an older editor expects.
+        let options = (!options.is_empty()).then(|| options.clone());
         let reply = self
             .request_typed(timeout, |id| {
-                (HostMessage::Export { doc, id, format }, None)
+                (
+                    HostMessage::Export {
+                        doc,
+                        id,
+                        format,
+                        options,
+                    },
+                    None,
+                )
             })
             .map_err(|error| match error {
                 RequestError::Timeout => ExportError::Timeout,
@@ -430,6 +443,26 @@ impl ExtensionProcess {
                 "the editor answered export with another kind of reply".into(),
             )),
         }
+    }
+
+    /// Asks the editor to show its own export screen. Returns `false`, and sends nothing, when
+    /// the editor did not declare `export.screen` or is not running.
+    pub fn show_export(&self, doc: &str) -> bool {
+        if !self.is_alive() || !self.has_capability(CAP_EXPORT_SCREEN) {
+            return false;
+        }
+        self.send(
+            HostMessage::ShowExport {
+                doc: doc.to_string(),
+            },
+            None,
+        );
+        true
+    }
+
+    /// Whether the editor declared `export.screen` in `hello`.
+    pub fn has_export_screen(&self) -> bool {
+        self.has_capability(CAP_EXPORT_SCREEN)
     }
 
     /// The document's bytes for a save the agent core makes. The editor counts it as an

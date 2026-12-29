@@ -96,6 +96,16 @@ impl MarginWindow {
             .unwrap_or_default()
     }
 
+    /// Whether the editor of the tab at `ix` shows its own export screen. A surface editor whose
+    /// manifest says `exportScreen` has one while it has not started (a Preview tab), and
+    /// afterwards when its process declared `export.screen` in `hello`.
+    pub(super) fn export_screen_at(&self, ix: usize, cx: &gpui::App) -> bool {
+        match self.tabs.get(ix).map(|tab| &tab.editor) {
+            Some(TabEditor::Extension(view)) => view.read(cx).has_export_screen(),
+            _ => false,
+        }
+    }
+
     /// What File › Export shows: the formats as (id, label), and whether an export of the active
     /// tab is running.
     pub(super) fn export_menu(&self, cx: &gpui::App) -> (Vec<(String, String)>, bool) {
@@ -115,7 +125,24 @@ impl MarginWindow {
     /// exports is running.
     pub(super) fn can_export(&self, cx: &gpui::App) -> bool {
         let (formats, exporting) = self.export_menu(cx);
-        !formats.is_empty() && !exporting
+        let screen = self.active.is_some_and(|ix| self.export_screen_at(ix, cx));
+        (!formats.is_empty() || screen) && !exporting
+    }
+
+    /// File › Export… for an editor with its own export screen. A tab that shows its Preview
+    /// switches to Edit first, which starts the editor, and the editor gets `showExport` once it
+    /// is ready. Writes no file.
+    pub(super) fn show_export_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.active.filter(|ix| *ix < self.tabs.len()) else {
+            return;
+        };
+        if !self.export_screen_at(ix, cx) {
+            return;
+        }
+        self.set_surface_preview(ix, false, window, cx);
+        if let TabEditor::Extension(view) = &self.tabs[ix].editor {
+            view.update(cx, |view, cx| view.show_export(window, cx));
+        }
     }
 
     /// Exports the active tab in the format `format`: the Save panel as a sheet, then the service
@@ -193,7 +220,14 @@ impl MarginWindow {
             };
             let result = cx
                 .background_spawn(async move {
-                    export(producer.as_ref(), &id, &target, true, export_timeout())
+                    export(
+                        producer.as_ref(),
+                        &id,
+                        &Default::default(),
+                        &target,
+                        true,
+                        export_timeout(),
+                    )
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {

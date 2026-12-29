@@ -353,7 +353,15 @@ fn markdown_lists_html_and_pdf_and_exports_a_fixture_through_its_own_module() {
     .expect("an exporter");
 
     let target = dir.path().join("note.html");
-    let done = export(&producer, "html", &target, false, Duration::from_secs(120)).unwrap();
+    let done = export(
+        &producer,
+        "html",
+        &Default::default(),
+        &target,
+        false,
+        Duration::from_secs(120),
+    )
+    .unwrap();
     let html = std::fs::read_to_string(&target).unwrap();
     assert_eq!(done.bytes, html.len());
     assert!(html.starts_with("<!DOCTYPE html>"), "{}", &html[..80]);
@@ -390,7 +398,15 @@ fn markdown_lists_html_and_pdf_and_exports_a_fixture_through_its_own_module() {
     );
     // The file on disk is the person's, and a second export without force is refused.
     assert_eq!(std::fs::read_to_string(&document).unwrap(), "on disk");
-    let again = export(&producer, "html", &target, false, Duration::from_secs(120)).unwrap_err();
+    let again = export(
+        &producer,
+        "html",
+        &Default::default(),
+        &target,
+        false,
+        Duration::from_secs(120),
+    )
+    .unwrap_err();
     assert_eq!(again.kind, ErrorKind::FileExists, "{again}");
 }
 
@@ -467,7 +483,15 @@ fn code_lists_html_and_pdf_and_exports_a_rust_file_through_its_own_module() {
         )
         .expect("an exporter");
         let target = dir.path().join(format!("{name}.{format}"));
-        let done = export(&producer, format, &target, false, Duration::from_secs(120)).unwrap();
+        let done = export(
+            &producer,
+            format,
+            &Default::default(),
+            &target,
+            false,
+            Duration::from_secs(120),
+        )
+        .unwrap();
         (std::fs::read(&target).unwrap(), done.warnings)
     };
 
@@ -629,7 +653,15 @@ fn code_exports_yaml_sql_xml_go_swift_and_dockerfiles_with_colours() {
         )
         .expect("an exporter");
         let target = dir.path().join(format!("{name}.html"));
-        let done = export(&producer, "html", &target, false, Duration::from_secs(120)).unwrap();
+        let done = export(
+            &producer,
+            "html",
+            &Default::default(),
+            &target,
+            false,
+            Duration::from_secs(120),
+        )
+        .unwrap();
         assert!(done.warnings.is_empty(), "{name}: {:?}", done.warnings);
         let html = std::fs::read_to_string(&target).unwrap();
         assert!(
@@ -739,7 +771,15 @@ fn html_exports_the_tabs_text_with_its_files_inside_and_warns_about_the_web() {
     let producer = html_producer(Some(document.clone()), text);
 
     let target = dir.path().join("out.html");
-    let done = export(&producer, "html", &target, false, Duration::from_secs(60)).unwrap();
+    let done = export(
+        &producer,
+        "html",
+        &Default::default(),
+        &target,
+        false,
+        Duration::from_secs(60),
+    )
+    .unwrap();
     let html = std::fs::read_to_string(&target).unwrap();
     // S6: the tab's text, with the file on disk untouched.
     assert!(html.contains("<p>unsaved text</p>"), "{html}");
@@ -789,7 +829,15 @@ fn html_exports_a_page_with_one_viewport_meta() {
         "<html><head><title>t</title></head><body>hi</body></html>",
     );
     let target = dir.path().join("a.html");
-    export(&without, "html", &target, false, Duration::from_secs(60)).unwrap();
+    export(
+        &without,
+        "html",
+        &Default::default(),
+        &target,
+        false,
+        Duration::from_secs(60),
+    )
+    .unwrap();
     let html = std::fs::read_to_string(&target).unwrap();
     assert_eq!(html.matches("name=\"viewport\"").count(), 1, "{html}");
     assert_eq!(html.matches(viewport).count(), 1, "{html}");
@@ -800,7 +848,15 @@ fn html_exports_a_page_with_one_viewport_meta() {
         &format!("<html><head>{own}</head><body>hi</body></html>"),
     );
     let target = dir.path().join("b.html");
-    export(&with, "html", &target, false, Duration::from_secs(60)).unwrap();
+    export(
+        &with,
+        "html",
+        &Default::default(),
+        &target,
+        false,
+        Duration::from_secs(60),
+    )
+    .unwrap();
     let html = std::fs::read_to_string(&target).unwrap();
     assert_eq!(html.matches("name=\"viewport\"").count(), 1, "{html}");
     assert!(html.contains(own), "{html}");

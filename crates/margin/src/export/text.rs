@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 use super::{ErrorKind, ExportError, Producer};
 use crate::component::exporter::{ExportFailure, Exporter, HostState, Output, Request};
@@ -119,7 +119,14 @@ impl Producer for TextProducer {
         self.document.clone()
     }
 
-    fn produce(&self, format: &ExportFormat, timeout: Duration) -> Result<Produced, ExportError> {
+    /// The exporter modules take no options yet. [`super::resolve_options`] has already refused
+    /// any option for a format that declares none.
+    fn produce(
+        &self,
+        format: &ExportFormat,
+        _options: &Map<String, Value>,
+        timeout: Duration,
+    ) -> Result<Produced, ExportError> {
         let request = Request {
             format: format.id.clone(),
             text: (self.text)(),

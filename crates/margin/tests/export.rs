@@ -194,6 +194,7 @@ fn an_export_holds_the_unsaved_text_and_changes_nothing_in_the_document() {
     let done = export(
         &open.producer(),
         "text",
+        &Default::default(),
         &target,
         false,
         Duration::from_secs(20),
@@ -231,6 +232,7 @@ fn a_page_export_has_the_policy_first_in_the_head_and_the_editors_bytes_after_it
     export(
         &open.producer(),
         "page",
+        &Default::default(),
         &target,
         false,
         Duration::from_secs(20),
@@ -260,6 +262,7 @@ fn warnings_reach_the_result_unchanged() {
     let done = export(
         &open.producer(),
         "text",
+        &Default::default(),
         &target,
         false,
         Duration::from_secs(20),
@@ -277,6 +280,7 @@ fn a_failing_editor_and_a_hanging_one_leave_no_file() {
     let error = export(
         &open.producer(),
         "text",
+        &Default::default(),
         &target,
         true,
         Duration::from_secs(20),
@@ -300,6 +304,7 @@ fn a_failing_editor_and_a_hanging_one_leave_no_file() {
     let error = export(
         &open.producer(),
         "text",
+        &Default::default(),
         &target,
         false,
         Duration::from_millis(500),
@@ -316,6 +321,7 @@ fn the_documents_own_file_is_refused_before_the_editor_is_asked() {
     let error = export(
         &open.producer(),
         "text",
+        &Default::default(),
         &open.file,
         true,
         Duration::from_secs(20),
@@ -337,6 +343,7 @@ fn a_stopped_editor_is_not_running() {
     let error = export(
         &open.producer(),
         "text",
+        &Default::default(),
         &target,
         false,
         Duration::from_secs(5),
@@ -364,7 +371,7 @@ fn an_editor_without_the_capability_is_sent_no_export_message() {
     let process = ExtensionProcess::spawn(&script).unwrap();
     assert!(!process.has_capability("export"));
     let error = process
-        .export("doc-1", "text", Duration::from_secs(1))
+        .export("doc-1", "text", &Default::default(), Duration::from_secs(1))
         .unwrap_err();
     assert_eq!(error, ExportError::NotDeclared);
     // The script's `cat` writes what arrives as it arrives. Under a loaded test run the shell

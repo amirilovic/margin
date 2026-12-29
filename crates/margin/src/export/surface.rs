@@ -3,6 +3,8 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use serde_json::{Map, Value};
+
 use super::{ErrorKind, ExportError, Producer};
 use crate::extensions::agent::DocLink;
 use crate::extensions::manifest::ExportFormat;
@@ -36,7 +38,12 @@ impl Producer for SurfaceProducer {
         self.document.clone()
     }
 
-    fn produce(&self, format: &ExportFormat, timeout: Duration) -> Result<Produced, ExportError> {
+    fn produce(
+        &self,
+        format: &ExportFormat,
+        options: &Map<String, Value>,
+        timeout: Duration,
+    ) -> Result<Produced, ExportError> {
         let not_running = || {
             ExportError::new(
                 ErrorKind::NotRunning,
@@ -50,7 +57,7 @@ impl Producer for SurfaceProducer {
             .wait_running(timeout.min(crate::extensions::agent::START_WAIT))
             .ok_or_else(not_running)?;
         process
-            .export(&doc, &format.id, timeout)
+            .export(&doc, &format.id, options, timeout)
             .map_err(|error| match error {
                 ProcessError::NotDeclared => ExportError::new(
                     ErrorKind::NotSupported,

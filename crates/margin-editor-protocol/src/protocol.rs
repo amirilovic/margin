@@ -43,6 +43,10 @@ pub const CAP_FILES_DROP: &str = "files.drop";
 /// manifest lists (`export`, answered by `exported`).
 pub const CAP_EXPORT: &str = "export";
 
+/// The capability an editor declares in `hello` to show its own export screen when Margin sends
+/// `showExport`. Margin's File menu then has one "Export…" item instead of a list of formats.
+pub const CAP_EXPORT_SCREEN: &str = "export.screen";
+
 /// A view size in points plus the backing scale.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct View {
@@ -278,6 +282,15 @@ pub enum HostMessage {
         doc: String,
         id: u64,
         format: String,
+        /// The values of the format's declared options, by option id. Left out when the format
+        /// has no options, so an older editor sees the same message as before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        options: Option<serde_json::Map<String, Value>>,
+    },
+    /// The person chose File > Export. Show the editor's own export screen. Changes nothing in
+    /// the document. Sent only to an editor that declared `export.screen`.
+    ShowExport {
+        doc: String,
     },
     /// One MCP JSON-RPC message, passed through unchanged.
     Mcp {
@@ -450,6 +463,7 @@ impl HostMessage {
             | Self::Reload { doc }
             | Self::Encode { doc, .. }
             | Self::Export { doc, .. }
+            | Self::ShowExport { doc }
             | Self::Mcp { doc, .. }
             | Self::Close { doc }
             | Self::Present { doc, .. }
@@ -813,11 +827,33 @@ mod tests {
             doc: "d1".into(),
             id: 7,
             format: "page".into(),
+            options: None,
         };
         assert_eq!(
             serde_json::to_value(&request)?,
             serde_json::json!({"type":"export","doc":"d1","id":7,"format":"page"})
         );
+        let with_options = HostMessage::Export {
+            doc: "d1".into(),
+            id: 8,
+            format: "text".into(),
+            options: serde_json::json!({"upper": true}).as_object().cloned(),
+        };
+        assert_eq!(
+            serde_json::to_value(&with_options)?,
+            serde_json::json!({"type":"export","doc":"d1","id":8,"format":"text",
+                "options":{"upper":true}})
+        );
+        assert_eq!(
+            serde_json::from_value::<HostMessage>(serde_json::to_value(&with_options)?)?,
+            with_options
+        );
+        let show = HostMessage::ShowExport { doc: "d1".into() };
+        assert_eq!(
+            serde_json::to_value(&show)?,
+            serde_json::json!({"type":"showExport","doc":"d1"})
+        );
+        assert_eq!(show.doc(), Some("d1"));
         assert_eq!(
             serde_json::from_value::<HostMessage>(serde_json::to_value(&request)?)?,
             request

@@ -1,5 +1,6 @@
 //! `export`: list the formats of a file's editor, or export the file as one of them.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use clap::Args;
@@ -66,6 +67,44 @@ pub struct ExportInput {
     #[arg(long, value_name = "SECONDS")]
     #[serde(default)]
     pub timeout: Option<u64>,
+    /// A value for one of the format's options, as `ID=VALUE`. Repeat it for more options. The
+    /// options of each format are in `--list`. An option left out has its default.
+    #[arg(long = "option", value_name = "ID=VALUE")]
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub option: Vec<String>,
+    /// The values of the format's options by option id, as strings. Margin reads a string as the
+    /// option's type: `true`, `12`, `0.5` or a choice. `--option` fills this.
+    #[arg(skip)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub options: BTreeMap<String, String>,
+}
+
+/// Moves the `--option ID=VALUE` flags into `options`. A flag without `=`, with an empty id or a
+/// repeated id is refused.
+pub fn merge_options(input: &mut ExportInput) -> Result<(), ControlError> {
+    for raw in std::mem::take(&mut input.option) {
+        let Some((id, value)) = raw.split_once('=') else {
+            return Err(ControlError::bad_input(format!(
+                "`--option {raw}` needs the form ID=VALUE."
+            )));
+        };
+        if id.is_empty() {
+            return Err(ControlError::bad_input(format!(
+                "`--option {raw}` has no option id before the `=`."
+            )));
+        }
+        if input
+            .options
+            .insert(id.to_string(), value.to_string())
+            .is_some()
+        {
+            return Err(ControlError::bad_input(format!(
+                "`--option {id}` was given more than once."
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// One format of an editor.
@@ -78,6 +117,34 @@ pub struct FormatInfo {
     /// The file extension of the result, without the dot.
     pub extension: String,
     pub media_type: String,
+    /// The options the format takes. Left out when it has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<OptionInfo>,
+}
+
+/// One option of a format, as `--option ID=VALUE` takes it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct OptionInfo {
+    /// What `--option` takes before the `=`.
+    pub id: String,
+    pub label: String,
+    /// One sentence on what the option does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// `boolean`, `integer`, `number` or `choice`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// The value used when `--option` does not set it.
+    pub default: Value,
+    /// The lowest value of an `integer` or `number`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    /// The highest value of an `integer` or `number`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    /// The values of a `choice`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
 }
 
 /// Result of `export`. With `--list` it has `path`, `formats`, `opened` and `dry_run`. An export
@@ -121,6 +188,8 @@ pub struct ExportCall {
     pub overwrite: bool,
     /// Seconds.
     pub timeout: u64,
+    /// The values of the format's options by id, still as the strings the person typed.
+    pub options: BTreeMap<String, String>,
 }
 
 /// Parses the input of `export`; `None` when `name` is another command.
@@ -141,6 +210,7 @@ pub(super) fn parse(
                 ("out", i.out.is_some()),
                 ("force", i.overwrite),
                 ("timeout", i.timeout.is_some()),
+                ("options", !i.options.is_empty() || !i.option.is_empty()),
             ];
             if let Some((option, _)) = others.iter().find(|(_, given)| *given) {
                 return Err(ControlError::bad_input(format!(
@@ -182,6 +252,7 @@ pub(super) fn parse(
             out,
             overwrite: i.overwrite,
             timeout,
+            options: i.options,
         }))
     }))
 }

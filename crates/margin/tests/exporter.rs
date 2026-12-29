@@ -80,6 +80,7 @@ impl Case {
         export(
             &producer,
             format,
+            &Default::default(),
             &self.dir.path().join(name),
             false,
             timeout,
@@ -121,16 +122,24 @@ fn a_trap_a_slow_module_and_an_error_sentence_leave_no_file_and_keep_the_target(
     std::fs::write(&target, "old bytes").unwrap();
     let producer = case.producer("boom", Some(&case.document));
 
-    let trap = export(&producer, "trap", &target, true, LONG).unwrap_err();
+    let trap = export(&producer, "trap", &Default::default(), &target, true, LONG).unwrap_err();
     assert_eq!(trap.kind, ErrorKind::ExportFailed, "{trap}");
     assert!(!trap.message.is_empty());
 
     let started = Instant::now();
-    let slow = export(&producer, "hang", &target, true, Duration::from_millis(300)).unwrap_err();
+    let slow = export(
+        &producer,
+        "hang",
+        &Default::default(),
+        &target,
+        true,
+        Duration::from_millis(300),
+    )
+    .unwrap_err();
     assert_eq!(slow.kind, ErrorKind::Timeout, "{slow}");
     assert!(started.elapsed() < Duration::from_secs(20));
 
-    let failed = export(&producer, "fail", &target, true, LONG).unwrap_err();
+    let failed = export(&producer, "fail", &Default::default(), &target, true, LONG).unwrap_err();
     assert_eq!(failed.kind, ErrorKind::ExportFailed);
     assert!(
         failed.message.contains("the guest refused \"boom\""),
@@ -173,7 +182,7 @@ fn read_report(case: &Case, text: &str, document: Option<&Path>) -> String {
         .dir
         .path()
         .join(format!("report-{}.txt", rand_name(text)));
-    export(&producer, "read", &target, false, LONG).unwrap();
+    export(&producer, "read", &Default::default(), &target, false, LONG).unwrap();
     std::fs::read_to_string(target).unwrap()
 }
 
@@ -251,7 +260,7 @@ fn read_follows_the_rules_of_the_blocks_view_and_the_permission() {
 fn host_report(case: &Case, imports: Option<Arc<Imports>>, calls: &str) -> String {
     let producer = case.producer_with(calls, Some(&case.document), imports);
     let target = case.dir.path().join("host.txt");
-    export(&producer, "host", &target, true, LONG).unwrap();
+    export(&producer, "host", &Default::default(), &target, true, LONG).unwrap();
     std::fs::read_to_string(target).unwrap()
 }
 

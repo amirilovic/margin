@@ -214,7 +214,9 @@ fn an_export_in_preview_starts_the_editor_behind_it(cx: &mut TestAppContext) {
     let format = o
         .view
         .read_with(cx, |this, cx| this.export_formats_at(0, cx)[0].clone());
-    let done = std::thread::spawn(move || producer.produce(&format, Duration::from_secs(20)));
+    let done = std::thread::spawn(move || {
+        producer.produce(&format, &Default::default(), Duration::from_secs(20))
+    });
     o.wait_until(cx, |_, _| done.is_finished());
     let produced = done.join().unwrap().expect("the export ran");
     assert_eq!(produced.bytes, SVG.as_bytes());
