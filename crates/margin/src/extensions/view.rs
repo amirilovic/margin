@@ -184,6 +184,9 @@ pub struct ExtensionView {
     pick: Option<u64>,
     /// The files held over the view that the editor was told about (`filesHovered`).
     hovering: Vec<PathBuf>,
+    /// The person chose File › Export… while the editor was not ready: send `showExport` when
+    /// it is.
+    show_export_when_ready: bool,
     /// Every key event sent to the editor, for tests.
     #[cfg(test)]
     forwarded_keys: Vec<InputEvent>,
@@ -291,6 +294,7 @@ impl ExtensionView {
             hovering: Vec::new(),
             #[cfg(test)]
             forwarded_keys: Vec::new(),
+            show_export_when_ready: false,
             #[cfg(test)]
             sent_messages: RefCell::new(Vec::new()),
             #[cfg(test)]
@@ -326,6 +330,40 @@ impl ExtensionView {
             }));
         }
         view
+    }
+
+    /// Whether File › Export is one "Export…" item that opens the editor's own screen. Before the
+    /// editor starts the manifest's `exportScreen` says so. After that the process must have
+    /// declared `export.screen` in its `hello`.
+    pub fn has_export_screen(&self) -> bool {
+        self.editor.export_screen
+            && (self.is_idle()
+                || self.has_capability(margin_editor_protocol::protocol::CAP_EXPORT_SCREEN))
+    }
+
+    /// Shows the editor's own export screen: sends `showExport` now, or when the editor is ready
+    /// (it may still be starting, or idle behind a Preview, which this starts). Does nothing for
+    /// an editor that did not declare `export.screen`, or one that stopped or failed.
+    pub fn show_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editor.export_screen {
+            return;
+        }
+        match self.status {
+            Status::Running if self.has_export_screen() => self.send_show_export(),
+            // The process has not said what it declares yet. `ready` comes after its `hello`,
+            // so the check happens there.
+            Status::Idle | Status::Starting => {
+                self.show_export_when_ready = true;
+                self.start_idle(window, cx);
+            }
+            Status::Running | Status::Failed(_) | Status::Stopped(_) => {}
+        }
+    }
+
+    fn send_show_export(&self) {
+        self.send(HostMessage::ShowExport {
+            doc: self.doc.clone(),
+        });
     }
 
     /// Whether the editor has not started yet ([`Status::Idle`]).
@@ -378,6 +416,7 @@ impl ExtensionView {
             Ok(bytes) => self.initial = Some(bytes),
             Err(err) => {
                 self.status = Status::Stopped(format!("Margin can't read the file: {err}"));
+                self.show_export_when_ready = false;
                 self.sync_opening();
                 cx.notify();
                 return;
@@ -387,6 +426,7 @@ impl ExtensionView {
             Ok(process) => process,
             Err(err) => {
                 self.status = Status::Stopped(format!("{err:#}"));
+                self.show_export_when_ready = false;
                 self.sync_opening();
                 cx.notify();
                 return;
@@ -678,6 +718,7 @@ impl ExtensionView {
         self.ready = false;
         self.dirty = false;
         self.status = Status::Stopped(reason);
+        self.show_export_when_ready = false;
         self.sync_opening();
         cx.emit(ExtensionViewEvent::StatusChanged);
         cx.emit(ExtensionViewEvent::DirtyChanged(false));
@@ -712,6 +753,7 @@ impl ExtensionView {
                 self.ready = false;
                 self.dirty = false;
                 self.status = Status::Stopped(status);
+                self.show_export_when_ready = false;
                 self.sync_opening();
                 self.cursor = CursorShape::Default;
                 self.caret = None;
@@ -739,11 +781,17 @@ impl ExtensionView {
                     Some(error) => {
                         log::warn!("{} did not open: {error}", self.path.display());
                         self.status = Status::Failed(error);
+                        self.show_export_when_ready = false;
                     }
                     None => {
                         self.status = Status::Running;
                         if let Some(process) = &self.process {
                             self.link.set(Some((process.clone(), self.doc.clone())));
+                        }
+                        if std::mem::take(&mut self.show_export_when_ready)
+                            && self.has_export_screen()
+                        {
+                            self.send_show_export();
                         }
                     }
                 }

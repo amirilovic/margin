@@ -7,8 +7,8 @@
 
 use std::time::{Duration, Instant};
 
-use margin_control::Reply;
 use margin_control::transport::{Peer, prepare};
+use margin_control::{ErrorCode, Reply};
 use serde_json::{Value, json};
 
 use super::export::{Open, open_empty_xtest, open_xtest, open_xtest_with};
@@ -93,13 +93,56 @@ fn list_gives_the_formats_in_manifest_order_and_opens_nothing(cx: &mut TestAppCo
         assert_eq!(
             result["formats"],
             json!([
-                {"id": "text", "label": "Plain text", "extension": "txt", "media_type": "text/plain"},
+                {"id": "text", "label": "Plain text", "extension": "txt", "media_type": "text/plain",
+                 "options": [{"id": "upper", "label": "Upper case", "type": "boolean",
+                              "default": false, "description": "Write the text in upper case."}]},
                 {"id": "page", "label": "Web page", "extension": "html", "media_type": "text/html"},
             ])
         );
         assert_eq!(result["opened"], false);
     }
     assert_eq!(tab_names(&o, cx), ["note.xtest"]);
+}
+
+#[gpui::test]
+fn an_option_given_as_a_string_changes_the_export_and_a_bad_one_writes_nothing(
+    cx: &mut TestAppContext,
+) {
+    let (o, cx) = open_xtest(cx, "Hello");
+    let tx = attach(&o, cx);
+    let out = o.f.dir.path().join("note.txt");
+    ok(call(
+        &tx,
+        cx,
+        request(
+            &o.file,
+            json!({"format": "text", "options": {"upper": "true"}}),
+            false,
+        ),
+    ));
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "HELLO");
+    std::fs::remove_file(&out).unwrap();
+    for options in [json!({"upper": "maybe"}), json!({"nope": "1"})] {
+        let err = error(call(
+            &tx,
+            cx,
+            request(
+                &o.file,
+                json!({"format": "text", "options": options}),
+                false,
+            ),
+        ));
+        assert_eq!(err.code, ErrorCode::NotSupported);
+        assert!(err.message.contains("upper"), "{}", err.message);
+        assert!(!out.exists());
+    }
+    // `margin export f.xtest --format text` without options keeps the default.
+    ok(call(
+        &tx,
+        cx,
+        request(&o.file, json!({"format": "text"}), false),
+    ));
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "Hello");
 }
 
 #[gpui::test]

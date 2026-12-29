@@ -179,6 +179,7 @@ fn the_chat_tool_exports_a_pdf_with_the_same_bytes_and_warnings_as_the_service(
         let done = crate::export::export(
             &open.producer,
             format,
+            &Default::default(),
             &service_out,
             false,
             Duration::from_secs(120),

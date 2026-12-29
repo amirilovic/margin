@@ -20,6 +20,7 @@ The messages are the Rust types in `crates/margin-editor-protocol/src/protocol.r
 - `cursor` has the shape `hidden`: Margin hides the pointer until the mouse moves (a slide show hides it while the pointer is still).
 
 - New: `export { doc, id, format }` and `exported { doc, id, error?, warnings, scriptHashes }` with the bytes (capability `export`, see section 8). `crates/margin/src/export` is the core service, `margin-editor` has `Editor::export` and `script_hash`, and `crates/margin-test-editor` is a test extension that proves them. Component and web extensions export through an exporter module (`EXTENSIONS.md`).
+- New: `showExport { doc }` and the capability `export.screen`, and an optional `options` object on `export` (see section 8). An editor that shows its own export screen declares `export.screen`, and File > Export then sends it `showExport` instead of listing formats. `margin-editor` has `Editor::show_export`, `Editor::export_with` and `Editor::export_job_with`, and `margin_editor::commands` marks the commands Margin blocks in an editor's `command_list`.
 
 Margin's development extensions folder is `MARGIN_EXTENSIONS_DIR`. Each folder in it with a `margin-extension.json` is an extension. Installed extensions come from the catalog (see "Catalog"); an extension in the development folder wins over an installed one with the same id.
 
@@ -156,7 +157,8 @@ An editor can turn its document into other formats: a PDF of a deck, a PNG of a 
 
 | Direction | Message | Meaning |
 |---|---|---|
-| host → editor | `export { doc, id, format }` | Export the document to the manifest format `format` (an `id` from `exports`). The bytes of the format are not in the request |
+| host → editor | `export { doc, id, format, options? }` | Export the document to the manifest format `format` (an `id` from `exports`). The bytes of the format are not in the request. `options` holds the values of the format's declared options by option id. It is left out when the format declares none, so an older editor sees the message it always did |
+| host → editor | `showExport { doc }` | The person chose File > Export. Show the editor's own export screen. Sent only to an editor that declared `export.screen`. Nothing is written and nothing in the document changes |
 | editor → host | `exported { doc, id, error?, warnings, scriptHashes }` | The answer to `export` `id`. The exported bytes follow (`bytesLen`). With `error`, nothing follows. `warnings` and `scriptHashes` may be left out when empty |
 
 Rules:
@@ -168,6 +170,8 @@ Rules:
 - Margin writes the bytes to a temporary file in the target's folder and then renames it, so a failure leaves no partial file and an existing target keeps its bytes. The target is never the document's own file.
 - The HTML rule. For a format whose `mediaType` is `text/html`, the bytes must be UTF-8. Margin inserts `<meta http-equiv="Content-Security-Policy" ...>` right after the `<head>` start tag, or right after the doctype when no `<head>` tag comes before other content. It sets `default-src 'none'`, allows `data:` images, media and fonts and inline styles, and allows scripts only by the hashes in `scriptHashes` (`'none'` without any). A browser that opens the file fetches nothing, runs no script from the document's content (inline handlers included) and runs only the editor's viewer scripts. Links still open when clicked. The editor writes no policy of its own. Margin also inserts `<meta name="viewport" content="width=device-width,initial-scale=1">` right after the policy when the page has no viewport `<meta>`, so editors need not write it and a page that has its own keeps it.
 - An editor that is still working when the timeout passes (300 seconds, or the caller's) is not waited for. The export fails with `timeout`.
+- Options. A format may declare `options` in the manifest (see "Manifest" in `EXTENSIONS.md`). Margin checks the values before it sends `export`: it fills the defaults, refuses an unknown option id or a value of the wrong type or outside `min`, `max` or `choices` with `not_supported`, and accepts a string that parses as the declared type, because the command line sends strings. The `options` object of `export` then has every declared option. It is left out of the message when the format declares no option.
+- The export screen. `export.screen` is a capability like `export`. The manifest of the editor says `"exportScreen": true`, and while the process has not started (a tab that shows its Preview) that flag decides. Once the process runs, its `hello` decides, so an editor whose process did not declare `export.screen` keeps the formats submenu. With the screen, File > Export is one item, "Export...". For a tab that shows its Preview, Margin switches the tab to Edit and starts the editor, and sends `showExport` after `ready`. The chat tools and `margin export` do not use the screen. They still call `export` with the format and options.
 
 The core's error kinds are `not_supported` (no such format, or the editor declares none), `file_exists`, `bad_path` (the target is the document's own file, or its folder does not exist), `export_failed` (the editor answered an error), `timeout` and `not_running`.
 
@@ -180,7 +184,9 @@ A manifest entry (see "Manifest" for the field):
 ]
 ```
 
-`margin-editor` does this for an egui editor. `Editor::export(&mut self, format)` returns `Exported { bytes, warnings, script_hashes }` or an error string, and the default returns an error. `export_job` takes a snapshot and returns a job that runs on a worker thread, as `encode_job` does. The library declares `export` in `hello`. `script_hash(script)` computes the hash of an inline script.
+`margin-editor` does this for an egui editor. `Editor::export(&mut self, format)` returns `Exported { bytes, warnings, script_hashes }` or an error string, and the default returns an error. `export_job` takes a snapshot and returns a job that runs on a worker thread, as `encode_job` does. `export_job_with` and `export_with` take the options as a JSON object and default to `export_job` and `export`, so an editor that implements only the old methods still exports and ignores options. `show_export` runs on `showExport`. An editor that implements it declares `CAP_EXPORT_SCREEN` in `Options::capabilities` (or calls `Options::with_export_screen`), and an editor that does neither declares no `export.screen`. The library declares `export` in `hello`. `script_hash(script)` computes the hash of an inline script.
+
+An editor that lists its commands to the agent (`command_list`) marks the ones Margin blocks with `margin_editor::commands::mark_blocked`. A blocked row keeps its `id` and `label` and gets `enabled: false`, `blockedBy: "margin"`, a `reason` and, for an export command, `instead: "export_document"`. With `enabled_only` the blocked rows are dropped. `commands::export_refusal()` is the sentence an editor answers when the agent runs a blocked export command anyway. It names `export_formats`, `export_document` and File > Export.
 
 ## Manifest
 

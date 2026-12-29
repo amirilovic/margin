@@ -10,7 +10,9 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::extensions::manifest::ExportFormat;
+use serde_json::{Map, Value};
+
+use crate::extensions::manifest::{ExportFormat, ExportOption, ExportOptionKind};
 use crate::extensions::process::Produced;
 
 pub mod agent;
@@ -111,8 +113,15 @@ pub trait Producer {
     fn document_path(&self) -> Option<PathBuf>;
 
     /// The document as it is now, unsaved changes included, in the format `format`. Blocks until
-    /// the editor answers or `timeout` passes. Changes nothing in the document.
-    fn produce(&self, format: &ExportFormat, timeout: Duration) -> Result<Produced, ExportError>;
+    /// the editor answers or `timeout` passes. Changes nothing in the document. `options` is the
+    /// checked map from [`resolve_options`]: every option of the format, defaults filled in, and
+    /// empty for a format without options.
+    fn produce(
+        &self,
+        format: &ExportFormat,
+        options: &Map<String, Value>,
+        timeout: Duration,
+    ) -> Result<Produced, ExportError>;
 }
 
 /// Exports the tab's document in the format `format` (an id from [`Producer::formats`]) to
@@ -121,6 +130,7 @@ pub trait Producer {
 pub fn export(
     producer: &dyn Producer,
     format: &str,
+    options: &Map<String, Value>,
     target: &Path,
     overwrite: bool,
     timeout: Duration,
@@ -138,8 +148,9 @@ pub fn export(
         };
         return Err(ExportError::new(ErrorKind::NotSupported, message));
     };
+    let options = resolve_options(chosen, options)?;
     write::check_target(target, producer.document_path().as_deref(), overwrite)?;
-    let produced = producer.produce(chosen, timeout)?;
+    let produced = producer.produce(chosen, &options, timeout)?;
     let Produced {
         bytes,
         warnings,
@@ -158,4 +169,124 @@ pub fn export(
         bytes: bytes.len(),
         warnings,
     })
+}
+
+/// Checks the options a caller gave for `format` and returns the map to export with: every
+/// declared option, a given value first and the default otherwise. A string that parses as the
+/// option's type is accepted, because the CLI sends strings. An unknown id or a wrong value is
+/// `NotSupported`, and the message lists the format's options.
+pub fn resolve_options(
+    format: &ExportFormat,
+    given: &Map<String, Value>,
+) -> Result<Map<String, Value>, ExportError> {
+    let refuse = |why: String| {
+        ExportError::new(
+            ErrorKind::NotSupported,
+            format!("{why}; {}", describe_options(format)),
+        )
+    };
+    for id in given.keys() {
+        if !format.options.iter().any(|o| &o.id == id) {
+            return Err(refuse(format!(
+                "the format {:?} has no option {id:?}",
+                format.id
+            )));
+        }
+    }
+    let mut resolved = Map::new();
+    for option in &format.options {
+        let value = match given.get(&option.id) {
+            Some(value) => check_option_value(&option.kind, value)
+                .map_err(|why| refuse(format!("option {:?}: {why}", option.id)))?,
+            None => option.default.clone(),
+        };
+        resolved.insert(option.id.clone(), value);
+    }
+    Ok(resolved)
+}
+
+/// One sentence on the options of `format`, for an error message.
+fn describe_options(format: &ExportFormat) -> String {
+    if format.options.is_empty() {
+        return format!("the format {:?} takes no options", format.id);
+    }
+    let list: Vec<String> = format.options.iter().map(describe_option).collect();
+    format!("the options of {:?} are {}", format.id, list.join(", "))
+}
+
+fn describe_option(option: &ExportOption) -> String {
+    let limits = match &option.kind {
+        ExportOptionKind::Boolean => String::new(),
+        ExportOptionKind::Integer { min, max } => {
+            range(min.map(|n| n.to_string()), max.map(|n| n.to_string()))
+        }
+        ExportOptionKind::Number { min, max } => {
+            range(min.map(|n| n.to_string()), max.map(|n| n.to_string()))
+        }
+        ExportOptionKind::Choice { choices } => format!(" ({})", choices.join("|")),
+    };
+    format!("{} ({}{limits})", option.id, option.kind.name())
+}
+
+fn range(min: Option<String>, max: Option<String>) -> String {
+    match (min, max) {
+        (None, None) => String::new(),
+        (Some(min), None) => format!(" from {min}"),
+        (None, Some(max)) => format!(" up to {max}"),
+        (Some(min), Some(max)) => format!(" from {min} to {max}"),
+    }
+}
+
+/// Checks `value` against the option's type and limits and returns it in its own type. A string
+/// that parses as the type is converted.
+pub fn check_option_value(kind: &ExportOptionKind, value: &Value) -> Result<Value, String> {
+    match kind {
+        ExportOptionKind::Boolean => match value {
+            Value::Bool(b) => Ok(Value::Bool(*b)),
+            Value::String(s) if s == "true" => Ok(Value::Bool(true)),
+            Value::String(s) if s == "false" => Ok(Value::Bool(false)),
+            _ => Err("expected true or false".into()),
+        },
+        ExportOptionKind::Integer { min, max } => {
+            let number = match value {
+                Value::Number(n) => n.as_i64().or_else(|| {
+                    n.as_f64()
+                        .filter(|f| f.fract() == 0.0 && f.abs() < 9.0e15)
+                        .map(|f| f as i64)
+                }),
+                Value::String(s) => s.trim().parse::<i64>().ok(),
+                _ => None,
+            }
+            .ok_or("expected a whole number")?;
+            if min.is_some_and(|m| number < m) || max.is_some_and(|m| number > m) {
+                return Err(format!(
+                    "{number} is outside the allowed range{}",
+                    range(min.map(|n| n.to_string()), max.map(|n| n.to_string()))
+                ));
+            }
+            Ok(Value::from(number))
+        }
+        ExportOptionKind::Number { min, max } => {
+            let number = match value {
+                Value::Number(n) => n.as_f64(),
+                Value::String(s) => s.trim().parse::<f64>().ok(),
+                _ => None,
+            }
+            .filter(|n| n.is_finite())
+            .ok_or("expected a number")?;
+            if min.is_some_and(|m| number < m) || max.is_some_and(|m| number > m) {
+                return Err(format!(
+                    "{number} is outside the allowed range{}",
+                    range(min.map(|n| n.to_string()), max.map(|n| n.to_string()))
+                ));
+            }
+            serde_json::Number::from_f64(number)
+                .map(Value::Number)
+                .ok_or_else(|| "expected a number".to_string())
+        }
+        ExportOptionKind::Choice { choices } => match value {
+            Value::String(s) if choices.contains(s) => Ok(Value::String(s.clone())),
+            _ => Err(format!("expected one of {}", choices.join(", "))),
+        },
+    }
 }

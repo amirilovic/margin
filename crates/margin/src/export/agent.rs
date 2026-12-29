@@ -18,7 +18,7 @@ use super::surface::SurfaceProducer;
 use super::text::{TextProducer, TextSource, Themes};
 use super::{EXPORT_TIMEOUT, ErrorKind, Producer, export};
 use crate::extensions::agent::DocLink;
-use crate::extensions::manifest::ExportFormat;
+use crate::extensions::manifest::{ExportFormat, ExportOption, ExportOptionKind};
 
 /// Makes the producer of one export. The argument is the document's file, `None` while the tab
 /// is an untitled draft.
@@ -61,7 +61,14 @@ impl ExportTools {
         Value::Array(
             self.formats
                 .iter()
-                .map(|f| json!({"id": f.id, "label": f.label, "extension": f.extension}))
+                .map(|f| {
+                    let mut row = json!({"id": f.id, "label": f.label, "extension": f.extension});
+                    // A format without options lists none, as before.
+                    if !f.options.is_empty() {
+                        row["options"] = options_json(&f.options);
+                    }
+                    row
+                })
                 .collect(),
         )
     }
@@ -98,6 +105,15 @@ impl ExportTools {
             .get("overwrite")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let options = match args.get("options") {
+            None | Some(Value::Null) => serde_json::Map::new(),
+            Some(Value::Object(map)) => map.clone(),
+            Some(_) => {
+                return Err(ToolError::new(
+                    "not_supported: `options` must be an object of option ids and values.",
+                ));
+            }
+        };
         let document = (!self.untitled.load(Ordering::SeqCst)).then(|| self.document.clone());
         let Some(producer) = (self.producer)(document) else {
             return Err(ToolError::new(
@@ -107,6 +123,7 @@ impl ExportTools {
         match export(
             producer.as_ref(),
             format,
+            &options,
             &target,
             overwrite,
             EXPORT_TIMEOUT,
@@ -130,12 +147,55 @@ impl ExportTools {
     }
 }
 
+/// The options of a format as the agent reads them: id, type, label, default, and the limits or
+/// choices the type has.
+pub fn options_json(options: &[ExportOption]) -> Value {
+    Value::Array(
+        options
+            .iter()
+            .map(|o| {
+                let mut row = json!({
+                    "id": o.id,
+                    "type": o.kind.name(),
+                    "label": o.label,
+                    "default": o.default,
+                });
+                if let Some(description) = &o.description {
+                    row["description"] = json!(description);
+                }
+                match &o.kind {
+                    ExportOptionKind::Boolean => {}
+                    ExportOptionKind::Integer { min, max } => {
+                        if let Some(min) = min {
+                            row["min"] = json!(min);
+                        }
+                        if let Some(max) = max {
+                            row["max"] = json!(max);
+                        }
+                    }
+                    ExportOptionKind::Number { min, max } => {
+                        if let Some(min) = min {
+                            row["min"] = json!(min);
+                        }
+                        if let Some(max) = max {
+                            row["max"] = json!(max);
+                        }
+                    }
+                    ExportOptionKind::Choice { choices } => row["choices"] = json!(choices),
+                }
+                row
+            })
+            .collect(),
+    )
+}
+
 fn tool_definitions() -> [Value; 2] {
     [
         json!({
             "name": EXPORT_FORMATS,
             "description": "List the formats this document can be exported to, each with an id, a \
-                label and the file extension of the result. Use it before export_document.",
+                label and the file extension of the result. A format may list `options`, each with an id, \
+                a type, a label and a default. Use it before export_document.",
             "inputSchema": {"type": "object", "properties": {}},
             "annotations": {"readOnlyHint": true},
             "agent": true,
@@ -159,6 +219,11 @@ fn tool_definitions() -> [Value; 2] {
                     "overwrite": {
                         "type": "boolean",
                         "description": "Replace the file when it exists. Default false."
+                    },
+                    "options": {
+                        "type": "object",
+                        "description": "Values for the options the format lists in export_formats, \
+                            by option id. An option left out has its default."
                     }
                 },
                 "required": ["format", "path"]

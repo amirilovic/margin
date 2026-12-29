@@ -527,13 +527,20 @@ fn parse(argv: &[OsString]) -> Result<Parsed, ParseFailure> {
             fields: common.fields,
             sender: common.sender,
         },
-        Cmd::Export { input, dry, common } => Parsed {
-            command: "export",
-            input: to_value(&input)?,
-            dry_run: dry.dry_run,
-            fields: common.fields,
-            sender: common.sender,
-        },
+        Cmd::Export {
+            mut input,
+            dry,
+            common,
+        } => {
+            export::merge_options(&mut input).map_err(ParseFailure::Error)?;
+            Parsed {
+                command: "export",
+                input: to_value(&input)?,
+                dry_run: dry.dry_run,
+                fields: common.fields,
+                sender: common.sender,
+            }
+        }
         Cmd::Agents { input, common } => Parsed {
             command: "agents",
             input: to_value(&input)?,
@@ -1079,6 +1086,16 @@ fn print_result(command: &str, result: &Value, json: bool) {
                         format["extension"].as_str().unwrap_or_default(),
                         format["media_type"].as_str().unwrap_or_default(),
                     );
+                    for option in format["options"].as_array().into_iter().flatten() {
+                        let _ = writeln!(
+                            out,
+                            "  --option {}=<{}>  {} (default {})",
+                            option["id"].as_str().unwrap_or_default(),
+                            option["type"].as_str().unwrap_or_default(),
+                            option["label"].as_str().unwrap_or_default(),
+                            option["default"],
+                        );
+                    }
                 }
                 return;
             }
@@ -1592,6 +1609,37 @@ mod tests {
             reply_timeout(&bare),
             Some(Duration::from_secs(commands::export::DEFAULT_TIMEOUT + 30))
         );
+    }
+
+    #[test]
+    fn export_option_flags_become_the_options_map() {
+        let run = parse_ok(&[
+            "export",
+            "f.xtest",
+            "--format",
+            "text",
+            "--option",
+            "upper=true",
+            "--option",
+            "width=80",
+        ]);
+        assert_eq!(
+            run.input,
+            json!({
+                "file": "f.xtest", "list": false, "format": "text", "out": null,
+                "overwrite": false, "timeout": null,
+                "options": {"upper": "true", "width": "80"}
+            })
+        );
+        for bad in [
+            &["export", "f.xtest", "--format", "text", "--option", "upper"][..],
+            &["export", "f.xtest", "--format", "text", "--option", "=x"][..],
+            &[
+                "export", "f.xtest", "--format", "text", "--option", "a=1", "--option", "a=2",
+            ][..],
+        ] {
+            assert!(parse(&bad.iter().map(OsString::from).collect::<Vec<_>>()).is_err());
+        }
     }
 
     #[test]

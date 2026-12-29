@@ -10,6 +10,10 @@
 //! - A line `#warn <sentence>` in the text adds that warning to an export. A line
 //!   `#fail <sentence>` makes the export answer that error. A line `#hang` makes it never
 //!   answer.
+//! - Format `text` has the boolean option `upper` (default false): with it the text is upper case.
+//! - `showExport` is counted. The MCP tool `shown_exports` returns the count, so a test can see
+//!   that Margin sent it. The process declares `export.screen` in `hello` unless its executable's
+//!   name ends in `-noscreen`, which a test uses for an editor that does not have a screen.
 //! - `reload` replaces the text with the bytes it carries.
 //! - `requestSave` and `encode` answer with the current text, so a test can see whether Margin
 //!   asked for one.
@@ -21,7 +25,9 @@ use std::collections::HashMap;
 use anyhow::{Result, bail};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use margin_editor_protocol::protocol::{API, CAP_EXPORT, EDITOR_ARG, EditorMessage, HostMessage};
+use margin_editor_protocol::protocol::{
+    API, CAP_EXPORT, CAP_EXPORT_SCREEN, EDITOR_ARG, EditorMessage, HostMessage,
+};
 use margin_editor_protocol::transport::{read_message, write_message_with_bytes};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -55,6 +61,19 @@ fn plan(text: &str) -> Plan {
     Plan::Answer { warnings }
 }
 
+/// The `text` export: the text, in upper case when the option `upper` is true.
+fn text_export(text: &str, options: Option<&serde_json::Map<String, Value>>) -> Vec<u8> {
+    let upper = options
+        .and_then(|o| o.get("upper"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if upper {
+        text.to_uppercase().into_bytes()
+    } else {
+        text.as_bytes().to_vec()
+    }
+}
+
 fn script_hash(script: &str) -> String {
     format!(
         "sha256-{}",
@@ -78,6 +97,14 @@ fn tool_reply(id: &Value, text: &str, error: bool) -> Value {
     })
 }
 
+/// Whether this process declares `export.screen`: not when its executable is named `*-noscreen`.
+fn declares_export_screen() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .is_none_or(|name| !name.ends_with("-noscreen"))
+}
+
 fn main() -> Result<()> {
     if !std::env::args().any(|a| a == EDITOR_ARG) {
         bail!("Margin starts this editor with {EDITOR_ARG}");
@@ -87,18 +114,26 @@ fn main() -> Result<()> {
     #[allow(clippy::let_unit_value)]
     let _inbox = channel::check_in()?;
     let mut docs: HashMap<String, String> = HashMap::new();
+    let mut shown_exports: u64 = 0;
     let mut send = move |message: &EditorMessage, bytes: Option<&[u8]>| {
         write_message_with_bytes(&mut writer, message, bytes)
     };
     while let Some(received) = read_message::<HostMessage>(&mut reader)? {
         match received.message {
-            HostMessage::Hello { .. } => send(
-                &EditorMessage::Hello {
-                    api: API.into(),
-                    capabilities: vec![CAP_EXPORT.into()],
-                },
-                None,
-            )?,
+            HostMessage::Hello { .. } => {
+                let mut capabilities = vec![CAP_EXPORT.to_string()];
+                if declares_export_screen() {
+                    capabilities.push(CAP_EXPORT_SCREEN.into());
+                }
+                send(
+                    &EditorMessage::Hello {
+                        api: API.into(),
+                        capabilities,
+                    },
+                    None,
+                )?
+            }
+            HostMessage::ShowExport { .. } => shown_exports += 1,
             HostMessage::Init { doc, .. } => {
                 let error = match String::from_utf8(received.bytes.unwrap_or_default()) {
                     Ok(text) => {
@@ -131,6 +166,9 @@ fn main() -> Result<()> {
                         )?;
                         tool_reply(&id, "appended", false)
                     }
+                    (Some("shown_exports"), Some(_)) => {
+                        tool_reply(&id, &shown_exports.to_string(), false)
+                    }
                     (_, None) => tool_reply(&id, "the document is not open", true),
                     (other, Some(_)) => tool_reply(&id, &format!("no tool {other:?}"), true),
                 };
@@ -142,7 +180,12 @@ fn main() -> Result<()> {
                     None,
                 )?;
             }
-            HostMessage::Export { doc, id, format } => {
+            HostMessage::Export {
+                doc,
+                id,
+                format,
+                options,
+            } => {
                 let Some(text) = docs.get(&doc) else {
                     send(&exported_error(doc, id, "the document is not open"), None)?;
                     continue;
@@ -152,7 +195,7 @@ fn main() -> Result<()> {
                     Plan::Fail(error) => send(&exported_error(doc, id, &error), None)?,
                     Plan::Answer { warnings } => {
                         let (bytes, script_hashes) = match format.as_str() {
-                            "text" => (text.clone().into_bytes(), Vec::new()),
+                            "text" => (text_export(text, options.as_ref()), Vec::new()),
                             "page" => (page(text).into_bytes(), vec![script_hash(VIEWER_SCRIPT)]),
                             other => {
                                 send(
@@ -237,6 +280,15 @@ mod tests {
         );
         assert_eq!(plan("#fail broken"), Plan::Fail("broken".into()));
         assert_eq!(plan("x\n#hang\n"), Plan::Hang);
+    }
+
+    #[test]
+    fn the_upper_option_makes_the_text_export_upper_case() {
+        let on = json!({"upper": true});
+        assert_eq!(text_export("a b", on.as_object()), b"A B");
+        let off = json!({"upper": false});
+        assert_eq!(text_export("a b", off.as_object()), b"a b");
+        assert_eq!(text_export("a b", None), b"a b");
     }
 
     #[test]

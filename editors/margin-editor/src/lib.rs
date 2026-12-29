@@ -23,6 +23,7 @@
 
 mod channel;
 pub mod clipboard;
+pub mod commands;
 mod doc;
 mod files;
 mod gpu;
@@ -38,8 +39,8 @@ use anyhow::{Result, bail};
 pub use files::{FileFilter, MarginFiles, PickKind, PickRequest, Picked};
 pub use hash::script_hash;
 pub use margin_editor_protocol::protocol::{
-    CAP_EXPORT, CAP_FILES, CAP_FILES_DROP, DocRect, EDITOR_ARG, FileInfo, Rect, Selection,
-    ThemeMode,
+    CAP_EXPORT, CAP_EXPORT_SCREEN, CAP_FILES, CAP_FILES_DROP, DocRect, EDITOR_ARG, FileInfo, Rect,
+    Selection, ThemeMode,
 };
 use margin_editor_protocol::{
     protocol::{API, EditorMessage, HostMessage},
@@ -100,6 +101,31 @@ pub trait Editor {
         None
     }
 
+    /// Like [`Editor::export`], with the values of the format's declared options by option id.
+    /// The default ignores them and calls [`Editor::export`].
+    fn export_with(
+        &mut self,
+        format: &str,
+        _options: &Value,
+    ) -> std::result::Result<Exported, String> {
+        self.export(format)
+    }
+
+    /// Like [`Editor::export_job`], with the format's options. The default ignores them and calls
+    /// [`Editor::export_job`].
+    fn export_job_with(
+        &mut self,
+        format: &str,
+        _options: &Value,
+    ) -> Option<std::result::Result<ExportJob, String>> {
+        self.export_job(format)
+    }
+
+    /// The person chose File > Export: show the editor's own export screen. Sent only when the
+    /// editor declared [`CAP_EXPORT_SCREEN`] in [`Options::capabilities`]. Change nothing in the
+    /// document.
+    fn show_export(&mut self) {}
+
     /// The current selection. `view_rect` is in view points.
     fn selection(&mut self, ctx: &egui::Context) -> Option<Selection>;
 
@@ -145,6 +171,29 @@ pub struct Exported {
 
 /// A document snapshot's export, run on a worker thread.
 pub type ExportJob = Box<dyn FnOnce() -> std::result::Result<Exported, String> + Send>;
+
+/// How an export request starts.
+pub(crate) enum ExportStart {
+    /// The editor returned a job to run on a worker thread.
+    Job(ExportJob),
+    /// The export is already done, or failed.
+    Done(std::result::Result<Exported, String>),
+}
+
+/// Starts an export through the editor's option-aware methods. A request without `options`
+/// passes an empty object, so an editor that implements only [`Editor::export`] is unaffected.
+pub(crate) fn start_export(
+    editor: &mut dyn Editor,
+    format: &str,
+    options: Option<serde_json::Map<String, Value>>,
+) -> ExportStart {
+    let options = Value::Object(options.unwrap_or_default());
+    match editor.export_job_with(format, &options) {
+        Some(Ok(job)) => ExportStart::Job(job),
+        Some(Err(error)) => ExportStart::Done(Err(error)),
+        None => ExportStart::Done(editor.export_with(format, &options)),
+    }
+}
 
 /// Wall-clock milliseconds since the Unix epoch, for the encode job's log lines.
 fn wall_ms() -> u128 {
@@ -245,8 +294,20 @@ const SURFACE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Settings for [`run`].
 pub struct Options {
-    /// Capabilities sent in `hello`.
+    /// Capabilities sent in `hello`. An editor that implements [`Editor::show_export`] adds
+    /// [`CAP_EXPORT_SCREEN`] (or calls [`Options::with_export_screen`]), and Margin then sends
+    /// `showExport` instead of listing the export formats in the File menu.
     pub capabilities: Vec<String>,
+}
+
+impl Options {
+    /// Declares `export.screen` in `hello`. An editor that does not call this declares nothing.
+    pub fn with_export_screen(mut self) -> Self {
+        if !self.capabilities.iter().any(|c| c == CAP_EXPORT_SCREEN) {
+            self.capabilities.push(CAP_EXPORT_SCREEN.into());
+        }
+        self
+    }
 }
 
 /// Makes the editor of a document Margin opens, from the document's egui context and its file
@@ -630,6 +691,140 @@ pub(crate) fn mcp_error(request: &Value, message: &str) -> Option<Value> {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod encode_tests {
     use super::*;
+
+    /// An editor that implements only what the trait requires, plus what a test sets.
+    #[derive(Default)]
+    struct Stub {
+        old_export: bool,
+        new_export: bool,
+        screens: usize,
+    }
+
+    impl Editor for Stub {
+        fn open(&mut self, _: &FileInfo, _: Vec<u8>) -> std::result::Result<(), String> {
+            Ok(())
+        }
+        fn reload(&mut self, _: Vec<u8>) {}
+        fn is_dirty(&self) -> bool {
+            false
+        }
+        fn save(&mut self) -> std::result::Result<Vec<u8>, String> {
+            Ok(Vec::new())
+        }
+        fn save_answered(&mut self, _: bool) {}
+        fn encode(&mut self) -> std::result::Result<Vec<u8>, String> {
+            Ok(Vec::new())
+        }
+        fn selection(&mut self, _: &egui::Context) -> Option<Selection> {
+            None
+        }
+        fn mcp(&mut self, _: Value) -> Option<Value> {
+            None
+        }
+        fn ui(&mut self, _: &mut egui::Ui) {}
+        fn export(&mut self, format: &str) -> std::result::Result<Exported, String> {
+            if !self.old_export {
+                return Err("no".into());
+            }
+            Ok(Exported {
+                bytes: format.as_bytes().to_vec(),
+                ..Exported::default()
+            })
+        }
+        fn export_with(
+            &mut self,
+            format: &str,
+            options: &Value,
+        ) -> std::result::Result<Exported, String> {
+            if !self.new_export {
+                return self.export(format);
+            }
+            Ok(Exported {
+                bytes: format!("{format} {options}").into_bytes(),
+                ..Exported::default()
+            })
+        }
+        fn show_export(&mut self) {
+            self.screens += 1;
+        }
+    }
+
+    fn bytes(start: ExportStart) -> Vec<u8> {
+        match start {
+            ExportStart::Done(result) => result.unwrap().bytes,
+            ExportStart::Job(_) => panic!("expected an answer"),
+        }
+    }
+
+    #[test]
+    fn options_reach_an_editor_that_implements_export_with() {
+        let mut editor = Stub {
+            new_export: true,
+            ..Stub::default()
+        };
+        let options = serde_json::json!({"upper": true}).as_object().cloned();
+        assert_eq!(
+            bytes(start_export(&mut editor, "text", options)),
+            br#"text {"upper":true}"#
+        );
+        assert_eq!(bytes(start_export(&mut editor, "text", None)), b"text {}");
+    }
+
+    #[test]
+    fn an_editor_with_only_the_old_export_still_exports_and_ignores_options() {
+        let mut editor = Stub {
+            old_export: true,
+            ..Stub::default()
+        };
+        let options = serde_json::json!({"upper": true}).as_object().cloned();
+        assert_eq!(bytes(start_export(&mut editor, "text", options)), b"text");
+    }
+
+    #[test]
+    fn show_export_runs_the_editors_method_and_the_default_does_nothing() {
+        let mut editor = Stub::default();
+        editor.show_export();
+        assert_eq!(editor.screens, 1);
+        struct Plain;
+        impl Editor for Plain {
+            fn open(&mut self, _: &FileInfo, _: Vec<u8>) -> std::result::Result<(), String> {
+                Ok(())
+            }
+            fn reload(&mut self, _: Vec<u8>) {}
+            fn is_dirty(&self) -> bool {
+                false
+            }
+            fn save(&mut self) -> std::result::Result<Vec<u8>, String> {
+                Ok(Vec::new())
+            }
+            fn save_answered(&mut self, _: bool) {}
+            fn encode(&mut self) -> std::result::Result<Vec<u8>, String> {
+                Ok(Vec::new())
+            }
+            fn selection(&mut self, _: &egui::Context) -> Option<Selection> {
+                None
+            }
+            fn mcp(&mut self, _: Value) -> Option<Value> {
+                None
+            }
+            fn ui(&mut self, _: &mut egui::Ui) {}
+        }
+        Plain.show_export();
+    }
+
+    #[test]
+    fn export_screen_is_declared_only_when_asked_for() {
+        let none = Options {
+            capabilities: Vec::new(),
+        };
+        assert!(none.capabilities.is_empty());
+        let some = Options {
+            capabilities: vec![CAP_FILES.into()],
+        }
+        .with_export_screen()
+        .with_export_screen();
+        assert_eq!(some.capabilities, vec![CAP_FILES, CAP_EXPORT_SCREEN]);
+    }
 
     #[test]
     fn an_export_job_answers_through_wake_with_its_warnings() {

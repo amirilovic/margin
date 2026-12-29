@@ -2428,7 +2428,9 @@ impl MarginWindow {
             .is_some_and(|handle| handle.contains_focused(window, cx));
         let chat = self.active_chat().filter(|_| editor_focused);
         let (exports, exporting) = self.export_menu(cx);
+        let export_screen = self.active.is_some_and(|ix| self.export_screen_at(ix, cx));
         crate::menus::MenuState {
+            export_screen,
             tabs: self.tabs.iter().map(Tab::name).collect(),
             active: self.active,
             // A file that is gone would open as a new, empty file.
@@ -3452,6 +3454,11 @@ impl Render for MarginWindow {
                 this.on_action(cx.listener(|this, action: &menus::ExportAs, window, cx| {
                     this.export_active(&action.format, window, cx)
                 }))
+                .on_action(cx.listener(
+                    |this, _: &menus::ShowExportScreen, window, cx| {
+                        this.show_export_screen(window, cx)
+                    },
+                ))
             })
             .when(can_revert, |this| {
                 this.on_action(cx.listener(|this, _: &menus::RevertToSaved, window, cx| {

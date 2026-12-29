@@ -95,6 +95,7 @@ fn the_chat_tool_exports_an_unsaved_wordcraft_document_with_the_same_bytes_and_w
         let done = crate::export::export(
             &producer,
             format,
+            &Default::default(),
             &service_out,
             false,
             Duration::from_secs(120),

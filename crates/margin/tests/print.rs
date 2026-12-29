@@ -319,6 +319,7 @@ mod mac {
             export(
                 &self.producer(html),
                 "printed",
+                &Default::default(),
                 &self.dir.path().join("out.pdf"),
                 false,
                 timeout,
@@ -328,7 +329,15 @@ mod mac {
         /// The PDF the export wrote.
         fn print(&self, html: &str) -> Vec<u8> {
             let target = self.dir.path().join(format!("{}.pdf", rand_id()));
-            let done = export(&self.producer(html), "printed", &target, false, LONG).unwrap();
+            let done = export(
+                &self.producer(html),
+                "printed",
+                &Default::default(),
+                &target,
+                false,
+                LONG,
+            )
+            .unwrap();
             std::fs::read(done.path).unwrap()
         }
 
@@ -662,7 +671,15 @@ mod mac {
         )
         .unwrap();
         let target = case.dir.path().join("wrong.pdf");
-        let err = export(&producer, "printed", &target, false, LONG).unwrap_err();
+        let err = export(
+            &producer,
+            "printed",
+            &Default::default(),
+            &target,
+            false,
+            LONG,
+        )
+        .unwrap_err();
         assert_eq!(err.kind, ErrorKind::ExportFailed, "{err}");
         assert!(err.message.contains("application/pdf"), "{err}");
         assert!(case.names().is_empty(), "{:?}", case.names());
@@ -701,7 +718,15 @@ mod mac {
         let case = Case::new();
         for _ in 0..2 {
             let name = case.dir.path().join(format!("{}.pdf", rand_id()));
-            export(&case.producer(&long_page()), "printed", &name, false, LONG).unwrap();
+            export(
+                &case.producer(&long_page()),
+                "printed",
+                &Default::default(),
+                &name,
+                false,
+                LONG,
+            )
+            .unwrap();
         }
         assert!(temp_names().is_empty());
     }

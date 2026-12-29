@@ -185,6 +185,7 @@ fn the_chat_tool_exports_a_figcraft_board_with_the_same_bytes_and_warnings_as_th
         let done = crate::export::export(
             &producer,
             format,
+            &Default::default(),
             &service_out,
             false,
             Duration::from_secs(60),

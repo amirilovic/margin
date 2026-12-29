@@ -10,7 +10,7 @@ use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Window};
-use margin_control::commands::export::{ExportCall, ExportOutput, FormatInfo};
+use margin_control::commands::export::{ExportCall, ExportOutput, FormatInfo, OptionInfo};
 use margin_control::{ControlError, ErrorCode, Reply};
 use serde_json::Value;
 
@@ -18,10 +18,10 @@ use super::control_chat::require_file;
 use super::{MarginWindow, file_name};
 use crate::chat::control::{WaitPlan, Waiter};
 use crate::editors::EditorKind;
-use crate::export::{ErrorKind, ExportError, Producer, export, write};
+use crate::export::{ErrorKind, ExportError, Producer, export, resolve_options, write};
 use crate::extensions::ExtensionHost;
 use crate::extensions::catalog::human_size;
-use crate::extensions::manifest::ExportFormat;
+use crate::extensions::manifest::{ExportFormat, ExportOption, ExportOptionKind};
 
 /// How the handler ends: with the answer, or with a job whose answer comes later.
 enum Started {
@@ -121,6 +121,7 @@ impl MarginWindow {
                     label: f.label.clone(),
                     extension: f.extension.clone(),
                     media_type: f.media_type.clone(),
+                    options: f.options.iter().map(option_info).collect(),
                 })
                 .collect();
             return Ok(Started::Done(output(&|out| {
@@ -141,6 +142,15 @@ impl MarginWindow {
             return Err(ControlError::new(ErrorCode::NotSupported, message)
                 .with_hint("Run `margin export <file> --list` to see the formats."));
         };
+        // Before anything opens or starts, so a refused option leaves the window as it was and
+        // writes no file.
+        let given: serde_json::Map<String, Value> = call
+            .options
+            .iter()
+            .map(|(id, value)| (id.clone(), Value::String(value.clone())))
+            .collect();
+        let options = resolve_options(&chosen, &given)
+            .map_err(|err| control_error(&err, &name, &chosen.label))?;
         let out = call
             .out
             .clone()
@@ -206,6 +216,7 @@ impl MarginWindow {
                 producer.as_ref(),
                 link.as_ref(),
                 &chosen,
+                &options,
                 &out,
                 overwrite,
                 timeout,
@@ -245,6 +256,7 @@ fn run_export(
     producer: &dyn Producer,
     link: Option<&crate::extensions::agent::DocLink>,
     format: &ExportFormat,
+    options: &serde_json::Map<String, Value>,
     out: &Path,
     overwrite: bool,
     timeout: Duration,
@@ -260,7 +272,7 @@ fn run_export(
         ));
     }
     let left = timeout.saturating_sub(started.elapsed());
-    export(producer, &format.id, out, overwrite, left)
+    export(producer, &format.id, options, out, overwrite, left)
 }
 
 /// The control error for a failed export, with a hint that fits the kind.
@@ -297,5 +309,27 @@ fn control_error(error: &ExportError, name: &str, label: &str) -> ControlError {
     match hint {
         Some(hint) => err.with_hint(hint),
         None => err,
+    }
+}
+
+/// The option as the CLI lists it.
+fn option_info(option: &ExportOption) -> OptionInfo {
+    let (min, max, choices) = match &option.kind {
+        ExportOptionKind::Boolean => (None, None, Vec::new()),
+        ExportOptionKind::Integer { min, max } => {
+            (min.map(|n| n as f64), max.map(|n| n as f64), Vec::new())
+        }
+        ExportOptionKind::Number { min, max } => (*min, *max, Vec::new()),
+        ExportOptionKind::Choice { choices } => (None, None, choices.clone()),
+    };
+    OptionInfo {
+        id: option.id.clone(),
+        label: option.label.clone(),
+        description: option.description.clone(),
+        kind: option.kind.name().to_string(),
+        default: option.default.clone(),
+        min,
+        max,
+        choices,
     }
 }
