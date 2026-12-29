@@ -7545,13 +7545,14 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-margin"
-version = "0.27.0"
+version = "0.28.0"
 dependencies = [
  "anyhow",
  "craft",
  "craft-geom",
  "egui",
  "env_logger",
+ "hayro-syntax",
  "image",
  "log",
  "margin-editor",

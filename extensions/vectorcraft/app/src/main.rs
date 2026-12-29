@@ -5,6 +5,7 @@
 //! VectorCraft app into the surfaces Margin sends.
 
 mod editor;
+mod export;
 mod files;
 #[cfg(target_os = "linux")]
 mod margin_clipboard;

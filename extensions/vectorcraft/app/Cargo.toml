@@ -32,6 +32,8 @@ env_logger.workspace = true
 [dev-dependencies]
 # Decodes the PNGs VectorCraft's renderer writes, to compare a drawing before and after a save.
 image = { version = "0.25", default-features = false, features = ["png"] }
+# Counts the pages of an exported PDF. The lock already has it, through the patch of craft-libs.
+hayro-syntax = "0.7"
 
 [lints]
 workspace = true

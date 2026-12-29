@@ -20,6 +20,19 @@ An unchanged drawing saves as the bytes the file has, so opening and saving an S
 
 The chip in Margin's chat names the selected object by type and name (`Path · moon`) or counts several (`3 objects`). Its address is `{"ids": [..]}`, the parameters of VectorCraft's `select.set`, and the outline is the selection's visual bounds in view points.
 
+## Exports
+
+File > Export, the chat's `export_formats` and `margin export <file> --list` offer three formats, from the manifest's `exports`: `png` (PNG image), `pdf` (PDF) and `svg` (SVG). They go through Margin's shared export, so the menu, the agent and the CLI get the same file and warnings. Every format exports the drawing as it is in memory, so unsaved edits are in it. None of them saves, marks the file dirty or touches the undo stack.
+
+- PNG is the first artboard at 1x, so its pixel size is the artboard's size in points, with a transparent background even when the document setup says white.
+- SVG is the first artboard, with its own view box.
+- PDF has one page per artboard, written with VectorCraft's default PDF preset.
+- With more than one artboard, a PNG or SVG export adds one warning that names the first artboard and says how many others were left out.
+- VectorCraft's own notes become warnings, unchanged: a font that is not installed, an image that cannot be decoded, and what a format approximates.
+- A drawing that did not open, an unknown format and an encoder error fail the export, and Margin writes no file.
+
+The encoding runs on a worker thread from a snapshot of the drawing (an `Arc<Document>`), so a large drawing does not stall frames. Text still being typed in a text frame is not in the export, as with Save. `app/src/export.rs` has the parameters per format and the warnings, and `app/src/editor_export_tests.rs` has the tests.
+
 ## Build and run
 
 This folder is its own Cargo workspace with VectorCraft's `Cargo.lock`, because VectorCraft pins forks of egui and winit through `[patch.crates-io]`. Build into the root target folder:
@@ -52,6 +65,7 @@ cargo test --target-dir ../../target -p vectorcraft-margin
 ## What the files do
 
 - `app/src/editor.rs`: one embedded `VectorcraftApp` per document, open, save, encode, selection.
+- `app/src/export.rs`: the PNG, PDF and SVG exports. `Editor::export_job` in `editor.rs` runs them on a worker thread.
 - `app/src/mcp.rs`: VectorCraft's MCP server over the app's control handler, and its refusal list.
 - `app/src/files.rs`: VectorCraft's file service over Margin's file panels.
 - `app/src/tools_json.rs`: writes `tools.json`.
@@ -62,6 +76,6 @@ cargo test --target-dir ../../target -p vectorcraft-margin
 ## Known limits
 
 - Only SVG and `.vectorcraft` are claimed. VectorCraft's other import formats (`.ai`, `.pdf`, `.eps`) are not.
-- No File > Export formats, Save As or printing. Place picks a file through Margin's panel.
+- No Save As or printing. Place picks a file through Margin's panel.
 - `script.*` commands are refused, because a script can open files.
 - The first launch of a fresh unsigned binary takes seconds while macOS checks it. Later cold starts are 130 to 400 ms to the first frame.
