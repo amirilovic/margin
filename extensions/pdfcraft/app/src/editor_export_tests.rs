@@ -87,6 +87,13 @@ impl PdfcraftEditor {
         app.session.apply(id, edit).unwrap();
     }
 
+    /// Every save stamps `/ModDate` from the clock, so two saves a second apart differ.
+    fn pin_clock(&self) {
+        let mut app = self.app.borrow_mut();
+        let session = std::mem::replace(&mut app.session, Session::new());
+        app.session = session.with_clock(|| 1_700_000_000);
+    }
+
     fn set_current(&self, page: usize) {
         self.app.borrow_mut().views[0].view.current = page;
     }
@@ -382,6 +389,7 @@ fn tab_state(editor: &PdfcraftEditor) -> (bool, Option<String>, usize, Option<u6
 #[test]
 fn a_flattened_pdf_has_the_comments_and_fields_in_the_page_and_changes_nothing() {
     let mut editor = marked_up();
+    editor.pin_clock();
     let before = tab_state(&editor);
     assert!(before.0, "the edits are unsaved");
     assert!(before.2 >= 3);
