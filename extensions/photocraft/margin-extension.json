@@ -1,7 +1,7 @@
 {
   "id": "photocraft",
   "name": "PhotoCraft",
-  "version": "0.26.0",
+  "version": "0.27.0",
   "marginApi": 1,
   "contributes": {
     "fileEditors": [
@@ -36,7 +36,15 @@
         ],
         "exports": [
           { "id": "png", "label": "PNG", "extension": "png", "mediaType": "image/png" },
-          { "id": "jpeg", "label": "JPEG", "extension": "jpg", "mediaType": "image/jpeg" },
+          {
+            "id": "jpeg",
+            "label": "JPEG",
+            "extension": "jpg",
+            "mediaType": "image/jpeg",
+            "options": [
+              { "id": "quality", "label": "Quality", "description": "JPEG quality from 1 (smallest file) to 100 (best picture).", "type": "integer", "default": 90, "min": 1, "max": 100 }
+            ]
+          },
           { "id": "psd", "label": "Photoshop (PSD), with layers", "extension": "psd", "mediaType": "image/vnd.adobe.photoshop" }
         ],
         "exportScreen": true,

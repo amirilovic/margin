@@ -18,6 +18,9 @@
 //!   without one.
 //! - `export_job` renders PNG, JPEG or PSD from the session's current snapshot on the worker
 //!   thread. It changes nothing in the editor: not the dirty flag, the history or the caches.
+//! - `begin_export` does the same into the file Margin names, on a worker thread that `poll_export`
+//!   and `cancel_export` only look at (`export.rs`), so an export of any size never travels as
+//!   bytes. The JPEG format has a `quality` option.
 //! - File pickers are Margin's panels (`files.rs`): Place and the other one-file tools work; Open
 //!   and Save As stay refused.
 //! - File > Export (`show_export`) opens PhotoCraft's own Export As screen in the tab. Its Export
@@ -26,15 +29,15 @@
 //!   agent has Margin's export instead (`mcp.rs`, `authorize_step`).
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use craft::host::WriteIntent;
 use eframe::App as _;
 use margin_editor::{
-    DocRect, Editor, EncodeJob, ExportJob, Exported, FileInfo, MarginFiles, Rect, Selection,
-    ThemeMode,
+    DocRect, Editor, EncodeJob, ExportJob, ExportRequest, ExportStatus, Exported, FileInfo,
+    MarginFiles, Rect, Selection, ThemeMode,
 };
 use photocraft_doc::Document;
 use photocraft_engine::Session;
@@ -44,6 +47,7 @@ use photocraft_ui_egui::theme::AppTheme;
 use photocraft_ui_egui::{PhotocraftApp, Services};
 use serde_json::{Value, json};
 
+use crate::export;
 use crate::files::{CraftFiles, OwnFileGuard};
 use crate::mcp::McpHost;
 
@@ -87,6 +91,8 @@ pub struct PhotocraftEditor {
     appearance: AppearanceMode,
     /// The last encoding and the document it encodes.
     encoded: Option<(Arc<Document>, Vec<u8>)>,
+    /// The exports into a file Margin named that have not finished, by request id.
+    file_exports: HashMap<u64, export::Running>,
 }
 
 impl PhotocraftEditor {
@@ -118,6 +124,7 @@ impl PhotocraftEditor {
             sent: VecDeque::new(),
             appearance: AppearanceMode::Light,
             encoded: None,
+            file_exports: HashMap::new(),
         }
     }
 
@@ -197,6 +204,24 @@ impl PhotocraftEditor {
         Ok((state.doc.clone(), state.revision, self.changed(state)))
     }
 
+    /// What an export needs, taken on the editor thread: the current snapshot, the file name the
+    /// format is picked from and the codec options. Changes nothing in the editor.
+    fn export_snapshot(
+        &self,
+        format: &str,
+        options: &Value,
+    ) -> Result<(Arc<Document>, &'static str, ExportOptions), String> {
+        let (file, options) = export::plan(format, options)?;
+        if self.broken {
+            return Err(format!(
+                "{} did not open, so there is nothing to export",
+                self.name
+            ));
+        }
+        let (doc, _, _) = self.current()?;
+        Ok((doc, file, options))
+    }
+
     /// The document's bytes in the file's own format. A document that has not changed since the
     /// file was opened or last written gives the file's own bytes. With `for_save`, a flat file
     /// whose document holds more than one plain raster layer is refused.
@@ -233,20 +258,10 @@ fn encode_bytes(doc: &Document, name: &str) -> Result<Vec<u8>, String> {
     Ok(result.bytes)
 }
 
-/// The file name `photocraft_io::export` picks the format from, for export format `format`.
-fn export_file_name(format: &str) -> Option<&'static str> {
-    match format {
-        "png" => Some("export.png"),
-        "jpeg" => Some("export.jpg"),
-        "psd" => Some("export.psd"),
-        _ => None,
-    }
-}
-
 /// `doc` as export file `file`. PNG and JPEG hold the visible layers flattened, PSD keeps the
 /// layers. The warnings are PhotoCraft's own, unchanged.
-fn export_bytes(doc: &Document, file: &str) -> Result<Exported, String> {
-    let result = photocraft_io::export(doc, file, &ExportOptions::default())
+fn export_bytes(doc: &Document, file: &str, options: &ExportOptions) -> Result<Exported, String> {
+    let result = photocraft_io::export(doc, file, options)
         .map_err(|e| format!("couldn't export {file}: {e}"))?;
     Ok(Exported {
         bytes: result.bytes,
@@ -431,29 +446,64 @@ impl Editor for PhotocraftEditor {
     }
 
     fn export_job(&mut self, format: &str) -> Option<Result<ExportJob, String>> {
-        let Some(file) = export_file_name(format) else {
-            return Some(Err(format!("PhotoCraft cannot export to {format}")));
-        };
-        if self.broken {
-            return Some(Err(format!(
-                "{} did not open, so there is nothing to export",
-                self.name
-            )));
-        }
-        // The snapshot is cloned here, on the editor thread. The job encodes it on the worker and
-        // touches neither the app nor the save and encode caches.
-        let doc = match self.current() {
-            Ok((doc, _, _)) => doc,
-            Err(error) => return Some(Err(error)),
-        };
-        let job: ExportJob = Box::new(move || export_bytes(&doc, file));
-        Some(Ok(job))
+        self.export_job_with(format, &json!({}))
+    }
+
+    fn export_job_with(
+        &mut self,
+        format: &str,
+        options: &Value,
+    ) -> Option<Result<ExportJob, String>> {
+        Some(
+            self.export_snapshot(format, options)
+                .map(|(doc, file, options)| {
+                    let job: ExportJob = Box::new(move || export_bytes(&doc, file, &options));
+                    job
+                }),
+        )
     }
 
     fn export(&mut self, format: &str) -> Result<Exported, String> {
-        match self.export_job(format) {
+        self.export_with(format, &json!({}))
+    }
+
+    fn export_with(&mut self, format: &str, options: &Value) -> Result<Exported, String> {
+        match self.export_job_with(format, options) {
             Some(job) => job?(),
             None => Err(format!("PhotoCraft cannot export to {format}")),
+        }
+    }
+
+    fn begin_export(&mut self, request: ExportRequest) -> Option<Result<(), String>> {
+        let (doc, name, options) = match self.export_snapshot(&request.format, &request.options) {
+            Ok(snapshot) => snapshot,
+            Err(error) => return Some(Err(error)),
+        };
+        let running = export::Running::start(request.file, export::encoder(doc, name, options));
+        Some(running.map(|running| {
+            self.file_exports.insert(request.id, running);
+        }))
+    }
+
+    fn poll_export(&mut self, id: u64) -> ExportStatus {
+        let Some(running) = self.file_exports.get(&id) else {
+            return ExportStatus::Failed(format!("PhotoCraft has no export {id}"));
+        };
+        match running.finished() {
+            None => ExportStatus::Running(None),
+            Some(outcome) => {
+                self.file_exports.remove(&id);
+                match outcome {
+                    Ok(warnings) => ExportStatus::Written(warnings),
+                    Err(error) => ExportStatus::Failed(error),
+                }
+            }
+        }
+    }
+
+    fn cancel_export(&mut self, id: u64) {
+        if let Some(running) = self.file_exports.remove(&id) {
+            running.cancel();
         }
     }
 
@@ -615,6 +665,11 @@ fn view_rect(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "editor_tests.rs"]
 mod editor_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "export_tests.rs"]
+mod export_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
