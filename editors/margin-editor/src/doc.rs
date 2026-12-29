@@ -11,6 +11,7 @@ use margin_editor_protocol::protocol::{
     CursorShape, EditorMessage, FileInfo, HostMessage, InputEvent, Rect, Selection, ThemeMode, View,
 };
 
+use crate::Payload;
 use crate::clipboard::{self, Image, Pasteboard};
 use crate::export_file::{ExportRequest, FileExports, POLL_EVERY};
 use crate::files::{DroppedPath, MarginFiles};
@@ -309,13 +310,14 @@ impl Doc {
                     None => {}
                 }
                 match self.editor.encode() {
-                    Ok(bytes) => host.send_bytes(
-                        &EditorMessage::Encoded {
+                    Ok(bytes) => host.send_payload(
+                        EditorMessage::Encoded {
                             doc,
                             id,
                             error: None,
                         },
                         &bytes,
+                        Payload::Encode,
                     )?,
                     Err(error) => host.send(&EditorMessage::Encoded {
                         doc,
@@ -381,13 +383,14 @@ impl Doc {
     fn save(&mut self, host: &mut Host, id: Option<u64>) -> Result<()> {
         let doc = self.id.clone();
         match self.editor.save() {
-            Ok(bytes) => host.send_bytes(
-                &EditorMessage::Save {
+            Ok(bytes) => host.send_payload(
+                EditorMessage::Save {
                     doc,
                     id,
                     error: None,
                 },
                 &bytes,
+                Payload::Save,
             ),
             Err(error) => host.send(&EditorMessage::Save {
                 doc,
