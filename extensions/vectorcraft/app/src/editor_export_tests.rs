@@ -345,7 +345,7 @@ fn a_drawing_with_no_artboard_gets_the_engines_answer() {
     let mut empty = (*doc).clone();
     empty.artboards.clear();
     for format in FORMATS {
-        let ours = crate::export::export(&empty, format);
+        let ours = crate::export::export(&empty, format, &json!({}));
         let engine = encode_with_notes(&empty, format, &crate::export::params(format));
         match engine {
             Ok((bytes, _)) => assert_eq!(ours.unwrap().bytes, bytes, "{format}"),

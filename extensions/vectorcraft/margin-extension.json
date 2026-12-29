@@ -1,7 +1,7 @@
 {
   "id": "vectorcraft",
   "name": "VectorCraft",
-  "version": "0.28.0",
+  "version": "0.29.0",
   "marginApi": 1,
   "contributes": {
     "fileEditors": [
@@ -19,9 +19,34 @@
         "default": false,
         "preview": true,
         "binary": true,
+        "exportScreen": true,
         "tools": "tools.json",
         "exports": [
-          { "id": "png", "label": "PNG image", "extension": "png", "mediaType": "image/png" },
+          {
+            "id": "png",
+            "label": "PNG image",
+            "extension": "png",
+            "mediaType": "image/png",
+            "options": [
+              {
+                "id": "scale",
+                "label": "Scale",
+                "description": "Pixels per point, from 0.01 to 64.",
+                "type": "number",
+                "default": 1,
+                "min": 0.01,
+                "max": 64
+              },
+              {
+                "id": "background",
+                "label": "Background",
+                "description": "Transparent, or filled with white.",
+                "type": "choice",
+                "choices": ["transparent", "white"],
+                "default": "transparent"
+              }
+            ]
+          },
           { "id": "pdf", "label": "PDF", "extension": "pdf", "mediaType": "application/pdf" },
           { "id": "svg", "label": "SVG", "extension": "svg", "mediaType": "image/svg+xml" }
         ],

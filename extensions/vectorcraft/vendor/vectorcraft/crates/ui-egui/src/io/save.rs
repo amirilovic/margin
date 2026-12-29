@@ -2037,7 +2037,8 @@ pub(crate) fn save_pdf_with(app: &mut VectorcraftApp, mode: SaveMode, mut params
 pub(super) fn view_file(app: &mut VectorcraftApp, path: &str) {
     // The viewer is another app: an export automation asked for is written but not opened, also
     // when it goes on from a save panel automation opened.
-    if !is_web(app) && !app.automation_asked() {
+    // Margin's patch: an embedded app never opens a file; the host owns what is shown.
+    if !is_web(app) && !app.automation_asked() && !app.embedded {
         app.open_url(&file_url(path));
     }
 }
