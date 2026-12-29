@@ -5,7 +5,7 @@
 use super::*;
 
 /// A PNG of `w` by `h` pixels with a horizontal ramp.
-fn png_bytes(w: u32, h: u32) -> Vec<u8> {
+pub(super) fn png_bytes(w: u32, h: u32) -> Vec<u8> {
     let img = image::RgbaImage::from_fn(w, h, |x, _| {
         let v = (x * 255 / w.max(1)) as u8;
         image::Rgba([v, 100, 255 - v, 255])
@@ -16,7 +16,7 @@ fn png_bytes(w: u32, h: u32) -> Vec<u8> {
 }
 
 /// A JPEG of `w` by `h` pixels with a horizontal ramp.
-fn jpeg_bytes(w: u32, h: u32) -> Vec<u8> {
+pub(super) fn jpeg_bytes(w: u32, h: u32) -> Vec<u8> {
     let img = image::RgbImage::from_fn(w, h, |x, _| {
         let v = (x * 255 / w.max(1)) as u8;
         image::Rgb([v, 100, 255 - v])
@@ -27,7 +27,7 @@ fn jpeg_bytes(w: u32, h: u32) -> Vec<u8> {
 }
 
 /// A PSD with a background, a pixel layer, a text layer and an adjustment layer.
-fn layered_psd() -> Vec<u8> {
+pub(super) fn layered_psd() -> Vec<u8> {
     let mut session = Session::new();
     session
         .execute("file.new", json!({"width": 480, "height": 320}))
@@ -50,7 +50,7 @@ fn layered_psd() -> Vec<u8> {
         .bytes
 }
 
-fn editor(name: &str, bytes: &[u8]) -> PhotocraftEditor {
+pub(super) fn editor(name: &str, bytes: &[u8]) -> PhotocraftEditor {
     let ctx = egui::Context::default();
     let mut editor = PhotocraftEditor::new(&ctx, MarginFiles::new(ctx.clone()));
     let file = FileInfo {
@@ -61,7 +61,7 @@ fn editor(name: &str, bytes: &[u8]) -> PhotocraftEditor {
     editor
 }
 
-fn run(editor: &PhotocraftEditor, id: &str, params: Value) -> Result<Value, String> {
+pub(super) fn run(editor: &PhotocraftEditor, id: &str, params: Value) -> Result<Value, String> {
     editor.app.borrow_mut().run(id, params)
 }
 
@@ -136,7 +136,7 @@ fn an_image_opened_and_saved_without_an_edit_is_the_same_bytes() {
     }
 }
 
-fn decode(bytes: &[u8]) -> image::RgbaImage {
+pub(super) fn decode(bytes: &[u8]) -> image::RgbaImage {
     image::load_from_memory(bytes).unwrap().to_rgba8()
 }
 
@@ -610,11 +610,11 @@ fn measure_open() {
     }
 }
 
-fn export_of(editor: &mut PhotocraftEditor, format: &str) -> Result<Exported, String> {
+pub(super) fn export_of(editor: &mut PhotocraftEditor, format: &str) -> Result<Exported, String> {
     editor.export_job(format).expect("an export job")?()
 }
 
-fn active_doc(editor: &PhotocraftEditor) -> Arc<Document> {
+pub(super) fn active_doc(editor: &PhotocraftEditor) -> Arc<Document> {
     editor.app.borrow().session.active().unwrap().doc.clone()
 }
 

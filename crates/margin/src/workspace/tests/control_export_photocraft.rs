@@ -129,7 +129,10 @@ fn list_gives_png_jpeg_and_psd_in_order(cx: &mut TestAppContext) {
         result["formats"],
         json!([
             {"id": "png", "label": "PNG", "extension": "png", "media_type": "image/png"},
-            {"id": "jpeg", "label": "JPEG", "extension": "jpg", "media_type": "image/jpeg"},
+            {"id": "jpeg", "label": "JPEG", "extension": "jpg", "media_type": "image/jpeg",
+             "options": [{"id": "quality", "label": "Quality",
+                 "description": "JPEG quality from 1 (smallest file) to 100 (best picture).",
+                 "type": "integer", "default": 90, "min": 1.0, "max": 100.0}]},
             {"id": "psd", "label": "Photoshop (PSD), with layers", "extension": "psd",
              "media_type": "image/vnd.adobe.photoshop"},
         ])
@@ -206,4 +209,58 @@ fn an_existing_target_needs_force_and_the_images_own_file_is_refused(cx: &mut Te
     };
     assert_eq!(err.code.as_str(), "bad_path");
     assert_eq!(std::fs::read(&paths[0]).unwrap(), own);
+}
+
+#[gpui::test]
+fn a_jpeg_quality_option_sets_the_size_and_a_value_out_of_range_is_refused(
+    cx: &mut TestAppContext,
+) {
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let img = ::image::RgbImage::from_fn(300, 200, |_, _| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let b = state.to_be_bytes();
+        ::image::Rgb([b[0], b[1], b[2]])
+    });
+    let mut noise = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut noise, ::image::ImageFormat::Png).unwrap();
+    let Some((f, paths, tx, cx)) = window(cx, &[("noise.png", noise.into_inner())], &[]) else {
+        return;
+    };
+    for (name, quality) in [("low.jpg", "30"), ("high.jpg", "95")] {
+        let out = f.dir.path().join(name);
+        ok(call(
+            &tx,
+            cx,
+            request(
+                &paths[0],
+                json!({"format": "jpeg", "out": out.to_string_lossy(),
+                       "options": {"quality": quality}}),
+            ),
+        ));
+    }
+    let low = std::fs::read(f.dir.path().join("low.jpg")).unwrap();
+    let high = std::fs::read(f.dir.path().join("high.jpg")).unwrap();
+    assert!(low.starts_with(&[0xff, 0xd8]));
+    assert!(low.len() < high.len(), "{} vs {}", low.len(), high.len());
+    for quality in ["0", "101", "70.5"] {
+        let out = f.dir.path().join("bad.jpg");
+        let Reply::Err(err) = call(
+            &tx,
+            cx,
+            request(
+                &paths[0],
+                json!({"format": "jpeg", "out": out.to_string_lossy(),
+                       "options": {"quality": quality}}),
+            ),
+        ) else {
+            panic!("quality {quality} should be refused");
+        };
+        assert!(
+            err.to_string().contains("1") && err.to_string().contains("100"),
+            "{err}"
+        );
+        assert!(!out.exists());
+    }
 }

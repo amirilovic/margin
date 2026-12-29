@@ -252,3 +252,167 @@ fn a_png_in_preview_exports_as_a_jpeg(cx: &mut TestAppContext) {
     assert!(std::fs::read(&out).unwrap().starts_with(&[0xff, 0xd8]));
     assert_eq!(std::fs::read(&file).unwrap(), original);
 }
+
+/// Noise pixels as a PNG file's bytes: neither JPEG nor PSD compression can shrink them.
+fn noise_image(w: u32, h: u32, format: ::image::ImageFormat) -> Vec<u8> {
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let img = ::image::RgbImage::from_fn(w, h, |_, _| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let b = state.to_be_bytes();
+        ::image::Rgb([b[0], b[1], b[2]])
+    });
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, format).unwrap();
+    out.into_inner()
+}
+
+#[gpui::test]
+fn a_jpeg_quality_changes_the_size_and_the_cli_string_gives_the_same_bytes(
+    cx: &mut TestAppContext,
+) {
+    let Some((f, editor, _)) = setup(cx) else {
+        return;
+    };
+    let file = f.dir.path().join("noise.png");
+    std::fs::write(&file, noise_image(300, 200, ::image::ImageFormat::Png)).unwrap();
+    let (open, cx) = open_image(cx, &f, &editor, &file, false);
+    for (name, quality) in [("low.jpg", 30), ("high.jpg", 95)] {
+        export(
+            &open,
+            cx,
+            json!({"format": "jpeg", "path": name, "options": {"quality": quality}}),
+        )
+        .unwrap();
+    }
+    let low = std::fs::read(f.dir.path().join("low.jpg")).unwrap();
+    let high = std::fs::read(f.dir.path().join("high.jpg")).unwrap();
+    for bytes in [&low, &high] {
+        assert!(bytes.starts_with(&[0xff, 0xd8]));
+        let img = ::image::load_from_memory(bytes).unwrap();
+        assert_eq!((img.width(), img.height()), (300, 200));
+    }
+    assert!(low.len() < high.len(), "{} vs {}", low.len(), high.len());
+    // `margin export --option quality=40` sends the value as a string.
+    export(
+        &open,
+        cx,
+        json!({"format": "jpeg", "path": "number.jpg", "options": {"quality": 40}}),
+    )
+    .unwrap();
+    export(
+        &open,
+        cx,
+        json!({"format": "jpeg", "path": "text.jpg", "options": {"quality": "40"}}),
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read(f.dir.path().join("number.jpg")).unwrap(),
+        std::fs::read(f.dir.path().join("text.jpg")).unwrap()
+    );
+    // No quality gives PhotoCraft's own default, the same as asking for it.
+    export(&open, cx, json!({"format": "jpeg", "path": "plain.jpg"})).unwrap();
+    export(
+        &open,
+        cx,
+        json!({"format": "jpeg", "path": "ninety.jpg", "options": {"quality": 90}}),
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read(f.dir.path().join("plain.jpg")).unwrap(),
+        std::fs::read(f.dir.path().join("ninety.jpg")).unwrap()
+    );
+}
+
+#[gpui::test]
+fn a_quality_out_of_range_is_refused_with_the_range_and_nothing_is_written(
+    cx: &mut TestAppContext,
+) {
+    let Some((f, editor, _)) = setup(cx) else {
+        return;
+    };
+    let file = f.dir.path().join("photo.png");
+    std::fs::write(&file, fixture("photo.png")).unwrap();
+    let (open, cx) = open_image(cx, &f, &editor, &file, false);
+    for quality in [json!(0), json!(101), json!(70.5)] {
+        let error = export(
+            &open,
+            cx,
+            json!({"format": "jpeg", "path": "bad.jpg", "options": {"quality": quality}}),
+        )
+        .unwrap_err();
+        assert!(error.contains("not_supported"), "{quality}: {error}");
+        assert!(
+            error.contains("1") && error.contains("100"),
+            "{quality}: {error}"
+        );
+        assert!(!f.dir.path().join("bad.jpg").exists());
+    }
+    let names: Vec<String> = std::fs::read_dir(f.dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        names.iter().all(|n| !n.contains("margin-export")),
+        "{names:?}"
+    );
+}
+
+#[gpui::test]
+fn the_jpeg_format_lists_its_quality_option(cx: &mut TestAppContext) {
+    let Some((f, editor, _)) = setup(cx) else {
+        return;
+    };
+    let file = f.dir.path().join("photo.png");
+    std::fs::write(&file, fixture("photo.png")).unwrap();
+    let (open, _cx) = open_image(cx, &f, &editor, &file, false);
+    let listed = open.tools.call("export_formats", json!({})).unwrap();
+    let rows = listed.as_array().unwrap();
+    let jpeg = rows.iter().find(|r| r["id"] == "jpeg").unwrap();
+    let quality = &jpeg["options"][0];
+    assert_eq!(quality["id"], "quality", "{listed}");
+    assert_eq!(quality["type"], "integer");
+    assert_eq!(quality["default"], 90);
+    assert_eq!(quality["min"], 1);
+    assert_eq!(quality["max"], 100);
+    assert!(
+        rows.iter()
+            .filter(|r| r["id"] != "jpeg")
+            .all(|r| r.get("options").is_none())
+    );
+}
+
+#[gpui::test]
+fn a_psd_over_64_mib_exports_into_the_target_and_the_tab_keeps_answering(cx: &mut TestAppContext) {
+    let Some((f, editor, _)) = setup(cx) else {
+        return;
+    };
+    let file = f.dir.path().join("big.jpg");
+    std::fs::write(&file, noise_image(5000, 5000, ::image::ImageFormat::Jpeg)).unwrap();
+    let (open, cx) = open_image(cx, &f, &editor, &file, false);
+    export(&open, cx, json!({"format": "psd", "path": "big.psd"})).unwrap();
+    let psd = std::fs::read(f.dir.path().join("big.psd")).unwrap();
+    assert!(psd.len() > 64 << 20, "the PSD is {} bytes", psd.len());
+    assert!(psd.starts_with(b"8BPS"));
+    let names: Vec<String> = std::fs::read_dir(f.dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        names.iter().all(|n| !n.contains("margin-export")),
+        "{names:?}"
+    );
+    // The process lives and the tab answers: a small export of the same document works.
+    export(
+        &open,
+        cx,
+        json!({"format": "jpeg", "path": "small.jpg", "options": {"quality": 20}}),
+    )
+    .unwrap();
+    assert!(
+        std::fs::read(f.dir.path().join("small.jpg"))
+            .unwrap()
+            .starts_with(&[0xff, 0xd8])
+    );
+}
