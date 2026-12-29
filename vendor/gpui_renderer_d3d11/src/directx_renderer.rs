@@ -107,7 +107,8 @@ pub(crate) struct DirectXRendererDevices {
 
 struct DirectXResources {
     // Direct3D rendering objects
-    swap_chain: IDXGISwapChain1,
+    /// `None` only in the sprite tests, which draw into a plain texture.
+    swap_chain: Option<IDXGISwapChain1>,
     render_target: Option<ID3D11Texture2D>,
     render_target_view: Option<ID3D11RenderTargetView>,
     depth_stencil_texture: ID3D11Texture2D,
@@ -222,7 +223,7 @@ impl D3D11Renderer {
             let composition = DirectComposition::new(devices.dxgi_device.as_ref().unwrap(), hwnd)
                 .context("Creating DirectComposition")?;
             composition
-                .set_swap_chain(&resources.swap_chain)
+                .set_swap_chain(resources.swap_chain()?)
                 .context("Setting swap chain for DirectComposition")?;
             Some(composition)
         };
@@ -315,13 +316,8 @@ impl D3D11Renderer {
 
     #[inline]
     fn present(&mut self) -> Result<()> {
-        let result = unsafe {
-            self.resources
-                .as_ref()
-                .expect("resources missing")
-                .swap_chain
-                .Present(0, DXGI_PRESENT(0))
-        };
+        let resources = self.resources.as_ref().expect("resources missing");
+        let result = unsafe { resources.swap_chain()?.Present(0, DXGI_PRESENT(0)) };
         result.ok().context("Presenting swap chain failed")
     }
 
@@ -378,7 +374,7 @@ impl D3D11Renderer {
         } else {
             let composition =
                 DirectComposition::new(devices.dxgi_device.as_ref().unwrap(), self.hwnd)?;
-            composition.set_swap_chain(&resources.swap_chain)?;
+            composition.set_swap_chain(resources.swap_chain()?)?;
             Some(composition)
         };
 
@@ -653,7 +649,7 @@ impl D3D11Renderer {
         // But here we just return the error, because we are handling device lost scenarios elsewhere.
         unsafe {
             resources
-                .swap_chain
+                .swap_chain()?
                 .ResizeBuffers(
                     BUFFER_COUNT as u32,
                     width,
@@ -1049,13 +1045,17 @@ impl DirectXResources {
         set_rasterizer_state(&devices.device, &devices.device_context)?;
 
         Ok(Self {
-            swap_chain,
+            swap_chain: Some(swap_chain),
             render_target: Some(render_target),
             render_target_view,
             depth_stencil_texture,
             depth_stencil_view,
             viewport,
         })
+    }
+
+    fn swap_chain(&self) -> Result<&IDXGISwapChain1> {
+        self.swap_chain.as_ref().context("swap chain missing")
     }
 
     #[inline]
@@ -1071,7 +1071,7 @@ impl DirectXResources {
             depth_stencil_texture,
             depth_stencil_view,
             viewport,
-        ) = create_resources(devices, &self.swap_chain, width, height)?;
+        ) = create_resources(devices, self.swap_chain()?, width, height)?;
         self.render_target = Some(render_target);
         self.render_target_view = render_target_view;
         self.depth_stencil_texture = depth_stencil_texture;
@@ -1805,7 +1805,9 @@ fn open_shared_surface(device: &ID3D11Device, handle: usize) -> Result<ID3D11Sha
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Graphics::Direct3D11::ID3D11Device1;
 
-    let device1: ID3D11Device1 = device.cast().context("Direct3D 11.1 is needed for shared surfaces")?;
+    let device1: ID3D11Device1 = device
+        .cast()
+        .context("Direct3D 11.1 is needed for shared surfaces")?;
     // SAFETY: `handle` is an NT handle to a shared texture, valid in this process; the out
     // pointer is a local.
     unsafe {
@@ -1930,5 +1932,343 @@ pub(crate) mod shader_resources {
             "gpui_renderer_d3d11 was built without compiled shaders; see build.rs"
         );
         Ok(bytes)
+    }
+}
+
+/// Polychrome sprite drawing, the path `img(frame)` takes for a video frame (#148).
+#[cfg(all(test, feature = "test-support"))]
+mod sprite_tests {
+    use super::*;
+    use crate::directx_devices::DirectXDevices;
+    use gpui::{
+        AtlasKey, AtlasTile, Bounds, ContentMask, Corners, ImageId, Point, RenderImageParams,
+        ScaledPixels,
+    };
+    use windows::Win32::Graphics::Direct3D11::D3D11_BIND_RENDER_TARGET;
+
+    struct TestRenderer {
+        renderer: D3D11Renderer,
+    }
+
+    /// A renderer with the real atlas, globals and pipelines that draws into a plain
+    /// texture of the given size, with no swap chain. A swap chain needs a desktop
+    /// session, which an ssh session does not have. Nothing is presented.
+    fn test_renderer(width: i32, height: i32) -> Result<TestRenderer> {
+        let directx_devices = DirectXDevices::new().context("devices")?;
+        let devices = DirectXRendererDevices::new(&directx_devices, true)?;
+        let atlas = Arc::new(DirectXAtlas::new(&devices.device, &devices.device_context));
+        let device = &devices.device;
+        let target_desc = D3D11_TEXTURE2D_DESC {
+            Width: width as u32,
+            Height: height as u32,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: RENDER_TARGET_FORMAT,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut target = None;
+        unsafe { device.CreateTexture2D(&target_desc, None, Some(&mut target))? };
+        let target = target.context("creating the render target")?;
+        let mut target_view = None;
+        unsafe { device.CreateRenderTargetView(&target, None, Some(&mut target_view))? };
+        let (depth_stencil_texture, depth_stencil_view) =
+            create_depth_stencil_texture_and_view(device, width as u32, height as u32)?;
+        let viewport = set_viewport(&devices.device_context, width as f32, height as f32);
+        set_rasterizer_state(&devices.device, &devices.device_context)?;
+        let resources = DirectXResources {
+            swap_chain: None,
+            render_target: Some(target),
+            render_target_view: target_view,
+            depth_stencil_texture,
+            depth_stencil_view,
+            viewport,
+        };
+        let globals = DirectXGlobalElements::new(&devices.device)?;
+        let pipelines = DirectXRenderPipelines::new(&devices.device)?;
+        let renderer = D3D11Renderer {
+            hwnd: HWND::default(),
+            atlas,
+            devices: Some(devices),
+            resources: Some(resources),
+            globals,
+            pipelines,
+            direct_composition: None,
+            font_rendering_params: FontRenderingParams {
+                gamma_ratios: [1.0, 0.0, 0.0, 0.0],
+                grayscale_enhanced_contrast: 0.0,
+                subpixel_enhanced_contrast: 0.0,
+                is_bgr: false,
+            },
+            invalidate_devices: Arc::new(AtomicBool::new(false)),
+            width: width as u32,
+            height: height as u32,
+            skip_draws: false,
+        };
+        Ok(TestRenderer { renderer })
+    }
+
+    fn device_size(width: i32, height: i32) -> Size<DevicePixels> {
+        Size {
+            width: DevicePixels(width),
+            height: DevicePixels(height),
+        }
+    }
+
+    /// Uploads a `width` x `height` BGRA picture the way `RenderImage` does.
+    fn insert_tile(
+        renderer: &TestRenderer,
+        image_id: usize,
+        width: i32,
+        height: i32,
+        pixel: impl Fn(i32, i32) -> [u8; 4],
+    ) -> Result<AtlasTile> {
+        let mut bytes = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                bytes.extend(pixel(x, y));
+            }
+        }
+        let key = AtlasKey::Image(RenderImageParams {
+            image_id: ImageId(image_id),
+            frame_index: 0,
+        });
+        let tile = renderer.renderer.atlas.get_or_insert_with(key, &mut || {
+            Ok(Some((device_size(width, height), bytes.clone().into())))
+        })?;
+        tile.context("the atlas did not make a tile")
+    }
+
+    fn sprite(
+        tile: AtlasTile,
+        width: f32,
+        height: f32,
+        opacity: f32,
+        grayscale: bool,
+    ) -> PolychromeSprite {
+        let bounds = Bounds {
+            origin: Point {
+                x: ScaledPixels(0.0),
+                y: ScaledPixels(0.0),
+            },
+            size: Size {
+                width: ScaledPixels(width),
+                height: ScaledPixels(height),
+            },
+        };
+        PolychromeSprite {
+            order: 0,
+            pad: 0,
+            tile,
+            grayscale: grayscale.into(),
+            opacity,
+            bounds,
+            content_mask: ContentMask { bounds },
+            corner_radii: Corners::default(),
+        }
+    }
+
+    /// Draws the sprite over the opaque (white) clear colour and, when
+    /// `MARGIN_SPRITE_TEST_DUMP` names a folder, saves the result there as `<name>.png`.
+    fn draw(
+        renderer: &mut TestRenderer,
+        name: &str,
+        sprite: PolychromeSprite,
+        width: i32,
+        height: i32,
+    ) -> Result<image::RgbaImage> {
+        let mut scene = Scene::default();
+        scene.insert_primitive(sprite);
+        scene.finish();
+        let image = renderer
+            .renderer
+            .render_to_image(&scene, WindowBackgroundAppearance::Opaque)?;
+        assert_eq!(image.dimensions(), (width as u32, height as u32));
+        if let Some(folder) = std::env::var_os("MARGIN_SPRITE_TEST_DUMP") {
+            image.save(std::path::Path::new(&folder).join(format!("{name}.png")))?;
+        }
+        Ok(image)
+    }
+
+    fn checkerboard(x: i32, y: i32) -> [u8; 4] {
+        let value = if (x + y) % 2 == 0 { 0 } else { 255 };
+        [value, value, value, 255]
+    }
+
+    fn assert_near(image: &image::RgbaImage, expected: u8, tolerance: u8) {
+        for (x, y, pixel) in image.enumerate_pixels() {
+            assert!(
+                pixel.0[..3]
+                    .iter()
+                    .all(|channel| channel.abs_diff(expected) <= tolerance)
+                    && pixel.0[3] == 255,
+                "pixel ({x}, {y}) was {:?}, expected {expected} +- {tolerance} and alpha 255",
+                pixel.0
+            );
+        }
+    }
+
+    #[test]
+    fn reduced_polychrome_sprite_averages_fine_detail() -> Result<()> {
+        let mut renderer = test_renderer(16, 16)?;
+        let tile = insert_tile(&renderer, 1, 48, 48, checkerboard)?;
+        let image = draw(
+            &mut renderer,
+            "reduced_checkerboard",
+            sprite(tile, 16.0, 16.0, 1.0, false),
+            16,
+            16,
+        )?;
+        assert_near(&image, 128, 48);
+        Ok(())
+    }
+
+    #[test]
+    fn reduced_polychrome_sprite_at_a_fractional_scale() -> Result<()> {
+        let mut renderer = test_renderer(30, 30)?;
+        let tile = insert_tile(&renderer, 1, 100, 100, |x, _| {
+            let value = if x % 2 == 0 { 0 } else { 255 };
+            [value, value, value, 255]
+        })?;
+        let image = draw(
+            &mut renderer,
+            "reduced_stripes",
+            sprite(tile, 30.0, 30.0, 1.0, false),
+            30,
+            30,
+        )?;
+        assert_near(&image, 128, 48);
+        Ok(())
+    }
+
+    #[test]
+    fn native_size_polychrome_sprite_is_unchanged() -> Result<()> {
+        let mut renderer = test_renderer(16, 16)?;
+        // BGRA bytes with a distinct colour per pixel.
+        let colour = |x: i32, y: i32| [(x * 16) as u8, (y * 16) as u8, (x * 7 + y * 9) as u8, 255];
+        let tile = insert_tile(&renderer, 1, 16, 16, colour)?;
+        let image = draw(
+            &mut renderer,
+            "native_size",
+            sprite(tile, 16.0, 16.0, 1.0, false),
+            16,
+            16,
+        )?;
+        for y in 0..16 {
+            for x in 0..16 {
+                let [b, g, r, a] = colour(x, y);
+                assert_eq!(
+                    image.get_pixel(x as u32, y as u32).0,
+                    [r, g, b, a],
+                    "pixel ({x}, {y})"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn enlarged_polychrome_sprite_is_unchanged() -> Result<()> {
+        let mut renderer = test_renderer(32, 32)?;
+        let tile = insert_tile(&renderer, 1, 8, 8, |x, _| {
+            let value = if x < 4 { 0 } else { 255 };
+            [value, value, value, 255]
+        })?;
+        let image = draw(
+            &mut renderer,
+            "enlarged",
+            sprite(tile, 32.0, 32.0, 1.0, false),
+            32,
+            32,
+        )?;
+        let row: Vec<u8> = (0..32).map(|x| image.get_pixel(x, 16).0[0]).collect();
+        assert!(row[0] <= 8, "left edge was {}: {row:?}", row[0]);
+        // The last pixels blend with the texels beside the tile, as they did before
+        // #148, so the right edge is read three pixels in.
+        assert!(row[28] >= 247, "right edge was {}: {row:?}", row[28]);
+        assert!(
+            row[1..28].iter().any(|value| *value > 32 && *value < 223),
+            "row 16 has no in-between value: {row:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reduced_polychrome_sprite_stays_inside_its_tile() -> Result<()> {
+        let mut renderer = test_renderer(8, 8)?;
+        let black = insert_tile(&renderer, 1, 24, 24, |_, _| [0, 0, 0, 255])?;
+        let white = insert_tile(&renderer, 2, 24, 24, |_, _| [255, 255, 255, 255])?;
+        assert_eq!(black.texture_id, white.texture_id);
+        let (a, b) = (black.bounds, white.bounds);
+        let touches_horizontally = a.origin.y == b.origin.y
+            && (a.origin.x + a.size.width == b.origin.x || b.origin.x + b.size.width == a.origin.x);
+        let touches_vertically = a.origin.x == b.origin.x
+            && (a.origin.y + a.size.height == b.origin.y
+                || b.origin.y + b.size.height == a.origin.y);
+        assert!(
+            touches_horizontally || touches_vertically,
+            "the tiles do not touch: {a:?} and {b:?}"
+        );
+        let image = draw(
+            &mut renderer,
+            "inside_tile",
+            sprite(black, 8.0, 8.0, 1.0, false),
+            8,
+            8,
+        )?;
+        for (x, y, pixel) in image.enumerate_pixels() {
+            assert!(
+                pixel.0[..3].iter().all(|channel| *channel <= 8),
+                "pixel ({x}, {y}) was {:?}",
+                pixel.0
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reduced_polychrome_sprite_keeps_opacity_and_grayscale() -> Result<()> {
+        let mut renderer = test_renderer(16, 16)?;
+        let board = insert_tile(&renderer, 1, 48, 48, checkerboard)?;
+        let image = draw(
+            &mut renderer,
+            "reduced_half_opacity",
+            sprite(board, 16.0, 16.0, 0.5, false),
+            16,
+            16,
+        )?;
+        // The averaged 128 at half opacity over the white clear colour is about 191.
+        assert_near(&image, 191, 24);
+
+        // Red and blue pixels (BGRA bytes), shown reduced and in grayscale.
+        let coloured = insert_tile(&renderer, 2, 48, 48, |x, y| {
+            if (x + y) % 2 == 0 {
+                [0, 0, 255, 255]
+            } else {
+                [255, 0, 0, 255]
+            }
+        })?;
+        let image = draw(
+            &mut renderer,
+            "reduced_grayscale",
+            sprite(coloured, 16.0, 16.0, 1.0, true),
+            16,
+            16,
+        )?;
+        for (x, y, pixel) in image.enumerate_pixels() {
+            let [r, g, b, _] = pixel.0;
+            assert!(
+                r.abs_diff(g) <= 2 && g.abs_diff(b) <= 2 && r.abs_diff(b) <= 2,
+                "pixel ({x}, {y}) was {:?}, expected R = G = B",
+                pixel.0
+            );
+        }
+        Ok(())
     }
 }

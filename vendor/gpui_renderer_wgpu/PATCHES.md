@@ -24,3 +24,8 @@ A surface is a dma-buf (a linear BGRA8 Vulkan image, which the renderer imports 
 ## Not tried
 
 A real GPU driver, a real dma-buf export (lavapipe cannot export one, so the dma-buf path is checked only through the opaque descriptor stand-in `SURFACE_ALLOW_OPAQUE_FD=1`), the DRM format modifier path, hybrid GPUs, explicit GPU sync objects, and tiled images.
+
+## Reduced sprites are box filtered (#148)
+
+- `src/shaders.wgsl`. `fs_poly_sprite` box-filters a sprite that is shown smaller than its texels (the same rule as the Metal surface shader from #146). It reads the footprint, `fwidth(tile_position) * atlas_size`. At most one texel per output pixel on both axes (native size or enlarged) keeps the single linear sample as before. Otherwise it averages `ceil(footprint)` linear taps per axis, at most 16, and clamps each tap half a texel inside the sprite's own tile, because the atlas has no padding. `vs_poly_sprite` passes the tile's bounds in texels as a flat output. This is the path a video frame takes (`img(frame)` draws a `RenderImage` as a polychrome sprite). `fs_surface_bgra` is unchanged.
+- `src/wgpu_renderer.rs`. The `sprites` test module draws sprites through `WgpuHeadlessRenderer`.

@@ -1383,6 +1383,8 @@ struct PolychromeSpriteFragmentInput {
     float4 position: SV_Position;
     float2 tile_position: POSITION;
     nointerpolation float opacity: TEXCOORD1;
+    // The tile's origin and size in atlas texels, so a reduced sprite stays inside its tile.
+    nointerpolation float4 tile_bounds: TEXCOORD2;
 };
 
 StructuredBuffer<PolychromeSprite> poly_sprites: register(t1);
@@ -1401,11 +1403,50 @@ PolychromeSpriteFragmentInput polychrome_sprite_vertex(uint vertex_id: SV_Vertex
     bool simple = !has_rounded_corners(sprite.corner_radii) && sprite.grayscale == 0u;
     output.sprite_id = sprite_id | (simple ? SIMPLE_PRIMITIVE_FLAG : 0u);
     output.opacity = sprite.opacity;
+    output.tile_bounds = float4(float2(sprite.tile.bounds.origin), float2(sprite.tile.bounds.size));
     return output;
 }
 
+// Margin patch (#148): a sprite shown smaller than its texels is box filtered, so fine
+// detail averages instead of dropping rows and columns.
+//   - At most one texel per output pixel on both axes (native size or enlarged): the same
+//     single linear sample as before.
+//   - Reduced: a box filter of about one linear tap per texel on each axis, every tap
+//     clamped half a texel inside the sprite's own tile, because the atlas has no padding.
 float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Target {
+    // Derivatives and the plain sample stay in uniform control flow, before any branch.
+    float2 atlas_size;
+    t_sprite.GetDimensions(atlas_size.x, atlas_size.y);
+    float2 footprint = fwidth(input.tile_position) * atlas_size;
     float4 color = t_sprite.Sample(s_sprite, input.tile_position);
+
+    [branch]
+    if (any(footprint > (1.0 + 1.0 / 256.0))) {
+        // The small bias keeps float error at an integer factor from adding a tap.
+        float2 taps = clamp(ceil(footprint - 1.0 / 256.0), 1.0, 16.0);
+        float2 step_uv = footprint / atlas_size;
+        float2 lo = (input.tile_bounds.xy + 0.5) / atlas_size;
+        float2 hi = (input.tile_bounds.xy + input.tile_bounds.zw - 0.5) / atlas_size;
+        float4 sum = float4(0.0, 0.0, 0.0, 0.0);
+        [loop]
+        for (uint j = 0; j < 16; j++) {
+            if (float(j) >= taps.y) {
+                break;
+            }
+            float offset_y = ((float(j) + 0.5) / taps.y - 0.5) * step_uv.y;
+            [loop]
+            for (uint i = 0; i < 16; i++) {
+                if (float(i) >= taps.x) {
+                    break;
+                }
+                float offset_x = ((float(i) + 0.5) / taps.x - 0.5) * step_uv.x;
+                float2 uv = clamp(input.tile_position + float2(offset_x, offset_y), lo, hi);
+                sum += t_sprite.SampleLevel(s_sprite, uv, 0);
+            }
+        }
+        color = sum / (taps.x * taps.y);
+    }
+
     if ((input.sprite_id & SIMPLE_PRIMITIVE_FLAG) != 0u) {
         return float4(color.rgb, color.a * input.opacity);
     }

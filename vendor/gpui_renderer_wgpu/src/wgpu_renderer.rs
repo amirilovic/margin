@@ -3303,4 +3303,287 @@ mod tests {
             ]
         );
     }
+
+    /// Polychrome sprite drawing, the path `img(frame)` takes for a video frame (#148).
+    #[cfg(target_os = "linux")]
+    mod sprites {
+        use super::*;
+        use gpui::{
+            AtlasKey, AtlasTextureId, AtlasTile, ImageId, PlatformAtlas, RenderImageParams,
+            ScaledPixels,
+        };
+
+        /// Uploads a `width` x `height` BGRA picture the way `RenderImage` does.
+        fn insert_tile(
+            atlas: &Arc<dyn PlatformAtlas>,
+            image_id: usize,
+            width: i32,
+            height: i32,
+            pixel: impl Fn(i32, i32) -> [u8; 4],
+        ) -> anyhow::Result<AtlasTile> {
+            let mut bytes = Vec::new();
+            for y in 0..height {
+                for x in 0..width {
+                    bytes.extend(pixel(x, y));
+                }
+            }
+            let key = AtlasKey::Image(RenderImageParams {
+                image_id: ImageId(image_id),
+                frame_index: 0,
+            });
+            let tile = atlas.get_or_insert_with(key, &mut || {
+                Ok(Some((device_size(width, height), bytes.clone().into())))
+            })?;
+            tile.ok_or_else(|| anyhow::anyhow!("the atlas did not make a tile"))
+        }
+
+        fn sprite(
+            tile: AtlasTile,
+            x: f32,
+            y: f32,
+            width: f32,
+            height: f32,
+            opacity: f32,
+            grayscale: bool,
+        ) -> PolychromeSprite {
+            let bounds = Bounds {
+                origin: Point {
+                    x: ScaledPixels(x),
+                    y: ScaledPixels(y),
+                },
+                size: Size {
+                    width: ScaledPixels(width),
+                    height: ScaledPixels(height),
+                },
+            };
+            PolychromeSprite {
+                order: 0,
+                pad: 0,
+                tile,
+                grayscale: grayscale.into(),
+                opacity,
+                bounds,
+                content_mask: ContentMask { bounds },
+                corner_radii: Corners::default(),
+            }
+        }
+
+        /// Draws the sprites and, when `MARGIN_SPRITE_TEST_DUMP` names a folder, saves
+        /// the result there as `<name>.png`.
+        fn draw(
+            renderer: &mut WgpuHeadlessRenderer,
+            name: &str,
+            sprites: Vec<PolychromeSprite>,
+            width: i32,
+            height: i32,
+        ) -> anyhow::Result<image::RgbaImage> {
+            let mut scene = Scene::default();
+            for sprite in sprites {
+                scene.insert_primitive(sprite);
+            }
+            scene.finish();
+            let image = renderer.render_scene_to_image(&scene, device_size(width, height))?;
+            if let Some(folder) = std::env::var_os("MARGIN_SPRITE_TEST_DUMP") {
+                image.save(std::path::Path::new(&folder).join(format!("{name}.png")))?;
+            }
+            Ok(image)
+        }
+
+        fn checkerboard(x: i32, y: i32) -> [u8; 4] {
+            let value = if (x + y) % 2 == 0 { 0 } else { 255 };
+            [value, value, value, 255]
+        }
+
+        fn assert_averaged(image: &image::RgbaImage) {
+            for (x, y, pixel) in image.enumerate_pixels() {
+                assert!(
+                    pixel.0[..3]
+                        .iter()
+                        .all(|channel| channel.abs_diff(128) <= 48)
+                        && pixel.0[3] == 255,
+                    "pixel ({x}, {y}) was {:?}, expected 128 +- 48 and alpha 255",
+                    pixel.0
+                );
+            }
+        }
+
+        #[test]
+        fn reduced_polychrome_sprite_averages_fine_detail() -> anyhow::Result<()> {
+            let mut renderer = WgpuHeadlessRenderer::new()?;
+            let atlas = renderer.sprite_atlas();
+            let tile = insert_tile(&atlas, 1, 48, 48, checkerboard)?;
+            let image = draw(
+                &mut renderer,
+                "reduced_checkerboard",
+                vec![sprite(tile, 0.0, 0.0, 16.0, 16.0, 1.0, false)],
+                16,
+                16,
+            )?;
+            assert_averaged(&image);
+            Ok(())
+        }
+
+        #[test]
+        fn reduced_polychrome_sprite_at_a_fractional_scale() -> anyhow::Result<()> {
+            let mut renderer = WgpuHeadlessRenderer::new()?;
+            let atlas = renderer.sprite_atlas();
+            let tile = insert_tile(&atlas, 1, 100, 100, |x, _| {
+                let value = if x % 2 == 0 { 0 } else { 255 };
+                [value, value, value, 255]
+            })?;
+            let image = draw(
+                &mut renderer,
+                "reduced_stripes",
+                vec![sprite(tile, 0.0, 0.0, 30.0, 30.0, 1.0, false)],
+                30,
+                30,
+            )?;
+            assert_averaged(&image);
+            Ok(())
+        }
+
+        #[test]
+        fn native_size_polychrome_sprite_is_unchanged() -> anyhow::Result<()> {
+            let mut renderer = WgpuHeadlessRenderer::new()?;
+            let atlas = renderer.sprite_atlas();
+            // BGRA bytes with a distinct colour per pixel.
+            let colour =
+                |x: i32, y: i32| [(x * 16) as u8, (y * 16) as u8, (x * 7 + y * 9) as u8, 255];
+            let tile = insert_tile(&atlas, 1, 16, 16, colour)?;
+            let image = draw(
+                &mut renderer,
+                "native_size",
+                vec![sprite(tile, 0.0, 0.0, 16.0, 16.0, 1.0, false)],
+                16,
+                16,
+            )?;
+            for y in 0..16 {
+                for x in 0..16 {
+                    let [b, g, r, a] = colour(x, y);
+                    assert_eq!(
+                        image.get_pixel(x as u32, y as u32).0,
+                        [r, g, b, a],
+                        "pixel ({x}, {y})"
+                    );
+                }
+            }
+            Ok(())
+        }
+
+        #[test]
+        fn enlarged_polychrome_sprite_is_unchanged() -> anyhow::Result<()> {
+            let mut renderer = WgpuHeadlessRenderer::new()?;
+            let atlas = renderer.sprite_atlas();
+            let tile = insert_tile(&atlas, 1, 8, 8, |x, _| {
+                let value = if x < 4 { 0 } else { 255 };
+                [value, value, value, 255]
+            })?;
+            let image = draw(
+                &mut renderer,
+                "enlarged",
+                vec![sprite(tile, 0.0, 0.0, 32.0, 32.0, 1.0, false)],
+                32,
+                32,
+            )?;
+            let middle: Vec<u8> = (0..32).map(|x| image.get_pixel(x, 16).0[0]).collect();
+            assert!(
+                middle.iter().any(|value| *value > 32 && *value < 223),
+                "row 16 has no in-between value: {middle:?}"
+            );
+            assert!(middle[0] <= 8, "left edge was {}", middle[0]);
+            // The last pixels blend with the empty atlas texels beside the tile, as they
+            // did before #148, so the right edge is read three pixels in.
+            assert!(
+                middle[28] >= 247,
+                "right edge was {}: {middle:?}",
+                middle[28]
+            );
+            Ok(())
+        }
+
+        #[test]
+        fn reduced_polychrome_sprite_stays_inside_its_tile() -> anyhow::Result<()> {
+            let mut renderer = WgpuHeadlessRenderer::new()?;
+            let atlas = renderer.sprite_atlas();
+            let black = insert_tile(&atlas, 1, 24, 24, |_, _| [0, 0, 0, 255])?;
+            let white = insert_tile(&atlas, 2, 24, 24, |_, _| [255, 255, 255, 255])?;
+            let same_texture: AtlasTextureId = black.texture_id;
+            assert_eq!(same_texture, white.texture_id);
+            let (a, b) = (black.bounds, white.bounds);
+            let touches_horizontally = a.origin.y == b.origin.y
+                && (a.origin.x + a.size.width == b.origin.x
+                    || b.origin.x + b.size.width == a.origin.x);
+            let touches_vertically = a.origin.x == b.origin.x
+                && (a.origin.y + a.size.height == b.origin.y
+                    || b.origin.y + b.size.height == a.origin.y);
+            assert!(
+                touches_horizontally || touches_vertically,
+                "the tiles do not touch: {a:?} and {b:?}"
+            );
+            let image = draw(
+                &mut renderer,
+                "inside_tile",
+                vec![sprite(black, 0.0, 0.0, 8.0, 8.0, 1.0, false)],
+                8,
+                8,
+            )?;
+            for (x, y, pixel) in image.enumerate_pixels() {
+                assert!(
+                    pixel.0[..3].iter().all(|channel| *channel <= 8),
+                    "pixel ({x}, {y}) was {:?}",
+                    pixel.0
+                );
+            }
+            Ok(())
+        }
+
+        #[test]
+        fn reduced_polychrome_sprite_keeps_opacity_and_grayscale() -> anyhow::Result<()> {
+            let mut renderer = WgpuHeadlessRenderer::new()?;
+            let atlas = renderer.sprite_atlas();
+            let board = insert_tile(&atlas, 1, 48, 48, checkerboard)?;
+            let image = draw(
+                &mut renderer,
+                "reduced_half_opacity",
+                vec![sprite(board, 0.0, 0.0, 16.0, 16.0, 0.5, false)],
+                16,
+                16,
+            )?;
+            // Half of the averaged 128 over the black clear colour.
+            for (x, y, pixel) in image.enumerate_pixels() {
+                assert!(
+                    pixel.0[..3]
+                        .iter()
+                        .all(|channel| channel.abs_diff(64) <= 24),
+                    "pixel ({x}, {y}) was {:?}, expected about 64",
+                    pixel.0
+                );
+            }
+
+            // Red and blue pixels (BGRA bytes), shown reduced and in grayscale.
+            let coloured = insert_tile(&atlas, 2, 48, 48, |x, y| {
+                if (x + y) % 2 == 0 {
+                    [0, 0, 255, 255]
+                } else {
+                    [255, 0, 0, 255]
+                }
+            })?;
+            let image = draw(
+                &mut renderer,
+                "reduced_grayscale",
+                vec![sprite(coloured, 0.0, 0.0, 16.0, 16.0, 1.0, true)],
+                16,
+                16,
+            )?;
+            for (x, y, pixel) in image.enumerate_pixels() {
+                let [r, g, b, _] = pixel.0;
+                assert!(
+                    r.abs_diff(g) <= 2 && g.abs_diff(b) <= 2 && r.abs_diff(b) <= 2,
+                    "pixel ({x}, {y}) was {:?}, expected R = G = B",
+                    pixel.0
+                );
+            }
+            Ok(())
+        }
+    }
 }
