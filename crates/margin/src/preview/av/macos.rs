@@ -2,16 +2,26 @@
 //! out of an `AVPlayerItemVideoOutput` as BGRA `CVPixelBuffer`s backed by IOSurfaces, which
 //! GPUI's `surface()` element draws. Nothing here runs a timer: the view asks for the time and
 //! the next frame only while it draws.
+//!
+//! The frames are converted to the screen's colour space. The Metal layer has no colour space,
+//! so it shows pixel values as the display's own values and does no colour matching. Raw BT.709
+//! frames would look darker than in QuickTime Player. The output asks AVFoundation to convert
+//! to P3 primaries on a screen that can show the P3 gamut and to BT.709 primaries on an sRGB
+//! screen, with the sRGB transfer function in both cases (see [`color_properties`]).
 
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{AnyThread, MainThreadMarker};
+use objc2::{AnyThread, MainThreadMarker, Message as _};
+use objc2_app_kit::{NSDisplayGamut, NSScreen};
 use objc2_av_foundation::{
     AVPlayer, AVPlayerItem, AVPlayerItemStatus, AVPlayerItemVideoOutput, AVPlayerTimeControlStatus,
-    AVURLAsset,
+    AVURLAsset, AVVideoAllowWideColorKey, AVVideoColorPrimaries_ITU_R_709_2,
+    AVVideoColorPrimaries_P3_D65, AVVideoColorPrimariesKey, AVVideoColorPropertiesKey,
+    AVVideoTransferFunction_IEC_sRGB, AVVideoTransferFunctionKey, AVVideoYCbCrMatrix_ITU_R_709_2,
+    AVVideoYCbCrMatrixKey,
 };
 use objc2_core_foundation::CFRetained;
 use objc2_core_media::{CMTime, kCMTimeZero};
@@ -43,6 +53,89 @@ pub fn frame_rgba(frame: &Frame) -> Option<(u32, u32, Vec<u8>)> {
     margin_editor_protocol::surface::read_rgba(&surface).ok()
 }
 
+/// The colour properties the frames are converted to.
+struct ColorProperties {
+    primaries: Retained<NSString>,
+    transfer: Retained<NSString>,
+    matrix: Retained<NSString>,
+    /// Whether the output may leave the sRGB gamut, which only a P3 screen can show.
+    allow_wide_color: bool,
+}
+
+/// A framework string constant, or its documented value when the symbol is missing.
+fn constant(value: Option<&'static NSString>, fallback: &str) -> Retained<NSString> {
+    value.map_or_else(|| NSString::from_str(fallback), NSString::retain)
+}
+
+/// The colour properties for a screen that `wide_gamut` says can show the P3 gamut. The
+/// transfer function is sRGB, the curve the display applies, so a BT.709 frame lands on the
+/// values QuickTime Player shows.
+fn color_properties(wide_gamut: bool) -> ColorProperties {
+    // SAFETY: Reading AVFoundation's constant strings, which live as long as the process.
+    unsafe {
+        let primaries = if wide_gamut {
+            constant(AVVideoColorPrimaries_P3_D65, "P3_D65")
+        } else {
+            constant(AVVideoColorPrimaries_ITU_R_709_2, "ITU_R_709_2")
+        };
+        ColorProperties {
+            primaries,
+            transfer: constant(AVVideoTransferFunction_IEC_sRGB, "IEC_sRGB"),
+            matrix: constant(AVVideoYCbCrMatrix_ITU_R_709_2, "ITU_R_709_2"),
+            allow_wide_color: wide_gamut,
+        }
+    }
+}
+
+/// The settings for the video output: BGRA IOSurface frames converted to `colors`.
+fn output_settings(colors: &ColorProperties) -> Retained<NSDictionary<NSString, AnyObject>> {
+    // SAFETY: Reading AVFoundation's constant strings, which live as long as the process.
+    let (properties_key, primaries_key, transfer_key, matrix_key, wide_key) = unsafe {
+        (
+            constant(AVVideoColorPropertiesKey, "AVVideoColorPropertiesKey"),
+            constant(AVVideoColorPrimariesKey, "AVVideoColorPrimariesKey"),
+            constant(AVVideoTransferFunctionKey, "AVVideoTransferFunctionKey"),
+            constant(AVVideoYCbCrMatrixKey, "AVVideoYCbCrMatrixKey"),
+            constant(AVVideoAllowWideColorKey, "AVVideoAllowWideColorKey"),
+        )
+    };
+    let properties = NSDictionary::<NSString, AnyObject>::from_slices(
+        &[&*primaries_key, &*transfer_key, &*matrix_key],
+        &[
+            colors.primaries.as_ref(),
+            colors.transfer.as_ref(),
+            colors.matrix.as_ref(),
+        ],
+    );
+    let format = NSString::from_str("PixelFormatType");
+    let iosurface = NSString::from_str("IOSurfaceProperties");
+    let bgra = NSNumber::new_u32(PIXEL_FORMAT_BGRA);
+    let empty = NSDictionary::<NSString, AnyObject>::new();
+    let wide = NSNumber::new_bool(true);
+    if colors.allow_wide_color {
+        NSDictionary::<NSString, AnyObject>::from_slices(
+            &[&*format, &*iosurface, &*properties_key, &*wide_key],
+            &[
+                bgra.as_ref(),
+                empty.as_ref(),
+                properties.as_ref(),
+                wide.as_ref(),
+            ],
+        )
+    } else {
+        NSDictionary::<NSString, AnyObject>::from_slices(
+            &[&*format, &*iosurface, &*properties_key],
+            &[bgra.as_ref(), empty.as_ref(), properties.as_ref()],
+        )
+    }
+}
+
+/// Whether the main screen can show the P3 gamut. No screen counts as sRGB.
+fn screen_is_wide_gamut(mtm: MainThreadMarker) -> bool {
+    NSScreen::mainScreen(mtm)
+        .is_some_and(|screen| screen.canRepresentDisplayGamut(NSDisplayGamut::P3))
+}
+
 pub struct Player {
     player: Retained<AVPlayer>,
     item: Retained<AVPlayerItem>,
@@ -54,6 +147,7 @@ impl Player {
     /// thread, which AVFoundation's player types require here.
     pub fn open(path: &Path, video: bool) -> Result<Self> {
         let mtm = MainThreadMarker::new().context("the player needs the main thread")?;
+        let wide_gamut = screen_is_wide_gamut(mtm);
         let path = path.to_str().context("the path is not UTF-8")?;
         let url = NSURL::fileURLWithPath(&NSString::from_str(path));
         // SAFETY: Plain AVFoundation calls on the main thread with valid objects; `None` options
@@ -62,17 +156,10 @@ impl Player {
             let asset = AVURLAsset::URLAssetWithURL_options(&url, None);
             let item = AVPlayerItem::playerItemWithAsset(&asset, mtm);
             let output = if video {
-                let format = NSString::from_str("PixelFormatType");
-                let iosurface = NSString::from_str("IOSurfaceProperties");
-                let bgra = NSNumber::new_u32(PIXEL_FORMAT_BGRA);
-                let empty = NSDictionary::<NSString, AnyObject>::new();
-                let attributes = NSDictionary::<NSString, AnyObject>::from_slices(
-                    &[&*format, &*iosurface],
-                    &[bgra.as_ref(), empty.as_ref()],
-                );
-                let output = AVPlayerItemVideoOutput::initWithPixelBufferAttributes(
+                let settings = output_settings(&color_properties(wide_gamut));
+                let output = AVPlayerItemVideoOutput::initWithOutputSettings(
                     AVPlayerItemVideoOutput::alloc(),
-                    Some(&attributes),
+                    Some(&settings),
                 );
                 item.addOutput(&output);
                 Some(output)
@@ -272,5 +359,55 @@ fn upright_tiff_of(source: &objc2_image_io::CGImageSource) -> Result<Vec<u8>> {
             bail!("ImageIO wrote no data");
         }
         Ok(std::slice::from_raw_parts(ptr, len as usize).to_vec())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    fn strings(colors: &ColorProperties) -> [String; 3] {
+        [
+            colors.primaries.to_string(),
+            colors.transfer.to_string(),
+            colors.matrix.to_string(),
+        ]
+    }
+
+    #[test]
+    fn a_p3_screen_gets_p3_primaries_and_wide_colour() {
+        let colors = color_properties(true);
+        assert_eq!(strings(&colors), ["P3_D65", "IEC_sRGB", "ITU_R_709_2"]);
+        assert!(colors.allow_wide_color);
+    }
+
+    #[test]
+    fn an_srgb_screen_gets_bt709_primaries_and_no_wide_colour() {
+        let colors = color_properties(false);
+        assert_eq!(strings(&colors), ["ITU_R_709_2", "IEC_sRGB", "ITU_R_709_2"]);
+        assert!(!colors.allow_wide_color);
+    }
+
+    /// The dictionary holds the colour properties under AVFoundation's keys, and the video
+    /// output accepts it: a key it rejects raises an Objective-C exception.
+    #[test]
+    fn the_output_accepts_the_settings_of_both_screens() {
+        for wide in [false, true] {
+            let settings = output_settings(&color_properties(wide));
+            let key = |name: &str| settings.objectForKey(&NSString::from_str(name));
+            assert!(key("PixelFormatType").is_some());
+            assert!(key("IOSurfaceProperties").is_some());
+            assert!(key("AVVideoColorPropertiesKey").is_some());
+            assert_eq!(key("AVVideoAllowWideColorKey").is_some(), wide);
+            // SAFETY: Creating an output with valid settings; it needs no player.
+            let output = unsafe {
+                AVPlayerItemVideoOutput::initWithOutputSettings(
+                    AVPlayerItemVideoOutput::alloc(),
+                    Some(&settings),
+                )
+            };
+            drop(output);
+        }
     }
 }
