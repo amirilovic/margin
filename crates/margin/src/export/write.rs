@@ -85,6 +85,80 @@ pub fn check_target(
     Ok(())
 }
 
+/// A hidden name for the file an editor writes an export into, in the target's folder, such as
+/// `.clip.mp4.margin-export-k3x9a1bq`. The returned guard removes the file when it drops, so
+/// every failure path cleans up. Nothing exists at the path yet.
+pub fn temp_for(target: &Path) -> Result<tempfile::TempPath, ExportError> {
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let failed = |error: std::io::Error| {
+        ExportError::new(
+            ErrorKind::ExportFailed,
+            format!(
+                "couldn't create a temporary file next to {}: {error}",
+                target.display()
+            ),
+        )
+    };
+    let placeholder = tempfile::Builder::new()
+        .prefix(&format!(".{name}.margin-export-"))
+        .tempfile_in(folder_of(target))
+        .map_err(failed)?
+        .into_temp_path();
+    // Reserve the name only: the editor creates the file itself.
+    std::fs::remove_file(&placeholder).map_err(failed)?;
+    Ok(placeholder)
+}
+
+/// Gives the file an editor wrote the name `target`. With `overwrite` false it never replaces a
+/// file, even one that appeared after [`check_target`]. Fails when the editor left no file.
+pub fn finish_file(
+    temp: tempfile::TempPath,
+    target: &Path,
+    overwrite: bool,
+) -> Result<u64, ExportError> {
+    let failed = |what: &str, error: std::io::Error| {
+        ExportError::new(
+            ErrorKind::ExportFailed,
+            format!("couldn't {what} {}: {error}", target.display()),
+        )
+    };
+    let size = match std::fs::metadata(&temp) {
+        Ok(meta) if meta.is_file() => meta.len(),
+        Ok(_) => {
+            return Err(ExportError::new(
+                ErrorKind::ExportFailed,
+                "the editor said it wrote the export, but what it wrote is not a file",
+            ));
+        }
+        Err(_) => {
+            return Err(ExportError::new(
+                ErrorKind::ExportFailed,
+                "the editor said it wrote the export, but there is no file",
+            ));
+        }
+    };
+    set_mode(&temp, target);
+    if overwrite {
+        temp.persist(target)
+            .map_err(|e| failed("replace", e.error))?;
+    } else {
+        temp.persist_noclobber(target).map_err(|e| {
+            if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+                ExportError::new(
+                    ErrorKind::FileExists,
+                    format!("{} already exists", target.display()),
+                )
+            } else {
+                failed("write", e.error)
+            }
+        })?;
+    }
+    Ok(size)
+}
+
 /// Writes `bytes` as `target`. With `overwrite` false it never replaces a file, even one that
 /// appeared after [`check_target`].
 pub fn write_file(target: &Path, bytes: &[u8], overwrite: bool) -> Result<(), ExportError> {

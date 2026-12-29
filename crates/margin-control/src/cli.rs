@@ -1807,6 +1807,13 @@ mod tests {
     }
 
     #[test]
+    fn export_help_says_the_timeout_counts_from_the_last_progress() {
+        let help = help_of("export");
+        assert!(help.contains("without news from the editor"), "{help}");
+        assert!(help.contains("counted again from each report"), "{help}");
+    }
+
+    #[test]
     fn top_level_help_says_files_open() {
         let help = Cli::command().render_help().to_string();
         assert!(help.contains("Run margin <file>... to open files in Margin."));

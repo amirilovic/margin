@@ -12,6 +12,7 @@ use margin_editor_protocol::protocol::{
 };
 
 use crate::clipboard::{self, Image, Pasteboard};
+use crate::export_file::{ExportRequest, FileExports, POLL_EVERY};
 use crate::files::{DroppedPath, MarginFiles};
 use crate::gpu::{FORMAT, Gpu, Target};
 use crate::input::InputState;
@@ -62,6 +63,10 @@ pub(crate) struct Doc {
     hovered: Vec<PathBuf>,
     /// Files let go over the view, given to egui as its dropped files on the next pass.
     dropped: Vec<PathBuf>,
+    /// Exports that write into a file Margin named and have not finished.
+    file_exports: FileExports,
+    /// When the running file exports are asked next.
+    export_poll_at: Option<Instant>,
 }
 
 impl Doc {
@@ -113,6 +118,8 @@ impl Doc {
             wake: wake_tx,
             hovered: Vec::new(),
             dropped: Vec::new(),
+            file_exports: FileExports::default(),
+            export_poll_at: None,
         };
         doc.editor.set_theme(theme);
         doc.input.paste_events = !doc.editor.reads_clipboard();
@@ -169,7 +176,10 @@ impl Doc {
             .selection_pending
             .as_ref()
             .map(|(_, since)| *since + SELECTION_SETTLE);
-        [frame, selection].into_iter().flatten().min()
+        [frame, selection, self.export_poll_at]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     pub(crate) fn handle(
@@ -314,12 +324,27 @@ impl Doc {
                     })?,
                 }
             }
+            HostMessage::ExportCancel { id, .. } => {
+                self.file_exports.cancel(&mut *self.editor, id);
+                if self.file_exports.is_empty() {
+                    self.export_poll_at = None;
+                }
+            }
             HostMessage::Export {
                 id,
                 format,
                 options,
+                file,
+                target,
                 ..
             } => {
+                // An editor that exports into files takes the request, and the bytes path is
+                // the fallback for one that does not.
+                if let Some(file) = file
+                    && self.start_file_export(host, id, &format, &options, file, target)?
+                {
+                    return Ok(());
+                }
                 let doc = self.id.clone();
                 // A job runs on its own thread and answers through `Wake::Exported`.
                 match crate::start_export(&mut *self.editor, &format, options) {
@@ -372,6 +397,52 @@ impl Doc {
         }
     }
 
+    /// Starts an `export` that names a file. Returns false when the editor does not export into
+    /// files, and the request then takes the bytes path.
+    fn start_file_export(
+        &mut self,
+        host: &mut Host,
+        id: u64,
+        format: &str,
+        options: &Option<serde_json::Map<String, serde_json::Value>>,
+        file: String,
+        target: Option<String>,
+    ) -> Result<bool> {
+        let request = ExportRequest {
+            id,
+            format: format.to_string(),
+            options: serde_json::Value::Object(options.clone().unwrap_or_default()),
+            file: file.into(),
+            target: target.unwrap_or_default().into(),
+        };
+        match self.file_exports.begin(&mut *self.editor, request) {
+            None => Ok(false),
+            Some(Ok(())) => {
+                self.export_poll_at = Some(Instant::now());
+                Ok(true)
+            }
+            Some(Err(error)) => {
+                host.send_exported(self.id.clone(), id, Err(error))?;
+                Ok(true)
+            }
+        }
+    }
+
+    /// Asks the running file exports where they are and tells Margin.
+    fn poll_file_exports(&mut self, host: &mut Host) -> Result<()> {
+        let Some(at) = self.export_poll_at else {
+            return Ok(());
+        };
+        if at > Instant::now() {
+            return Ok(());
+        }
+        for report in self.file_exports.poll(&mut *self.editor) {
+            host.send(&report.message(&self.id))?;
+        }
+        self.export_poll_at = (!self.file_exports.is_empty()).then(|| Instant::now() + POLL_EVERY);
+        Ok(())
+    }
+
     /// Draws when needed, then reports the dirty flag, a save the editor asked for and the
     /// selection.
     pub(crate) fn tick(&mut self, host: &mut Host) -> Result<()> {
@@ -384,6 +455,7 @@ impl Doc {
         if self.needs_frame && self.can_draw() {
             self.draw(host)?;
         }
+        self.poll_file_exports(host)?;
         if let Some((id, request)) = self.files.next_request() {
             host.send(&EditorMessage::FilesPick {
                 doc: self.id.clone(),

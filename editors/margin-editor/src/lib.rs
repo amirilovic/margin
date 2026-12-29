@@ -25,6 +25,7 @@ mod channel;
 pub mod clipboard;
 pub mod commands;
 mod doc;
+mod export_file;
 mod files;
 mod gpu;
 mod hash;
@@ -36,11 +37,12 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
+pub use export_file::{ExportRequest, ExportStatus};
 pub use files::{FileFilter, MarginFiles, PickKind, PickRequest, Picked};
 pub use hash::script_hash;
 pub use margin_editor_protocol::protocol::{
-    CAP_EXPORT, CAP_EXPORT_SCREEN, CAP_FILES, CAP_FILES_DROP, DocRect, EDITOR_ARG, FileInfo, Rect,
-    Selection, ThemeMode,
+    CAP_EXPORT, CAP_EXPORT_FILE, CAP_EXPORT_SCREEN, CAP_FILES, CAP_FILES_DROP, DocRect, EDITOR_ARG,
+    FileInfo, Rect, Selection, ThemeMode,
 };
 use margin_editor_protocol::{
     protocol::{API, EditorMessage, HostMessage},
@@ -125,6 +127,29 @@ pub trait Editor {
     /// editor declared [`CAP_EXPORT_SCREEN`] in [`Options::capabilities`]. Change nothing in the
     /// document.
     fn show_export(&mut self) {}
+
+    /// Start an export that writes into `request.file` and runs across frames, so a long one
+    /// (a video) never has to travel over the control channel or finish inside one message.
+    /// `Some(Ok(()))` means it started: the library then asks [`Editor::poll_export`] about
+    /// `request.id` between frames, sends `exportProgress` for a running one, and answers
+    /// `exported` without bytes when it reports [`ExportStatus::Written`]. `Some(Err)` is the
+    /// answer: refuse a `request.target` that is one of the editor's own source files with a
+    /// sentence for the person. `None` (the default) means the editor does not export into
+    /// files, and the bytes path runs. Only called for an editor that declared
+    /// [`CAP_EXPORT_FILE`] (see [`Options::with_export_file`]). Change nothing in the document.
+    fn begin_export(&mut self, _request: ExportRequest) -> Option<std::result::Result<(), String>> {
+        None
+    }
+
+    /// How far the export `id`, started by [`Editor::begin_export`], is. Called about every
+    /// 200 ms while it runs, on the main thread, so return at once and do the work elsewhere.
+    fn poll_export(&mut self, _id: u64) -> ExportStatus {
+        ExportStatus::Failed("this editor does not export into files".into())
+    }
+
+    /// Margin gave up on the export `id` (its time ran out): stop it. Margin removes the temporary file. The library sends nothing more
+    /// for `id`.
+    fn cancel_export(&mut self, _id: u64) {}
 
     /// The current selection. `view_rect` is in view points.
     fn selection(&mut self, ctx: &egui::Context) -> Option<Selection>;
@@ -301,6 +326,16 @@ pub struct Options {
 }
 
 impl Options {
+    /// Declares `export.file` in `hello`. Call it for an editor that implements
+    /// [`Editor::begin_export`]. Margin then sends `export` with a `file` to write into, restarts
+    /// the export's timeout at every progress report, and sends `exportCancel` when it gives up.
+    pub fn with_export_file(mut self) -> Self {
+        if !self.capabilities.iter().any(|c| c == CAP_EXPORT_FILE) {
+            self.capabilities.push(CAP_EXPORT_FILE.into());
+        }
+        self
+    }
+
     /// Declares `export.screen` in `hello`. An editor that does not call this declares nothing.
     pub fn with_export_screen(mut self) -> Self {
         if !self.capabilities.iter().any(|c| c == CAP_EXPORT_SCREEN) {
@@ -497,6 +532,7 @@ impl Host {
                     error: None,
                     warnings: exported.warnings,
                     script_hashes: exported.script_hashes,
+                    written: false,
                 },
                 &exported.bytes,
             ),
@@ -506,6 +542,7 @@ impl Host {
                 error: Some(error),
                 warnings: Vec::new(),
                 script_hashes: Vec::new(),
+                written: false,
             }),
         }
     }
@@ -647,6 +684,7 @@ impl Host {
                 error: Some(error),
                 warnings: Vec::new(),
                 script_hashes: Vec::new(),
+                written: false,
             }),
             HostMessage::Mcp { message, .. } => match mcp_error(&message, &error) {
                 Some(reply) => self.send(&EditorMessage::Mcp {

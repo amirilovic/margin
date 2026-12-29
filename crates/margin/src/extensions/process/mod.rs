@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, anyhow, bail};
 use futures::channel::mpsc::UnboundedSender;
 use margin_editor_protocol::protocol::{
-    API, CAP_EXPORT, CAP_EXPORT_SCREEN, EDITOR_ARG, EditorMessage, HostMessage,
+    API, CAP_EXPORT, CAP_EXPORT_FILE, CAP_EXPORT_SCREEN, EDITOR_ARG, EditorMessage, HostMessage,
 };
 use margin_editor_protocol::transport::{read_message, write_message_with_bytes};
 use serde_json::Value;
@@ -86,12 +86,25 @@ pub struct Produced {
     pub warnings: Vec<String>,
     /// CSP hashes (`sha256-<base64>`) of the inline scripts of a page export.
     pub script_hashes: Vec<String>,
+    /// The editor wrote the export into the file Margin named, and `bytes` is empty.
+    pub written: bool,
+}
+
+/// Where an editor that declared `export.file` writes an export.
+#[derive(Clone, Copy, Debug)]
+pub struct ExportFile<'a> {
+    /// The temporary file Margin named. Margin removes it.
+    pub temp: &'a Path,
+    /// The path the export will be moved to.
+    pub target: &'a Path,
 }
 
 /// A reply to a request the agent core made.
 enum Reply {
     Bytes(Result<Vec<u8>, String>),
     Exported(Result<Produced, String>),
+    /// The export is still working. Not an answer: it restarts the wait.
+    Progress,
     Mcp(Value),
 }
 
@@ -358,23 +371,27 @@ impl ExtensionProcess {
     }
 
     /// Sends a request built from a fresh id and waits for its reply. Call this off the GPUI
-    /// thread.
+    /// thread. `timeout` is the longest wait for news: each `exportProgress` for the request
+    /// restarts it.
     fn request(
         &self,
         timeout: Duration,
         build: impl FnOnce(u64) -> (HostMessage, Option<Vec<u8>>),
     ) -> Result<Reply> {
-        self.request_typed(timeout, build)
+        self.request_typed(timeout, build, None)
             .map_err(|error| match error {
                 RequestError::Timeout => anyhow!("the editor did not answer within {timeout:?}"),
                 RequestError::Stopped => anyhow!("the editor process stopped"),
             })
     }
 
+    /// Like [`Self::request`]. On a timeout, `cancel` builds the message that tells the editor
+    /// to stop.
     fn request_typed(
         &self,
         timeout: Duration,
         build: impl FnOnce(u64) -> (HostMessage, Option<Vec<u8>>),
+        cancel: Option<&dyn Fn(u64) -> HostMessage>,
     ) -> Result<Reply, RequestError> {
         if !self.is_alive() {
             return Err(RequestError::Stopped);
@@ -384,11 +401,23 @@ impl ExtensionProcess {
         lock(&self.shared.pending).insert(id, tx);
         let (message, bytes) = build(id);
         self.send(message, bytes);
-        let reply = rx.recv_timeout(timeout);
+        // `exportProgress` restarts the wait, so `timeout` is the longest silence.
+        let reply = loop {
+            match rx.recv_timeout(timeout) {
+                Ok(Reply::Progress) => {}
+                other => break other,
+            }
+        };
         lock(&self.shared.pending).remove(&id);
         match reply {
             Ok(reply) => Ok(reply),
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(RequestError::Timeout),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // Margin gives up: tell an editor that works in a file to stop.
+                if let Some(cancel) = cancel {
+                    self.send(cancel(id), None);
+                }
+                Err(RequestError::Timeout)
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(RequestError::Stopped),
         }
     }
@@ -398,18 +427,53 @@ impl ExtensionProcess {
         let doc = doc.to_string();
         match self.request(timeout, |id| (HostMessage::Encode { doc, id }, None))? {
             Reply::Bytes(result) => result.map_err(anyhow::Error::msg),
-            Reply::Exported(_) | Reply::Mcp(_) => bail!("the editor answered encode with MCP"),
+            Reply::Exported(_) | Reply::Progress | Reply::Mcp(_) => {
+                bail!("the editor answered encode with MCP")
+            }
         }
     }
 
     /// The document exported to the manifest's format `format`, as it is in memory. Refused when
     /// the editor did not declare the `export` capability, and then nothing is sent. Call this
-    /// off the GPUI thread.
+    /// off the GPUI thread. `timeout` is the longest wait with no `exportProgress`.
     pub fn export(
         &self,
         doc: &str,
         format: &str,
         options: &serde_json::Map<String, Value>,
+        timeout: Duration,
+    ) -> Result<Produced, ExportError> {
+        self.export_request(doc, format, options, None, timeout)
+    }
+
+    /// Like [`Self::export`], but the editor writes the export into `file.temp` and sends no
+    /// bytes. Refused as `NotDeclared`, with nothing sent, when the editor did not declare
+    /// `export.file`. On a timeout the editor is sent `exportCancel`.
+    pub fn export_to_file(
+        &self,
+        doc: &str,
+        format: &str,
+        options: &serde_json::Map<String, Value>,
+        file: ExportFile<'_>,
+        timeout: Duration,
+    ) -> Result<Produced, ExportError> {
+        if !self.has_capability(CAP_EXPORT_FILE) {
+            return Err(ExportError::NotDeclared);
+        }
+        self.export_request(doc, format, options, Some(file), timeout)
+    }
+
+    /// Whether the editor declared `export.file` in `hello`.
+    pub fn has_export_file(&self) -> bool {
+        self.has_capability(CAP_EXPORT_FILE)
+    }
+
+    fn export_request(
+        &self,
+        doc: &str,
+        format: &str,
+        options: &serde_json::Map<String, Value>,
+        file: Option<ExportFile<'_>>,
         timeout: Duration,
     ) -> Result<Produced, ExportError> {
         if !self.is_alive() {
@@ -421,25 +485,43 @@ impl ExtensionProcess {
         let (doc, format) = (doc.to_string(), format.to_string());
         // A format without options sends no `options` field, as an older editor expects.
         let options = (!options.is_empty()).then(|| options.clone());
+        let (temp, target) = match file {
+            Some(file) => (
+                Some(file.temp.display().to_string()),
+                Some(file.target.display().to_string()),
+            ),
+            None => (None, None),
+        };
+        let cancel_doc = doc.clone();
+        let cancel = move |id| HostMessage::ExportCancel {
+            doc: cancel_doc.clone(),
+            id,
+        };
         let reply = self
-            .request_typed(timeout, |id| {
-                (
-                    HostMessage::Export {
-                        doc,
-                        id,
-                        format,
-                        options,
-                    },
-                    None,
-                )
-            })
+            .request_typed(
+                timeout,
+                |id| {
+                    (
+                        HostMessage::Export {
+                            doc,
+                            id,
+                            format,
+                            options,
+                            file: temp,
+                            target,
+                        },
+                        None,
+                    )
+                },
+                file.is_some().then_some(&cancel),
+            )
             .map_err(|error| match error {
                 RequestError::Timeout => ExportError::Timeout,
                 RequestError::Stopped => ExportError::NotRunning,
             })?;
         match reply {
             Reply::Exported(result) => result.map_err(ExportError::Failed),
-            Reply::Bytes(_) | Reply::Mcp(_) => Err(ExportError::Failed(
+            Reply::Bytes(_) | Reply::Progress | Reply::Mcp(_) => Err(ExportError::Failed(
                 "the editor answered export with another kind of reply".into(),
             )),
         }
@@ -473,7 +555,9 @@ impl ExtensionProcess {
             (HostMessage::RequestSave { doc, id: Some(id) }, None)
         })? {
             Reply::Bytes(result) => result.map_err(anyhow::Error::msg),
-            Reply::Exported(_) | Reply::Mcp(_) => bail!("the editor answered requestSave with MCP"),
+            Reply::Exported(_) | Reply::Progress | Reply::Mcp(_) => {
+                bail!("the editor answered requestSave with MCP")
+            }
         }
     }
 
@@ -485,7 +569,7 @@ impl ExtensionProcess {
             (HostMessage::Mcp { doc, message }, None)
         })? {
             Reply::Mcp(reply) => Ok(reply),
-            Reply::Bytes(_) | Reply::Exported(_) => {
+            Reply::Bytes(_) | Reply::Exported(_) | Reply::Progress => {
                 Err(anyhow!("the editor answered MCP with bytes"))
             }
         }
@@ -534,6 +618,7 @@ fn route(shared: &Shared, message: EditorMessage, bytes: Option<Vec<u8>>) {
             error,
             warnings,
             script_hashes,
+            written,
             ..
         } => {
             if let Some(tx) = waiting(id) {
@@ -543,9 +628,16 @@ fn route(shared: &Shared, message: EditorMessage, bytes: Option<Vec<u8>>) {
                         bytes: bytes.unwrap_or_default(),
                         warnings,
                         script_hashes,
+                        written,
                     }),
                 };
                 let _ = tx.send(Reply::Exported(result));
+            }
+        }
+        EditorMessage::ExportProgress { id, .. } => {
+            // Only a request that still waits is kept alive. The entry stays.
+            if let Some(tx) = lock(&shared.pending).get(&id) {
+                let _ = tx.send(Reply::Progress);
             }
         }
         EditorMessage::Mcp { message, .. } => {

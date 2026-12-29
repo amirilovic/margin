@@ -870,7 +870,8 @@ impl ExtensionView {
             EditorMessage::Hello { .. }
             | EditorMessage::Mcp { .. }
             | EditorMessage::Encoded { .. }
-            | EditorMessage::Exported { .. } => {}
+            | EditorMessage::Exported { .. }
+            | EditorMessage::ExportProgress { .. } => {}
         }
     }
 

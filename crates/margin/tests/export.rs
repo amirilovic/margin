@@ -58,16 +58,26 @@ struct Open {
 
 impl Open {
     fn new(text: &str) -> Self {
+        Self::with_binary(text, "margin-test-editor")
+    }
+
+    /// [`Open::new`] with the editor's executable named `binary`: the test editor declares
+    /// `export.file` unless the name ends in `-nofile`.
+    fn with_binary(text: &str, binary: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().canonicalize().unwrap();
         // The extension's folder, as it ships: its files plus the binary where the manifest says.
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../margin-test-editor/extension");
         let extension = folder.join("extensions/xtest");
         std::fs::create_dir_all(extension.join("bin")).unwrap();
-        for name in ["margin-extension.json", "tools.json"] {
-            std::fs::copy(source.join(name), extension.join(name)).unwrap();
-        }
-        std::fs::copy(test_editor(), extension.join("bin/margin-test-editor")).unwrap();
+        std::fs::copy(source.join("tools.json"), extension.join("tools.json")).unwrap();
+        let manifest = std::fs::read_to_string(source.join("margin-extension.json")).unwrap();
+        std::fs::write(
+            extension.join("margin-extension.json"),
+            manifest.replace("bin/margin-test-editor", &format!("bin/{binary}")),
+        )
+        .unwrap();
+        std::fs::copy(test_editor(), extension.join("bin").join(binary)).unwrap();
         let editor = load_extension(&extension).unwrap().remove(0);
         let file = folder.join("note.xtest");
         std::fs::write(&file, text).unwrap();
@@ -394,4 +404,161 @@ fn an_editor_without_the_capability_is_sent_no_export_message() {
         "the script saw nothing: {wire:?}"
     );
     assert!(!wire.contains("\"export\""), "{wire}");
+}
+
+/// The ids of the exports Margin told the editor to cancel, through the test-only tool.
+fn cancels(open: &Open) -> String {
+    let reply = open
+        .process
+        .mcp(
+            &open.doc,
+            json!({"jsonrpc":"2.0","id":0,"method":"tools/call",
+                "params":{"name":"export_cancels","arguments":{}}}),
+            Duration::from_secs(10),
+        )
+        .unwrap();
+    reply["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+fn export_text(
+    open: &Open,
+    target: &Path,
+    overwrite: bool,
+    timeout: Duration,
+) -> Result<margin::export::Exported, margin::export::ExportError> {
+    export(
+        &open.producer(),
+        "text",
+        &Default::default(),
+        target,
+        overwrite,
+        timeout,
+    )
+}
+
+#[test]
+fn an_editor_with_export_file_is_asked_to_write_the_file_and_progress_keeps_the_export_alive() {
+    let open = Open::new("slow one\n#slow 3\n");
+    assert!(open.process.has_capability("export.file"));
+    let target = open.folder.join("out.txt");
+    let started = Instant::now();
+    // Three seconds of work with a one second timeout: each progress restarts it.
+    let done = export_text(&open, &target, false, Duration::from_secs(1)).unwrap();
+    assert!(started.elapsed() >= Duration::from_secs(3));
+    assert_eq!(done.bytes, std::fs::read(&target).unwrap().len());
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "slow one\n#slow 3\n"
+    );
+    assert_eq!(
+        names(&open.folder),
+        vec!["extensions", "note.xtest", "out.txt"]
+    );
+    assert_eq!(cancels(&open), "");
+}
+
+#[test]
+fn a_hanging_file_export_times_out_cancels_the_editor_and_keeps_the_old_target() {
+    let open = Open::new("#hang");
+    let target = open.folder.join("out.txt");
+    std::fs::write(&target, b"old").unwrap();
+    let error = export_text(&open, &target, true, Duration::from_secs(1)).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Timeout);
+    assert_eq!(std::fs::read(&target).unwrap(), b"old");
+    assert_eq!(
+        names(&open.folder),
+        vec!["extensions", "note.xtest", "out.txt"]
+    );
+    // The export's id is the first request of the process.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while cancels(&open).is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // The export is the first request the process was sent.
+    assert_eq!(cancels(&open), "1");
+}
+
+#[test]
+fn an_error_answer_leaves_no_file_and_keeps_the_old_target() {
+    let open = Open::new("#fail cancelled");
+    let target = open.folder.join("out.txt");
+    std::fs::write(&target, b"old").unwrap();
+    let error = export_text(&open, &target, true, Duration::from_secs(20)).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ExportFailed);
+    assert_eq!(error.message, "cancelled");
+    assert_eq!(std::fs::read(&target).unwrap(), b"old");
+    assert_eq!(
+        names(&open.folder),
+        vec!["extensions", "note.xtest", "out.txt"]
+    );
+    let fresh = open.folder.join("fresh.txt");
+    export_text(&open, &fresh, false, Duration::from_secs(20)).unwrap_err();
+    assert!(!fresh.exists());
+}
+
+#[test]
+fn the_editor_is_told_the_target_and_can_refuse_one_of_its_sources() {
+    let mut open = Open::new("");
+    let source = open.folder.join("clip.src");
+    open.append(&format!("#source {}\n", source.display()));
+    let error = export_text(&open, &source, true, Duration::from_secs(20)).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ExportFailed);
+    assert_eq!(
+        error.message,
+        format!("{} is a file this document comes from", source.display())
+    );
+    assert!(!source.exists());
+    assert_eq!(
+        names(&open.folder),
+        vec!["extensions", "note.xtest"],
+        "nothing was written"
+    );
+    // Any other target works.
+    let other = open.folder.join("other.txt");
+    export_text(&open, &other, false, Duration::from_secs(20)).unwrap();
+    assert!(other.exists());
+}
+
+#[test]
+fn an_editor_without_export_file_gets_no_file_and_sends_the_bytes() {
+    let open = Open::with_binary("plain\n", "margin-test-editor-nofile");
+    assert!(open.process.has_capability("export"));
+    assert!(!open.process.has_capability("export.file"));
+    let target = open.folder.join("out.txt");
+    // The editor answers an error to any request that names a file.
+    export_text(&open, &target, false, Duration::from_secs(20)).unwrap();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "plain\n");
+    assert_eq!(
+        names(&open.folder),
+        vec!["extensions", "note.xtest", "out.txt"]
+    );
+}
+
+#[test]
+fn an_export_with_a_dead_editor_leaves_no_temporary_file() {
+    let open = Open::new("#hang");
+    let process = open.process.clone();
+    let killer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        process.kill();
+    });
+    let target = open.folder.join("out.txt");
+    let error = export_text(&open, &target, false, Duration::from_secs(20)).unwrap_err();
+    killer.join().unwrap();
+    assert_eq!(error.kind, ErrorKind::NotRunning);
+    assert_eq!(names(&open.folder), vec!["extensions", "note.xtest"]);
+}
+
+#[test]
+fn the_timeout_counts_from_the_last_progress_not_from_the_start() {
+    // `margin export --timeout 5` on a document that works for 8 seconds.
+    let open = Open::new("#slow 8\n");
+    let target = open.folder.join("out.txt");
+    let started = Instant::now();
+    export_text(&open, &target, false, Duration::from_secs(5)).unwrap();
+    assert!(started.elapsed() >= Duration::from_secs(8));
+    assert!(target.exists());
 }
