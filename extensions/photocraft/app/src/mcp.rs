@@ -24,6 +24,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use margin_editor::commands::{Blocking, export_refusal, mark_blocked};
 use photocraft_automation::server::{
     BatchParams, DocIndex, JobCancelParams, ListParams, PreviewParams, RunParams,
 };
@@ -106,22 +107,35 @@ fn exports_a_file(id: &str) -> bool {
     AGENT_BLOCKED.contains(&id) || id.to_ascii_lowercase().contains("export")
 }
 
-/// Whether the agent may not run command `id`, or see it in `command_list`: everything embedded
-/// mode refuses, and the layer exports.
+/// Whether the agent may not run command `id`: everything embedded mode refuses for it, which
+/// includes Export As, and the layer exports.
 fn blocked_for_agent(id: &str) -> bool {
-    photocraft_ui_egui::embedded::blocked(id) || exports_a_file(id)
+    photocraft_ui_egui::embedded::blocked_for_agent(id) || exports_a_file(id)
+}
+
+/// Whether command `id` writes a file, so the agent has Margin's export instead.
+fn writes_a_file(id: &str) -> bool {
+    id.starts_with("file.export.")
+        || id.starts_with("file.saveAs")
+        || id.starts_with("file.saveACopy")
+        || exports_a_file(id)
+}
+
+/// How Margin treats command `id` in the agent's `command_list`.
+fn blocking(id: &str) -> Blocking {
+    if !blocked_for_agent(id) {
+        Blocking::Allowed
+    } else if writes_a_file(id) {
+        Blocking::BlockedExport
+    } else {
+        Blocking::Blocked
+    }
 }
 
 /// The sentence for a refused command. A command that writes a file points to Margin's export.
 fn command_refusal(id: &str) -> String {
-    let writes_a_file = id.starts_with("file.export.")
-        || id.starts_with("file.saveAs")
-        || id.starts_with("file.saveACopy")
-        || exports_a_file(id);
-    if writes_a_file {
-        return format!(
-            "{id} is blocked by Margin. Use Margin's export instead: export_document with format png, jpeg or psd."
-        );
+    if writes_a_file(id) {
+        return export_refusal();
     }
     format!(
         "{id}: Margin owns the file and saves it after your turn, so commands that open, save, close, create, print or export files, or that read or write a file by path, are not available. Pass the content itself instead of a path."
@@ -199,7 +213,7 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "command_list",
-            "Discover engine commands with {\"compact\": true} for rows with id, label and enabled. Pass {\"id\": \"command.id\"} for one exact command's full row, including its params doc and disabled reason. Returns a bare JSON array. Commands that open, save or export files are not listed.",
+            "Discover engine commands with {\"compact\": true} for rows with id, label and enabled. Pass {\"id\": \"command.id\"} for one exact command's full row, including its params doc and disabled reason. Returns a bare JSON array. Commands that open, save or export files stay in the list with enabled false and blockedBy margin, and a row that exports names export_document as the tool to call instead; enabledOnly drops them.",
             schema_of::<ListParams>(),
         ),
         tool(
@@ -426,8 +440,9 @@ fn parse<T: DeserializeOwned>(args: Value) -> Result<T, String> {
     serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))
 }
 
-/// `engine.commands`' rows, narrowed as PhotoCraft's `command_list` does, without the commands
-/// this host refuses.
+/// `engine.commands`' rows, narrowed as PhotoCraft's `command_list` does. The commands this host
+/// refuses stay in the list, marked `enabled: false` and `blockedBy: "margin"`, and `enabled_only`
+/// drops them.
 fn list_commands(all: Value, p: &ListParams) -> Value {
     let rows = match all {
         Value::Array(rows) => rows,
@@ -440,14 +455,14 @@ fn list_commands(all: Value, p: &ListParams) -> Value {
     let needle = p.filter.as_ref().map(|f| f.to_lowercase());
     let compact = p.compact.unwrap_or(false);
     let enabled_only = p.enabled_only.unwrap_or(false);
+    let rows = mark_blocked(rows, blocking, enabled_only);
     let rows = rows
         .into_iter()
         .filter(|row| {
             let Some(id) = row.get("id").and_then(Value::as_str) else {
                 return false;
             };
-            !blocked_for_agent(id)
-                && p.id.as_deref().is_none_or(|wanted| wanted == id)
+            p.id.as_deref().is_none_or(|wanted| wanted == id)
                 && needle.as_ref().is_none_or(|n| {
                     ["id", "label", "keywords"].iter().any(|key| {
                         row.get(*key)
@@ -459,7 +474,14 @@ fn list_commands(all: Value, p: &ListParams) -> Value {
         })
         .map(|row| {
             if compact {
-                json!({"id": row["id"], "label": row["label"], "enabled": row["enabled"]})
+                let mut slim =
+                    json!({"id": row["id"], "label": row["label"], "enabled": row["enabled"]});
+                for key in ["blockedBy", "reason", "instead"] {
+                    if let Some(value) = row.get(key) {
+                        slim[key] = value.clone();
+                    }
+                }
+                slim
             } else {
                 row
             }
@@ -562,13 +584,23 @@ mod export_tests {
     ];
 
     #[test]
-    fn command_list_holds_no_command_that_writes_a_file() {
+    fn command_list_marks_each_command_that_writes_a_file() {
         let mut rows: Vec<Value> = WRITES_A_FILE
             .iter()
             .map(|id| json!({"id": id, "label": id, "enabled": true}))
             .collect();
         rows.push(json!({"id": "layer.setOpacity", "label": "Opacity", "enabled": true}));
         let list: ListParams = serde_json::from_value(json!({"compact": true})).unwrap();
+        let listed = list_commands(Value::Array(rows.clone()), &list);
+        let listed = listed.as_array().unwrap();
+        assert_eq!(listed.len(), rows.len());
+        for row in listed.iter().filter(|r| r["id"] != "layer.setOpacity") {
+            assert_eq!(row["enabled"], false, "{row}");
+            assert_eq!(row["blockedBy"], "margin", "{row}");
+            assert_eq!(row["instead"], "export_document", "{row}");
+        }
+        let list: ListParams =
+            serde_json::from_value(json!({"compact": true, "enabled_only": true})).unwrap();
         let listed = list_commands(Value::Array(rows), &list);
         let ids: Vec<&str> = listed
             .as_array()
@@ -583,12 +615,7 @@ mod export_tests {
     fn a_file_writing_command_is_refused_with_margins_export_sentence() {
         for id in WRITES_A_FILE {
             let why = refusal("engine.execute", &json!({"command": id, "params": {}})).unwrap();
-            assert_eq!(
-                why,
-                format!(
-                    "{id} is blocked by Margin. Use Margin's export instead: export_document with format png, jpeg or psd."
-                )
-            );
+            assert_eq!(why, export_refusal());
         }
         let other = refusal("engine.execute", &json!({"command": "file.close"})).unwrap();
         assert!(!other.contains("export_document"), "{other}");

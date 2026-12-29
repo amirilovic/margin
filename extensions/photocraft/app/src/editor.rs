@@ -20,12 +20,17 @@
 //!   thread. It changes nothing in the editor: not the dirty flag, the history or the caches.
 //! - File pickers are Margin's panels (`files.rs`): Place and the other one-file tools work; Open
 //!   and Save As stay refused.
+//! - File > Export (`show_export`) opens PhotoCraft's own Export As screen in the tab. Its Export
+//!   button asks Margin's Save panel for one file and writes it through Margin's file service,
+//!   never over the open file. The edits show in the export and the document stays as it is. The
+//!   agent has Margin's export instead (`mcp.rs`, `authorize_step`).
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use craft::host::WriteIntent;
 use eframe::App as _;
 use margin_editor::{
     DocRect, Editor, EncodeJob, ExportJob, Exported, FileInfo, MarginFiles, Rect, Selection,
@@ -39,7 +44,7 @@ use photocraft_ui_egui::theme::AppTheme;
 use photocraft_ui_egui::{PhotocraftApp, Services};
 use serde_json::{Value, json};
 
-use crate::files::CraftFiles;
+use crate::files::{CraftFiles, OwnFileGuard};
 use crate::mcp::McpHost;
 
 /// The formats that keep one plain raster layer.
@@ -60,6 +65,8 @@ pub struct PhotocraftEditor {
     frame: eframe::Frame,
     mcp: McpHost,
     files: Arc<dyn craft::host::Files>,
+    /// The same service, to tell it which file the tab has open.
+    guard: Arc<OwnFileGuard>,
     /// The name Margin gave the file.
     name: String,
     /// The file could not be opened, so what is on screen is not the file: saving would replace it.
@@ -84,10 +91,16 @@ pub struct PhotocraftEditor {
 
 impl PhotocraftEditor {
     pub fn new(ctx: &egui::Context, files: MarginFiles) -> Self {
+        Self::with_files(ctx, Arc::new(CraftFiles::new(files)))
+    }
+
+    /// An editor over file service `files`, which `new` makes from Margin's panels.
+    fn with_files(ctx: &egui::Context, files: Arc<dyn craft::host::Files>) -> Self {
         // The craft UI runtime PhotoCraft's interface needs, with no native windows: Margin owns
         // the window.
         PhotocraftApp::setup_context(ctx, AppTheme::default());
-        let files: Arc<dyn craft::host::Files> = Arc::new(CraftFiles::new(files));
+        let guard = Arc::new(OwnFileGuard::new(files));
+        let files: Arc<dyn craft::host::Files> = guard.clone();
         let app = Rc::new(RefCell::new(new_app(ctx, Session::new(), &files)));
         Self {
             mcp: McpHost::new(app.clone(), ctx.clone()),
@@ -95,6 +108,7 @@ impl PhotocraftEditor {
             ctx: ctx.clone(),
             frame: eframe::Frame::_new_kittest(),
             files,
+            guard,
             name: String::new(),
             broken: false,
             bytes: Vec::new(),
@@ -286,6 +300,22 @@ fn new_app(
                 .map(|r| (r.document, r.warnings))
                 .map_err(|e| e.to_string())
         })),
+        // Export As encodes the document the way Save does, with the settings the screen chose,
+        // and writes through Margin's file service, which refuses the open file's own path.
+        export: Some(Box::new(|doc, path, settings| {
+            photocraft_io::export(doc, path, &settings.io_options())
+                .map(|result| (result.bytes, result.warnings))
+                .map_err(|e| format!("couldn't export {path}: {e}"))
+        })),
+        write: Some({
+            let files = files.clone();
+            Box::new(move |path, bytes| {
+                files
+                    .write(std::path::Path::new(path), bytes, WriteIntent::SaveAs)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            })
+        }),
         // Steps of a played action go through the engine, not the app's command entry, so the
         // same refusals apply to them.
         automation_command: Some(Box::new(|id, params| {
@@ -323,6 +353,8 @@ impl Editor for PhotocraftEditor {
         } else {
             file.name.clone()
         };
+        self.guard
+            .set_own(file.path.as_ref().map(std::path::PathBuf::from));
         self.replace_with(bytes)
     }
 
@@ -423,6 +455,19 @@ impl Editor for PhotocraftEditor {
             Some(job) => job?(),
             None => Err(format!("PhotoCraft cannot export to {format}")),
         }
+    }
+
+    fn show_export(&mut self) {
+        if self.broken {
+            return;
+        }
+        // The route a person's menu or shortcut takes, so Export As opens as it does there.
+        if let Ok(mut app) = self.app.try_borrow_mut()
+            && let Err(why) = app.run_command_for_host("file.export.exportAs", json!({}))
+        {
+            log::warn!("Export As did not open: {why}");
+        }
+        self.ctx.request_repaint();
     }
 
     fn selection(&mut self, ctx: &egui::Context) -> Option<Selection> {
@@ -570,6 +615,11 @@ fn view_rect(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "editor_tests.rs"]
 mod editor_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "export_screen_tests.rs"]
+mod export_screen_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

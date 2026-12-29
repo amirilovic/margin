@@ -3791,6 +3791,7 @@ mod tests {
     mod control_export_photocraft;
     mod control_tools;
     mod export;
+    mod export_screen_photocraft;
     mod export_text;
     mod install_card;
     mod path_only;

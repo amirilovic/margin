@@ -240,7 +240,6 @@ const REFUSED: &[&str] = &[
     "file.saveACopy",
     "file.close",
     "file.closeAll",
-    "file.export.exportAs",
     "file.print",
     "window.nextDocument",
     "window.previousDocument",
@@ -264,7 +263,9 @@ fn commands_that_open_create_close_save_or_switch_documents_are_refused_by_every
         assert!(
             is_error(&reply)
                 || reply.to_string().contains("not available")
-                || reply.to_string().contains("blocked by Margin"),
+                || reply
+                    .to_string()
+                    .contains(&margin_editor::commands::export_refusal()),
             "{id} through command_batch: {reply}"
         );
     }
@@ -786,9 +787,9 @@ fn a_failing_export_is_an_error_sentence_and_no_bytes() {
 }
 
 #[test]
-fn the_agents_command_list_has_no_command_that_writes_a_file() {
+fn the_agents_command_list_marks_every_command_that_writes_a_file_as_blocked() {
     let mut editor = editor("a.png", &png_bytes(40, 30));
-    // The engine's full list holds the export commands; the agent's list does not.
+    // The engine's full list holds the export commands, and so does the agent's, marked.
     let all = run(&editor, "command.list", json!({})).unwrap();
     let all = all
         .as_array()
@@ -796,6 +797,7 @@ fn the_agents_command_list_has_no_command_that_writes_a_file() {
         .or_else(|| all["commands"].as_array().cloned())
         .unwrap();
     let all_ids: Vec<&str> = all.iter().filter_map(|r| r["id"].as_str()).collect();
+    // Export As itself is a menu command the engine does not list; the layer exports are.
     for id in ["layer.exportAs", "layer.quickExportAsPng"] {
         assert!(all_ids.contains(&id), "{id} is in the engine's list");
     }
@@ -803,23 +805,47 @@ fn the_agents_command_list_has_no_command_that_writes_a_file() {
     let text = reply["result"]["content"][0]["text"].as_str().unwrap();
     let listed: Vec<Value> = serde_json::from_str(text).unwrap();
     assert!(listed.len() > 400, "{} commands", listed.len());
-    for row in &listed {
-        let id = row["id"].as_str().unwrap();
-        assert!(
-            !id.starts_with("file.export")
-                && !id.starts_with("file.saveAs")
-                && id != "layer.exportAs"
-                && id != "layer.quickExportAsPng"
-                && !photocraft_ui_egui::embedded::blocked(id),
-            "{id} is listed"
+    for id in ["layer.exportAs", "layer.quickExportAsPng"] {
+        let row = listed
+            .iter()
+            .find(|r| r["id"] == id)
+            .expect("the command is listed");
+        assert_eq!(row["enabled"], false, "{id}");
+        assert_eq!(row["blockedBy"], "margin", "{id}");
+        assert_eq!(row["instead"], "export_document", "{id}");
+        assert_eq!(
+            row["reason"],
+            margin_editor::commands::export_refusal(),
+            "{id}"
         );
     }
-    let hidden: Vec<&&str> = all_ids
+    let other = listed
         .iter()
-        .filter(|id| id.contains("xport") || id.contains("saveAs"))
-        .filter(|id| listed.iter().any(|r| r["id"] == **id))
-        .collect();
-    assert!(hidden.is_empty(), "listed: {hidden:?}");
+        .find(|r| r["blockedBy"] == "margin" && r.get("instead").is_none())
+        .expect("a blocked command that is not an export");
+    assert_eq!(other["enabled"], false);
+    assert!(
+        other["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("Margin blocks"))
+    );
+    let undo = listed.iter().find(|r| r["id"] == "edit.undo").unwrap();
+    assert!(undo.get("blockedBy").is_none());
+    // With enabledOnly the blocked rows are gone.
+    let reply = call(
+        &mut editor,
+        "command_list",
+        json!({"compact": true, "enabled_only": true}),
+    );
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    let enabled: Vec<Value> = serde_json::from_str(text).unwrap();
+    assert!(
+        enabled
+            .iter()
+            .all(|r| r.get("blockedBy").is_none() && r["enabled"] != false)
+    );
+    assert!(!enabled.iter().any(|r| r["id"] == "layer.exportAs"));
+    assert!(!enabled.is_empty());
 }
 
 #[test]
@@ -834,12 +860,7 @@ fn an_export_command_from_the_agent_is_refused_without_a_dialog() {
         let reply = call(&mut editor, "command_run", json!({"id": id}));
         assert!(is_error(&reply), "{id}: {reply}");
         let text = reply["result"]["content"][0]["text"].as_str().unwrap();
-        assert_eq!(
-            text,
-            format!(
-                "{id} is blocked by Margin. Use Margin's export instead: export_document with format png, jpeg or psd."
-            )
-        );
+        assert_eq!(text, margin_editor::commands::export_refusal(), "{id}");
         assert!(!editor.app.borrow().framework_dialog_open(), "{id}");
     }
     assert!(!editor.is_dirty());
