@@ -55,7 +55,7 @@ cargo test --target-dir ../../target -p photocraft-margin
 
 - The image clipboard is off. Copy and paste of pixels between PhotoCraft and other apps does nothing. Copy and paste inside one document works, and so does text. No Linux clipboard module is included, because PhotoCraft's clipboard hook is private.
 - PhotoCraft's History panel flattens a layered PNG when it restores a state that came from a flat file. Undo and redo through Edit or the agent are not affected.
-- Open and Save As are refused, and so is Export. Use Margin's own export.
+- Open and Save As are refused. Export works for the agent and `margin export` in three formats: `png`, `jpeg` and `psd`. PNG and JPEG hold the visible layers flattened at the document's size, PNG keeps transparency, and JPEG puts transparent areas on white and says so in the export's warnings. PSD keeps the layers. Warnings from `photocraft_io::export` pass through unchanged. An export works on the current document, edits not yet saved included, and changes nothing in the tab. The JPEG quality is PhotoCraft's default. The agent's `command_run` refuses PhotoCraft's own export commands (`file.export.*`, `file.saveAs`, `layer.exportAs`, `layer.quickExportAsPng`) with a sentence that names Margin's export. File > Export does not open PhotoCraft's Export As screen yet.
 
 ## What the files do
 

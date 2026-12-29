@@ -262,7 +262,9 @@ fn commands_that_open_create_close_save_or_switch_documents_are_refused_by_every
             json!({"steps": [{"id": id, "params": {}}]}),
         );
         assert!(
-            is_error(&reply) || reply.to_string().contains("not available"),
+            is_error(&reply)
+                || reply.to_string().contains("not available")
+                || reply.to_string().contains("blocked by Margin"),
             "{id} through command_batch: {reply}"
         );
     }
@@ -605,4 +607,240 @@ fn measure_open() {
             start.elapsed().as_secs_f64() * 1e3
         );
     }
+}
+
+fn export_of(editor: &mut PhotocraftEditor, format: &str) -> Result<Exported, String> {
+    editor.export_job(format).expect("an export job")?()
+}
+
+fn active_doc(editor: &PhotocraftEditor) -> Arc<Document> {
+    editor.app.borrow().session.active().unwrap().doc.clone()
+}
+
+/// A document with a transparent canvas and an opaque red square in the corner, as PSD bytes.
+fn transparent_psd(depth: u32) -> Vec<u8> {
+    let mut session = Session::new();
+    session
+        .execute(
+            "file.new",
+            json!({"width": 40, "height": 30, "background": "transparent", "depth": depth}),
+        )
+        .unwrap();
+    session
+        .execute(
+            "select.rect",
+            json!({"x": 0, "y": 0, "width": 10, "height": 10}),
+        )
+        .unwrap();
+    session
+        .execute(
+            "edit.fill",
+            json!({"contents": "color", "color": "#ff0000"}),
+        )
+        .unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    photocraft_io::export(&doc, "t.psd", &ExportOptions::default())
+        .unwrap()
+        .bytes
+}
+
+#[test]
+fn a_layered_psd_exports_as_a_png_of_its_flattened_visible_layers() {
+    let psd = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fixtures/layered.psd"
+    ))
+    .unwrap();
+    let mut editor = editor("layered.psd", &psd);
+    assert!(layer_count(&editor) > 1);
+    let doc = active_doc(&editor);
+    let exported = export_of(&mut editor, "png").unwrap();
+    let want = photocraft_io::export(&doc, "x.png", &ExportOptions::default()).unwrap();
+    let got = decode(&exported.bytes);
+    assert_eq!(
+        (got.width(), got.height()),
+        (doc.size.width, doc.size.height)
+    );
+    assert_eq!(got, decode(&want.bytes));
+    assert!(exported.bytes.starts_with(b"\x89PNG"));
+    assert!(exported.script_hashes.is_empty());
+}
+
+#[test]
+fn an_export_shows_unsaved_edits_and_changes_nothing_in_the_editor() {
+    let psd = layered_psd();
+    let mut editor = editor("layers.psd", &psd);
+    let before = export_of(&mut editor, "png").unwrap();
+    run(&editor, "layer.new.layer", json!({"name": "Fill"})).unwrap();
+    run(
+        &editor,
+        "edit.fill",
+        json!({"contents": "color", "color": "#00ff00"}),
+    )
+    .unwrap();
+    assert!(editor.is_dirty());
+    let revision = editor.app.borrow().session.active().unwrap().revision;
+    let doc_before = active_doc(&editor);
+    let saved_before = editor.save().unwrap();
+    editor.sent.clear();
+    let after = export_of(&mut editor, "png").unwrap();
+    assert_ne!(
+        decode(&before.bytes),
+        decode(&after.bytes),
+        "the edit shows"
+    );
+    assert!(editor.is_dirty());
+    assert_eq!(
+        editor.app.borrow().session.active().unwrap().revision,
+        revision
+    );
+    assert!(Arc::ptr_eq(&doc_before, &active_doc(&editor)));
+    assert!(editor.sent.is_empty());
+    assert_eq!(editor.save().unwrap(), saved_before);
+    // One undo step takes back the fill alone, so the history is as it was.
+    run(&editor, "edit.undo", json!({})).unwrap();
+    run(&editor, "edit.undo", json!({})).unwrap();
+    assert!(!editor.is_dirty());
+}
+
+#[test]
+fn a_png_with_layers_exports_as_a_psd_with_the_same_layers() {
+    let mut editor = editor("a.png", &png_bytes(40, 30));
+    run(&editor, "layer.new.layer", json!({"name": "Ink"})).unwrap();
+    run(&editor, "layer.new.layer", json!({"name": "Hidden"})).unwrap();
+    let hidden = active_doc(&editor)
+        .layers
+        .iter()
+        .find(|l| l.name == "Hidden")
+        .map(|l| l.id.0)
+        .unwrap();
+    run(&editor, "layer.hideLayers", json!({"layer": hidden})).unwrap();
+    let doc = active_doc(&editor);
+    let exported = export_of(&mut editor, "psd").unwrap();
+    assert!(photocraft_io::is_psd(&exported.bytes));
+    let back = photocraft_io::import("x.psd", &exported.bytes)
+        .unwrap()
+        .document;
+    let shape = |d: &Document| -> Vec<(String, bool)> {
+        d.layers
+            .iter()
+            .map(|l| (l.name.clone(), l.visible))
+            .collect()
+    };
+    assert_eq!(back.layers.len(), doc.layers.len());
+    assert_eq!(shape(&back), shape(&doc));
+}
+
+#[test]
+fn transparent_pixels_stay_in_a_png_and_go_white_in_a_jpeg_with_one_warning() {
+    let mut editor = editor("t.psd", &transparent_psd(8));
+    let png = export_of(&mut editor, "png").unwrap();
+    let png_img = decode(&png.bytes);
+    assert_eq!(
+        png_img.get_pixel(30, 20)[3],
+        0,
+        "transparent stays transparent"
+    );
+    assert_eq!(png_img.get_pixel(2, 2)[3], 255);
+    assert!(png.warnings.is_empty(), "{:?}", png.warnings);
+    let jpeg = export_of(&mut editor, "jpeg").unwrap();
+    let jpeg_img = decode(&jpeg.bytes);
+    let p = jpeg_img.get_pixel(30, 20);
+    assert!(p[0] > 250 && p[1] > 250 && p[2] > 250, "white, got {p:?}");
+    let about_it: Vec<&String> = jpeg
+        .warnings
+        .iter()
+        .filter(|w| w.to_lowercase().contains("transparen"))
+        .collect();
+    assert_eq!(about_it.len(), 1, "{:?}", jpeg.warnings);
+}
+
+#[test]
+fn what_the_format_cannot_hold_comes_through_as_photocrafts_own_warning() {
+    let mut editor = editor("deep.psd", &transparent_psd(16));
+    let doc = active_doc(&editor);
+    let want = photocraft_io::export(&doc, "x.jpg", &ExportOptions::default()).unwrap();
+    assert!(!want.warnings.is_empty(), "the 16-bit JPEG case warns");
+    let got = export_of(&mut editor, "jpeg").unwrap();
+    assert_eq!(got.warnings, want.warnings);
+}
+
+#[test]
+fn a_failing_export_is_an_error_sentence_and_no_bytes() {
+    let mut editor = editor("a.png", &png_bytes(40, 30));
+    for format in ["webp", "pdf", ""] {
+        let error = export_of(&mut editor, format).unwrap_err();
+        assert!(error.contains("cannot export"), "{error}");
+        assert!(editor.export(format).is_err());
+    }
+    let ctx = egui::Context::default();
+    let mut broken = PhotocraftEditor::new(&ctx, MarginFiles::new(ctx.clone()));
+    let file = FileInfo {
+        name: "bad.png".into(),
+        ..FileInfo::default()
+    };
+    assert!(broken.open(&file, b"not a picture".to_vec()).is_err());
+    let error = broken.export("png").unwrap_err();
+    assert!(error.contains("nothing to export"), "{error}");
+    assert!(editor.export("png").is_ok());
+}
+
+#[test]
+fn the_agents_command_list_has_no_command_that_writes_a_file() {
+    let mut editor = editor("a.png", &png_bytes(40, 30));
+    // The engine's full list holds the export commands; the agent's list does not.
+    let all = run(&editor, "command.list", json!({})).unwrap();
+    let all = all
+        .as_array()
+        .cloned()
+        .or_else(|| all["commands"].as_array().cloned())
+        .unwrap();
+    let all_ids: Vec<&str> = all.iter().filter_map(|r| r["id"].as_str()).collect();
+    for id in ["layer.exportAs", "layer.quickExportAsPng"] {
+        assert!(all_ids.contains(&id), "{id} is in the engine's list");
+    }
+    let reply = call(&mut editor, "command_list", json!({"compact": true}));
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    let listed: Vec<Value> = serde_json::from_str(text).unwrap();
+    assert!(listed.len() > 400, "{} commands", listed.len());
+    for row in &listed {
+        let id = row["id"].as_str().unwrap();
+        assert!(
+            !id.starts_with("file.export")
+                && !id.starts_with("file.saveAs")
+                && id != "layer.exportAs"
+                && id != "layer.quickExportAsPng"
+                && !photocraft_ui_egui::embedded::blocked(id),
+            "{id} is listed"
+        );
+    }
+    let hidden: Vec<&&str> = all_ids
+        .iter()
+        .filter(|id| id.contains("xport") || id.contains("saveAs"))
+        .filter(|id| listed.iter().any(|r| r["id"] == **id))
+        .collect();
+    assert!(hidden.is_empty(), "listed: {hidden:?}");
+}
+
+#[test]
+fn an_export_command_from_the_agent_is_refused_without_a_dialog() {
+    let mut editor = editor("a.png", &png_bytes(40, 30));
+    for id in [
+        "file.export.exportAs",
+        "file.saveAs",
+        "layer.exportAs",
+        "layer.quickExportAsPng",
+    ] {
+        let reply = call(&mut editor, "command_run", json!({"id": id}));
+        assert!(is_error(&reply), "{id}: {reply}");
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(
+            text,
+            format!(
+                "{id} is blocked by Margin. Use Margin's export instead: export_document with format png, jpeg or psd."
+            )
+        );
+        assert!(!editor.app.borrow().framework_dialog_open(), "{id}");
+    }
+    assert!(!editor.is_dirty());
 }

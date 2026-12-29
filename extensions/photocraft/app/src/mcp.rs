@@ -95,6 +95,39 @@ const COMMAND_METHODS: &[&str] = &["engine.execute"];
 /// Parameters that name a file on disk to read or write, for any control method.
 const PATH_KEYS: &[&str] = &["path", "paths", "file", "files", "folder", "directory"];
 
+/// Commands outside `file.*` that write a file through a dialog or a quick export. Embedded mode
+/// leaves them to the person, so the agent's own block lists them.
+const AGENT_BLOCKED: &[&str] = &["layer.exportAs", "layer.quickExportAsPng"];
+
+/// Whether `id` exports something to a file: the named ones, and any other command with "export"
+/// in its id (smart object, preset, swatch and pattern exports). The person keeps them. The
+/// agent has Margin's export.
+fn exports_a_file(id: &str) -> bool {
+    AGENT_BLOCKED.contains(&id) || id.to_ascii_lowercase().contains("export")
+}
+
+/// Whether the agent may not run command `id`, or see it in `command_list`: everything embedded
+/// mode refuses, and the layer exports.
+fn blocked_for_agent(id: &str) -> bool {
+    photocraft_ui_egui::embedded::blocked(id) || exports_a_file(id)
+}
+
+/// The sentence for a refused command. A command that writes a file points to Margin's export.
+fn command_refusal(id: &str) -> String {
+    let writes_a_file = id.starts_with("file.export.")
+        || id.starts_with("file.saveAs")
+        || id.starts_with("file.saveACopy")
+        || exports_a_file(id);
+    if writes_a_file {
+        return format!(
+            "{id} is blocked by Margin. Use Margin's export instead: export_document with format png, jpeg or psd."
+        );
+    }
+    format!(
+        "{id}: Margin owns the file and saves it after your turn, so commands that open, save, close, create, print or export files, or that read or write a file by path, are not available. Pass the content itself instead of a path."
+    )
+}
+
 /// The reason `method` with `params` is refused, or `None` when it may run.
 pub fn refusal(method: &str, params: &Value) -> Option<String> {
     if REFUSED_METHODS.contains(&method) {
@@ -108,10 +141,8 @@ pub fn refusal(method: &str, params: &Value) -> Option<String> {
             .or_else(|| params.get("id"))
             .and_then(Value::as_str)?;
         let inner = params.get("params").unwrap_or(&Value::Null);
-        if photocraft_ui_egui::embedded::blocked_call(id, inner) {
-            return Some(format!(
-                "{id}: Margin owns the file and saves it after your turn, so commands that open, save, close, create, print or export files, or that read or write a file by path, are not available. Pass the content itself instead of a path."
-            ));
+        if blocked_for_agent(id) || photocraft_ui_egui::embedded::blocked_call(id, inner) {
+            return Some(command_refusal(id));
         }
         return None;
     }
@@ -415,7 +446,7 @@ fn list_commands(all: Value, p: &ListParams) -> Value {
             let Some(id) = row.get("id").and_then(Value::as_str) else {
                 return false;
             };
-            !photocraft_ui_egui::embedded::blocked(id)
+            !blocked_for_agent(id)
                 && p.id.as_deref().is_none_or(|wanted| wanted == id)
                 && needle.as_ref().is_none_or(|n| {
                     ["id", "label", "keywords"].iter().any(|key| {
@@ -514,5 +545,52 @@ mod tests {
                 "{name} is not a listed tool"
             );
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod export_tests {
+    use super::*;
+
+    const WRITES_A_FILE: &[&str] = &[
+        "file.export.exportAs",
+        "file.export.quickExportAsPng",
+        "file.saveAs",
+        "layer.exportAs",
+        "layer.quickExportAsPng",
+    ];
+
+    #[test]
+    fn command_list_holds_no_command_that_writes_a_file() {
+        let mut rows: Vec<Value> = WRITES_A_FILE
+            .iter()
+            .map(|id| json!({"id": id, "label": id, "enabled": true}))
+            .collect();
+        rows.push(json!({"id": "layer.setOpacity", "label": "Opacity", "enabled": true}));
+        let list: ListParams = serde_json::from_value(json!({"compact": true})).unwrap();
+        let listed = list_commands(Value::Array(rows), &list);
+        let ids: Vec<&str> = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["id"].as_str())
+            .collect();
+        assert_eq!(ids, ["layer.setOpacity"]);
+    }
+
+    #[test]
+    fn a_file_writing_command_is_refused_with_margins_export_sentence() {
+        for id in WRITES_A_FILE {
+            let why = refusal("engine.execute", &json!({"command": id, "params": {}})).unwrap();
+            assert_eq!(
+                why,
+                format!(
+                    "{id} is blocked by Margin. Use Margin's export instead: export_document with format png, jpeg or psd."
+                )
+            );
+        }
+        let other = refusal("engine.execute", &json!({"command": "file.close"})).unwrap();
+        assert!(!other.contains("export_document"), "{other}");
     }
 }

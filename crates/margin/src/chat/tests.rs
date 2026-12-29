@@ -389,6 +389,8 @@ mod edit_vectorcraft;
 mod export;
 #[cfg(target_os = "macos")]
 mod export_pdfcraft;
+#[cfg(target_os = "macos")]
+mod export_photocraft;
 mod export_text;
 #[cfg(target_os = "macos")]
 mod export_wordcraft;

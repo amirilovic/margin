@@ -16,6 +16,8 @@
 //!   flattened, as the file would hold it.
 //! - The selection chip reads "Selection W × H" with a pixel selection and "Canvas W × H"
 //!   without one.
+//! - `export_job` renders PNG, JPEG or PSD from the session's current snapshot on the worker
+//!   thread. It changes nothing in the editor: not the dirty flag, the history or the caches.
 //! - File pickers are Margin's panels (`files.rs`): Place and the other one-file tools work; Open
 //!   and Save As stay refused.
 
@@ -26,7 +28,8 @@ use std::sync::Arc;
 
 use eframe::App as _;
 use margin_editor::{
-    DocRect, Editor, EncodeJob, FileInfo, MarginFiles, Rect, Selection, ThemeMode,
+    DocRect, Editor, EncodeJob, ExportJob, Exported, FileInfo, MarginFiles, Rect, Selection,
+    ThemeMode,
 };
 use photocraft_doc::Document;
 use photocraft_engine::Session;
@@ -216,6 +219,28 @@ fn encode_bytes(doc: &Document, name: &str) -> Result<Vec<u8>, String> {
     Ok(result.bytes)
 }
 
+/// The file name `photocraft_io::export` picks the format from, for export format `format`.
+fn export_file_name(format: &str) -> Option<&'static str> {
+    match format {
+        "png" => Some("export.png"),
+        "jpeg" => Some("export.jpg"),
+        "psd" => Some("export.psd"),
+        _ => None,
+    }
+}
+
+/// `doc` as export file `file`. PNG and JPEG hold the visible layers flattened, PSD keeps the
+/// layers. The warnings are PhotoCraft's own, unchanged.
+fn export_bytes(doc: &Document, file: &str) -> Result<Exported, String> {
+    let result = photocraft_io::export(doc, file, &ExportOptions::default())
+        .map_err(|e| format!("couldn't export {file}: {e}"))?;
+    Ok(Exported {
+        bytes: result.bytes,
+        warnings: result.warnings,
+        script_hashes: Vec::new(),
+    })
+}
+
 /// The extension of `name`, lower case.
 fn extension(name: &str) -> String {
     name.rsplit_once('.')
@@ -371,6 +396,33 @@ impl Editor for PhotocraftEditor {
             });
             job
         }))
+    }
+
+    fn export_job(&mut self, format: &str) -> Option<Result<ExportJob, String>> {
+        let Some(file) = export_file_name(format) else {
+            return Some(Err(format!("PhotoCraft cannot export to {format}")));
+        };
+        if self.broken {
+            return Some(Err(format!(
+                "{} did not open, so there is nothing to export",
+                self.name
+            )));
+        }
+        // The snapshot is cloned here, on the editor thread. The job encodes it on the worker and
+        // touches neither the app nor the save and encode caches.
+        let doc = match self.current() {
+            Ok((doc, _, _)) => doc,
+            Err(error) => return Some(Err(error)),
+        };
+        let job: ExportJob = Box::new(move || export_bytes(&doc, file));
+        Some(Ok(job))
+    }
+
+    fn export(&mut self, format: &str) -> Result<Exported, String> {
+        match self.export_job(format) {
+            Some(job) => job?(),
+            None => Err(format!("PhotoCraft cannot export to {format}")),
+        }
     }
 
     fn selection(&mut self, ctx: &egui::Context) -> Option<Selection> {
