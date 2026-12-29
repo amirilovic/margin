@@ -1428,6 +1428,8 @@ struct PolySpriteVarying {
     @location(0) tile_position: vec2<f32>,
     @location(1) @interpolate(flat) sprite_id: u32,
     @location(2) @interpolate(flat) opacity: f32,
+    // The tile's origin and size in atlas texels, so a reduced sprite stays inside its tile.
+    @location(3) @interpolate(flat) tile_bounds: vec4<f32>,
 }
 
 @vertex
@@ -1442,12 +1444,47 @@ fn vs_poly_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
     let simple = !has_rounded_corners(sprite.corner_radii) && sprite.grayscale == 0u;
     out.sprite_id = instance_id | select(0u, SIMPLE_PRIMITIVE_FLAG, simple);
     out.opacity = sprite.opacity;
+    out.tile_bounds = vec4<f32>(vec2<f32>(sprite.tile.bounds.origin), vec2<f32>(sprite.tile.bounds.size));
     return out;
 }
 
+// Margin patch (#148): a sprite shown smaller than its texels is box filtered, so fine
+// detail averages instead of dropping rows and columns.
+//   - At most one texel per output pixel on both axes (native size or enlarged): the same
+//     single linear sample as before.
+//   - Reduced: a box filter of about one linear tap per texel on each axis, every tap
+//     clamped half a texel inside the sprite's own tile, because the atlas has no padding.
 @fragment
 fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
+    // Derivatives and the plain sample stay in uniform control flow, before any branch.
+    let atlas_size = vec2<f32>(textureDimensions(t_sprite, 0));
+    let footprint = fwidth(input.tile_position) * atlas_size;
     var color = textureSample(t_sprite, s_sprite, input.tile_position);
+
+    if (any(footprint > vec2<f32>(1.0 + 1.0 / 256.0))) {
+        // The small bias keeps float error at an integer factor from adding a tap.
+        let taps = clamp(ceil(footprint - 1.0 / 256.0), vec2<f32>(1.0), vec2<f32>(16.0));
+        let step_uv = footprint / atlas_size;
+        let lo = (input.tile_bounds.xy + 0.5) / atlas_size;
+        let hi = (input.tile_bounds.xy + input.tile_bounds.zw - 0.5) / atlas_size;
+        var sum = vec4<f32>(0.0);
+        for (var j = 0u; j < 16u; j++) {
+            if (f32(j) >= taps.y) {
+                break;
+            }
+            let offset_y = ((f32(j) + 0.5) / taps.y - 0.5) * step_uv.y;
+            for (var i = 0u; i < 16u; i++) {
+                if (f32(i) >= taps.x) {
+                    break;
+                }
+                let offset_x = ((f32(i) + 0.5) / taps.x - 0.5) * step_uv.x;
+                let uv = clamp(input.tile_position + vec2<f32>(offset_x, offset_y), lo, hi);
+                sum += textureSampleLevel(t_sprite, s_sprite, uv, 0.0);
+            }
+        }
+        color = sum / (taps.x * taps.y);
+    }
+
     if ((input.sprite_id & SIMPLE_PRIMITIVE_FLAG) != 0u) {
         return blend_color(color, input.opacity);
     }
