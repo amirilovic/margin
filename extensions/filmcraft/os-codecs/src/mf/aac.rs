@@ -5,23 +5,32 @@ use filmcraft_codecs::audio::HostAacDecoder;
 use filmcraft_export::{AudioEncoder, ExportError, ExportSettings, Format};
 use filmcraft_isobmff::SampleEntry;
 use windows::Win32::Media::MediaFoundation::{
-    IMFMediaType, IMFTransform, MF_E_NO_MORE_TYPES, MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION,
-    MF_MT_AAC_PAYLOAD_TYPE, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
-    MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_CHANNEL_MASK, MF_MT_AUDIO_NUM_CHANNELS,
-    MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_SUBTYPE, MF_MT_USER_DATA, MFAudioFormat_AAC,
-    MFAudioFormat_Float, MFAudioFormat_PCM, MFMediaType_Audio, MFT_CATEGORY_AUDIO_DECODER,
-    MFT_CATEGORY_AUDIO_ENCODER, MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_COMMAND_FLUSH,
-    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_OF_STREAM,
-    MFT_MESSAGE_NOTIFY_START_OF_STREAM,
+    IMFMediaType, IMFSample, IMFTransform, MF_E_NO_MORE_TYPES,
+    MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, MF_MT_AAC_PAYLOAD_TYPE,
+    MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT,
+    MF_MT_AUDIO_CHANNEL_MASK, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
+    MF_MT_SUBTYPE, MF_MT_USER_DATA, MFAudioFormat_AAC, MFAudioFormat_Float, MFAudioFormat_PCM,
+    MFMediaType_Audio, MFT_CATEGORY_AUDIO_DECODER, MFT_CATEGORY_AUDIO_ENCODER,
+    MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
 };
 
 use super::{Api, Output, api, blob, ensure_com, next_output, offer, sample_bytes, set_major};
 use crate::mf_audio::{self, FRAME};
 
+/// Frames of silence the encoder gets before the first input sample. Microsoft's encoder starts
+/// with no earlier frame to overlap with, so its first coded frame fades in (about 3 dB low over
+/// the first 1024 samples). The silence takes that fade, and the edit list skips it.
+const LEAD: u32 = FRAME as u32;
+
 /// Samples the decoder skips at the start of an encoded stream: the edit list's media start. The
-/// value is measured, not documented: a tone encoded here and decoded by ffmpeg starts about 500
-/// samples in (energy centroid 497 to 521 over two channels), and `tests/mf_aac.rs` checks it.
-const PRIMING: u32 = 512;
+/// encoder's own delay is 0 (measured, not documented: noise encoded here and decoded by
+/// Microsoft's decoder lines up with the input at lag 0 at every rate, channel count and bit rate
+/// the encoder takes), so the priming is the lead silence. `tests/mf_aac.rs` checks it in
+/// `the_declared_priming_is_the_delay_of_noise_through_the_decoder` and
+/// `the_start_of_the_input_comes_out_at_full_level`. The macOS encoder declares 2112, so a priming
+/// above 1024 is normal for the export path.
+const PRIMING: u32 = LEAD;
 
 /// An access unit's duration in 100 ns units at `rate`.
 fn unit_time(rate: u32) -> i64 {
@@ -321,6 +330,8 @@ pub struct MfAacEncoder {
     input_frames: u64,
     /// Access units produced so far.
     units: u64,
+    /// Whether the lead silence went in.
+    led: bool,
 }
 
 // SAFETY: as for the decoder: free-threaded transform, one thread at a time.
@@ -395,6 +406,7 @@ impl MfAacEncoder {
             asc,
             input_frames: 0,
             units: 0,
+            led: false,
         })
     }
 
@@ -433,30 +445,54 @@ impl MfAacEncoder {
         if n == 0 {
             return Ok(units);
         }
+        self.lead(&mut units)?;
         // WAV order in, WAV order out: the channels go in as given
         let bytes = mf_audio::planar_to_pcm16(planar);
-        let time = (self.input_frames as i64) * 10_000_000 / i64::from(self.rate);
+        let time = (i64::from(LEAD) + self.input_frames as i64) * 10_000_000 / i64::from(self.rate);
         let duration = (n as i64) * 10_000_000 / i64::from(self.rate);
         let sample = self.api.input_sample(&bytes, time, duration)?;
         self.input_frames += n as u64;
+        self.offer_collect(&sample, &mut units)?;
+        Ok(units)
+    }
+
+    /// Gives the encoder the lead silence, once, before the first input sample.
+    fn lead(&mut self, units: &mut Vec<Vec<u8>>) -> Result<(), String> {
+        if self.led {
+            return Ok(());
+        }
+        self.led = true;
+        let silence = vec![vec![0.0f32; LEAD as usize]; self.channels];
+        let bytes = mf_audio::planar_to_pcm16(&silence);
+        let duration = unit_time(self.rate);
+        let sample = self.api.input_sample(&bytes, 0, duration)?;
+        self.offer_collect(&sample, units)
+    }
+
+    /// Offers `sample`, taking the encoder's output first when it is full, then what it has ready.
+    fn offer_collect(
+        &mut self,
+        sample: &IMFSample,
+        units: &mut Vec<Vec<u8>>,
+    ) -> Result<(), String> {
         for attempt in 0..2 {
-            if offer(&self.transform, &sample)? {
+            if offer(&self.transform, sample)? {
                 break;
             }
-            self.collect(&mut units)?;
+            self.collect(units)?;
             if attempt == 1 {
                 return Err("the AAC encoder does not accept input".into());
             }
         }
-        self.collect(&mut units)?;
-        Ok(units)
+        self.collect(units)
     }
 
     fn finish(&mut self) -> Result<Vec<Vec<u8>>, String> {
         ensure_com()?;
-        let before = self.units;
         let mut units = Vec::new();
-        // The encoder holds back about `PRIMING` samples, and drains only whole frames: one frame
+        let before = self.units;
+        self.lead(&mut units)?;
+        // The encoder holds back its last samples, and drains only whole frames: one frame
         // of silence pushes the last real samples out. The units past the input's end are dropped.
         let silence = vec![vec![0.0f32; FRAME]; self.channels];
         units.extend(self.encode_planar(&silence)?);

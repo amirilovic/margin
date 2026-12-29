@@ -446,3 +446,163 @@ fn the_sound_of_a_file_runs_to_its_last_sample() {
         "after a seek the sound ends at {ends}, ffmpeg's decode at {expected}"
     );
 }
+
+/// The settings the delay is measured at: rate, channels, bit rate.
+const DELAY_SETTINGS: [(u32, usize, u32); 5] = [
+    (44_100, 1, 64_000),
+    (44_100, 2, 128_000),
+    (48_000, 2, 128_000),
+    (48_000, 2, 192_000),
+    (48_000, 6, 384_000),
+];
+
+/// Whether channel `c` of a `channels`-channel stream is the LFE of 5.1 (channel 3 of 6).
+fn is_lfe(channels: usize, c: usize) -> bool {
+    channels == 6 && c == 3
+}
+
+/// Encodes 2 s of noise (a different seed per channel), decodes it and releases the last unit.
+fn noise_round_trip(
+    rate: u32,
+    channels: usize,
+    bitrate: u32,
+) -> (MfAacEncoder, Vec<Vec<f32>>, Vec<Vec<f32>>) {
+    let input: Vec<Vec<f32>> = (0..channels)
+        .map(|c| noise(1 + c as u64, 0.3, rate as usize * 2))
+        .collect();
+    let mut enc = MfAacEncoder::new(rate, channels as u32, bitrate).unwrap();
+    let units = encode_all(&mut enc, &input);
+    let mut dec = MfAacDecoder::new(enc.audio_specific_config(), rate).unwrap();
+    let mut out = decode_all(&mut dec, &units);
+    for (o, h) in out.iter_mut().zip(dec.flush_unit().unwrap()) {
+        o.extend(h);
+    }
+    (enc, input, out)
+}
+
+#[test]
+fn the_declared_priming_is_the_delay_of_noise_through_the_decoder() {
+    if !have_aac() {
+        return;
+    }
+    let mut wrong = Vec::new();
+    for (rate, channels, bitrate) in DELAY_SETTINGS {
+        let (enc, input, out) = noise_round_trip(rate, channels, bitrate);
+        let priming = i64::from(enc.priming());
+        for c in 0..channels {
+            let peak = xcorr_peak(&input[c], &out[c], -1024, 3072);
+            println!(
+                "{rate} Hz, {channels} ch, {bitrate} b/s, channel {c}: lag {} (priming {priming}), \
+                 peak {:.3}, next {:.3}",
+                peak.lag, peak.value, peak.runner_up
+            );
+            if (peak.lag - priming).abs() > 2 {
+                wrong.push(format!(
+                    "{rate} Hz, {channels} ch, channel {c}: the real delay is {}, the encoder declares {priming}",
+                    peak.lag
+                ));
+            }
+            // the encoder band-limits the 5.1 LFE channel, so noise there has no sharp peak
+            if !is_lfe(channels, c) && peak.value < 2.0 * peak.runner_up {
+                wrong.push(format!(
+                    "{rate} Hz, {channels} ch, channel {c}: no clear peak ({:.3} against {:.3})",
+                    peak.value, peak.runner_up
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The correlation of `size` frames of the input from `from` with the output (read from
+/// `priming` on), and the output's RMS over the same frames.
+fn window_score(
+    input: &[f32],
+    out: &[f32],
+    priming: usize,
+    from: usize,
+    size: usize,
+) -> (f64, f64) {
+    (
+        norm_corr(
+            &input[from..from + size],
+            &out[priming + from..priming + from + size],
+        ),
+        rms(&out[priming + from..priming + from + size]),
+    )
+}
+
+/// What the first and the last window are compared with: the lowest correlation and the median
+/// level of the windows between them. A window's correlation moves by up to 0.1 by itself (the
+/// encoder's quality follows the signal, most at 5.1), so one middle window, or the median, would
+/// make the check depend on that. A start or end that is faded, misplaced or missing falls well
+/// below the lowest ordinary window. The windows tile the input from frame 1 window on and stop
+/// before the one that overlaps the last window.
+fn middle_scores(input: &[f32], out: &[f32], priming: usize, size: usize) -> (f64, f64) {
+    let last = input.len() - size;
+    let inner: Vec<(f64, f64)> = (1..)
+        .map(|w| w * size)
+        .take_while(|from| from + size <= last)
+        .map(|from| window_score(input, out, priming, from, size))
+        .collect();
+    let mut levels: Vec<f64> = inner.iter().map(|s| s.1).collect();
+    levels.sort_by(f64::total_cmp);
+    (
+        inner.iter().map(|s| s.0).fold(f64::MAX, f64::min),
+        levels[levels.len() / 2],
+    )
+}
+
+/// Checks the first (`start`) or last window of every channel against the middle ones: not lower in
+/// correlation than the lowest of them by more than 0.05, not lower in level by more than 1 dB.
+/// The LFE channel of 5.1 is band-limited by the encoder and is skipped.
+fn check_edge(start: bool, size: usize) {
+    let mut wrong = Vec::new();
+    for (rate, channels, bitrate) in DELAY_SETTINGS {
+        let (enc, input, out) = noise_round_trip(rate, channels, bitrate);
+        let priming = enc.priming() as usize;
+        for c in 0..channels {
+            if is_lfe(channels, c) {
+                continue;
+            }
+            assert!(
+                out[c].len() >= priming + input[c].len(),
+                "{rate} Hz, {channels} ch: {} frames out, {} needed",
+                out[c].len(),
+                priming + input[c].len()
+            );
+            let (corr_mid, rms_mid) = middle_scores(&input[c], &out[c], priming, size);
+            // the first window, or the input's last `size` frames
+            let from = if start { 0 } else { input[c].len() - size };
+            let (corr, level) = window_score(&input[c], &out[c], priming, from, size);
+            let level = db(level / rms_mid);
+            let what = if start { "start" } else { "end" };
+            println!(
+                "{rate} Hz, {channels} ch, channel {c}: {what} correlation {corr:.3} (lowest in the middle {corr_mid:.3}), \
+                 {what} level {level:+.2} dB against the middle"
+            );
+            if corr < corr_mid - 0.05 || level < -1.0 {
+                wrong.push(format!(
+                    "{rate} Hz, {channels} ch, channel {c}: {what} correlation {corr:.3} against {corr_mid:.3}, level {level:+.2} dB"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn the_last_samples_of_the_input_come_out_after_the_priming() {
+    if !have_aac() {
+        return;
+    }
+    check_edge(false, 2048);
+}
+
+#[test]
+fn the_start_of_the_input_comes_out_at_full_level() {
+    if !have_aac() {
+        return;
+    }
+    check_edge(true, 1024);
+}
