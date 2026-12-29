@@ -151,6 +151,7 @@ What each extension takes:
 | FigCraft | Place image and the other one-file picks; an export asks where to go with the Save panel. Panels for boards and design files stay refused | Pictures go on the board; boards and design files go back to Margin |
 | GridCraft | Insert › Picture | None |
 | DeckCraft | Insert › Pictures, audio and video. Open and theme picks stay refused | None |
+| PhotoCraft | Place and the one-file tools; Export As and Layer › Export As ask where to go with the Save panel. Open, Save As and folder exports stay refused | None |
 
 ### 8. Exports (capability `export`)
 

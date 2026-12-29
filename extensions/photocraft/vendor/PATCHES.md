@@ -11,9 +11,9 @@ A new public field `PhotocraftApp::embedded`, off by default, for a host that ow
 - the title bar (menus, search, workspace switcher) is not drawn;
 - the document tab strip is not drawn, not even while a file opens, and a double click on the empty workspace opens no file dialog;
 - the Home screen never shows (`home_screen_up` is false), and the options bar has no Home button;
-- `PhotocraftApp::run` and `run_command`, the two places every menu, shortcut, command palette entry, panel, dialog, control request and agent call runs a command through, refuse the commands listed in `src/embedded.rs`: every `file.*` command except `file.fileInfo`, `file.placeEmbedded`, the four `file.automate.*` and three `file.scripts.*` commands that edit the open document, `window.newWindowForDocument`, `window.nextDocument`, `window.previousDocument`, `window.arrange.*`, `window.workspace.*`, `workspace.*`, `plugin.*`, `script.*`, `recovery.*`, `app.*`, `prefs.import`, `prefs.export`, `help.checkForUpdates` and `help.discord`.
+- `PhotocraftApp::run` and `run_command`, the two places every menu, shortcut, command palette entry, panel, dialog, control request and agent call runs a command through, refuse the commands listed in `src/embedded.rs`: every `file.*` command except `file.fileInfo`, `file.placeEmbedded`, `file.export.exportAs`, the four `file.automate.*` and three `file.scripts.*` commands that edit the open document, `window.newWindowForDocument`, `window.nextDocument`, `window.previousDocument`, `window.arrange.*`, `window.workspace.*`, `workspace.*`, `plugin.*`, `script.*`, `recovery.*`, `app.*`, `prefs.import`, `prefs.export`, `help.checkForUpdates` and `help.discord`.
 
-`embedded::blocked_call` adds a check for callers that are not the person at the keyboard: a call that names a file on disk (`path`, `paths`, `file`, `files`, `folder`, `directory`). The extension's MCP host uses it. `embedded::is_plain_raster` tells whether a document is the one plain raster layer a flat file keeps.
+`embedded::blocked_call` adds a check for callers that are not the person at the keyboard: a call that names a file on disk (`path`, `paths`, `file`, `files`, `folder`, `directory`), and a command `embedded::blocked_for_agent` refuses. That list is everything `blocked` refuses plus `file.export.exportAs`, `layer.exportAs` and `layer.quickExportAsPng`, which write a file and which the person keeps: Export As asks where to save through the host's Save panel (`Services::files`) and writes through `Services::write`, so the host decides the path. The extension's MCP host and the gate of a played action use it. `embedded::is_plain_raster` tells whether a document is the one plain raster layer a flat file keeps.
 
 PhotoCraft's own agent link needs no patch. `with_control` is never called and `Services` leaves the agent link, the update check and the settings store out, so no settings are read, no control port opens and no connection file is written.
 
@@ -25,7 +25,7 @@ The change could go upstream as is: with `embedded` off the app behaves exactly 
 
 ## Test hooks
 
-`framework_dialog_open` and `run_command_by_id_for_tests` let the extension's tests check that an alert is up and that the app's own command entry refuses a blocked command.
+`framework_dialog_open` and `run_command_by_id_for_tests` let the extension's tests check that an alert is up and that the app's own command entry refuses a blocked command. `run_command_for_host` runs a command for the person through `menus::invoke`, the entry a menu, shortcut or palette entry uses. The host calls it for File > Export, which opens Export As.
 
 ## Diff
 
@@ -139,10 +139,10 @@ index 1bb477b7..3ee1e20a 100644
  /// [`prompts_take`] over the rows `rows`.
 diff --git a/crates/ui-egui/src/embedded.rs b/crates/ui-egui/src/embedded.rs
 new file mode 100644
-index 00000000..cc0d6d3d
+index 00000000..abd77d26
 --- /dev/null
 +++ b/crates/ui-egui/src/embedded.rs
-@@ -0,0 +1,181 @@
+@@ -0,0 +1,215 @@
 +//! Embedded mode (Margin's patch): the app edits the one document a host gave it, inside the
 +//! host's own window, tabs and file handling. [`PhotocraftApp::embedded`] turns it on. The window
 +//! then has no title bar (menus, search, workspace switcher), no document tab strip and no Home
@@ -164,9 +164,13 @@ index 00000000..cc0d6d3d
 +/// `file.*` command (new, open, save, close, export, print, package, recent files, batch and
 +/// scripts that reach files) is refused. `file.placeEmbedded` stays so Place works through the
 +/// host's file panels; a caller that names a file on disk is refused by [`blocked_call`].
++/// `file.export.exportAs` stays for the person: its screen asks where to save through the host's
++/// Save panel and writes through the host's file service. The agent has the host's export instead
++/// ([`blocked_for_agent`]).
 +const FILE_ALLOWED: &[&str] = &[
 +    "file.fileInfo",
 +    "file.placeEmbedded",
++    "file.export.exportAs",
 +    "file.automate.conditionalModeChange",
 +    "file.automate.cropAndStraightenPhotos",
 +    "file.automate.fitImage",
@@ -225,11 +229,21 @@ index 00000000..cc0d6d3d
 +    BLOCKED.contains(&id) || BLOCKED_PREFIXES.iter().any(|p| id.starts_with(p))
 +}
 +
++/// Commands the person keeps and an agent may not run: they write a file through a dialog.
++const AGENT_BLOCKED: &[&str] = &["file.export.exportAs", "layer.exportAs", "layer.quickExportAsPng"];
++
++/// Whether embedded mode refuses command `id` for a caller that is not the person at the keyboard
++/// (an agent, or a step of a played action): everything [`blocked`] refuses, and the commands
++/// the person keeps that write a file.
++pub fn blocked_for_agent(id: &str) -> bool {
++    blocked(id) || AGENT_BLOCKED.contains(&id)
++}
++
 +/// Whether embedded mode refuses this call of command `id` from a caller that is not the person
 +/// at the keyboard (an agent): a refused command, or a call that names a file on disk.
 +pub fn blocked_call(id: &str, params: &Value) -> bool {
 +    let names_a_file = PATH_PARAMS.iter().any(|k| params.get(*k).is_some_and(is_file_name));
-+    blocked(id) || names_a_file
++    blocked_for_agent(id) || names_a_file
 +}
 +
 +/// Whether `doc` is one plain raster layer, which a flat file (PNG, JPEG, WebP, TIFF) keeps as it
@@ -268,7 +282,18 @@ index 00000000..cc0d6d3d
 +    /// Margin's patch: runs command `id` the way a menu or shortcut does, through the app's own
 +    /// entry. For tests.
 +    pub fn run_command_by_id_for_tests(&mut self, id: &str, params: Value) -> Result<Value, String> {
-+        self.run_command(id, params)
++        self.run_command_for_host(id, params)
++    }
++
++    /// Margin's patch: runs command `id` for the person, through the entry a menu, shortcut or
++    /// palette entry uses ([`crate::menus::invoke`]). The host calls it for File > Export, which
++    /// opens Export As. A command embedded mode refuses is refused here too.
++    pub fn run_command_for_host(&mut self, id: &str, params: Value) -> Result<Value, String> {
++        if self.embedded && blocked(id) {
++            return Err(refusal(id));
++        }
++        let ctx = self.ctx().clone();
++        crate::menus::invoke(self, &ctx, id, params)
 +    }
 +
 +    /// Margin's patch: whether the person answered Flatten and Save since the last call, so the
@@ -304,7 +329,7 @@ index 00000000..cc0d6d3d
 +            "file.save",
 +            "file.saveAs",
 +            "file.close",
-+            "file.export.exportAs",
++            "file.export.quickExportAsPng",
 +            "file.print",
 +            "window.nextDocument",
 +            "window.arrange.tile",
@@ -316,6 +341,15 @@ index 00000000..cc0d6d3d
 +        for id in ["edit.undo", "layer.flattenImage", "file.fileInfo", "file.placeEmbedded", "window.panel.layers", "image.crop"] {
 +            assert!(!super::blocked(id), "{id}");
 +        }
++    }
++
++    #[test]
++    fn export_as_is_the_persons_and_not_the_agents() {
++        assert!(!super::blocked("file.export.exportAs"));
++        assert!(super::blocked_for_agent("file.export.exportAs"));
++        assert!(super::blocked_call("file.export.exportAs", &json!({})));
++        assert!(super::blocked_for_agent("file.saveAs"));
++        assert!(!super::blocked_for_agent("edit.undo"));
 +    }
 +
 +    #[test]

@@ -1,7 +1,7 @@
 {
   "id": "photocraft",
   "name": "PhotoCraft",
-  "version": "0.25.0",
+  "version": "0.26.0",
   "marginApi": 1,
   "contributes": {
     "fileEditors": [
@@ -39,6 +39,7 @@
           { "id": "jpeg", "label": "JPEG", "extension": "jpg", "mediaType": "image/jpeg" },
           { "id": "psd", "label": "Photoshop (PSD), with layers", "extension": "psd", "mediaType": "image/vnd.adobe.photoshop" }
         ],
+        "exportScreen": true,
         "default": false,
         "preview": true,
         "binary": true,

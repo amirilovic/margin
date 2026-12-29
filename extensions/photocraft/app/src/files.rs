@@ -1,10 +1,14 @@
 //! PhotoCraft's file service inside Margin: `craft::host::Files` over Margin's file panels
 //! (`margin_editor::MarginFiles`).
 //!
-//! The one-file tools pick through Margin: Place, ICC and lens profiles, displacement maps, and where a
-//! saved library goes. Picks that would open, save as or make another document, or
+//! The one-file tools pick through Margin: Place, ICC and lens profiles, displacement maps, where a
+//! saved library goes, and where Export As writes its one file (a Save pick with purpose `export`).
+//! Picks that would open, save as or make another document, pick a folder, or
 //! change the app's own settings, scripts, plug-ins or workspaces, are answered cancelled without
 //! a panel, as `designs/PROTOCOL.md` "One file per tab" requires.
+//!
+//! [`OwnFileGuard`] wraps the service for one tab. It never lets a pick or a write end at the file
+//! the tab has open: Margin owns that file and saves it itself.
 //!
 //! PhotoCraft pins the same craft-libs `Files` trait as WordCraft and VectorCraft (save answers
 //! are `Picked::Saved`, the pending pick is a `PendingPick`), so this adapter follows theirs. Only
@@ -12,7 +16,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use craft::host::{
     FileError, Files, PendingPick, PickId, PickKind, PickRequest, Picked, WriteIntent,
@@ -23,9 +27,8 @@ use margin_editor::MarginFiles;
 const REFUSED: &[&str] = &[
     // Open, Open Many and Save As of other documents.
     "document",
-    // Folder pickers of batch, export and processing dialogs, and of the scratch disk setting.
+    // Folder pickers of batch and processing dialogs, and of the scratch disk setting.
     "folder",
-    "export",
     "dialog",
     "scratch",
     // Actions libraries and data sets are the app's own files, not this document's.
@@ -33,8 +36,13 @@ const REFUSED: &[&str] = &[
     "data-set-import",
 ];
 
-/// Whether PhotoCraft's pick for `purpose` stays refused inside Margin.
-pub fn refused(purpose: &str) -> bool {
+/// Whether PhotoCraft's pick of `kind` for `purpose` stays refused inside Margin. Export As asks
+/// for one file with a Save pick, which goes to Margin's Save panel. Its folder picks (Scale All
+/// with several sizes, several layers, Layers to Files) stay refused.
+pub fn refused(purpose: &str, kind: PickKind) -> bool {
+    if purpose == "export" {
+        return kind != PickKind::Save;
+    }
     REFUSED.contains(&purpose)
 }
 
@@ -101,7 +109,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Files for CraftFiles {
     fn pick(&self, request: PickRequest) -> PickId {
-        if refused(&request.purpose) {
+        if refused(&request.purpose, request.kind) {
             log::info!("refused a {:?} pick for {}", request.kind, request.purpose);
             return PickId(self.files.refuse());
         }
@@ -180,7 +188,7 @@ impl Files for CraftFiles {
     }
 
     fn save(&self, request: PickRequest, bytes: Vec<u8>) -> PickId {
-        if refused(&request.purpose) {
+        if refused(&request.purpose, PickKind::Save) {
             log::info!("refused a save pick for {}", request.purpose);
             return PickId(self.files.refuse());
         }
@@ -197,6 +205,104 @@ impl Files for CraftFiles {
     }
 }
 
+/// The file service of one tab: `inner`, except that nothing ends at the file the tab has open.
+/// A Save pick that answers that file fails with a sentence, and a write to it is refused, so
+/// Export As never replaces the file Margin saves.
+pub struct OwnFileGuard {
+    inner: Arc<dyn Files>,
+    own: Mutex<Option<PathBuf>>,
+}
+
+impl OwnFileGuard {
+    pub fn new(inner: Arc<dyn Files>) -> Self {
+        Self {
+            inner,
+            own: Mutex::default(),
+        }
+    }
+
+    /// The path of the file the tab has open, or `None` for a file with no path.
+    pub fn set_own(&self, path: Option<PathBuf>) {
+        *lock(&self.own) = path;
+    }
+
+    fn is_own(&self, path: &Path) -> bool {
+        let own = lock(&self.own);
+        let Some(own) = own.as_deref() else {
+            return false;
+        };
+        if own == path {
+            return true;
+        }
+        match (own.canonicalize(), path.canonicalize()) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
+    }
+
+    fn sentence(path: &Path) -> String {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        format!("{name} is the file open in this tab. Choose another name or folder.")
+    }
+}
+
+impl Files for OwnFileGuard {
+    fn pick(&self, request: PickRequest) -> PickId {
+        self.inner.pick(request)
+    }
+
+    fn take_answer(&self, id: PickId) -> Option<Picked> {
+        Some(match self.inner.take_answer(id)? {
+            Picked::Saved { path, .. } if self.is_own(&path) => {
+                Picked::Failed(Self::sentence(&path))
+            }
+            other => other,
+        })
+    }
+
+    fn forget(&self, id: PickId) {
+        self.inner.forget(id);
+    }
+
+    fn pending_pick(&self) -> Option<PendingPick> {
+        self.inner.pending_pick()
+    }
+
+    fn read(&self, path: &Path) -> Result<Vec<u8>, FileError> {
+        self.inner.read(path)
+    }
+
+    fn write(&self, path: &Path, bytes: &[u8], intent: WriteIntent) -> Result<bool, FileError> {
+        if self.is_own(path) {
+            return Err(FileError::Other(Self::sentence(path)));
+        }
+        self.inner.write(path, bytes, intent)
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        self.inner.exists(path)
+    }
+
+    fn last_folder(&self, purpose: &str) -> Option<PathBuf> {
+        self.inner.last_folder(purpose)
+    }
+
+    fn save(&self, request: PickRequest, bytes: Vec<u8>) -> PickId {
+        self.inner.save(request, bytes)
+    }
+
+    fn can_pick(&self) -> bool {
+        self.inner.can_pick()
+    }
+
+    fn browser_saves(&self) -> bool {
+        self.inner.browser_saves()
+    }
+}
+
 fn file_error(error: std::io::Error, path: &Path) -> FileError {
     match error.kind() {
         std::io::ErrorKind::NotFound => FileError::NotFound(path.to_path_buf()),
@@ -206,16 +312,52 @@ fn file_error(error: std::io::Error, path: &Path) -> FileError {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
     #[test]
     fn document_picks_are_refused_and_tool_picks_are_not() {
-        for purpose in ["document", "folder", "export", "scratch", "actions"] {
-            assert!(refused(purpose), "{purpose}");
+        for purpose in ["document", "folder", "scratch", "actions"] {
+            for kind in [PickKind::Open, PickKind::Save, PickKind::Folder] {
+                assert!(refused(purpose, kind), "{purpose} {kind:?}");
+            }
         }
         for purpose in ["file", "iccProfile", "lensProfile", "displacementMap"] {
-            assert!(!refused(purpose), "{purpose}");
+            assert!(!refused(purpose, PickKind::Open), "{purpose}");
         }
+    }
+
+    #[test]
+    fn an_export_may_pick_one_file_but_no_folder() {
+        assert!(!refused("export", PickKind::Save));
+        assert!(refused("export", PickKind::Folder));
+        assert!(refused("export", PickKind::Open));
+        assert!(refused("folder", PickKind::Folder));
+    }
+
+    fn files() -> (CraftFiles, margin_editor::MarginFiles) {
+        let margin = margin_editor::MarginFiles::new(egui::Context::default());
+        (CraftFiles::new(margin.clone()), margin)
+    }
+
+    #[test]
+    fn a_folder_pick_from_export_is_answered_cancelled_without_a_panel() {
+        let (files, margin) = files();
+        let id = files.pick(PickRequest::folder("export"));
+        assert!(!margin.pending(), "no panel was asked for");
+        assert_eq!(files.take_answer(id), Some(Picked::Cancelled));
+    }
+
+    #[test]
+    fn a_save_pick_from_export_goes_to_margins_save_panel() {
+        let (files, margin) = files();
+        let request = PickRequest::save("export").file_name("Sky.jpg");
+        let _id = files.pick(request);
+        assert!(margin.pending(), "Margin's Save panel was asked for");
+        let pending = files.pending_pick().unwrap();
+        assert_eq!(pending.request.kind, PickKind::Save);
+        assert_eq!(pending.request.purpose, "export");
+        assert_eq!(pending.request.file_name.as_deref(), Some("Sky.jpg"));
     }
 }

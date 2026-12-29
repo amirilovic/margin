@@ -17,7 +17,8 @@ fn main() -> ExitCode {
         Some(margin_editor::EDITOR_ARG) => margin_editor::run(
             margin_editor::Options {
                 capabilities: vec![margin_editor::CAP_FILES.into()],
-            },
+            }
+            .with_export_screen(),
             |ctx, files| Box::new(editor::PhotocraftEditor::new(ctx, files)),
         ),
         _ => Err(anyhow::anyhow!(

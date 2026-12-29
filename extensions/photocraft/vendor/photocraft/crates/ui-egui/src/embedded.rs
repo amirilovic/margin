@@ -19,9 +19,13 @@ use crate::PhotocraftApp;
 /// `file.*` command (new, open, save, close, export, print, package, recent files, batch and
 /// scripts that reach files) is refused. `file.placeEmbedded` stays so Place works through the
 /// host's file panels; a caller that names a file on disk is refused by [`blocked_call`].
+/// `file.export.exportAs` stays for the person: its screen asks where to save through the host's
+/// Save panel and writes through the host's file service. The agent has the host's export instead
+/// ([`blocked_for_agent`]).
 const FILE_ALLOWED: &[&str] = &[
     "file.fileInfo",
     "file.placeEmbedded",
+    "file.export.exportAs",
     "file.automate.conditionalModeChange",
     "file.automate.cropAndStraightenPhotos",
     "file.automate.fitImage",
@@ -80,11 +84,21 @@ pub fn blocked(id: &str) -> bool {
     BLOCKED.contains(&id) || BLOCKED_PREFIXES.iter().any(|p| id.starts_with(p))
 }
 
+/// Commands the person keeps and an agent may not run: they write a file through a dialog.
+const AGENT_BLOCKED: &[&str] = &["file.export.exportAs", "layer.exportAs", "layer.quickExportAsPng"];
+
+/// Whether embedded mode refuses command `id` for a caller that is not the person at the keyboard
+/// (an agent, or a step of a played action): everything [`blocked`] refuses, and the commands
+/// the person keeps that write a file.
+pub fn blocked_for_agent(id: &str) -> bool {
+    blocked(id) || AGENT_BLOCKED.contains(&id)
+}
+
 /// Whether embedded mode refuses this call of command `id` from a caller that is not the person
 /// at the keyboard (an agent): a refused command, or a call that names a file on disk.
 pub fn blocked_call(id: &str, params: &Value) -> bool {
     let names_a_file = PATH_PARAMS.iter().any(|k| params.get(*k).is_some_and(is_file_name));
-    blocked(id) || names_a_file
+    blocked_for_agent(id) || names_a_file
 }
 
 /// Whether `doc` is one plain raster layer, which a flat file (PNG, JPEG, WebP, TIFF) keeps as it
@@ -123,7 +137,18 @@ impl PhotocraftApp {
     /// Margin's patch: runs command `id` the way a menu or shortcut does, through the app's own
     /// entry. For tests.
     pub fn run_command_by_id_for_tests(&mut self, id: &str, params: Value) -> Result<Value, String> {
-        self.run_command(id, params)
+        self.run_command_for_host(id, params)
+    }
+
+    /// Margin's patch: runs command `id` for the person, through the entry a menu, shortcut or
+    /// palette entry uses ([`crate::menus::invoke`]). The host calls it for File > Export, which
+    /// opens Export As. A command embedded mode refuses is refused here too.
+    pub fn run_command_for_host(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        if self.embedded && blocked(id) {
+            return Err(refusal(id));
+        }
+        let ctx = self.ctx().clone();
+        crate::menus::invoke(self, &ctx, id, params)
     }
 
     /// Margin's patch: whether the person answered Flatten and Save since the last call, so the
@@ -159,7 +184,7 @@ mod tests {
             "file.save",
             "file.saveAs",
             "file.close",
-            "file.export.exportAs",
+            "file.export.quickExportAsPng",
             "file.print",
             "window.nextDocument",
             "window.arrange.tile",
@@ -171,6 +196,15 @@ mod tests {
         for id in ["edit.undo", "layer.flattenImage", "file.fileInfo", "file.placeEmbedded", "window.panel.layers", "image.crop"] {
             assert!(!super::blocked(id), "{id}");
         }
+    }
+
+    #[test]
+    fn export_as_is_the_persons_and_not_the_agents() {
+        assert!(!super::blocked("file.export.exportAs"));
+        assert!(super::blocked_for_agent("file.export.exportAs"));
+        assert!(super::blocked_call("file.export.exportAs", &json!({})));
+        assert!(super::blocked_for_agent("file.saveAs"));
+        assert!(!super::blocked_for_agent("edit.undo"));
     }
 
     #[test]
