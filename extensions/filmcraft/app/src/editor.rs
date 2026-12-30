@@ -95,6 +95,9 @@ pub struct FilmcraftEditor {
     notices: (u64, Vec<String>),
     /// The line for ingest settings the tab switched off when it opened the project.
     ingest_note: Option<String>,
+    /// The project's ingest settings as the file holds them, when the tab keeps ingest off in
+    /// memory (`keep_ingest_off`). `save` and `encode` write these back.
+    ingest_kept: Option<filmcraft_project::IngestSettings>,
     /// Margin refused the last save, so the project stays dirty.
     failed: bool,
     /// Each `save` Margin has not answered yet, oldest first.
@@ -167,6 +170,7 @@ impl FilmcraftEditor {
             codecs: filmcraft_os_codecs::system_codecs(),
             notices: (u64::MAX, Vec::new()),
             ingest_note: None,
+            ingest_kept: None,
             failed: false,
             sent: VecDeque::new(),
             encoded: None,
@@ -187,6 +191,7 @@ impl FilmcraftEditor {
         self.broken = None;
         self.notices = (u64::MAX, Vec::new());
         self.ingest_note = None;
+        self.ingest_kept = None;
         let audio = self.app.audio.take();
         let scrub = self.app.scrub_out.take();
         self.app = new_app(&self.services, &self.dialogs, self.appearance);
@@ -204,6 +209,7 @@ impl FilmcraftEditor {
         match opened {
             Ok(()) => {
                 self.ingest_note = self.switch_off_prores_ingest();
+                self.keep_ingest_off();
                 self.clean = Some(self.app.session.project.clone());
                 self.app.session.saved_revision = self.app.session.revision;
                 Ok(())
@@ -309,6 +315,18 @@ impl FilmcraftEditor {
         })
     }
 
+    /// Margin only reads the files it imports (`import_files`, the Import button and a drop). A
+    /// project whose ingest settings copy, transcode or make proxies would write beside the
+    /// source, so the tab runs with ingest off. The file keeps its setting: this is not an edit
+    /// (no undo step, not dirty), and `project_bytes` writes the saved value back.
+    fn keep_ingest_off(&mut self) {
+        let project = Arc::make_mut(&mut self.app.session.project);
+        if project.settings.ingest.enabled {
+            self.ingest_kept = Some(project.settings.ingest.clone());
+            project.settings.ingest.enabled = false;
+        }
+    }
+
     /// The clips of the open project with a stream this build cannot decode.
     fn unsupported(&self) -> Vec<Unsupported> {
         formats::unsupported_in(&self.app.session.project, &self.codecs)
@@ -349,10 +367,19 @@ impl FilmcraftEditor {
             return Ok(bytes.clone());
         }
         self.services.clear_written();
-        self.app
+        if let Some(kept) = &self.ingest_kept {
+            let mut as_saved = (*project).clone();
+            as_saved.settings.ingest = kept.clone();
+            self.app.session.project = Arc::new(as_saved);
+        }
+        let saved = self
+            .app
             .session
-            .execute("file.saveCopy", json!({ "path": self.project_path }))
-            .map_err(|e| format!("couldn't encode {}: {e}", self.name))?;
+            .execute("file.saveCopy", json!({ "path": self.project_path }));
+        if self.ingest_kept.is_some() {
+            self.app.session.project = project.clone();
+        }
+        saved.map_err(|e| format!("couldn't encode {}: {e}", self.name))?;
         let bytes = self
             .services
             .take_written()
@@ -372,6 +399,12 @@ fn new_app(services: &ProjectServices, dialogs: &Dialogs, appearance: &str) -> F
     app.embedded = true;
     app.hooks.run_dialog = Some(dialogs.runner());
     app
+}
+
+/// Whether FilmCraft imports the dropped file as media: a video, audio or still image file. A
+/// project and the interchange files (EDL, XML, AAF, subtitles) are not, and Margin opens them.
+fn importable(path: &Path) -> bool {
+    filmcraft_media::is_importable(path)
 }
 
 /// The path of the project file for `file`: itself, or `<stem>.fcproj` beside a video.
@@ -518,10 +551,11 @@ impl Editor for FilmcraftEditor {
     }
 
     fn before_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        // Margin opens dropped files as its own tabs. A file dropped here would be imported as
-        // media, so drops never reach FilmCraft.
-        raw.dropped_files.clear();
-        raw.hovered_files.clear();
+        // A media file dropped here is imported, as FilmCraft does. Margin opens every other file
+        // as its own tab, a project included, so those never reach FilmCraft.
+        raw.dropped_files.retain(|file| importable(file.path()));
+        raw.hovered_files
+            .retain(|file| file.path.as_deref().is_some_and(importable));
         self.dialogs.poll();
         self.app.raw_input_hook(ctx, raw);
         self.app.logic(ctx, &mut self.frame);

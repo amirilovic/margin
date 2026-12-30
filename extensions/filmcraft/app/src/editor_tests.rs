@@ -311,14 +311,20 @@ fn the_agent_cannot_open_save_or_name_a_file() {
         let (text, failed) = run(&mut editor, id, params);
         assert!(failed, "{id}: {text}");
         assert!(
-            text.contains(id) || text.contains("not available"),
+            text.contains(id)
+                || text.contains("not available")
+                || text == margin_editor::commands::import_refusal(),
             "{id}: {text}"
         );
     }
-    for tool in ["media_import", "ui_control", "ui_screenshot"] {
+    for tool in ["ui_control", "ui_screenshot"] {
         let (text, failed) = call(&mut editor, tool, json!({}));
         assert!(failed && text.contains("not available"), "{tool}: {text}");
     }
+    // The agent's own `file.import` is refused with the sentence that sends it to Margin's tool.
+    let (text, failed) = run(&mut editor, "file.import", json!({"paths": ["/tmp/x.mp4"]}));
+    assert!(failed, "{text}");
+    assert_eq!(text, margin_editor::commands::import_refusal());
     assert_eq!(files_in(&dir), ["clip.mp4"]);
     assert!(!editor.is_dirty());
 }
@@ -465,8 +471,8 @@ fn every_command_is_decided_and_the_blocked_ones_say_why() {
         "help.discord",
         "window.workspace.saveAs",
         "window.toggleFullScreen",
-        "window.panel.Project",
         "window.panel.MediaBrowser",
+        "projectPanel.revealProject",
         "window.panel.Libraries",
         "window.panel.ProjectNotes",
         "window.panel.Events",
@@ -488,6 +494,7 @@ fn every_command_is_decided_and_the_blocked_ones_say_why() {
         "media.relink",
         "window.panel.Timeline",
         "window.panel.Program",
+        "window.panel.Project",
     ] {
         if ids.iter().any(|known| known == id) {
             assert!(!blocked(id), "{id} must be allowed");
@@ -1112,6 +1119,12 @@ fn a_project_that_ingests_to_prores_opens_with_ingest_off_and_says_so() {
     assert!(!editor.is_dirty());
 }
 
+/// The ingest settings a saved project holds.
+fn saved_ingest(bytes: &[u8]) -> Value {
+    let project: Value = serde_json::from_slice(bytes).unwrap();
+    project["project"]["settings"]["ingest"].clone()
+}
+
 #[test]
 fn ingest_that_makes_h264_proxies_is_left_alone() {
     let (dir, path) = clip("ingest-h264");
@@ -1132,10 +1145,18 @@ fn ingest_that_makes_h264_proxies_is_left_alone() {
     std::fs::write(&project, &bytes).unwrap();
 
     let mut editor = editor();
-    editor.open(&info(&project), bytes).unwrap();
+    editor.open(&info(&project), bytes.clone()).unwrap();
     draw(&mut editor, 3);
-    assert!(editor.app.session.project.settings.ingest.enabled);
+    // The tab keeps ingest off while it is open, so an import writes nothing beside its source.
+    // The file keeps its own setting.
+    assert!(!editor.app.session.project.settings.ingest.enabled);
     assert!(editor.notices.1.is_empty());
+    assert!(!editor.is_dirty());
+    assert_eq!(
+        saved_ingest(&editor.encode().unwrap()),
+        json!({"enabled": true, "action": "createProxies", "destination": null, "preset": "h264_half"})
+    );
+    assert!(!editor.app.session.project.settings.ingest.enabled);
 }
 
 // What the editor says when the machine lacks a system codec. The probe is injected, so these run
@@ -2345,4 +2366,637 @@ fn the_agent_cannot_run_an_export_command_and_is_told_about_margins_export() {
         assert_eq!(row["enabled"], false, "{id}");
         assert_eq!(row["instead"], "export_document", "{id}");
     }
+}
+
+// Imports: `media_import` for Margin's `import_files`, the Import button and a drop. The files are
+// only read.
+
+fn fixture(name: &str) -> PathBuf {
+    manifest_dir().join("../fixtures").join(name)
+}
+
+/// A photo, a clip and a sound in `dir`, copied from the committed fixtures.
+fn media_files(dir: &Path) -> [PathBuf; 3] {
+    [
+        ("small.jpg", "photo.jpg"),
+        ("small.mp4", "extra.mp4"),
+        ("small.mp3", "sound.mp3"),
+    ]
+    .map(|(from, to)| {
+        let path = dir.join(to);
+        std::fs::copy(fixture(from), &path).unwrap();
+        path
+    })
+}
+
+fn media_import(editor: &mut FilmcraftEditor, arguments: Value) -> (Value, bool) {
+    let (text, failed) = call(editor, "media_import", arguments);
+    (
+        serde_json::from_str(&text).unwrap_or(Value::String(text)),
+        failed,
+    )
+}
+
+fn item_count(editor: &FilmcraftEditor) -> usize {
+    editor.app.session.project.items.len()
+}
+
+fn undo_count(editor: &FilmcraftEditor) -> usize {
+    editor.app.session.history.undo.len()
+}
+
+/// The folder as a person sees it: each file's name, bytes and modification time.
+fn folder_state(dir: &Path) -> Vec<(String, Vec<u8>, std::time::SystemTime)> {
+    let mut all: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                std::fs::read(entry.path()).unwrap_or_default(),
+                entry.metadata().unwrap().modified().unwrap(),
+            )
+        })
+        .collect();
+    all.sort_by(|a, b| a.0.cmp(&b.0));
+    all
+}
+
+fn bin_names(editor: &FilmcraftEditor) -> Vec<String> {
+    editor
+        .app
+        .session
+        .project
+        .root
+        .children
+        .iter()
+        .filter_map(|child| match child {
+            filmcraft_project::BinEntry::Bin(bin) => Some(bin.name.clone()),
+            filmcraft_project::BinEntry::Item(_) => None,
+        })
+        .collect()
+}
+
+fn items_of_bin(editor: &FilmcraftEditor, bin: u64) -> Vec<u64> {
+    editor
+        .app
+        .session
+        .project
+        .root
+        .find_bin(filmcraft_project::BinId(bin))
+        .unwrap()
+        .children
+        .iter()
+        .filter_map(|child| match child {
+            filmcraft_project::BinEntry::Item(id) => Some(id.0),
+            filmcraft_project::BinEntry::Bin(_) => None,
+        })
+        .collect()
+}
+
+#[test]
+fn media_import_adds_a_photo_a_clip_and_a_sound_as_one_undo_step() {
+    let (dir, path) = clip("import-s1");
+    let mut editor = editor();
+    if !opens(&mut editor, &path) {
+        return;
+    }
+    let paths = media_files(&dir);
+    let (items_before, undo_before) = (item_count(&editor), undo_count(&editor));
+    let (answer, failed) = media_import(&mut editor, json!({"paths": paths}));
+    assert!(!failed, "{answer}");
+    assert_eq!(answer["failed"], json!([]));
+    let items = answer["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3, "{answer}");
+    for (item, path) in items.iter().zip(&paths) {
+        assert_eq!(item["path"], path.to_string_lossy().as_ref());
+        assert!(item["id"].is_u64(), "{item}");
+        assert_eq!(
+            item["name"],
+            path.file_name().unwrap().to_string_lossy().as_ref()
+        );
+    }
+    let kinds: Vec<&str> = items.iter().filter_map(|i| i["kind"].as_str()).collect();
+    assert_eq!(kinds, ["Still Image", "Movie", "Audio"]);
+    assert_eq!(item_count(&editor), items_before + 3);
+    assert_eq!(undo_count(&editor), undo_before + 1);
+    assert_eq!(editor.app.session.history.undo.last().unwrap().0, "Import");
+    assert!(editor.is_dirty());
+    // Each id can be placed on the sequence.
+    let placed = |editor: &mut FilmcraftEditor| -> usize {
+        let (text, _) = call(editor, "sequence_inspect", json!({}));
+        let sequence: Value = serde_json::from_str(&text).unwrap();
+        ["video", "audio"]
+            .iter()
+            .flat_map(|kind| sequence[kind].as_array().unwrap().clone())
+            .map(|track| track["items"].as_array().unwrap().len())
+            .sum()
+    };
+    let before = placed(&mut editor);
+    for (n, item) in items.iter().enumerate() {
+        let (text, failed) = run(
+            &mut editor,
+            "timeline.place",
+            json!({"item": item["id"], "time": n as i64 * 5 * filmcraft_time::TICKS_PER_SECOND}),
+        );
+        assert!(!failed, "{text}");
+    }
+    assert!(placed(&mut editor) > before);
+    // The three placements are three steps. The next undo takes the whole import back.
+    for _ in 0..3 {
+        let (text, failed) = run(&mut editor, "edit.undo", json!({}));
+        assert!(!failed, "{text}");
+    }
+    assert_eq!(placed(&mut editor), before);
+    assert_eq!(item_count(&editor), items_before + 3);
+    let (text, failed) = run(&mut editor, "edit.undo", json!({}));
+    assert!(!failed, "{text}");
+    assert_eq!(item_count(&editor), items_before);
+    assert_eq!(undo_count(&editor), undo_before);
+    assert!(!editor.is_dirty());
+}
+
+#[test]
+fn media_import_imports_what_it_can_and_names_each_path_it_cannot() {
+    let (dir, path) = clip("import-s2");
+    let mut editor = editor();
+    if !opens(&mut editor, &path) {
+        return;
+    }
+    let [photo, ..] = media_files(&dir);
+    let notes = dir.join("notes.txt");
+    std::fs::write(&notes, "not media").unwrap();
+    let missing = dir.join("gone.jpg");
+    let before = item_count(&editor);
+    let (answer, failed) = media_import(
+        &mut editor,
+        json!({"paths": [missing, photo.clone(), notes.clone()]}),
+    );
+    assert!(!failed, "{answer}");
+    assert_eq!(answer["items"].as_array().unwrap().len(), 1, "{answer}");
+    assert_eq!(answer["items"][0]["path"], photo.to_string_lossy().as_ref());
+    let failures = answer["failed"].as_array().unwrap();
+    assert_eq!(failures.len(), 2, "{answer}");
+    assert_eq!(failures[0]["path"], missing.to_string_lossy().as_ref());
+    assert_eq!(failures[1]["path"], notes.to_string_lossy().as_ref());
+    for failure in failures {
+        let reason = failure["reason"].as_str().unwrap();
+        assert!(reason.len() > 8, "{failure}");
+        assert!(!reason.contains(dir.to_str().unwrap()), "{failure}");
+    }
+    assert_eq!(item_count(&editor), before + 1);
+    // Nothing imported: the call answers, the project does not change.
+    let undo = undo_count(&editor);
+    let (answer, failed) = media_import(&mut editor, json!({"paths": [notes]}));
+    assert!(!failed, "{answer}");
+    assert_eq!(answer["items"], json!([]));
+    assert_eq!(answer["failed"].as_array().unwrap().len(), 1);
+    assert_eq!(undo_count(&editor), undo);
+}
+
+#[test]
+fn media_import_into_a_bin_by_id_by_name_or_as_a_new_bin() {
+    let (dir, path) = clip("import-s3");
+    let mut editor = editor();
+    if !opens(&mut editor, &path) {
+        return;
+    }
+    let [photo, video, sound] = media_files(&dir);
+    let made = editor
+        .app
+        .session
+        .execute("file.newBin", json!({"name": "Footage"}))
+        .unwrap();
+    let footage = made["bin"].as_u64().unwrap();
+    // By id.
+    let (answer, failed) = media_import(&mut editor, json!({"paths": [photo], "into": footage}));
+    assert!(!failed, "{answer}");
+    let by_id = answer["items"][0]["id"].as_u64().unwrap();
+    assert_eq!(items_of_bin(&editor, footage), [by_id]);
+    // By name.
+    let (answer, failed) = media_import(&mut editor, json!({"paths": [sound], "into": "Footage"}));
+    assert!(!failed, "{answer}");
+    let by_name = answer["items"][0]["id"].as_u64().unwrap();
+    assert_eq!(items_of_bin(&editor, footage), [by_id, by_name]);
+    assert_eq!(bin_names(&editor), ["Footage"]);
+    // A name no bin has makes one new top-level bin, in the same undo step.
+    let undo = undo_count(&editor);
+    let (answer, failed) = media_import(&mut editor, json!({"paths": [video], "into": "B-roll"}));
+    assert!(!failed, "{answer}");
+    assert_eq!(bin_names(&editor), ["Footage", "B-roll"]);
+    assert_eq!(undo_count(&editor), undo + 1);
+    let new_item = answer["items"][0]["id"].as_u64().unwrap();
+    let new_bin = editor
+        .app
+        .session
+        .project
+        .root
+        .children
+        .iter()
+        .find_map(|child| match child {
+            filmcraft_project::BinEntry::Bin(bin) if bin.name == "B-roll" => Some(bin.id.0),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(items_of_bin(&editor, new_bin), [new_item]);
+    let (text, failed) = run(&mut editor, "edit.undo", json!({}));
+    assert!(!failed, "{text}");
+    assert_eq!(bin_names(&editor), ["Footage"]);
+    assert!(
+        editor
+            .app
+            .session
+            .project
+            .item(filmcraft_project::ItemId(new_item))
+            .is_none()
+    );
+}
+
+#[test]
+fn media_import_into_an_id_that_is_no_bin_fails_and_changes_nothing() {
+    let (dir, path) = clip("import-s3-bad");
+    let mut editor = editor();
+    if !opens(&mut editor, &path) {
+        return;
+    }
+    let [photo, ..] = media_files(&dir);
+    let (items, undo) = (item_count(&editor), undo_count(&editor));
+    let sequence = editor.app.session.state.active_sequence.unwrap().0;
+    for into in [json!(987_654), json!(sequence), json!(true), json!("")] {
+        let (answer, failed) = media_import(&mut editor, json!({"paths": [photo], "into": into}));
+        assert!(failed, "{into}: {answer}");
+        assert!(answer.as_str().unwrap().contains("`into`"), "{answer}");
+        assert_eq!(item_count(&editor), items);
+        assert_eq!(undo_count(&editor), undo);
+        assert!(bin_names(&editor).is_empty());
+    }
+    for arguments in [json!({}), json!({"paths": []}), json!({"paths": [3]})] {
+        let (answer, failed) = media_import(&mut editor, arguments);
+        assert!(failed, "{answer}");
+        assert_eq!(item_count(&editor), items);
+    }
+}
+
+/// A project saved with the ingest setting Copy, opened again in a tab.
+fn copying_project(name: &str) -> Option<(PathBuf, FilmcraftEditor, MarginFiles, Vec<u8>)> {
+    let (dir, path) = clip(name);
+    let mut maker = editor();
+    if !opens(&mut maker, &path) {
+        return None;
+    }
+    maker
+        .app
+        .session
+        .execute(
+            "project.ingestSettings",
+            json!({"enabled": true, "action": "copy"}),
+        )
+        .unwrap();
+    let bytes = maker.save().unwrap();
+    let project = dir.join("clip.fcproj");
+    std::fs::write(&project, &bytes).unwrap();
+    let ctx = egui::Context::default();
+    let files = MarginFiles::new(ctx.clone());
+    let mut tab = FilmcraftEditor::new(&ctx, files.clone());
+    tab.open(&info(&project), bytes.clone()).unwrap();
+    Some((dir, tab, files, bytes))
+}
+
+/// A file dropped on the tab, as Margin hands it over.
+#[derive(Debug)]
+struct Dropped(PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+/// `egui` pointer and key input for one frame at a screen the app lays out in.
+fn frame_with(editor: &mut FilmcraftEditor, events: Vec<egui::Event>, dropped: Vec<PathBuf>) {
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1400.0, 900.0),
+        )),
+        events,
+        dropped_files: dropped
+            .into_iter()
+            .map(|path| std::sync::Arc::new(Dropped(path)) as egui::DroppedFileHandle)
+            .collect(),
+        ..Default::default()
+    };
+    pass(editor, raw);
+}
+
+fn settle(editor: &mut FilmcraftEditor) {
+    for _ in 0..4 {
+        frame_with(editor, Vec::new(), Vec::new());
+    }
+}
+
+/// Presses the left button at `at` and lets go in the next frame.
+fn click(editor: &mut FilmcraftEditor, at: egui::Pos2) {
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame_with(editor, vec![egui::Event::PointerMoved(at)], Vec::new());
+    frame_with(editor, vec![button(true)], Vec::new());
+    frame_with(editor, vec![button(false)], Vec::new());
+}
+
+#[test]
+fn the_project_has_ingest_off_in_the_tab_and_on_in_the_file() {
+    let Some((_dir, mut tab, _files, bytes)) = copying_project("ingest-kept") else {
+        return;
+    };
+    assert!(!tab.app.session.project.settings.ingest.enabled);
+    assert!(!tab.is_dirty());
+    assert_eq!(saved_ingest(&tab.encode().unwrap()), saved_ingest(&bytes));
+    assert_eq!(saved_ingest(&bytes)["enabled"], true);
+    assert!(!tab.app.session.project.settings.ingest.enabled);
+    // An edit and a save keep the setting too.
+    run(&mut tab, "timeline.razor", json!({"seconds": 1.0}));
+    let saved = tab.save().unwrap();
+    assert_eq!(saved_ingest(&saved)["enabled"], true);
+    let mut third = editor();
+    third.open(&info(&_dir.join("clip.fcproj")), saved).unwrap();
+    assert!(!third.app.session.project.settings.ingest.enabled);
+    assert!(third.ingest_kept.as_ref().is_some_and(|kept| kept.enabled));
+}
+
+#[test]
+fn nothing_beside_the_source_changes_when_the_project_copies_on_import() {
+    let Some((dir, mut tab, files, _bytes)) = copying_project("import-s4") else {
+        return;
+    };
+    let [photo, video, sound] = media_files(&dir);
+    let dropped = dir.join("dropped.jpg");
+    std::fs::copy(fixture("small.jpg"), &dropped).unwrap();
+    let picked = dir.join("picked.mp3");
+    std::fs::copy(fixture("small.mp3"), &picked).unwrap();
+    let before = folder_state(&dir);
+    let items = item_count(&tab);
+
+    // Through `media_import`.
+    let (answer, failed) = media_import(&mut tab, json!({"paths": [photo, video, sound]}));
+    assert!(!failed, "{answer}");
+    assert_eq!(answer["items"].as_array().unwrap().len(), 3);
+    // A drop.
+    settle(&mut tab);
+    frame_with(&mut tab, Vec::new(), vec![dropped]);
+    settle(&mut tab);
+    // A pick.
+    let (id, request) = ask_for_files(&mut tab, &files);
+    assert_eq!(request.kind, margin_editor::PickKind::OpenMany);
+    assert!(files.answered(id, Some(vec![picked.to_string_lossy().into_owned()])));
+    settle(&mut tab);
+    assert!(item_count(&tab) >= items + 4, "{} items", item_count(&tab));
+
+    assert!(
+        tab.app.session.jobs.is_empty(),
+        "{:?}",
+        tab.app.session.jobs.len()
+    );
+    assert_eq!(folder_state(&dir), before);
+}
+
+/// Runs File > Import, as the button and Cmd+I do, and returns the request it sent to Margin.
+fn ask_for_files(
+    tab: &mut FilmcraftEditor,
+    files: &MarginFiles,
+) -> (u64, margin_editor::PickRequest) {
+    let ctx = tab.ctx.clone();
+    filmcraft_ui_egui::menus::invoke(&mut tab.app, &ctx, "file.import", json!({})).unwrap();
+    for _ in 0..4 {
+        if let Some(asked) = files.next_request() {
+            return asked;
+        }
+        settle(tab);
+    }
+    panic!("the Import command did not ask Margin for files");
+}
+
+fn tab_with_files(name: &str) -> Option<(PathBuf, FilmcraftEditor, MarginFiles)> {
+    let (dir, path) = clip(name);
+    let ctx = egui::Context::default();
+    let files = MarginFiles::new(ctx.clone());
+    let mut tab = FilmcraftEditor::new(&ctx, files.clone());
+    if !opens(&mut tab, &path) {
+        return None;
+    }
+    Some((dir, tab, files))
+}
+
+fn centre_of(editor: &FilmcraftEditor, id: &str) -> egui::Pos2 {
+    rect_of(editor, id).expect(id).center()
+}
+
+/// What Margin does when it shows the Open panel and the person picks `paths`.
+fn pick(tab: &mut FilmcraftEditor, files: &MarginFiles, paths: &[&Path]) {
+    let mut asked = None;
+    for _ in 0..4 {
+        asked = files.next_request();
+        if asked.is_some() {
+            break;
+        }
+        settle(tab);
+    }
+    let (id, request) = asked.expect("the tab asked Margin for files");
+    assert_eq!(request.kind, margin_editor::PickKind::OpenMany);
+    let media: Vec<&str> = request
+        .filters
+        .iter()
+        .flat_map(|f| f.extensions.iter())
+        .map(String::as_str)
+        .collect();
+    for extension in ["mp4", "mp3", "jpg"] {
+        assert!(media.contains(&extension), "{extension} in {media:?}");
+    }
+    let paths = paths
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    assert!(files.answered(id, Some(paths)));
+    settle(tab);
+}
+
+#[test]
+fn the_tab_shows_the_project_panel_and_an_import_button_that_asks_margin_for_files() {
+    let Some((dir, mut tab, files)) = tab_with_files("import-s6") else {
+        return;
+    };
+    settle(&mut tab);
+    assert!(
+        tab.app
+            .ui
+            .dock
+            .contains(&filmcraft_ui_egui::dock::PanelKind::Project),
+        "the Project panel is not in the layout"
+    );
+    assert!(
+        !tab.app
+            .ui
+            .dock
+            .contains(&filmcraft_ui_egui::dock::PanelKind::MediaBrowser)
+    );
+    let import = rect_of(&tab, "embedded.import").expect("an Import… button");
+    let export = rect_of(&tab, "embedded.export").expect("an Export… button");
+    assert!(import.max.x < export.min.x, "{import:?} {export:?}");
+    assert_eq!(import.height(), export.height());
+    assert_eq!(import.width(), export.width());
+    let [photo, ..] = media_files(&dir);
+    let before = item_count(&tab);
+    let at = centre_of(&tab, "embedded.import");
+    click(&mut tab, at);
+    pick(&mut tab, &files, &[&photo]);
+    assert_eq!(item_count(&tab), before + 1);
+    let shown: Vec<String> = frame_texts(&mut tab, 1400.0)
+        .into_iter()
+        .map(|(t, _)| t)
+        .collect();
+    assert!(
+        shown.iter().any(|text| text.contains("photo.jpg")),
+        "the Project panel does not list photo.jpg: {shown:?}"
+    );
+    // The panel's own items are in Margin's tab, not in the project file's folder.
+    assert!(tab.is_dirty());
+}
+
+#[test]
+fn cmd_i_asks_margin_for_files_and_a_cancel_imports_nothing() {
+    let Some((_dir, mut tab, files)) = tab_with_files("import-s6-key") else {
+        return;
+    };
+    for _ in 0..3 {
+        settle(&mut tab);
+    }
+    let keys = tab
+        .app
+        .session
+        .shortcuts
+        .primary("file.import")
+        .expect("a shortcut");
+    let (modifiers, key) = filmcraft_ui_egui::menus::parse_shortcut(&keys).expect("it parses");
+    let press = egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    frame_with(&mut tab, vec![press], Vec::new());
+    let before = item_count(&tab);
+    let mut asked = None;
+    for _ in 0..4 {
+        asked = files.next_request();
+        if asked.is_some() {
+            break;
+        }
+        settle(&mut tab);
+    }
+    let (id, request) = asked.expect("Cmd+I asked Margin for files");
+    assert_eq!(request.kind, margin_editor::PickKind::OpenMany);
+    assert!(files.answered(id, None));
+    settle(&mut tab);
+    assert_eq!(item_count(&tab), before);
+    assert!(!tab.is_dirty());
+}
+
+#[test]
+fn a_dropped_media_file_is_imported_and_any_other_file_goes_back_to_margin() {
+    let Some((dir, mut tab, _files)) = tab_with_files("import-s7") else {
+        return;
+    };
+    settle(&mut tab);
+    let [photo, video, sound] = media_files(&dir);
+    let project = dir.join("other.fcproj");
+    let notes = dir.join("notes.srt");
+    let edl = dir.join("cut.edl");
+    let unknown = dir.join("readme.txt");
+    let all = [&photo, &video, &sound, &project, &notes, &edl, &unknown];
+    let mut raw = egui::RawInput::default();
+    for path in all {
+        raw.dropped_files
+            .push(std::sync::Arc::new(Dropped(path.clone())));
+        raw.hovered_files.push(egui::HoveredFile {
+            path: Some(path.clone()),
+            mime: String::new(),
+        });
+    }
+    let ctx = tab.ctx.clone();
+    tab.before_input(&ctx, &mut raw);
+    let kept: Vec<PathBuf> = raw
+        .dropped_files
+        .iter()
+        .map(|f| f.path().to_path_buf())
+        .collect();
+    assert_eq!(kept, [photo.clone(), video.clone(), sound.clone()]);
+    let hovered: Vec<PathBuf> = raw
+        .hovered_files
+        .iter()
+        .filter_map(|f| f.path.clone())
+        .collect();
+    assert_eq!(hovered, kept);
+    // Margin sends back what is no longer in the list: that is the project, the subtitles, the
+    // edit list and the text file.
+    let refused: Vec<&PathBuf> = all.into_iter().filter(|p| !kept.contains(p)).collect();
+    assert_eq!(refused, [&project, &notes, &edl, &unknown]);
+    // A dropped photo comes into the project.
+    settle(&mut tab);
+    let before = item_count(&tab);
+    frame_with(&mut tab, Vec::new(), vec![photo]);
+    settle(&mut tab);
+    assert_eq!(item_count(&tab), before + 1);
+}
+
+#[test]
+fn imported_media_is_still_there_and_online_after_a_save_and_a_reopen() {
+    let (dir, path) = clip("import-s8");
+    let mut editor = editor();
+    if !opens(&mut editor, &path) {
+        return;
+    }
+    let paths = media_files(&dir);
+    let (answer, failed) = media_import(&mut editor, json!({"paths": paths}));
+    assert!(!failed, "{answer}");
+    let bytes = editor.save().unwrap();
+    editor.save_answered(true);
+    let project = dir.join("clip.fcproj");
+    std::fs::write(&project, &bytes).unwrap();
+    let mut second = self::editor();
+    second.open(&info(&project), bytes).unwrap();
+    assert!(second.app.session.offline.missing.is_empty());
+    let status = second
+        .app
+        .session
+        .execute("media.status", json!({}))
+        .unwrap();
+    let rows = status.as_array().unwrap();
+    // The clip and the three imports.
+    assert_eq!(rows.len(), 4, "{status}");
+    for path in &paths {
+        let name = path.file_name().unwrap().to_string_lossy();
+        let row = rows
+            .iter()
+            .find(|row| row["name"] == name.as_ref())
+            .unwrap_or_else(|| panic!("{name} is not in the project: {status}"));
+        assert_eq!(row["status"], "online", "{row}");
+        assert!(
+            row["path"].as_str().unwrap().ends_with(name.as_ref()),
+            "{row}"
+        );
+        assert_eq!(
+            std::fs::canonicalize(row["path"].as_str().unwrap()).unwrap(),
+            std::fs::canonicalize(path).unwrap()
+        );
+    }
+    assert!(!second.is_dirty());
 }

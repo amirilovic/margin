@@ -2,6 +2,10 @@
 
 FilmCraft's video editor as a Margin extension. Margin starts `filmcraft-margin --margin-editor`, one process for every video tab. It opens `*.mp4`, `*.m4v`, `*.mov` and `*.fcproj`, and writes only the `.fcproj` project beside the video.
 
+## Imports
+
+The agent's `import_files` brings photos, clips and sound into the open project: Margin checks the paths and calls FilmCraft's `media_import` tool, which the agent cannot call itself. A person uses the Import… button in the status bar, Cmd+I or a drop on the tab, and sees the result in the Project panel. A project's ingest settings are ignored, so the files are only read: nothing is copied, transcoded or proxied beside them, and the project file still holds its own ingest settings. The agent's `command_list` shows `file.import`, `file.importImageSequence`, `file.importFromMediaBrowser`, `edit.pasteMedia` and `media.relink` as blocked by Margin, with `instead: "import_files"`.
+
 ## Exports
 
 File > Export opens FilmCraft's own Export screen for the active sequence, the same screen its Export button opens. Nothing is written until you confirm there. A strip at the top of the tab shows each running export with a progress bar and a Cancel button, whether you started it, the agent did or `margin export` did.

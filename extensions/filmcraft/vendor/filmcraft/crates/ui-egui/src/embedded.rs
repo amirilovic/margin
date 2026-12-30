@@ -93,6 +93,8 @@ pub const BLOCKED: &[Rule] = &[
     Exact("sequence.renderInToOut"),
     Exact("sequence.renderSelection"),
     Exact("project.ingestSettings"),
+    // Opens the project's file in the host's file manager: the host owns the file.
+    Exact("projectPanel.revealProject"),
 ];
 
 /// Commands that edit the one project, or act on what it holds, or export it.
@@ -151,13 +153,13 @@ pub const ALLOWED: &[Rule] = &[
     Prefix("color."),
 ];
 
-/// The panels an embedded app never shows: the ones that browse the disk, list the project's
-/// media bins or hold things the host does not offer.
+/// The panels an embedded app never shows: the ones that browse the disk or hold things the host
+/// does not offer. The Project panel stays: it lists the bins and items the host imports into,
+/// and its commands that open, save or close a project, or reveal a file, are in [`BLOCKED`].
 pub fn hidden_panel(panel: PanelKind) -> bool {
     matches!(
         panel,
-        PanelKind::Project
-            | PanelKind::MediaBrowser
+        PanelKind::MediaBrowser
             | PanelKind::Libraries
             | PanelKind::ProjectNotes
             | PanelKind::Events
@@ -317,7 +319,8 @@ pub(crate) fn export_bar(app: &mut FilmcraftApp, ui: &mut egui::Ui, body: egui::
     egui::Rect::from_min_max(egui::pos2(body.min.x, bar.max.y), body.max)
 }
 
-/// The Export button at the right end of the status bar, unless a job shows its progress there.
+/// The Import… and Export buttons at the right end of the status bar, unless a job shows its
+/// progress there. Import… runs `file.import` without paths, which asks the host for the files.
 /// Returns where the status text must end.
 pub(crate) fn status_actions(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: egui::Rect, right: f32) -> f32 {
     if app.ui.mode != Mode::Edit || right < bar.max.x {
@@ -327,7 +330,13 @@ pub(crate) fn status_actions(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: egu
     if bar_button(app, ui, button, "export", "Export…") {
         app.set_mode(Mode::Export);
     }
-    button.min.x - 8.0
+    let import = button.translate(egui::vec2(-84.0, 0.0));
+    if bar_button(app, ui, import, "import", "Import…")
+        && let Err(why) = crate::menus::invoke(app, &ui.ctx().clone(), "file.import", serde_json::json!({}))
+    {
+        app.ui.status = why;
+    }
+    import.min.x - 8.0
 }
 
 /// The strip above the editor with one row for each running export: its file, a progress bar and

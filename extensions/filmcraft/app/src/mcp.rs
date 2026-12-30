@@ -8,12 +8,18 @@
 //! `edit.undo` takes an edit back as one step. The host:
 //!
 //! - drops `doc` and `index` from every call, which Margin fills in.
-//! - refuses the tools that import or open files, take a path or drive the window. `tools.json`
-//!   marks them `"agent": false`, so Margin's agent never sees them. The refusal is for any other
-//!   caller.
+//! - refuses the tools that open files, take a path or drive the window. `tools.json` marks them
+//!   `"agent": false`, so Margin's agent never sees them. The refusal is for any other caller.
+//! - answers `media_import` for Margin alone. Margin's `import_files` calls it with paths it has
+//!   already checked, and `tools.json` marks it `"agent": false`, so the agent cannot reach it.
+//!   It imports each path on its own, so one bad file does not stop the rest, and the whole call
+//!   is one undo step. It does not go through the path refusal below: it takes paths by design.
 //! - refuses under every tool a command the app's embedded mode refuses
 //!   (`filmcraft_ui_egui::embedded`) and any call that names a file on disk. JSON-RPC batches are
 //!   refused, so every call goes through these checks.
+//! - refuses the commands that import (`file.import`, `file.importImageSequence`,
+//!   `file.importFromMediaBrowser`, `edit.pasteMedia`, `media.relink`) and sends the agent to
+//!   Margin's `import_files`. `command_list` shows them, marked as blocked by Margin.
 //! - refuses the commands that export (`mode.export`, `file.exportMedia`, `file.exportFrame` and
 //!   `export.*`) and sends the agent to Margin's `export_document`. The app's embedded mode allows
 //!   them, so the person's Export button and File > Export keep working. `command_list` shows
@@ -21,12 +27,18 @@
 
 use filmcraft_ui_egui::FilmcraftApp;
 use filmcraft_ui_egui::control::{ControlRequest, Outcome, handle};
-use margin_editor::commands::{Blocking, export_refusal, mark_blocked};
+use margin_editor::commands::{Blocking, export_refusal, import_refusal, mark_blocked};
 use serde_json::{Value, json};
 
-/// Tools the agent must not call: they import files, take a path or drive the window.
+/// The tool Margin's `import_files` calls. It is not for agents: `tools.json` marks it
+/// `"agent": false`.
+pub const IMPORT_TOOL: &str = "media_import";
+
+/// Tools the agent must not call: Margin's `import_files` calls the first, and the others open
+/// files, take a path or drive the window. This host refuses all of them for any caller except
+/// Margin's import.
 pub const NOT_FOR_AGENTS: &[&str] = &[
-    "media_import",
+    IMPORT_TOOL,
     "ui_inspect",
     "ui_elements",
     "ui_click",
@@ -35,6 +47,17 @@ pub const NOT_FOR_AGENTS: &[&str] = &[
     "ui_type",
     "ui_screenshot",
     "ui_control",
+];
+
+/// The commands that bring files into the project, which Margin does for the agent
+/// (`import_files`). The first three take paths or open a panel, `edit.pasteMedia` reads the
+/// clipboard's files and `media.relink` points an item at another file.
+pub const IMPORT_COMMANDS: &[&str] = &[
+    "file.import",
+    "file.importImageSequence",
+    "file.importFromMediaBrowser",
+    "edit.pasteMedia",
+    "media.relink",
 ];
 
 /// Tools that only read the project.
@@ -76,7 +99,7 @@ pub fn tools() -> Vec<Value> {
     let mut tools = vec![
         tool(
             "command_list",
-            "List commands (id, label, menu path, parameter doc, enabled now). Pass {\"filter\": text} for the ones whose id or label contains it, {\"enabled_only\": true} for the ones that can run now. Commands that open, save or export files are listed as blocked (`enabled: false`, `blockedBy: \"margin\"`), with `instead: \"export_document\"` for the exports; `enabled_only` leaves them out.",
+            "List commands (id, label, menu path, parameter doc, enabled now). Pass {\"filter\": text} for the ones whose id or label contains it, {\"enabled_only\": true} for the ones that can run now. Commands that open, save, import or export files are listed as blocked (`enabled: false`, `blockedBy: \"margin\"`), with `instead: \"export_document\"` for the exports and `instead: \"import_files\"` for the imports; `enabled_only` leaves them out.",
             json!({"type": "object", "properties": {
                 "filter": {"type": "string"},
                 "enabled_only": {"type": "boolean"}
@@ -116,7 +139,17 @@ pub fn tools() -> Vec<Value> {
             json!({"type": "object", "properties": {"max_side": {"type": "integer"}}}),
         ),
     ];
-    for name in NOT_FOR_AGENTS {
+    tools.push(tool(
+        IMPORT_TOOL,
+        "Not for agents: Margin's import_files calls it with paths it has checked. Imports each file \
+         as a project item and answers {items: [{path, id, name, kind}], failed: [{path, reason}]}. \
+         `into` is a bin id (integer), a bin name or the name of a new top-level bin. One undo step.",
+        json!({"type": "object", "properties": {
+            "paths": {"type": "array", "items": {"type": "string"}, "description": "Absolute paths of media files."},
+            "into": {"type": ["string", "integer"], "description": "A bin id or name; a name no bin has makes a new top-level bin."}
+        }, "required": ["paths"]}),
+    ));
+    for name in NOT_FOR_AGENTS.iter().filter(|name| **name != IMPORT_TOOL) {
         tools.push(tool(
             name,
             "Not available in Margin: Margin owns the file and its window.",
@@ -142,6 +175,8 @@ pub fn is_export_command(id: &str) -> bool {
 fn blocking(id: &str) -> Blocking {
     if is_export_command(id) {
         Blocking::BlockedExport
+    } else if IMPORT_COMMANDS.contains(&id) {
+        Blocking::BlockedImport
     } else if filmcraft_ui_egui::embedded::blocked(id) {
         Blocking::Blocked
     } else {
@@ -163,6 +198,9 @@ pub fn refusal(method: &str, params: &Value) -> Option<String> {
             .and_then(Value::as_str)?;
         if is_export_command(id) {
             return Some(export_refusal());
+        }
+        if IMPORT_COMMANDS.contains(&id) {
+            return Some(import_refusal());
         }
         let inner = params.get("params").unwrap_or(&Value::Null);
         if filmcraft_ui_egui::embedded::blocked_call(id, inner) {
@@ -247,6 +285,9 @@ fn call_tool(
     name: &str,
     args: Value,
 ) -> Result<Output, String> {
+    if name == IMPORT_TOOL {
+        return media_import(app, ctx, &args).map(Output::Json);
+    }
     if NOT_FOR_AGENTS.contains(&name) {
         return Err(format!(
             "{name}: not available in Margin. Margin opened this file in the tab and saves it after your turn."
@@ -289,6 +330,150 @@ fn call_tool(
         }
         other => Err(format!("unknown tool `{other}`")),
     }
+}
+
+/// What `into` of a `media_import` names.
+enum Target {
+    /// No `into`: the project's own default bin.
+    Default,
+    Bin(u64),
+    /// A name no bin has: a new top-level bin.
+    New(String),
+}
+
+fn bin_named(bin: &filmcraft_project::Bin, name: &str) -> Option<u64> {
+    if bin.name == name {
+        return Some(bin.id.0);
+    }
+    bin.children.iter().find_map(|child| match child {
+        filmcraft_project::BinEntry::Bin(inner) => bin_named(inner, name),
+        filmcraft_project::BinEntry::Item(_) => None,
+    })
+}
+
+fn resolve_into(app: &FilmcraftApp, into: Option<&Value>) -> Result<Target, String> {
+    let root = &app.session.project.root;
+    match into {
+        None | Some(Value::Null) => Ok(Target::Default),
+        Some(Value::String(name)) if name.trim().is_empty() => {
+            Err("`into` is empty: give a bin id or a name".into())
+        }
+        Some(Value::String(name)) => Ok(match bin_named(root, name) {
+            Some(id) => Target::Bin(id),
+            None => Target::New(name.clone()),
+        }),
+        Some(value) => {
+            let id = value.as_u64().ok_or_else(|| {
+                format!("`into` is {value}: give a bin id (an integer) or a bin name")
+            })?;
+            if root.find_bin(filmcraft_project::BinId(id)).is_some() {
+                Ok(Target::Bin(id))
+            } else {
+                Err(format!(
+                    "`into` {id} is not a bin of this project. Use a bin id from project_inspect, or a name"
+                ))
+            }
+        }
+    }
+}
+
+/// The reason an import of `path` failed, without the `<path>: ` the engine puts in front, once or
+/// twice.
+fn failure_reason(path: &str, error: &str) -> String {
+    let mut reason = error.trim();
+    while let Some(rest) = reason
+        .strip_prefix(path)
+        .and_then(|rest| rest.strip_prefix(':'))
+    {
+        reason = rest.trim();
+    }
+    reason.to_string()
+}
+
+/// `media_import { paths, into? }`: Margin's `import_files` calls it with paths it has checked.
+/// Each path is imported on its own, so a missing file or one FilmCraft cannot read lands in
+/// `failed` and the rest still come in. The new bin, if `into` names none, and every item are one
+/// undo step. Nothing is copied, transcoded or proxied: the tab switches the project's ingest off
+/// when it opens (`FilmcraftEditor::keep_ingest_off`).
+fn media_import(
+    app: &mut FilmcraftApp,
+    ctx: &egui::Context,
+    args: &Value,
+) -> Result<Value, String> {
+    let paths: Vec<String> = args
+        .get("paths")
+        .and_then(Value::as_array)
+        .ok_or("media_import needs `paths`: an array of file paths")?
+        .iter()
+        .map(|path| {
+            path.as_str()
+                .map(str::to_string)
+                .ok_or_else(|| format!("`paths` holds {path}: every path is a string"))
+        })
+        .collect::<Result<_, _>>()?;
+    if paths.is_empty() {
+        return Err("media_import needs at least one path".into());
+    }
+    let into = resolve_into(app, args.get("into"))?;
+    let mut items = Vec::new();
+    let mut failed = Vec::new();
+    let done = app.session.edit_group("Import", |session| {
+        let bin = match &into {
+            Target::Default => None,
+            Target::Bin(id) => Some(*id),
+            Target::New(name) => session
+                .execute("file.newBin", json!({"name": name}))?["bin"]
+                .as_u64(),
+        };
+        for path in &paths {
+            if !filmcraft_media::is_importable(std::path::Path::new(path)) {
+                failed.push(json!({
+                    "path": path,
+                    "reason": "FilmCraft imports video, audio and still image files, and this is not one of those",
+                }));
+                continue;
+            }
+            let mut params = json!({"paths": [path]});
+            if let Some(bin) = bin {
+                params["bin"] = json!(bin);
+            }
+            match session.execute("file.import", params) {
+                Ok(done) => {
+                    let ids: Vec<u64> = done["items"]
+                        .as_array()
+                        .map(|ids| ids.iter().filter_map(Value::as_u64).collect())
+                        .unwrap_or_default();
+                    if ids.is_empty() {
+                        let why = done["errors"]
+                            .as_array()
+                            .and_then(|errors| errors.first())
+                            .and_then(Value::as_str)
+                            .map_or_else(|| "nothing was imported".to_string(), str::to_string);
+                        failed.push(json!({"path": path, "reason": failure_reason(path, &why)}));
+                    }
+                    for id in ids {
+                        let item = session.project.item(filmcraft_project::ItemId(id));
+                        items.push(json!({
+                            "path": path,
+                            "id": id,
+                            "name": item.map(|item| item.name.clone()),
+                            "kind": item.map(|item| item.type_label()),
+                        }));
+                    }
+                }
+                Err(error) => {
+                    failed.push(json!({
+                        "path": path,
+                        "reason": failure_reason(path, &error.to_string()),
+                    }));
+                }
+            }
+        }
+        Ok(())
+    });
+    ctx.request_repaint();
+    done.map_err(|error| error.to_string())?;
+    Ok(json!({"items": items, "failed": failed}))
 }
 
 /// Runs one command through the refusal checks and the app's own command entry.
@@ -476,6 +661,11 @@ mod tests {
             {"id": "export.quick", "label": "Quick Export", "enabled": true},
             {"id": "export.queue.add", "label": "Add to Queue", "enabled": true},
             {"id": "file.open", "label": "Open", "enabled": true},
+            {"id": "file.import", "label": "Import…", "enabled": true},
+            {"id": "file.importImageSequence", "label": "Import Image Sequence…", "enabled": true},
+            {"id": "file.importFromMediaBrowser", "label": "Import from Media Browser", "enabled": true},
+            {"id": "edit.pasteMedia", "label": "Paste Media", "enabled": true},
+            {"id": "media.relink", "label": "Relink", "enabled": true},
             {"id": "mode.edit", "label": "Edit", "enabled": true},
         ])
     }
@@ -505,6 +695,72 @@ mod tests {
             let reason = row["reason"].as_str().unwrap();
             assert!(reason.contains("export_document"), "{id}: {reason}");
         }
+    }
+
+    #[test]
+    fn the_import_commands_are_listed_as_blocked_by_margin_with_import_files_instead() {
+        let list = list_commands(rows(), &json!({}));
+        for id in IMPORT_COMMANDS {
+            let row = row(&list, id);
+            assert_eq!(row["enabled"], false, "{id}");
+            assert_eq!(row["blockedBy"], "margin", "{id}");
+            assert_eq!(row["instead"], "import_files", "{id}");
+            assert_eq!(row["reason"], import_refusal(), "{id}");
+            assert!(row["reason"].as_str().unwrap().contains("import_files"));
+        }
+        let none = list_commands(rows(), &json!({"enabled_only": true}));
+        for id in IMPORT_COMMANDS {
+            assert!(
+                none.as_array().unwrap().iter().all(|row| row["id"] != *id),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn running_an_import_command_is_refused_with_the_import_sentence_with_or_without_paths() {
+        for id in IMPORT_COMMANDS {
+            for params in [
+                json!({}),
+                json!({"paths": ["/tmp/a.mp4"]}),
+                json!({"path": "/tmp/a.mp4"}),
+            ] {
+                for method in ["engine.execute", "ui.menu.invoke"] {
+                    let why = refusal(method, &json!({"command": id, "params": params})).unwrap();
+                    assert_eq!(why, import_refusal(), "{method} {id} {params}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn another_command_with_a_path_keeps_the_file_rule() {
+        let why = refusal(
+            "engine.execute",
+            &json!({"command": "captions.import", "params": {"path": "/tmp/a.srt"}}),
+        )
+        .unwrap();
+        assert_ne!(why, import_refusal());
+        assert!(why.contains("by path"), "{why}");
+    }
+
+    #[test]
+    fn media_import_has_a_schema_and_is_not_for_agents() {
+        let listed = tools();
+        let tool = listed.iter().find(|t| t["name"] == IMPORT_TOOL).unwrap();
+        assert_eq!(tool["inputSchema"]["required"], json!(["paths"]));
+        assert!(tool["inputSchema"]["properties"]["into"].is_object());
+        assert!(
+            tool["description"]
+                .as_str()
+                .unwrap()
+                .contains("import_files")
+        );
+        assert!(NOT_FOR_AGENTS.contains(&IMPORT_TOOL));
+        assert_eq!(
+            listed.iter().filter(|t| t["name"] == IMPORT_TOOL).count(),
+            1
+        );
     }
 
     #[test]

@@ -158,8 +158,9 @@ impl MarginFiles {
         write_whole(path, bytes)
     }
 
-    /// The next request to send to Margin, when none is on screen.
-    pub(crate) fn next_request(&self) -> Option<(u64, PickRequest)> {
+    /// The next request to send to Margin, when none is on screen. The run loop calls it, and a
+    /// test of an adapter calls it to play Margin.
+    pub fn next_request(&self) -> Option<(u64, PickRequest)> {
         let mut state = self.state();
         if state.open.is_some() {
             return None;
@@ -170,8 +171,9 @@ impl MarginFiles {
         Some(out)
     }
 
-    /// Margin answered `id`. Returns whether the editor should see a new pass.
-    pub(crate) fn answered(&self, id: u64, paths: Option<Vec<String>>) -> bool {
+    /// Margin answered `id`, with the paths it picked (none for a cancel). Returns whether the
+    /// editor should see a new pass.
+    pub fn answered(&self, id: u64, paths: Option<Vec<String>>) -> bool {
         let mut state = self.state();
         let Some(open) = state.open.take_if(|open| open.id == id) else {
             log::warn!("an answer to pick {id}, which is not on screen");
