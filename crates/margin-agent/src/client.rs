@@ -1140,7 +1140,7 @@ const EMBED_LIMIT: usize = 64 * 1024;
 
 /// The largest image Margin sends inline; larger ones go as links. Claude's API
 /// takes images up to 5 MB.
-const IMAGE_LIMIT: u64 = 5 * 1024 * 1024;
+pub(crate) const IMAGE_LIMIT: u64 = 5 * 1024 * 1024;
 
 /// The content block for an attachment: an image block when the agent takes
 /// images, the text of a small text file when it takes embedded resources,

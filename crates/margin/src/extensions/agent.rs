@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use futures::channel::mpsc::UnboundedSender;
-use margin_agent::tools::{EditorTools, ToolError};
+use margin_agent::tools::{EditorTools, ToolError, content_result};
 use margin_agent::{Selection, TextBuffer};
 use margin_editor_protocol::protocol::HostMessage;
 use serde_json::{Value, json};
@@ -201,6 +201,8 @@ impl EditorTools for ExtensionTools {
 }
 
 /// The agent-facing result of an MCP `tools/call` reply: its text blocks joined, or an error.
+/// A reply with an image is a list of content blocks in the order the extension sent them, so
+/// the image reaches the agent. An error keeps its text and drops any image.
 fn tool_result(reply: &Value) -> Result<Value, ToolError> {
     if let Some(error) = reply.get("error") {
         let message = error
@@ -210,22 +212,39 @@ fn tool_result(reply: &Value) -> Result<Value, ToolError> {
         return Err(ToolError::new(message));
     }
     let result = reply.get("result").cloned().unwrap_or(Value::Null);
+    let is_error = result.get("isError").and_then(Value::as_bool) == Some(true);
     let mut text = Vec::new();
+    let mut blocks = Vec::new();
+    let mut has_image = false;
     for block in result
         .get("content")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
     {
-        match block.get("type").and_then(Value::as_str) {
-            Some("text") => {
-                if let Some(t) = block.get("text").and_then(Value::as_str) {
-                    text.push(t.to_string());
-                }
+        let kind = block.get("type").and_then(Value::as_str);
+        let note = match kind {
+            Some("text") => block
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            // An error keeps its text only.
+            Some("image") if is_error => None,
+            Some("image") if block.get("data").and_then(Value::as_str).is_some() => {
+                has_image = true;
+                blocks.push(block.clone());
+                continue;
             }
-            Some(other) => text.push(format!("({other} content left out)")),
-            None => {}
+            Some(other) => Some(format!("({other} content left out)")),
+            None => None,
+        };
+        if let Some(note) = note {
+            blocks.push(json!({"type": "text", "text": note}));
+            text.push(note);
         }
+    }
+    if has_image {
+        return Ok(content_result(blocks));
     }
     let text = if text.is_empty() {
         result
@@ -235,7 +254,7 @@ fn tool_result(reply: &Value) -> Result<Value, ToolError> {
     } else {
         text.join("\n")
     };
-    if result.get("isError").and_then(Value::as_bool) == Some(true) {
+    if is_error {
         return Err(ToolError::new(text));
     }
     Ok(Value::String(text))
@@ -368,19 +387,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tool_results_become_text_or_errors() {
+    fn text_replies_stay_plain_text_and_errors_stay_errors() {
         let ok = json!({"jsonrpc": "2.0", "id": 1, "result": {"content": [
             {"type": "text", "text": "created 3 stickies"},
-            {"type": "image", "data": "...", "mimeType": "image/png"}]}});
+            {"type": "audio", "data": "...", "mimeType": "audio/wav"},
+            {"type": "text", "text": "done"}]}});
         assert_eq!(
             tool_result(&ok).unwrap(),
-            Value::String("created 3 stickies\n(image content left out)".into())
+            Value::String("created 3 stickies\n(audio content left out)\ndone".into())
+        );
+        let structured = json!({"result": {"structuredContent": {"n": 1}}});
+        assert_eq!(
+            tool_result(&structured).unwrap(),
+            Value::String("{\"n\":1}".into())
         );
         let failed = json!({"jsonrpc": "2.0", "id": 1, "result": {"content": [
             {"type": "text", "text": "no node 9:9"}], "isError": true}});
         assert_eq!(tool_result(&failed).unwrap_err().0, "no node 9:9");
         let error = json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32601, "message": "unknown tool"}});
         assert_eq!(tool_result(&error).unwrap_err().0, "unknown tool");
+    }
+
+    #[test]
+    fn an_image_reply_keeps_its_blocks_in_order() {
+        let reply = json!({"jsonrpc": "2.0", "id": 1, "result": {"content": [
+            {"type": "text", "text": "frame 12"},
+            {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"},
+            {"type": "resource_link", "uri": "file:///x"},
+            {"type": "text", "text": "1280x720"}]}});
+        assert_eq!(
+            tool_result(&reply).unwrap(),
+            json!({"$margin_content": [
+                {"type": "text", "text": "frame 12"},
+                {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"},
+                {"type": "text", "text": "(resource_link content left out)"},
+                {"type": "text", "text": "1280x720"}]})
+        );
+    }
+
+    #[test]
+    fn an_error_reply_drops_its_image() {
+        let reply = json!({"result": {"isError": true, "content": [
+            {"type": "text", "text": "no frame"},
+            {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"}]}});
+        assert_eq!(tool_result(&reply).unwrap_err().0, "no frame");
     }
 
     #[test]
