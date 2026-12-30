@@ -153,6 +153,12 @@ What each extension takes:
 | DeckCraft | Insert › Pictures, audio and video. Open and theme picks stay refused | None |
 | PhotoCraft | Place and the one-file tools; Export As and Layer › Export As ask where to go with the Save panel. Open, Save As and folder exports stay refused | None |
 
+#### Imports by the agent
+
+The agent never passes file paths to an editor. A surface editor that declares `imports` in its manifest (`EXTENSIONS.md`) gets one chat tool, `import_files { paths, into? }`, which Margin owns. Margin checks every path, and only then calls the editor's own import tool over the existing `tools/call` path, with absolute canonical paths. That tool is marked `"agent": false` in `tools.json`, so the agent and `margin call` cannot reach it.
+
+The checks run in this order for each path. A relative path resolves in the document's folder, and an untitled tab needs absolute paths (`bad_path`). Margin canonicalises it, so `..` and symlinks cannot hide where it ends. A missing path, a folder or another thing that is not a regular file goes into `failed` with a reason and the other paths go on. The tab's own file and anything in Margin's data folder (`MARGIN_HOME`) refuse the whole call, naming the path, without asking. A file outside the document's folder makes Margin ask the person once for the call, in the chat's permission prompt, naming the count and the file names. A denied or dismissed prompt, or a tab with no chat to ask in, refuses the whole call and the editor is not called. The tool is not read-only, so Margin saves the document and records a history step after the turn.
+
 ### 8. Exports (capability `export`)
 
 An editor can turn its document into other formats: a PDF of a deck, a PNG of a board, a web page of a sheet. The manifest lists the formats, the editor makes the bytes, and Margin writes the file. Margin has one export service (`crates/margin/src/export`), so the File menu, the chat tools and the `margin export` command all go through the same code. This section is the surface path. Component and web extensions export through an exporter module, see `EXTENSIONS.md`.

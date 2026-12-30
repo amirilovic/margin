@@ -73,6 +73,27 @@ impl AppPolicy {
             chats.remove(&key);
         }
     }
+
+    /// Asks the person, in the chat registered for `document`, and waits for the answer. Blocks
+    /// the calling thread, so call it from a tool call (the agent's own thread), never from an
+    /// executor. The prompt shows with or without a running turn. No chat to ask is a
+    /// rejection, a prompt that is dropped unanswered (the tab closed) is a cancel.
+    pub fn ask(&self, document: &Path, title: String) -> Decision {
+        let chat = lock(&self.chats).get(&canonical(document)).cloned();
+        let Some(chat) = chat else {
+            return Decision::Reject;
+        };
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        let request = PermissionRequest {
+            title,
+            kind: "read".into(),
+            reply,
+        };
+        if chat.unbounded_send(Update::Permission(request)).is_err() {
+            return Decision::Reject;
+        }
+        answer.blocking_recv().unwrap_or(Decision::Cancel)
+    }
 }
 
 impl PermissionPolicy for AppPolicy {

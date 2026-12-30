@@ -196,6 +196,19 @@ pub struct FileEditor {
     /// The extension's exporter module. Every editor of a component or web extension holds the
     /// same one. Only an editor with `exports` uses it.
     pub exporter: Option<ExporterSpec>,
+    /// The tool the agent's `import_files` hands paths to (`imports` in the manifest). Only a
+    /// surface editor has it.
+    pub imports: Option<ImportSpec>,
+}
+
+/// How a surface editor takes files by path from the agent (`imports` in the manifest).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportSpec {
+    /// The editor's own import tool, marked `"agent": false` in `tools.json`. Margin calls it
+    /// with the paths it allowed; the agent never reaches it.
+    pub tool: String,
+    /// One sentence for the agent: what `into` means in this editor.
+    pub into: Option<String>,
 }
 
 /// One format a file editor exports to.
@@ -428,6 +441,10 @@ struct ManifestEditor {
     /// is not a list) does not fail the whole manifest.
     #[serde(default)]
     exports: Value,
+    /// How the editor imports files by path. Read as a raw value, so a bad entry loads with a
+    /// warning and no import tool.
+    #[serde(default)]
+    imports: Value,
 }
 
 #[derive(Deserialize)]
@@ -788,6 +805,10 @@ pub fn load_extension(folder: &Path) -> Result<Vec<FileEditor>> {
         for warning in export_warnings {
             log::warn!("{warning}");
         }
+        let (imports, import_warning) = parse_imports(&editor_name, kind, &editor.imports);
+        if let Some(warning) = import_warning {
+            log::warn!("{warning}");
+        }
         let declared_figure = editor.figure.is_some();
         let figure = editor.figure.filter(|name| {
             let ok = editor.text
@@ -845,9 +866,54 @@ pub fn load_extension(folder: &Path) -> Result<Vec<FileEditor>> {
             bundled: manifest.bundled,
             exports,
             exporter: exporter.clone(),
+            imports,
         });
     }
     Ok(editors)
+}
+
+/// The editor's `imports`, and a warning when it is present but unusable. Only a surface editor
+/// imports; `{"tool": "<name>", "into": "<sentence>"}` with a non-empty tool name.
+fn parse_imports(
+    editor: &str,
+    kind: ExtensionType,
+    value: &Value,
+) -> (Option<ImportSpec>, Option<String>) {
+    if value.is_null() {
+        return (None, None);
+    }
+    if kind != ExtensionType::Surface {
+        return (
+            None,
+            Some(format!("{editor}: imports need a surface editor; ignored")),
+        );
+    }
+    let tool = value
+        .get("tool")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|tool| !tool.is_empty());
+    let Some(tool) = tool else {
+        return (
+            None,
+            Some(format!(
+                "{editor}: imports must be an object with a \"tool\" name; ignored"
+            )),
+        );
+    };
+    let into = value
+        .get("into")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|into| !into.is_empty())
+        .map(str::to_string);
+    (
+        Some(ImportSpec {
+            tool: tool.to_string(),
+            into,
+        }),
+        None,
+    )
 }
 
 /// The valid entries of an editor's `exports`, in order, and a warning for everything skipped.
@@ -1203,6 +1269,71 @@ mod tests {
         )
         .unwrap();
         assert!(load_extension(&ext).unwrap()[0].exports.is_empty());
+    }
+
+    #[test]
+    fn imports_load_for_a_surface_editor_and_a_bad_field_loads_with_no_import_tool() {
+        let surface = ExtensionType::Surface;
+        let (spec, warning) = parse_imports(
+            "x.e",
+            surface,
+            &serde_json::json!({"tool": "media_import", "into": " A bin. "}),
+        );
+        assert_eq!(
+            spec,
+            Some(ImportSpec {
+                tool: "media_import".into(),
+                into: Some("A bin.".into())
+            })
+        );
+        assert!(warning.is_none());
+        let (spec, _) = parse_imports("x.e", surface, &serde_json::json!({"tool": "t"}));
+        assert_eq!(spec.unwrap().into, None);
+        assert_eq!(parse_imports("x.e", surface, &Value::Null), (None, None));
+        for bad in [
+            serde_json::json!("media_import"),
+            serde_json::json!([1]),
+            serde_json::json!({"into": "A bin."}),
+            serde_json::json!({"tool": ""}),
+            serde_json::json!({"tool": 3}),
+        ] {
+            let (spec, warning) = parse_imports("x.e", surface, &bad);
+            assert!(spec.is_none(), "{bad}");
+            assert!(warning.unwrap().contains("x.e"), "{bad}");
+        }
+        let (spec, warning) =
+            parse_imports("x.e", ExtensionType::Web, &serde_json::json!({"tool": "t"}));
+        assert!(spec.is_none() && warning.is_some());
+    }
+
+    #[test]
+    fn a_loaded_editor_has_its_imports_and_none_without_a_usable_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let ext = dir.path().join("x");
+        std::fs::create_dir_all(ext.join("bin")).unwrap();
+        std::fs::write(ext.join("bin/x"), b"").unwrap();
+        let write = |imports: &str| {
+            std::fs::write(
+                ext.join(MANIFEST),
+                format!(
+                    r#"{{"id":"x","marginApi":1,"contributes":{{"fileEditors":[{{"id":"e",
+                    "label":"E","selector":["*.x"],{imports}"executable":{{"{PLATFORM}":"bin/x"}}}}]}}}}"#
+                ),
+            )
+            .unwrap();
+        };
+        write(r#""imports":{"tool":"media_import","into":"A bin."},"#);
+        let spec = load_extension(&ext).unwrap()[0].imports.clone().unwrap();
+        assert_eq!(spec.tool, "media_import");
+        assert_eq!(spec.into.as_deref(), Some("A bin."));
+        for bad in [
+            r#""imports":"media_import","#,
+            r#""imports":{"into":"x"},"#,
+            "",
+        ] {
+            write(bad);
+            assert!(load_extension(&ext).unwrap()[0].imports.is_none(), "{bad}");
+        }
     }
 
     #[test]
