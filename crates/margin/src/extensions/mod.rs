@@ -10,6 +10,7 @@
 
 pub mod agent;
 pub mod catalog;
+pub mod import;
 pub(crate) mod layout;
 pub mod manifest;
 pub mod panels;

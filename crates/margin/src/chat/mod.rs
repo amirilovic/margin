@@ -901,6 +901,19 @@ impl ChatPanel {
                         Arc::new(ExtensionTools::new(spec.tools.clone(), link.clone()));
                     let tools =
                         crate::export::agent::wrap(tools, &spec, &link, &path, &self.untitled);
+                    // The person is asked in this chat, through the policy that routes to it.
+                    let asker: crate::extensions::import::Asker = {
+                        let (policy, path) = (policy.clone(), path.clone());
+                        Arc::new(move |ask| policy.ask(&path, ask.title()))
+                    };
+                    let tools = crate::extensions::import::wrap(
+                        tools,
+                        &spec,
+                        &path,
+                        &self.untitled,
+                        &data,
+                        Some(asker),
+                    );
                     (
                         Arc::new(
                             ExtensionBuffer::new(link, &spec.label)
