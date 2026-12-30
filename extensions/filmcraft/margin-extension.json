@@ -1,7 +1,7 @@
 {
   "id": "filmcraft",
   "name": "FilmCraft",
-  "version": "0.22.0",
+  "version": "0.23.0",
   "description": "Edit video: cut, trim, arrange and export H.264 MP4. Plays H.264, HEVC and AAC through the system's own codecs: VideoToolbox on macOS, Media Foundation on Windows, GStreamer's plugins on Linux. The Windows build was not checked on real hardware: hardware video decoding, hardware H.264 export and sound sync are untested there. The Linux build was not checked on real hardware: VA-API and NVDEC decoding, NVENC export and sound sync are untested there. When a codec is missing, FilmCraft names the package to install for your distribution.",
   "marginApi": 1,
   "contributes": {
@@ -31,6 +31,10 @@
         "binary": true,
         "opensPath": true,
         "tools": "tools.json",
+        "imports": {
+          "tool": "media_import",
+          "into": "A bin of the project: its id from project_inspect, or a name. A name no bin has makes a new bin at the top."
+        },
         "exportScreen": true,
         "exports": [
           {

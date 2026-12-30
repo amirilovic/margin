@@ -5,7 +5,7 @@
       "annotations": {
         "readOnlyHint": true
       },
-      "description": "List commands (id, label, menu path, parameter doc, enabled now). Pass {\"filter\": text} for the ones whose id or label contains it, {\"enabled_only\": true} for the ones that can run now. Commands that open, save or export files are listed as blocked (`enabled: false`, `blockedBy: \"margin\"`), with `instead: \"export_document\"` for the exports; `enabled_only` leaves them out.",
+      "description": "List commands (id, label, menu path, parameter doc, enabled now). Pass {\"filter\": text} for the ones whose id or label contains it, {\"enabled_only\": true} for the ones that can run now. Commands that open, save, import or export files are listed as blocked (`enabled: false`, `blockedBy: \"margin\"`), with `instead: \"export_document\"` for the exports and `instead: \"import_files\"` for the imports; `enabled_only` leaves them out.",
       "inputSchema": {
         "properties": {
           "enabled_only": {
@@ -138,9 +138,27 @@
       "annotations": {
         "readOnlyHint": false
       },
-      "description": "Not available in Margin: Margin owns the file and its window.",
+      "description": "Not for agents: Margin's import_files calls it with paths it has checked. Imports each file as a project item and answers {items: [{path, id, name, kind}], failed: [{path, reason}]}. `into` is a bin id (integer), a bin name or the name of a new top-level bin. One undo step.",
       "inputSchema": {
-        "properties": {},
+        "properties": {
+          "into": {
+            "description": "A bin id or name; a name no bin has makes a new top-level bin.",
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "paths": {
+            "description": "Absolute paths of media files.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "paths"
+        ],
         "type": "object"
       },
       "name": "media_import"

@@ -115,11 +115,13 @@ fn a_video_edits_in_the_same_tab_and_one_undo_leaves_it_clean(cx: &mut TestAppCo
     wait_for(cx, "the tab to be clean again", |cx| {
         !ext.read_with(cx, |view, _| view.is_dirty())
     });
+    // `media_import` is Margin's own: `tools.json` marks it `"agent": false`, so the agent's
+    // filter refuses it, and this unfiltered handle may call it (`import_filmcraft.rs`).
     // Tools and commands that reach a file are refused for the agent, and nothing is written.
     for (tool, args) in [
         (
-            "media_import",
-            json!({"paths": ["/tmp/margin-never-imported.mp4"]}),
+            "command_run",
+            json!({"id": "file.import", "params": {"paths": ["/tmp/margin-never-imported.mp4"]}}),
         ),
         ("ui_control", json!({"method": "app.quit"})),
         (

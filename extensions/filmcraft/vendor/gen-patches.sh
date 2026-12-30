@@ -39,6 +39,7 @@ PATCHES = [
     ("filmcraft-ui-egui: Properties values stay clear of the keyframe navigator", "25"),
     ("filmcraft-codecs: HostAacDecoder::flush", "26"),
     ("filmcraft-ui-egui: a strip shows the running exports with Cancel in embedded mode", "27"),
+    ("filmcraft-ui-egui: the Project panel and an Import button in embedded mode", "28"),
 ]
 
 def git(*a):

@@ -6,7 +6,7 @@ Each vendor root (`vendor/filmcraft/Cargo.toml`, `vendor/craft-libs/Cargo.toml`)
 
 Why the patches exist: FilmCraft's own H.264, HEVC and AAC decoders and encoders are not in Margin's build. Those formats go through the operating system's codecs: VideoToolbox for video and AudioToolbox for AAC on macOS, Media Foundation on Windows. FilmCraft's H.264 and HEVC parsers, and the AAC header parsers, stay because the container code and the hardware decoders use them. ProRes, DNxHD and DNxHR (decode and encode), E-AC-3 decode and the MPEG-2 encoder are also left out. The other codecs are FilmCraft's own: VP8, VP9, AV1, APV, Motion JPEG, MPEG-1 and MPEG-2 decode, MP1, MP2, MP3, AC-3, Opus, FLAC, ALAC, Vorbis and PCM.
 
-Patches 1 to 5 are written so they could go upstream as they are: each adds Cargo features and leaves the default build unchanged. Patch 6 is Margin's choice of what to turn off. Patch 7 is the one patch to FilmCraft's own interface: a host switch. Patch 8 makes a cancelled export remove its file. Patch 9 refuses an export that would write over one of the project's own media files. Patch 10 removes the demo project button from an empty timeline in embedded mode. Patch 11 reports a failed job in the status line in embedded mode. Patches 12 to 17 are written so they could go upstream as they are: they add Cargo features or a check, and leave the default build unchanged, except patch 17, which adds to the host's blocked list. Patch 18 is Margin's choice of what to turn off, as patch 6 is for the H.264, HEVC and AAC codecs. Patches 19 to 22 and 25 are written so they could go upstream as they are: each adds a method, a feature or a hook and leaves the default build unchanged. Patch 26 is written the same way: it adds a trait method with a default that returns no samples. Patch 27 is Margin's choice of what an embedded app shows, as patches 7, 10 and 11 are. Patch 23 is Margin's choice, as patches 6 and 18 are.
+Patches 1 to 5 are written so they could go upstream as they are: each adds Cargo features and leaves the default build unchanged. Patch 6 is Margin's choice of what to turn off. Patch 7 is the one patch to FilmCraft's own interface: a host switch. Patch 8 makes a cancelled export remove its file. Patch 9 refuses an export that would write over one of the project's own media files. Patch 10 removes the demo project button from an empty timeline in embedded mode. Patch 11 reports a failed job in the status line in embedded mode. Patches 12 to 17 are written so they could go upstream as they are: they add Cargo features or a check, and leave the default build unchanged, except patch 17, which adds to the host's blocked list. Patch 18 is Margin's choice of what to turn off, as patch 6 is for the H.264, HEVC and AAC codecs. Patches 19 to 22 and 25 are written so they could go upstream as they are: each adds a method, a feature or a hook and leaves the default build unchanged. Patch 26 is written the same way: it adds a trait method with a default that returns no samples. Patches 27 and 28 are Margin's choice of what an embedded app shows, as patches 7, 10 and 11 are. Patch 23 is Margin's choice, as patches 6 and 18 are.
 
 ## 1. craft-video: h264-parse and hevc-parse
 
@@ -4417,3 +4417,106 @@ index 7908ddf7..7cc878f3 100644
 +}
 ```
 <!-- end patch 27 -->
+
+## 28. filmcraft-ui-egui: the Project panel and an Import button in embedded mode
+
+Embedded mode hid the Project panel, so a person could not see what the project holds, and had no button to import. `embedded::hidden_panel` no longer lists `PanelKind::Project`. The default layouts already dock it, and `embedded_prepare` still closes the other hidden panels. Its menu offers Close Project, Save Project and Reveal Project in Finder: the first two were already in `BLOCKED` (`file.close*`, `file.save*`), and `projectPanel.revealProject` is added to it. Nothing else in the panel opens another project or the Media Browser: Link Media, Attach Proxies and Reconnect Full Resolution Media ask for a file through the host's Open panel, as File > Import does. `embedded::status_actions` draws an "Import…" button (`embedded.import`) left of "Export…", in Edit mode only, that runs `file.import` without paths, which asks the host for files. This is Margin's choice of what an embedded app shows, not an upstream change.
+
+<!-- patch 28 -->
+Changed: 3 files, +24 -7 lines.
+
+```diff
+diff --git a/PATCHES.md b/PATCHES.md
+index aba68fe5..6250075b 100644
+--- a/PATCHES.md
++++ b/PATCHES.md
+@@ -6,7 +6,7 @@ Each vendor root (`vendor/filmcraft/Cargo.toml`, `vendor/craft-libs/Cargo.toml`)
+ 
+ Why the patches exist: FilmCraft's own H.264, HEVC and AAC decoders and encoders are not in Margin's build. Those formats go through the operating system's codecs: VideoToolbox for video and AudioToolbox for AAC on macOS, Media Foundation on Windows. FilmCraft's H.264 and HEVC parsers, and the AAC header parsers, stay because the container code and the hardware decoders use them. ProRes, DNxHD and DNxHR (decode and encode), E-AC-3 decode and the MPEG-2 encoder are also left out. The other codecs are FilmCraft's own: VP8, VP9, AV1, APV, Motion JPEG, MPEG-1 and MPEG-2 decode, MP1, MP2, MP3, AC-3, Opus, FLAC, ALAC, Vorbis and PCM.
+ 
+-Patches 1 to 5 are written so they could go upstream as they are: each adds Cargo features and leaves the default build unchanged. Patch 6 is Margin's choice of what to turn off. Patch 7 is the one patch to FilmCraft's own interface: a host switch. Patch 8 makes a cancelled export remove its file. Patch 9 refuses an export that would write over one of the project's own media files. Patch 10 removes the demo project button from an empty timeline in embedded mode. Patch 11 reports a failed job in the status line in embedded mode. Patches 12 to 17 are written so they could go upstream as they are: they add Cargo features or a check, and leave the default build unchanged, except patch 17, which adds to the host's blocked list. Patch 18 is Margin's choice of what to turn off, as patch 6 is for the H.264, HEVC and AAC codecs. Patches 19 to 22 and 25 are written so they could go upstream as they are: each adds a method, a feature or a hook and leaves the default build unchanged. Patch 26 is written the same way: it adds a trait method with a default that returns no samples. Patch 27 is Margin's choice of what an embedded app shows, as patches 7, 10 and 11 are. Patch 23 is Margin's choice, as patches 6 and 18 are.
++Patches 1 to 5 are written so they could go upstream as they are: each adds Cargo features and leaves the default build unchanged. Patch 6 is Margin's choice of what to turn off. Patch 7 is the one patch to FilmCraft's own interface: a host switch. Patch 8 makes a cancelled export remove its file. Patch 9 refuses an export that would write over one of the project's own media files. Patch 10 removes the demo project button from an empty timeline in embedded mode. Patch 11 reports a failed job in the status line in embedded mode. Patches 12 to 17 are written so they could go upstream as they are: they add Cargo features or a check, and leave the default build unchanged, except patch 17, which adds to the host's blocked list. Patch 18 is Margin's choice of what to turn off, as patch 6 is for the H.264, HEVC and AAC codecs. Patches 19 to 22 and 25 are written so they could go upstream as they are: each adds a method, a feature or a hook and leaves the default build unchanged. Patch 26 is written the same way: it adds a trait method with a default that returns no samples. Patches 27 and 28 are Margin's choice of what an embedded app shows, as patches 7, 10 and 11 are. Patch 23 is Margin's choice, as patches 6 and 18 are.
+ 
+ ## 1. craft-video: h264-parse and hevc-parse
+ 
+@@ -4417,3 +4417,10 @@ index 7908ddf7..7cc878f3 100644
+ +}
+ ```
+ <!-- end patch 27 -->
++
++## 28. filmcraft-ui-egui: the Project panel and an Import button in embedded mode
++
++Embedded mode hid the Project panel, so a person could not see what the project holds, and had no button to import. `embedded::hidden_panel` no longer lists `PanelKind::Project`. The default layouts already dock it, and `embedded_prepare` still closes the other hidden panels. Its menu offers Close Project, Save Project and Reveal Project in Finder: the first two were already in `BLOCKED` (`file.close*`, `file.save*`), and `projectPanel.revealProject` is added to it. Nothing else in the panel opens another project or the Media Browser: Link Media, Attach Proxies and Reconnect Full Resolution Media ask for a file through the host's Open panel, as File > Import does. `embedded::status_actions` draws an "Import…" button (`embedded.import`) left of "Export…", in Edit mode only, that runs `file.import` without paths, which asks the host for files. This is Margin's choice of what an embedded app shows, not an upstream change.
++
++<!-- patch 28 -->
++<!-- end patch 28 -->
+diff --git a/filmcraft/crates/ui-egui/src/embedded.rs b/filmcraft/crates/ui-egui/src/embedded.rs
+index 7cc878f3..9a910a5a 100644
+--- a/filmcraft/crates/ui-egui/src/embedded.rs
++++ b/filmcraft/crates/ui-egui/src/embedded.rs
+@@ -93,6 +93,8 @@ pub const BLOCKED: &[Rule] = &[
+     Exact("sequence.renderInToOut"),
+     Exact("sequence.renderSelection"),
+     Exact("project.ingestSettings"),
++    // Opens the project's file in the host's file manager: the host owns the file.
++    Exact("projectPanel.revealProject"),
+ ];
+ 
+ /// Commands that edit the one project, or act on what it holds, or export it.
+@@ -151,13 +153,13 @@ pub const ALLOWED: &[Rule] = &[
+     Prefix("color."),
+ ];
+ 
+-/// The panels an embedded app never shows: the ones that browse the disk, list the project's
+-/// media bins or hold things the host does not offer.
++/// The panels an embedded app never shows: the ones that browse the disk or hold things the host
++/// does not offer. The Project panel stays: it lists the bins and items the host imports into,
++/// and its commands that open, save or close a project, or reveal a file, are in [`BLOCKED`].
+ pub fn hidden_panel(panel: PanelKind) -> bool {
+     matches!(
+         panel,
+-        PanelKind::Project
+-            | PanelKind::MediaBrowser
++        PanelKind::MediaBrowser
+             | PanelKind::Libraries
+             | PanelKind::ProjectNotes
+             | PanelKind::Events
+@@ -317,7 +319,8 @@ pub(crate) fn export_bar(app: &mut FilmcraftApp, ui: &mut egui::Ui, body: egui::
+     egui::Rect::from_min_max(egui::pos2(body.min.x, bar.max.y), body.max)
+ }
+ 
+-/// The Export button at the right end of the status bar, unless a job shows its progress there.
++/// The Import… and Export buttons at the right end of the status bar, unless a job shows its
++/// progress there. Import… runs `file.import` without paths, which asks the host for the files.
+ /// Returns where the status text must end.
+ pub(crate) fn status_actions(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: egui::Rect, right: f32) -> f32 {
+     if app.ui.mode != Mode::Edit || right < bar.max.x {
+@@ -327,7 +330,13 @@ pub(crate) fn status_actions(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: egu
+     if bar_button(app, ui, button, "export", "Export…") {
+         app.set_mode(Mode::Export);
+     }
+-    button.min.x - 8.0
++    let import = button.translate(egui::vec2(-84.0, 0.0));
++    if bar_button(app, ui, import, "import", "Import…")
++        && let Err(why) = crate::menus::invoke(app, &ui.ctx().clone(), "file.import", serde_json::json!({}))
++    {
++        app.ui.status = why;
++    }
++    import.min.x - 8.0
+ }
+ 
+ /// The strip above the editor with one row for each running export: its file, a progress bar and
+diff --git a/gen-patches.sh b/gen-patches.sh
+index 405e1280..be849d0f 100755
+--- a/gen-patches.sh
++++ b/gen-patches.sh
+@@ -39,6 +39,7 @@ PATCHES = [
+     ("filmcraft-ui-egui: Properties values stay clear of the keyframe navigator", "25"),
+     ("filmcraft-codecs: HostAacDecoder::flush", "26"),
+     ("filmcraft-ui-egui: a strip shows the running exports with Cancel in embedded mode", "27"),
++    ("filmcraft-ui-egui: the Project panel and an Import button in embedded mode", "28"),
+ ]
+ 
+ def git(*a):
+```
+<!-- end patch 28 -->
