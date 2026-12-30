@@ -464,6 +464,7 @@ impl FileChat {
             activity,
             relocated,
         } = prepared;
+        endpoint.set_takes_images(conn.takes_images());
         let mcp = vec![endpoint.acp_server(&options.shim)];
 
         let store = ChatStore::new(&options.data);

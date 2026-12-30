@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use gpui::{Context, Window};
 use margin_agent::tool_input;
-use margin_agent::tools::{FilteredTools, IMAGE_RESULT, ToolError, is_read_only};
+use margin_agent::tools::{CONTENT_RESULT, FilteredTools, IMAGE_RESULT, ToolError, is_read_only};
 use margin_control::commands::tools::{
     CallOutput, CallToolCall, ToolDetail, ToolSummary, ToolsCall, ToolsOutput,
 };
@@ -300,7 +300,8 @@ impl Finish {
             }
         };
         let mut output = self.output;
-        if let Some(image) = result.get(IMAGE_RESULT) {
+        let (image, text) = split_content(&result);
+        if let Some(image) = image {
             let Some(out) = &self.out else {
                 return Err(ControlError::bad_input(format!(
                     "{tool} returns a picture, so the call needs `-o <png>` to say where to write it."
@@ -320,7 +321,15 @@ impl Finish {
                 out.display(),
                 png.len()
             );
+            if !text.is_empty() {
+                output.result = Some(Value::String(text.join("\n")));
+            }
         } else {
+            let result = if result.get(CONTENT_RESULT).is_some() {
+                Value::String(text.join("\n"))
+            } else {
+                result
+            };
             output.message = if self.out.is_some() {
                 format!(
                     "Ran {tool} on {}. It returned no picture, so nothing was written to the `-o` file.",
@@ -338,6 +347,29 @@ impl Finish {
         }
         to_value(output)
     }
+}
+
+/// The picture of a tool result and its text blocks. A result without a picture has none.
+fn split_content(result: &Value) -> (Option<&Value>, Vec<&str>) {
+    if let Some(image) = result.get(IMAGE_RESULT) {
+        return (Some(image), Vec::new());
+    }
+    let mut image = None;
+    let mut text = Vec::new();
+    for block in result
+        .get(CONTENT_RESULT)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        match block.get("type").and_then(Value::as_str) {
+            Some("image") => {
+                image = image.or(Some(block));
+            }
+            _ => text.extend(block.get("text").and_then(Value::as_str)),
+        }
+    }
+    (image, text)
 }
 
 fn decode_png(image: &Value) -> Result<Vec<u8>, String> {
@@ -480,6 +512,28 @@ mod tests {
         assert_eq!(value["out"], out.to_string_lossy().as_ref());
         assert_eq!(value["bytes"], 4);
         assert!(value.get("result").is_none());
+    }
+
+    #[test]
+    fn a_picture_with_text_writes_the_first_picture_and_keeps_the_text() {
+        use margin_agent::tools::content_result;
+        let content = || {
+            content_result(vec![
+                json!({"type": "text", "text": "frame 12"}),
+                json!({"type": "image", "data": "iVBORw==", "mimeType": "image/png"}),
+                json!({"type": "image", "data": "AAAA", "mimeType": "image/png"}),
+                json!({"type": "text", "text": "320x180"}),
+            ])
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("shot.png");
+        let value = finish(Some(out.clone())).finish(Ok(Ok(content()))).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), [0x89, b'P', b'N', b'G']);
+        assert_eq!(value["result"], "frame 12\n320x180");
+        assert_eq!(value["bytes"], 4);
+        let err = finish(None).finish(Ok(Ok(content()))).unwrap_err();
+        assert_eq!(err.code, ErrorCode::BadInput);
+        assert!(err.message.contains("-o <png>"));
     }
 
     #[test]

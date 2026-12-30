@@ -279,6 +279,16 @@ pub const RENDER_PAGE: &str = "render_page";
 /// The key of a tool result that is an image; the MCP server sends it as image content.
 pub const IMAGE_RESULT: &str = "$margin_image";
 
+/// The key of a tool result that is a list of MCP content blocks, at least one of them an
+/// image. Text blocks are `{"type": "text", "text"}`, images `{"type": "image", "data",
+/// "mimeType"}`. The MCP server sends them in this order.
+pub const CONTENT_RESULT: &str = "$margin_content";
+
+/// A tool result made of MCP content blocks.
+pub fn content_result(blocks: Vec<Value>) -> Value {
+    json!({ CONTENT_RESULT: blocks })
+}
+
 /// A tool result that is a PNG image.
 pub fn png_result(png: &[u8]) -> Value {
     use base64::Engine as _;

@@ -212,3 +212,82 @@ fn a_video_in_preview_exports_and_the_export_starts_the_editor(cx: &mut TestAppC
     assert_eq!(&video[4..8], b"ftyp");
     assert_eq!(files_in(&open.work), ["clip.mp4", "later.mp4"]);
 }
+
+/// The extension's own tools (not the chat's export wrapper) on the tab's editor, as the agent
+/// calls them.
+fn extension_tools(open: &Open, cx: &mut VisualTestContext) -> Arc<dyn EditorTools> {
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/filmcraft/tools.json");
+    let list: Value = serde_json::from_slice(&std::fs::read(source).unwrap()).unwrap();
+    let list = list
+        .as_array()
+        .cloned()
+        .or_else(|| list["tools"].as_array().cloned());
+    let link = open.ext.read_with(cx, |view, _| view.link());
+    Arc::new(crate::extensions::agent::ExtensionTools::new(
+        list.unwrap(),
+        link,
+    ))
+}
+
+/// Calls `name` on a thread of its own and keeps the window running meanwhile.
+fn run_tool(
+    tools: &Arc<dyn EditorTools>,
+    cx: &mut VisualTestContext,
+    name: &'static str,
+    args: Value,
+) -> Result<Value, String> {
+    let tools = tools.clone();
+    let job = std::thread::spawn(move || tools.call(name, args).map_err(|e| e.to_string()));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while !job.is_finished() {
+        assert!(std::time::Instant::now() < deadline, "{name} did not end");
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    job.join().unwrap()
+}
+
+#[gpui::test]
+fn render_preview_gives_the_agent_the_title_as_a_picture(cx: &mut TestAppContext) {
+    use base64::Engine as _;
+    let Some((f, editor)) = setup(cx) else {
+        return;
+    };
+    let (open, cx) = open_clip(cx, &f, &editor, true);
+    let tools = extension_tools(&open, cx);
+    let step = |cx: &mut VisualTestContext, id: &'static str, params: Value| {
+        let reply = run_tool(
+            &tools,
+            cx,
+            "command_run",
+            json!({"id": id, "params": params}),
+        );
+        reply.unwrap_or_else(|e| panic!("{id}: {e}"))
+    };
+    step(
+        cx,
+        "file.newSequence",
+        json!({"name": "T", "width": 640, "height": 360}),
+    );
+    step(cx, "graphics.newText", json!({"text": "TITLE"}));
+    step(cx, "playhead.set", json!({"seconds": 0.5}));
+    let result = run_tool(&tools, cx, "render_preview", json!({"max_side": 320})).unwrap();
+    let blocks = result[margin_agent::tools::CONTENT_RESULT]
+        .as_array()
+        .unwrap_or_else(|| panic!("not an image result: {result}"));
+    let images: Vec<&Value> = blocks.iter().filter(|b| b["type"] == "image").collect();
+    assert_eq!(images.len(), 1, "{result}");
+    assert_eq!(images[0]["mimeType"], "image/png");
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(images[0]["data"].as_str().unwrap())
+        .unwrap();
+    let decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png).unwrap();
+    assert!(decoded.width().max(decoded.height()) <= 320);
+    let rgba = decoded.to_rgba8();
+    let first = rgba.pixels().next().unwrap();
+    assert!(
+        rgba.pixels().any(|p| p != first),
+        "the picture is one flat colour"
+    );
+}

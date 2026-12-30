@@ -14,7 +14,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{EnvVariable, McpServer, McpServerStdio};
@@ -29,9 +29,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use crate::client::IMAGE_LIMIT;
 use crate::draft::{DRAFT_INSTRUCTIONS, DraftTools, SAVE_DRAFT, save_draft_tool};
 use crate::platform::{self, Listener};
-use crate::tools::{FilteredTools, is_read_only};
+use crate::tools::{CONTENT_RESULT, FilteredTools, IMAGE_RESULT, is_read_only};
 
 /// Environment variable the shim reads the token from.
 pub const TOKEN_ENV: &str = "MARGIN_MCP_TOKEN";
@@ -79,7 +80,14 @@ pub struct McpEndpoint {
     _cleanup: platform::Cleanup,
     accept_task: JoinHandle<()>,
     in_flight: Arc<AtomicUsize>,
+    /// Whether the agent takes images: [`IMAGES_UNKNOWN`], [`IMAGES_YES`] or [`IMAGES_NO`].
+    images: Arc<AtomicU8>,
 }
+
+/// The agent has not said whether it takes images, so a tool's image goes through.
+const IMAGES_UNKNOWN: u8 = 0;
+const IMAGES_YES: u8 = 1;
+const IMAGES_NO: u8 = 2;
 
 impl McpEndpoint {
     /// Start a server for `tools`. Every tool call is reported on `activity`.
@@ -104,6 +112,8 @@ impl McpEndpoint {
         let expected = token.clone();
         let in_flight = Arc::new(AtomicUsize::new(0));
         let server_in_flight = in_flight.clone();
+        let images = Arc::new(AtomicU8::new(IMAGES_UNKNOWN));
+        let server_images = images.clone();
         let accept_task = tokio::spawn(async move {
             // Connection tasks live in this set, so aborting the accept task
             // on drop also ends every open connection.
@@ -123,6 +133,7 @@ impl McpEndpoint {
                     activity: activity.clone(),
                     in_flight: server_in_flight.clone(),
                     draft: draft.clone(),
+                    images: server_images.clone(),
                 };
                 let expected = expected.clone();
                 connections.spawn(async move {
@@ -138,7 +149,15 @@ impl McpEndpoint {
             _cleanup: cleanup,
             accept_task,
             in_flight,
+            images,
         })
+    }
+
+    /// Tells the server whether the agent takes images. Until then an image goes through. When
+    /// the agent does not, a tool's image becomes a text block that says so.
+    pub fn set_takes_images(&self, takes: bool) {
+        let value = if takes { IMAGES_YES } else { IMAGES_NO };
+        self.images.store(value, Ordering::SeqCst);
     }
 
     /// Wait until no tool call is running, for at most `timeout`. Returns
@@ -243,6 +262,8 @@ struct DocumentServer {
     in_flight: Arc<AtomicUsize>,
     /// The `save_draft` tool, for the chat of an untitled draft.
     draft: Option<DraftTools>,
+    /// Whether the agent takes images, shared with the endpoint.
+    images: Arc<AtomicU8>,
 }
 
 /// Counts a running tool call until dropped.
@@ -340,28 +361,13 @@ impl ServerHandler for DocumentServer {
         let response = match result {
             Ok(value) => {
                 let _ = self.activity.send(ToolActivity {
-                    tool: name,
+                    tool: name.clone(),
                     read_only,
                     ok: true,
                     error: None,
                 });
-                if let Some(image) = value.get(crate::tools::IMAGE_RESULT) {
-                    let data = image
-                        .get("data")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    let mime = image
-                        .get("mimeType")
-                        .and_then(Value::as_str)
-                        .unwrap_or("image/png");
-                    CallToolResult::success(vec![ContentBlock::image(data, mime)])
-                } else {
-                    let text = match value {
-                        Value::String(s) => s,
-                        other => serde_json::to_string_pretty(&other).unwrap_or_default(),
-                    };
-                    CallToolResult::success(vec![ContentBlock::text(text)])
-                }
+                let takes = self.images.load(Ordering::SeqCst) != IMAGES_NO;
+                CallToolResult::success(content_blocks(&name, value, takes))
             }
             Err(e) => {
                 let _ = self.activity.send(ToolActivity {
@@ -375,6 +381,60 @@ impl ServerHandler for DocumentServer {
         };
         Ok(response.into())
     }
+}
+
+/// The MCP content blocks of a tool's result. A text result is one text block. An image
+/// result, or a list of content blocks, keeps its images unless the agent does not take them
+/// or one is over [`IMAGE_LIMIT`]. Each of those becomes a text block in its place.
+fn content_blocks(tool: &str, value: Value, takes_images: bool) -> Vec<ContentBlock> {
+    let image_block = |image: &Value| -> ContentBlock {
+        let data = image
+            .get("data")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let mime = image
+            .get("mimeType")
+            .and_then(Value::as_str)
+            .unwrap_or("image/png");
+        if !takes_images {
+            return ContentBlock::text(format!(
+                "{tool} returned an image. This agent does not take images, so it is left out."
+            ));
+        }
+        // Base64 carries 3 bytes in 4 characters, less the padding.
+        let padding = data.bytes().rev().take_while(|b| *b == b'=').count();
+        let size = (data.len() / 4 * 3).saturating_sub(padding) as u64;
+        if size > IMAGE_LIMIT {
+            return ContentBlock::text(format!(
+                "{tool} returned an image of {:.1} MB, which is over the {} MB limit, so it is left out. Call it again with a smaller max_side.",
+                size as f64 / (1024.0 * 1024.0),
+                IMAGE_LIMIT / (1024 * 1024)
+            ));
+        }
+        ContentBlock::image(data, mime)
+    };
+    if let Some(one) = value.get(IMAGE_RESULT) {
+        return vec![image_block(one)];
+    }
+    if let Some(blocks) = value.get(CONTENT_RESULT).and_then(Value::as_array) {
+        return blocks
+            .iter()
+            .map(|block| match block.get("type").and_then(Value::as_str) {
+                Some("image") => image_block(block),
+                _ => ContentBlock::text(
+                    block
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                ),
+            })
+            .collect();
+    }
+    let text = match value {
+        Value::String(s) => s,
+        other => serde_json::to_string_pretty(&other).unwrap_or_default(),
+    };
+    vec![ContentBlock::text(text)]
 }
 
 impl DocumentServer {
@@ -783,6 +843,105 @@ mod tests {
         assert_eq!(n, 0, "got {:?}", String::from_utf8_lossy(&buf));
         // The address is private to this user.
         assert!(platform::address_is_private(a.socket_path()));
+    }
+
+    /// A tool that returns what the test hands it.
+    struct Canned(Value);
+
+    impl crate::tools::EditorTools for Canned {
+        fn tools(&self) -> Vec<Value> {
+            vec![serde_json::json!({
+                "name": "render_preview",
+                "description": "A picture.",
+                "inputSchema": {"type": "object"},
+                "annotations": {"readOnlyHint": true},
+            })]
+        }
+        fn call(&self, _name: &str, _args: Value) -> Result<Value, crate::tools::ToolError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    async fn call_canned(result: Value, takes_images: Option<bool>) -> Value {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let tools = Arc::new(FilteredTools::new(Arc::new(Canned(result)), "a.md"));
+        let ep = McpEndpoint::start(tools, tx).await.unwrap();
+        if let Some(takes) = takes_images {
+            ep.set_takes_images(takes);
+        }
+        let (mut client, _) = Client::connect(&ep).await;
+        let call = client
+            .request(
+                "tools/call",
+                serde_json::json!({"name": "render_preview", "arguments": {}}),
+            )
+            .await;
+        call["result"].clone()
+    }
+
+    fn mixed() -> Value {
+        crate::tools::content_result(vec![
+            serde_json::json!({"type": "text", "text": "first"}),
+            serde_json::json!({"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"}),
+            serde_json::json!({"type": "text", "text": "second"}),
+        ])
+    }
+
+    #[tokio::test]
+    async fn content_blocks_reach_the_agent_in_order() {
+        let result = call_canned(mixed(), None).await;
+        let content = result["content"].as_array().unwrap();
+        assert_eq!(content.len(), 3, "{result}");
+        assert_eq!(content[0]["type"], "text");
+        assert_eq!(content[0]["text"], "first");
+        assert_eq!(content[1]["type"], "image");
+        assert_eq!(content[1]["data"], "iVBORw0KGgo=");
+        assert_eq!(content[1]["mimeType"], "image/png");
+        assert_eq!(content[2]["type"], "text");
+        assert_eq!(content[2]["text"], "second");
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_takes_no_images_gets_text_in_the_images_place() {
+        let no = call_canned(mixed(), Some(false)).await;
+        let content = no["content"].as_array().unwrap();
+        assert_eq!(content.len(), 3, "{no}");
+        assert_eq!(content[0]["text"], "first");
+        let note = content[1]["text"].as_str().unwrap();
+        assert!(note.contains("render_preview"), "{note}");
+        assert!(note.contains("returned an image"), "{note}");
+        assert!(note.contains("does not take images"), "{note}");
+        assert_eq!(content[2]["text"], "second");
+        for flag in [Some(true), None] {
+            let yes = call_canned(mixed(), flag).await;
+            assert_eq!(yes["content"][1]["type"], "image", "{yes}");
+        }
+        // The single-image result of `render_page` follows the same rule.
+        let png = crate::tools::png_result(b"\x89PNG");
+        let no = call_canned(png.clone(), Some(false)).await;
+        assert_eq!(no["content"][0]["type"], "text");
+        let yes = call_canned(png, Some(true)).await;
+        assert_eq!(yes["content"][0]["type"], "image");
+    }
+
+    #[test]
+    fn an_image_over_five_megabytes_becomes_a_note() {
+        use base64::Engine as _;
+        let big = base64::engine::general_purpose::STANDARD.encode(vec![0u8; 5 * 1024 * 1024 + 1]);
+        let value = crate::tools::content_result(vec![
+            serde_json::json!({"type": "image", "data": big, "mimeType": "image/png"}),
+        ]);
+        let blocks = serde_json::to_value(content_blocks("render_preview", value, true)).unwrap();
+        assert_eq!(blocks[0]["type"], "text", "{blocks}");
+        let note = blocks[0]["text"].as_str().unwrap();
+        assert!(note.contains("5.0 MB"), "{note}");
+        assert!(note.contains("smaller max_side"), "{note}");
+        let exact = base64::engine::general_purpose::STANDARD.encode(vec![0u8; 5 * 1024 * 1024]);
+        let value = crate::tools::content_result(vec![
+            serde_json::json!({"type": "image", "data": exact, "mimeType": "image/png"}),
+        ]);
+        let blocks = serde_json::to_value(content_blocks("t", value, true)).unwrap();
+        assert_eq!(blocks[0]["type"], "image");
     }
 
     #[test]
