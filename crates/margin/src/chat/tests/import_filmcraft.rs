@@ -27,7 +27,8 @@ fn install(folder: &Path, binary: &Path) -> FileEditor {
     for name in ["margin-extension.json", "tools.json"] {
         std::fs::copy(source.join(name), extension.join(name)).unwrap();
     }
-    std::fs::copy(binary, extension.join("bin/filmcraft-margin")).unwrap();
+    let bin = format!("bin/filmcraft-margin{}", std::env::consts::EXE_SUFFIX);
+    std::fs::copy(binary, extension.join(bin)).unwrap();
     load_extension(&extension).unwrap().remove(0)
 }
 
